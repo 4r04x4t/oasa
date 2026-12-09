@@ -1,0 +1,126 @@
+// Package server provides the authenticated Go archiver application.
+package server
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+
+	_ "github.com/mattn/go-sqlite3"
+)
+
+// OpenDatabase opens an existing legacy database without changing its records,
+// or creates the compatible schema for a new installation.
+func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
+	storage, err := filepath.Abs(storage)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(storage, 0700); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(storage, "data.db")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	dsn := u.String() + "?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL"
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	if _, err := db.ExecContext(ctx, schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize database: %w", err)
+	}
+	return db, nil
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, identifier TEXT UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT DEFAULT 'admin',
+  created_at TEXT NOT NULL, last_login TEXT
+);
+CREATE TABLE IF NOT EXISTS go_approved_users (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS stations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL,
+  stream_url TEXT NOT NULL, description TEXT DEFAULT '', mode TEXT DEFAULT 'bypass',
+  transcode_codec TEXT DEFAULT 'opus', bitrate TEXT DEFAULT '96k',
+  segment_minutes INTEGER DEFAULT 5, auto_start INTEGER DEFAULT 1,
+  retention_days INTEGER DEFAULT 30, is_recording INTEGER DEFAULT 0, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS segments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL, filepath TEXT NOT NULL, start_time TEXT NOT NULL, end_time TEXT,
+  duration_sec REAL DEFAULT 0, size_bytes INTEGER DEFAULT 0, codec TEXT DEFAULT 'unknown',
+  status TEXT DEFAULT 'completed', created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_segments_station_time ON segments(station_id,start_time);
+CREATE INDEX IF NOT EXISTS idx_segments_filepath ON segments(filepath);
+CREATE TABLE IF NOT EXISTS go_finalized_segments (
+  segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+  size_bytes INTEGER NOT NULL, mtime_ns INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS metadata_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  artist TEXT DEFAULT '', title TEXT DEFAULT '', raw_text TEXT NOT NULL,
+  timestamp TEXT NOT NULL, timestamp_epoch REAL NOT NULL, duration_sec REAL DEFAULT 0, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_meta_station_epoch ON metadata_logs(station_id,timestamp_epoch);
+CREATE INDEX IF NOT EXISTS idx_meta_artist_title ON metadata_logs(artist,title);
+CREATE TABLE IF NOT EXISTS go_metadata_coverage (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  start_epoch REAL NOT NULL, end_epoch REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_metadata_coverage ON go_metadata_coverage(station_id,start_epoch,end_epoch);
+CREATE TABLE IF NOT EXISTS export_jobs (
+  id TEXT PRIMARY KEY, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  title TEXT, start_time TEXT NOT NULL, end_time TEXT NOT NULL, format TEXT DEFAULT 'mp3',
+  bitrate TEXT DEFAULT '192k', output_path TEXT, output_filename TEXT, file_size INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'pending', error_msg TEXT, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_exports_created ON export_jobs(created_at DESC);
+CREATE TABLE IF NOT EXISTS go_export_artifacts (
+  job_id TEXT PRIMARY KEY REFERENCES export_jobs(id) ON DELETE CASCADE,
+  sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_archive_jobs (
+  id TEXT PRIMARY KEY, export_id TEXT NOT NULL REFERENCES export_jobs(id),
+  item_id TEXT NOT NULL, filename TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+  status TEXT NOT NULL, md5 TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(item_id,export_id), UNIQUE(item_id,filename)
+);
+CREATE TABLE IF NOT EXISTS go_archive_segment_jobs (
+  id TEXT PRIMARY KEY, segment_id INTEGER NOT NULL REFERENCES go_finalized_segments(segment_id),
+  item_id TEXT NOT NULL, filename TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+  status TEXT NOT NULL, md5 TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(item_id,segment_id), UNIQUE(item_id,filename)
+);
+CREATE TABLE IF NOT EXISTS station_profiles (
+  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+  profile TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_station_intents (
+  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+  desired INTEGER NOT NULL CHECK(desired IN (0,1)),
+  last_attempt INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS share_tokens (
+  id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL,
+  export_id TEXT NOT NULL REFERENCES export_jobs(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL, created_at TEXT NOT NULL
+);
+`

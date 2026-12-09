@@ -1,0 +1,160 @@
+package main
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"onlineaudiostreamarchiver/internal/server"
+)
+
+func TestLocalStartupAndGracefulShutdown(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := config{storage: t.TempDir(), ffmpeg: ffmpeg, ffprobe: ffprobe,
+		adminID: "TEST-IDENTITY-01", adminPassword: "test-passphrase-long"}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, listener) }()
+	stopped := false
+	defer func() {
+		cancel()
+		if !stopped {
+			select {
+			case <-done:
+			case <-time.After(35 * time.Second):
+				t.Error("server did not stop")
+			}
+		}
+	}()
+	base := "http://" + listener.Addr().String()
+	client := &http.Client{Timeout: time.Second}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp, err := client.Get(base + "/api/stations")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("anonymous status=%d", resp.StatusCode)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server not ready: %v", err)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/api/auth/login",
+		strings.NewReader(`{"identifier":"TEST-IDENTITY-01","password":"test-passphrase-long"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", base)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login=%d", resp.StatusCode)
+	}
+	if lock, err := server.AcquireLock(cfg.storage); err == nil {
+		server.ReleaseLock(lock)
+		t.Fatal("concurrent storage owner accepted")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		stopped = true
+		if err != nil {
+			t.Fatalf("shutdown: %v", err)
+		}
+	case <-time.After(35 * time.Second):
+		t.Fatal("server did not stop")
+	}
+	lock, err := server.AcquireLock(cfg.storage)
+	if err != nil {
+		t.Fatalf("storage lock not released: %v", err)
+	}
+	if err := server.ReleaseLock(lock); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSettingsRejectsRemoteBind(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	t.Setenv("OASA_LISTEN", "0.0.0.0:8000")
+	if _, err := settings(); err == nil {
+		t.Fatal("experimental server accepted remote bind")
+	}
+}
+
+func TestInvalidTelegramConfigDoesNotStartStations(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	var requests atomic.Int64
+	stream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer stream.Close()
+	dir := t.TempDir()
+	db, err := server.OpenDatabase(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Bootstrap(context.Background(), db, "TEST-IDENTITY-01", "test-passphrase-long"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO stations(name,slug,stream_url,auto_start,created_at)
+			VALUES('Test','test',?,1,'2026-01-01')`, stream.URL); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := config{storage: dir, ffmpeg: ffmpeg, ffprobe: ffprobe, autoStart: true,
+		telegramToken: "token", telegramSecret: "invalid"}
+	if err := run(context.Background(), cfg, listener); err == nil {
+		t.Fatal("invalid Telegram configuration accepted")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if requests.Load() != 0 {
+		t.Fatal("station started before configuration validation")
+	}
+	lock, err := server.AcquireLock(dir)
+	if err != nil {
+		t.Fatalf("storage lock not released: %v", err)
+	}
+	if err := server.ReleaseLock(lock); err != nil {
+		t.Fatal(err)
+	}
+}

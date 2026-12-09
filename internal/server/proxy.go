@@ -1,0 +1,75 @@
+package server
+
+import (
+	"crypto/subtle"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"time"
+)
+
+const backendSecretHeader = "X-Oasa-Backend-Secret"
+
+func validBackendSecret(secret string) bool {
+	if len(secret) < 32 || len(secret) > 256 {
+		return false
+	}
+	for _, c := range secret {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// NewFrontendProxy forwards browser traffic over TLS to the always-on worker.
+// Authentication and persistent state remain on the worker.
+func NewFrontendProxy(endpoint, secret string) (*httputil.ReverseProxy, error) {
+	target, err := url.Parse(endpoint)
+	if !validBackendSecret(secret) || err != nil || target.Scheme != "https" || target.Hostname() == "" ||
+		target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") {
+		return nil, errors.New("invalid backend proxy configuration")
+	}
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2: true, MaxIdleConns: 100, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
+		ExpectContinueTimeout: time.Second, ResponseHeaderTimeout: 30 * time.Second}
+	proxy := &httputil.ReverseProxy{
+		Transport: transport,
+		Rewrite: func(req *httputil.ProxyRequest) {
+			req.SetURL(target)
+			req.Out.Host = req.In.Host
+			req.Out.Header.Set(backendSecretHeader, secret)
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.Header.Get("X-Oasa-Backend-Authenticated") != "1" {
+				return errors.New("backend did not confirm authentication")
+			}
+			resp.Header.Del("X-Oasa-Backend-Authenticated")
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			http.Error(w, "backend unavailable", http.StatusBadGateway)
+		},
+	}
+	return proxy, nil
+}
+
+// BackendHandler authenticates the frontend with a distinct server-side
+// secret; the enclosed handler still enforces user and share authorization.
+func BackendHandler(next http.Handler, secret string) (http.Handler, error) {
+	if next == nil || !validBackendSecret(secret) {
+		return nil, errors.New("invalid backend authentication configuration")
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		value := r.Header.Get(backendSecretHeader)
+		if subtle.ConstantTimeCompare([]byte(value), []byte(secret)) != 1 {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		r.Header.Del(backendSecretHeader)
+		w.Header().Set("X-Oasa-Backend-Authenticated", "1")
+		next.ServeHTTP(w, r)
+	}), nil
+}

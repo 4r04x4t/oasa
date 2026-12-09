@@ -1,0 +1,23 @@
+[Unit]
+Description=OASA experimental audio archiver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=oasa
+Group=oasa
+EnvironmentFile=/etc/oasa/oasa.env
+ExecStart=/usr/local/bin/oasa
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/oasa
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

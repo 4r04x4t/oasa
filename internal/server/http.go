@@ -1,0 +1,274 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"onlineaudiostreamarchiver/internal/internetarchive"
+	"onlineaudiostreamarchiver/internal/metadata"
+)
+
+const sessionCookie = "stream_archiver_session"
+
+type session struct {
+	user    User
+	expires time.Time
+}
+
+type loginFailure struct {
+	count int
+	until time.Time
+}
+
+type RecorderManager interface {
+	Start(int64) error
+	Stop(context.Context, int64) error
+	Snapshot(int64) (string, string, string)
+	CurrentTrack(int64) (string, *metadata.Track, string)
+	SetProfile(context.Context, int64, string) error
+}
+
+type ArchivePublisher interface {
+	Upload(context.Context, string, string, string, internetarchive.Metadata) error
+	Verify(context.Context, string, string, string, int64) (bool, error)
+}
+
+// Server is an authenticated HTTP API backed by the legacy-compatible database.
+type Server struct {
+	DB            *sql.DB
+	Recordings    string
+	Exports       string
+	FFmpeg        string
+	FFprobe       string
+	Recorders     RecorderManager
+	Archive       ArchivePublisher
+	Secure        bool
+	mu            sync.Mutex
+	authMu        sync.Mutex
+	loginFailures map[string]loginFailure
+	sessions      map[string]session
+}
+
+func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
+	return &Server{DB: db, Recordings: recordings, Exports: exports, FFmpeg: "ffmpeg", FFprobe: "ffprobe", Secure: secureCookies,
+		sessions: make(map[string]session), loginFailures: make(map[string]loginFailure)}
+}
+
+func jsonResponse(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func failure(w http.ResponseWriter, status int, detail string) {
+	jsonResponse(w, status, map[string]string{"detail": detail})
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dest any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(dest); err != nil {
+		return err
+	}
+	var extra any
+	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("request must contain one JSON value")
+	}
+	return nil
+}
+
+func (s *Server) sameOrigin(r *http.Request) bool {
+	raw := r.Header.Get("Origin")
+	u, err := url.Parse(raw)
+	scheme := "http"
+	if s.Secure || r.TLS != nil {
+		scheme = "https"
+	}
+	return err == nil && u.Scheme == scheme &&
+		u.Host == r.Host && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if serveWeb(w, r) {
+		return
+	}
+	if r.URL.Path == "/api/auth/login" && r.Method == http.MethodPost {
+		if !s.sameOrigin(r) {
+			failure(w, http.StatusForbidden, "Érvénytelen kérés eredete")
+			return
+		}
+		s.login(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/share/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		s.sharedDownload(w, r)
+		return
+	}
+	user, ok := s.currentUser(r)
+	if !ok {
+		failure(w, http.StatusUnauthorized, "Bejelentkezés szükséges")
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.sameOrigin(r) {
+		failure(w, http.StatusForbidden, "Érvénytelen kérés eredete")
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && user.Role != "admin" {
+		failure(w, http.StatusForbidden, "Adminisztrátori jogosultság szükséges")
+		return
+	}
+	switch {
+	case r.URL.Path == "/api/auth/me" && r.Method == http.MethodGet:
+		jsonResponse(w, http.StatusOK, map[string]any{"status": "authenticated", "user": user})
+	case r.URL.Path == "/api/health" && r.Method == http.MethodGet:
+		s.health(w, r)
+	case r.URL.Path == "/api/auth/logout" && r.Method == http.MethodPost:
+		s.logout(w, r)
+	case r.URL.Path == "/api/auth/credentials" && r.Method == http.MethodPost:
+		s.changeCredentials(w, r, user)
+	case r.URL.Path == "/api/stations" && r.Method == http.MethodGet:
+		s.stations(w, r)
+	case r.URL.Path == "/api/stations" && r.Method == http.MethodPost:
+		s.createStation(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/stations/") && r.Method == http.MethodPost:
+		s.stationAction(w, r)
+	case r.URL.Path == "/api/timeshift/timeline" && r.Method == http.MethodGet:
+		s.timeline(w, r)
+	case r.URL.Path == "/api/timeshift/resolve" && r.Method == http.MethodGet:
+		s.resolve(w, r)
+	case r.URL.Path == "/api/timeshift/tracks/export" && r.Method == http.MethodGet:
+		s.exportTracks(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/timeshift/segment/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.segment(w, r)
+	case r.URL.Path == "/api/exports" && r.Method == http.MethodGet:
+		s.listExports(w, r)
+	case r.URL.Path == "/api/exports/slice" && r.Method == http.MethodPost:
+		s.createExport(w, r)
+	case r.URL.Path == "/api/archiveorg/jobs" && r.Method == http.MethodGet:
+		s.archiveJobs(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/segments/") && strings.HasSuffix(r.URL.Path, "/publish") && r.Method == http.MethodPost:
+		s.publishSegment(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/publish") && r.Method == http.MethodPost:
+		s.publishExport(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/download") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.downloadExport(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/share") && r.Method == http.MethodPost:
+		s.createShare(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/shares/") && r.Method == http.MethodDelete:
+		s.revokeShare(w, r)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Identifier string `json:"identifier"`
+		Password   string `json:"password"`
+	}
+	if err := decodeJSON(w, r, &request); err != nil || len(request.Identifier) > 256 || len(request.Password) > 1024 {
+		failure(w, http.StatusBadRequest, "Érvénytelen belépési adatok")
+		return
+	}
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = "unknown"
+	}
+	now := time.Now()
+	for key, value := range s.loginFailures {
+		if !now.Before(value.until) {
+			delete(s.loginFailures, key)
+		}
+	}
+	if len(s.loginFailures) >= 2048 {
+		if _, ok := s.loginFailures[host]; !ok {
+			failure(w, http.StatusTooManyRequests, "Túl sok sikertelen belépés")
+			return
+		}
+	}
+	if s.loginFailures[host].count >= 5 {
+		failure(w, http.StatusTooManyRequests, "Túl sok sikertelen belépés; próbálja később")
+		return
+	}
+	user, err := authenticate(r.Context(), s.DB, request.Identifier, request.Password)
+	if errors.Is(err, sql.ErrNoRows) {
+		failures := s.loginFailures[host]
+		if failures.count == 0 {
+			failures.until = now.Add(time.Minute)
+		}
+		failures.count++
+		s.loginFailures[host] = failures
+		failure(w, http.StatusUnauthorized, "Hibás azonosító vagy jelszó")
+		return
+	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A hitelesítés nem sikerült")
+		return
+	}
+	delete(s.loginFailures, host)
+	random := make([]byte, 32)
+	if _, err := rand.Read(random); err != nil {
+		failure(w, http.StatusInternalServerError, "A munkamenet nem hozható létre")
+		return
+	}
+	token := base64.RawURLEncoding.EncodeToString(random)
+	expires := time.Now().Add(12 * time.Hour)
+	s.mu.Lock()
+	for key, existing := range s.sessions {
+		if time.Now().After(existing.expires) {
+			delete(s.sessions, key)
+		}
+	}
+	if len(s.sessions) >= 1000 {
+		s.mu.Unlock()
+		failure(w, http.StatusServiceUnavailable, "Túl sok munkamenet")
+		return
+	}
+	s.sessions[token] = session{user: user, expires: expires}
+	s.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, Secure: s.Secure,
+		SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: 12 * 3600})
+	jsonResponse(w, http.StatusOK, map[string]any{"status": "success", "user": user})
+}
+
+func (s *Server) currentUser(r *http.Request) (User, bool) {
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return User{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	value, ok := s.sessions[cookie.Value]
+	if !ok || time.Now().After(value.expires) {
+		delete(s.sessions, cookie.Value)
+		return User{}, false
+	}
+	return value.user, true
+}
+
+func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		s.mu.Lock()
+		delete(s.sessions, cookie.Value)
+		s.mu.Unlock()
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	jsonResponse(w, http.StatusOK, map[string]string{"status": "success"})
+}

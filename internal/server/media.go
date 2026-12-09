@@ -1,0 +1,285 @@
+package server
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/metadata"
+)
+
+func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
+		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,'') FROM stations s
+		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id ORDER BY s.name,s.id`)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
+		return
+	}
+	defer rows.Close()
+	stations := make([]map[string]any, 0)
+	for rows.Next() {
+		var id, segmentMinutes, autoStart, retentionDays int64
+		var name, slug, streamURL, mode, codec, bitrate, description, profile, intentError string
+		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError); err != nil {
+			failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
+			return
+		}
+		state, stateError, recoveryError := "unavailable", "", ""
+		metadataState, metadataError := "unavailable", ""
+		var currentTrack *metadata.Track
+		if s.Recorders != nil {
+			state, stateError, recoveryError = s.Recorders.Snapshot(id)
+			metadataState, currentTrack, metadataError = s.Recorders.CurrentTrack(id)
+		}
+		if intentError != "" {
+			stateError = intentError
+		}
+		stations = append(stations, map[string]any{"id": id, "name": name, "slug": slug, "stream_url": streamURL, "mode": mode,
+			"transcode_codec": codec, "bitrate": bitrate, "segment_minutes": segmentMinutes, "auto_start": autoStart != 0,
+			"description": description, "retention_days": retentionDays,
+			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
+			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack})
+	}
+	if err := rows.Err(); err != nil {
+		failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"stations": stations})
+}
+
+func stationID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.URL.Query().Get("station_id"), 10, 64)
+	if err != nil || id < 1 {
+		return 0, errors.New("invalid station")
+	}
+	return id, nil
+}
+
+func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
+	id, err := stationID(r)
+	if err != nil {
+		failure(w, http.StatusBadRequest, "Érvénytelen állomás")
+		return
+	}
+	var name, slug string
+	err = s.DB.QueryRowContext(r.Context(), "SELECT name,slug FROM stations WHERE id=?", id).Scan(&name, &slug)
+	if errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusNotFound, "Az állomás nem található")
+		return
+	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "Az állomás nem olvasható")
+		return
+	}
+	segments, err := archive.Segments(r.Context(), s.DB, id)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "Az archívum indexe nem olvasható")
+		return
+	}
+	finalizedRows, err := s.DB.QueryContext(r.Context(), `SELECT f.segment_id FROM go_finalized_segments f
+		JOIN segments s ON s.id=f.segment_id WHERE s.station_id=?`, id)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+		return
+	}
+	finalized := make(map[int64]bool)
+	for finalizedRows.Next() {
+		var segmentID int64
+		if err := finalizedRows.Scan(&segmentID); err != nil {
+			finalizedRows.Close()
+			failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+			return
+		}
+		finalized[segmentID] = true
+	}
+	if err := finalizedRows.Err(); err != nil {
+		finalizedRows.Close()
+		failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+		return
+	}
+	if err := finalizedRows.Close(); err != nil {
+		failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+		return
+	}
+	var dayStart, dayEnd time.Time
+	if date := r.URL.Query().Get("date"); date != "" {
+		dayStart, err = time.Parse("2006-01-02", date)
+		if err != nil {
+			failure(w, http.StatusBadRequest, "Érvénytelen dátum")
+			return
+		}
+		dayEnd = dayStart.Add(24 * time.Hour)
+	}
+	result := make([]map[string]any, 0, len(segments))
+	var earliest, latest any
+	var latestTime time.Time
+	var duration float64
+	for _, segment := range segments {
+		if !dayStart.IsZero() && (!segment.End.After(dayStart) || !segment.Start.Before(dayEnd)) {
+			continue
+		}
+		if earliest == nil {
+			earliest = segment.Start.UTC().Format(time.RFC3339Nano)
+		}
+		if latestTime.IsZero() || segment.End.After(latestTime) {
+			latestTime = segment.End
+			latest = latestTime.UTC().Format(time.RFC3339Nano)
+		}
+		duration += segment.End.Sub(segment.Start).Seconds()
+		result = append(result, map[string]any{"id": segment.ID, "start_time": segment.Start.UTC().Format(time.RFC3339Nano),
+			"end_time": segment.End.UTC().Format(time.RFC3339Nano), "duration_sec": segment.End.Sub(segment.Start).Seconds(),
+			"publishable": finalized[segment.ID]})
+	}
+	query := `SELECT id,COALESCE(artist,''),COALESCE(title,''),raw_text,timestamp,timestamp_epoch,COALESCE(duration_sec,0)
+		FROM metadata_logs WHERE station_id=?`
+	args := []any{id}
+	if !dayStart.IsZero() {
+		query += " AND timestamp_epoch>=? AND timestamp_epoch<?"
+		args = append(args, dayStart.Unix(), dayEnd.Unix())
+	}
+	query += " ORDER BY timestamp_epoch DESC,id DESC LIMIT 1001"
+	rows, err := s.DB.QueryContext(r.Context(), query, args...)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		return
+	}
+	defer rows.Close()
+	tracks := make([]map[string]any, 0)
+	for rows.Next() {
+		var id int64
+		var artist, title, raw, stamp string
+		var epoch, trackDuration float64
+		if err := rows.Scan(&id, &artist, &title, &raw, &stamp, &epoch, &trackDuration); err != nil {
+			failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+			return
+		}
+		tracks = append(tracks, map[string]any{"id": id, "artist": artist, "title": title, "raw_text": raw,
+			"timestamp": stamp, "timestamp_epoch": epoch, "duration_sec": trackDuration})
+	}
+	if err := rows.Err(); err != nil {
+		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		return
+	}
+	truncated := len(tracks) > 1000
+	if truncated {
+		tracks = tracks[:1000]
+	}
+	for i, j := 0, len(tracks)-1; i < j; i, j = i+1, j-1 {
+		tracks[i], tracks[j] = tracks[j], tracks[i]
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"station": map[string]any{"id": id, "name": name, "slug": slug},
+		"segments": result, "tracks": tracks, "tracks_truncated": truncated, "earliest_time": earliest, "latest_time": latest,
+		"total_segments": len(result), "total_duration_sec": duration})
+}
+
+func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
+	id, err := stationID(r)
+	if err != nil {
+		failure(w, http.StatusBadRequest, "Érvénytelen állomás")
+		return
+	}
+	target, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("target_time"))
+	if err != nil {
+		failure(w, http.StatusBadRequest, "Érvénytelen időpont")
+		return
+	}
+	segments, err := archive.Segments(r.Context(), s.DB, id)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "Az archívum indexe nem olvasható")
+		return
+	}
+	spans, err := archive.Resolve(segments, target, target.Add(time.Nanosecond))
+	if err != nil {
+		failure(w, http.StatusNotFound, "Nincs hanganyag ebben az időpontban")
+		return
+	}
+	segment := spans[0].Segment
+	predecessors := make(map[string]time.Time, len(segments))
+	for _, candidate := range segments {
+		key := candidate.End.UTC().Format(time.RFC3339Nano)
+		if previous, ok := predecessors[key]; !ok || candidate.Start.Before(previous) {
+			predecessors[key] = candidate.Start
+		}
+	}
+	continuityStart := segment.Start
+	for {
+		previous, ok := predecessors[continuityStart.UTC().Format(time.RFC3339Nano)]
+		if !ok || !previous.Before(continuityStart) {
+			break
+		}
+		continuityStart = previous
+	}
+	track, trackErr := metadata.AtCovered(r.Context(), s.DB, id, target, continuityStart)
+	if trackErr != nil && !errors.Is(trackErr, sql.ErrNoRows) {
+		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		return
+	}
+	var currentTrack any
+	trackStatus := "unknown"
+	if trackErr == nil && track.Raw != "" {
+		currentTrack = map[string]string{"raw_text": track.Raw, "artist": track.Artist, "title": track.Title}
+		trackStatus = "observed"
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"segment_id": segment.ID,
+		"start_time": segment.Start.UTC().Format(time.RFC3339Nano), "end_time": segment.End.UTC().Format(time.RFC3339Nano),
+		"offset_seconds": spans[0].Offset.Seconds(), "stream_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10),
+		"track": currentTrack, "track_status": trackStatus})
+}
+
+func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
+	raw := strings.TrimPrefix(r.URL.Path, "/api/timeshift/segment/")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 1 {
+		failure(w, http.StatusBadRequest, "Érvénytelen szegmens")
+		return
+	}
+	var path string
+	err = s.DB.QueryRowContext(r.Context(), "SELECT filepath FROM segments WHERE id=? AND status='completed'", id).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusNotFound, "A szegmens nem található")
+		return
+	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A szegmens nem olvasható")
+		return
+	}
+	path, err = archive.SafePath(s.Recordings, path)
+	if err != nil {
+		failure(w, http.StatusNotFound, "A szegmens nem érhető el")
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		failure(w, http.StatusNotFound, "A szegmens nem érhető el")
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		failure(w, http.StatusNotFound, "A szegmens nem érhető el")
+		return
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".mp3":
+		w.Header().Set("Content-Type", "audio/mpeg")
+	case ".opus", ".ogg":
+		w.Header().Set("Content-Type", "audio/ogg")
+	case ".aac":
+		w.Header().Set("Content-Type", "audio/aac")
+	case ".m4a":
+		w.Header().Set("Content-Type", "audio/mp4")
+	case ".flac":
+		w.Header().Set("Content-Type", "audio/flac")
+	default:
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+}

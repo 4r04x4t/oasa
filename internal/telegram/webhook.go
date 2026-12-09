@@ -1,0 +1,269 @@
+// Package telegram contains the experimental durable Telegram webhook inbox.
+// It does not record, export, publish or send messages from the request path.
+package telegram
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+var webhookSecretPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,256}$`)
+
+type actor struct {
+	ID    int64 `json:"id"`
+	IsBot bool  `json:"is_bot"`
+}
+
+type chat struct {
+	ID   int64  `json:"id"`
+	Type string `json:"type"`
+}
+
+type message struct {
+	From       *actor `json:"from"`
+	SenderChat *chat  `json:"sender_chat"`
+	Chat       chat   `json:"chat"`
+	Text       string `json:"text"`
+}
+
+type update struct {
+	ID       int64    `json:"update_id"`
+	Message  *message `json:"message"`
+	Callback *struct {
+		ID      string   `json:"id"`
+		From    *actor   `json:"from"`
+		Message *message `json:"message"`
+		Data    string   `json:"data"`
+	} `json:"callback_query"`
+}
+
+// Inbox stores accepted updates in the always-on worker's database.
+type Inbox struct {
+	DB           *sql.DB
+	Secret       string
+	BotName      string
+	AllowedUsers map[int64]bool
+	AllowedChats map[int64]bool
+	Admins       map[int64]bool
+}
+
+func (i *Inbox) Init(ctx context.Context) error {
+	if i.DB == nil || !webhookSecretPattern.MatchString(i.Secret) || len(i.AllowedUsers) == 0 || len(i.AllowedChats) == 0 {
+		return errors.New("invalid Telegram webhook configuration")
+	}
+	_, err := i.DB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS go_telegram_inbox (
+		update_id INTEGER PRIMARY KEY, actor_id INTEGER NOT NULL, chat_id INTEGER NOT NULL,
+		command TEXT NOT NULL, argument TEXT NOT NULL, callback_id TEXT NOT NULL,
+		status TEXT NOT NULL, reply TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+	)`)
+	return err
+}
+
+func (i *Inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	secret := r.Header.Get("X-Telegram-Bot-Api-Secret-Token")
+	if len(i.Secret) < 16 || subtle.ConstantTimeCompare([]byte(secret), []byte(i.Secret)) != 1 {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if i.DB == nil {
+		http.Error(w, "inbox unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	var u update
+	d := json.NewDecoder(r.Body)
+	if err := d.Decode(&u); err != nil {
+		http.Error(w, "invalid update", http.StatusBadRequest)
+		return
+	}
+	var extra any
+	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid update", http.StatusBadRequest)
+		return
+	}
+	if u.ID <= 0 || (u.Message == nil) == (u.Callback == nil) {
+		http.Error(w, "unsupported update", http.StatusBadRequest)
+		return
+	}
+	var sender *actor
+	var source *message
+	var command, argument, callbackID string
+	var ok bool
+	if u.Message != nil {
+		source, sender = u.Message, u.Message.From
+		command, argument, ok = parseCommand(source.Text, i.BotName)
+	} else {
+		source, sender, callbackID = u.Callback.Message, u.Callback.From, u.Callback.ID
+		command, argument, ok = parseCallback(u.Callback.Data)
+		if callbackID == "" || len(callbackID) > 256 {
+			ok = false
+		}
+	}
+	if source == nil || sender == nil || sender.IsBot || sender.ID <= 0 || source.SenderChat != nil ||
+		!i.AllowedUsers[sender.ID] || !i.AllowedChats[source.Chat.ID] ||
+		(source.Chat.Type != "private" && source.Chat.Type != "group" && source.Chat.Type != "supergroup") {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if !ok {
+		http.Error(w, "unsupported command", http.StatusBadRequest)
+		return
+	}
+	if adminCommand(command) && !i.Admins[sender.ID] {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if err := i.accept(r.Context(), u.ID, sender.ID, source.Chat.ID, command, argument, callbackID); err != nil {
+		http.Error(w, "inbox unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("X-Oasa-Telegram-Accepted", "1")
+	w.WriteHeader(http.StatusOK)
+}
+
+func parseCommand(text, botName string) (string, string, bool) {
+	fields := strings.Fields(text)
+	if len(fields) == 0 || len(fields) > 4 || len(text) > 4096 || !strings.HasPrefix(fields[0], "/") {
+		return "", "", false
+	}
+	name, target, hasTarget := strings.Cut(strings.TrimPrefix(fields[0], "/"), "@")
+	if hasTarget && (botName == "" || !strings.EqualFold(target, botName)) {
+		return "", "", false
+	}
+	argument := ""
+	if len(fields) == 2 {
+		argument = fields[1]
+	}
+	switch name {
+	case "start":
+		return "help", "", len(fields) == 1
+	case "help", "stations", "jobs":
+		return name, "", len(fields) == 1
+	case "clip":
+		if len(fields) != 4 {
+			return "", "", false
+		}
+		id, err := strconv.ParseInt(fields[1], 10, 64)
+		start, startErr := time.Parse(time.RFC3339Nano, fields[2])
+		end, endErr := time.Parse(time.RFC3339Nano, fields[3])
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] ||
+			startErr != nil || endErr != nil || !end.After(start) || end.Sub(start) > 12*time.Hour {
+			return "", "", false
+		}
+		return name, strings.Join(fields[1:], " "), true
+	case "share":
+		return name, argument, len(fields) == 2 && shareIDPattern.MatchString(argument)
+	case "history", "archives":
+		if len(fields) != 2 && len(fields) != 3 {
+			return "", "", false
+		}
+		argument = fields[1]
+		if len(fields) == 3 {
+			argument += ":" + fields[2]
+		}
+		_, _, ok := ParseStationPage(argument)
+		return name, argument, ok
+	case "now", "start_recording", "stop_recording":
+		if len(fields) != 2 {
+			return "", "", false
+		}
+		id, err := strconv.ParseInt(argument, 10, 64)
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != argument {
+			return "", "", false
+		}
+		if name == "start_recording" {
+			name = "start"
+		} else if name == "stop_recording" {
+			name = "stop"
+		}
+		return name, argument, true
+	default:
+		return "", "", false
+	}
+}
+
+var shareIDPattern = regexp.MustCompile(`^go-[A-Za-z0-9_-]{1,97}$`)
+
+func adminCommand(command string) bool {
+	return command == "start" || command == "stop" || command == "clip" || command == "share"
+}
+
+// ParseStationPage accepts a canonical station ID and optional bounded page.
+func ParseStationPage(value string) (int64, int, bool) {
+	idText, pageText, hasPage := strings.Cut(value, ":")
+	id, err := strconv.ParseInt(idText, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != idText {
+		return 0, 0, false
+	}
+	page := 1
+	if hasPage {
+		page, err = strconv.Atoi(pageText)
+		if err != nil || page < 1 || page > 1000 || strconv.Itoa(page) != pageText {
+			return 0, 0, false
+		}
+	}
+	return id, page, true
+}
+
+func parseCallback(data string) (string, string, bool) {
+	if len(data) > 64 {
+		return "", "", false
+	}
+	name, argument, found := strings.Cut(data, ":")
+	if !found {
+		return "", "", false
+	}
+	switch name {
+	case "history", "archives":
+		_, _, ok := ParseStationPage(argument)
+		return name, argument, ok
+	case "now", "start", "stop":
+		id, err := strconv.ParseInt(argument, 10, 64)
+		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument
+	default:
+		return "", "", false
+	}
+}
+
+func (i *Inbox) accept(ctx context.Context, updateID, actorID, chatID int64, command, argument, callbackID string) error {
+	tx, err := i.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var existing int
+	err = tx.QueryRowContext(ctx, "SELECT 1 FROM go_telegram_inbox WHERE update_id=?", updateID).Scan(&existing)
+	if err == nil {
+		return tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var pending int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM go_telegram_inbox WHERE status='pending'").Scan(&pending); err != nil {
+		return err
+	}
+	if pending >= 10000 {
+		return errors.New("Telegram inbox is full")
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO go_telegram_inbox
+		(update_id,actor_id,chat_id,command,argument,callback_id,status,created_at) VALUES(?,?,?,?,?,?,'pending',?)`,
+		updateID, actorID, chatID, command, argument, callbackID, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

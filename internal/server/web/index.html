@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OASA - Hangarchívum</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+<header><div class="wrap"><h1>OASA</h1><p>Hangarchívum és visszahallgatás</p></div></header>
+<main class="wrap" id="main">
+  <noscript><p>A felülethez JavaScript szükséges. Az API külön is használható.</p></noscript>
+  <p id="notice" role="status" aria-live="polite"></p>
+  <section id="login-section" aria-labelledby="login-heading">
+    <h2 id="login-heading">Bejelentkezés</h2>
+    <form id="login-form">
+      <label for="identifier">Azonosító</label>
+      <input id="identifier" name="identifier" autocomplete="username" required maxlength="256">
+      <label for="password">Jelszó</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="1024">
+      <button>Belépés</button>
+    </form>
+  </section>
+  <div id="app" hidden>
+    <div class="toolbar"><p id="identity"></p><button id="logout" type="button">Kijelentkezés</button></div>
+    <p id="health" role="status"></p>
+    <details>
+      <summary>Belépési adatok módosítása</summary>
+      <form id="credentials-form" class="grid">
+        <div><label for="current-password">Jelenlegi jelszó</label><input id="current-password" type="password" autocomplete="current-password" required></div>
+        <div><label for="new-identifier">Új 16 karakteres azonosító</label><input id="new-identifier" autocomplete="username" minlength="16" maxlength="16" required></div>
+        <div><label for="new-password">Új jelszó (legalább 12 karakter)</label><input id="new-password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></div>
+        <div class="wide"><button>Belépési adatok módosítása</button></div>
+      </form>
+    </details>
+    <section aria-labelledby="stations-heading">
+      <h2 id="stations-heading">Állomások</h2>
+      <div class="table-wrap">
+        <table><caption>Állomások és aktuális műsor</caption>
+          <thead><tr><th scope="col">Állomás</th><th scope="col">Rögzítés</th><th scope="col">Most szól</th><th scope="col">Műveletek</th></tr></thead>
+          <tbody id="station-rows"></tbody>
+        </table>
+      </div>
+      <details id="station-details">
+          <summary>Állomás létrehozása vagy szerkesztése</summary>
+        <form id="station-form" class="grid">
+          <div><label for="station-name">Név</label><input id="station-name" name="name" required maxlength="200"></div>
+          <div><label for="station-slug">Azonosító (betű, szám, kötőjel)</label><input id="station-slug" name="slug" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,100}"></div>
+          <div class="wide"><label for="station-url">Stream URL</label><input id="station-url" name="stream_url" type="url" required maxlength="2048"></div>
+          <div class="wide"><label for="station-description">Leírás</label><input id="station-description" name="description" maxlength="2000"></div>
+          <div><label for="station-mode">Rögzítés</label><select id="station-mode" name="mode"><option value="bypass">Eredeti másolása</option><option value="transcode">Átkódolás</option></select></div>
+          <div><label for="station-codec">Átkódolás formátuma</label><select id="station-codec" name="transcode_codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="aac">AAC</option></select></div>
+          <div><label for="station-bitrate">Bitráta</label><input id="station-bitrate" name="bitrate" value="96k" required pattern="[0-9]{2,3}k"></div>
+          <div><label for="segment-minutes">Szegmens hossza (perc)</label><input id="segment-minutes" name="segment_minutes" type="number" min="1" max="60" value="5" required></div>
+          <div><label for="retention-days">Megőrzési beállítás (nap)</label><input id="retention-days" name="retention_days" type="number" min="1" max="365" value="30" required><small>Az automatikus törlés még nem támogatott.</small></div>
+          <div><input id="auto-start" name="auto_start" type="checkbox"><label for="auto-start">Indítás szerverindításkor</label></div>
+          <div class="wide"><button>Állomás mentése</button> <button id="station-cancel" type="button">Új állomás</button></div>
+        </form>
+        <p>A módosítás a következő rögzítésindításkor lép életbe; a profil felülírhatja az egyéni kodekbeállítást.</p>
+      </details>
+    </section>
+    <section aria-labelledby="archive-heading">
+      <h2 id="archive-heading">Archívum</h2>
+      <div class="grid">
+        <div><label for="station-select">Állomás</label><select id="station-select"></select></div>
+        <div><label for="day">Nap (UTC)</label><input id="day" type="date"></div>
+        <div><button id="load-timeline" type="button">Idővonal betöltése</button></div>
+      </div>
+      <p>Az időpontok becsült rögzítési időt jelentenek, nem a műsorszóró pontos idejét. A hiányzó részeket nem kapcsoljuk össze.</p>
+      <p id="timeline-summary"></p>
+      <p><a id="tracks-txt">Műsorlista letöltése (TXT)</a> · <a id="tracks-csv">Műsorlista letöltése (CSV)</a></p>
+      <div class="table-wrap">
+        <table><caption>Elérhető szegmensek (UTC)</caption>
+          <thead><tr><th scope="col">Kezdet</th><th scope="col">Vég</th><th scope="col">Kijelölés</th></tr></thead>
+          <tbody id="segment-rows"></tbody>
+        </table>
+      </div>
+      <div class="grid">
+        <div><label for="play-time">Lejátszás kezdete (UTC)</label><input id="play-time" type="datetime-local" step="0.001"></div>
+        <div><button id="play" type="button">Visszahallgatás</button></div>
+      </div>
+      <audio id="audio" controls preload="none" aria-label="Archív hang lejátszása"></audio>
+      <p id="playing-track" aria-live="polite">A lejátszott műsor címe ismeretlen.</p>
+      <div class="table-wrap">
+        <table><caption>Megfigyelt műsorváltozások</caption>
+          <thead><tr><th scope="col">Időpont</th><th scope="col">Műsor</th><th scope="col">Kijelölés</th></tr></thead>
+          <tbody id="track-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section aria-labelledby="clips-heading">
+      <h2 id="clips-heading">Hangrészlet készítése</h2>
+      <form id="clip-form" class="grid">
+        <div><label for="clip-start">Kezdet (UTC)</label><input id="clip-start" name="start" type="datetime-local" step="0.001" required></div>
+        <div><label for="clip-end">Vég (UTC)</label><input id="clip-end" name="end" type="datetime-local" step="0.001" required></div>
+        <div><label for="clip-title">Cím</label><input id="clip-title" name="title" maxlength="256"></div>
+        <div><label for="clip-format">Formátum</label><select id="clip-format" name="format"><option value="mp3">MP3</option><option value="opus">Opus</option></select></div>
+        <div class="wide"><button>Részlet létrehozása</button></div>
+      </form>
+      <div class="table-wrap">
+        <table><caption>Elkészült és folyamatban lévő részletek</caption>
+          <thead><tr><th scope="col">Cím</th><th scope="col">Állapot</th><th scope="col">Műveletek</th></tr></thead>
+          <tbody id="clip-rows"></tbody>
+        </table>
+      </div>
+      <p id="share-result"></p>
+    </section>
+    <section aria-labelledby="publish-heading">
+      <h2 id="publish-heading">Archive.org közzététel</h2>
+      <p>Az Archive.org feltöltések nyilvánosak. A feltöltés elfogadása még nem jelenti a feldolgozás végét.</p>
+      <p id="publish-state"></p>
+      <form id="publish-form" class="grid">
+        <div><label for="publish-type">Hanganyag típusa</label><select id="publish-type"><option value="clip">Elkészült részlet</option><option value="segment">Lezárt eredeti szegmens</option></select></div>
+        <div id="publish-clip-field"><label for="publish-clip">Elkészült részlet</label><select id="publish-clip"></select></div>
+        <div id="publish-segment-field" hidden><label for="publish-segment">Lezárt szegmens az idővonalon</label><select id="publish-segment"></select></div>
+        <div><label for="publish-item">Archive.org elem azonosítója</label><input id="publish-item" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,199}" required></div>
+        <div><label for="publish-title">Cím</label><input id="publish-title" maxlength="1024" required></div>
+        <div class="wide"><label for="publish-description">Leírás</label><textarea id="publish-description" maxlength="8192"></textarea></div>
+        <div class="wide"><input id="publish-rights" type="checkbox" required><label for="publish-rights">Megerősítem, hogy jogosult vagyok a nyilvános közzétételre.</label></div>
+        <div class="wide"><button>Közzététel indítása</button></div>
+      </form>
+      <div class="table-wrap">
+        <table><caption>Archive.org feltöltések</caption>
+          <thead><tr><th scope="col">Elem</th><th scope="col">Cím</th><th scope="col">Állapot</th></tr></thead>
+          <tbody id="publish-rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

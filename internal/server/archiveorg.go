@@ -1,0 +1,335 @@
+package server
+
+import (
+	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mattn/go-sqlite3"
+
+	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/internetarchive"
+)
+
+type publicationRequest struct {
+	ItemID      string `json:"item_id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Rights      bool   `json:"rights_confirmed"`
+}
+
+func (request publicationRequest) valid() bool {
+	return internetarchive.ValidIdentifier(request.ItemID) && request.Rights &&
+		strings.TrimSpace(request.Title) != "" && len(request.Title) <= 1024 && len(request.Description) <= 8192
+}
+
+func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
+	if s.Archive == nil {
+		failure(w, http.StatusServiceUnavailable, "Az Archive.org nincs beállítva")
+		return
+	}
+	exportID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/exports/"), "/publish")
+	var request publicationRequest
+	if decodeJSON(w, r, &request) != nil || !safeJobID.MatchString(exportID) ||
+		!request.valid() {
+		failure(w, http.StatusBadRequest, "Érvénytelen közzétételi adatok vagy hiányzó jognyilatkozat")
+		return
+	}
+	var status, format string
+	if err := s.DB.QueryRowContext(r.Context(), "SELECT status,format FROM export_jobs WHERE id=?", exportID).Scan(&status, &format); errors.Is(err, sql.ErrNoRows) || err == nil && status != "completed" {
+		failure(w, http.StatusNotFound, "Az elkészült export nem található")
+		return
+	} else if err != nil {
+		failure(w, http.StatusInternalServerError, "Az export nem olvasható")
+		return
+	}
+	if format != "mp3" && format != "opus" {
+		failure(w, http.StatusBadRequest, "Az export formátuma nem támogatott")
+		return
+	}
+	id, err := randomID(18)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A feltöltés nem indítható")
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	result, err := s.DB.ExecContext(r.Context(), `INSERT INTO go_archive_jobs
+		(id,export_id,item_id,filename,title,description,status,created_at,updated_at)
+		SELECT ?,?,?,?,?,?,'pending',?,? WHERE
+		((SELECT count(*) FROM go_archive_jobs WHERE status IN ('pending','uploading','staged','uncertain')) +
+		(SELECT count(*) FROM go_archive_segment_jobs WHERE status IN ('pending','uploading','staged','uncertain'))) < 100`,
+		id, exportID, request.ItemID, "oasa-"+id+"."+format, request.Title, request.Description, now, now)
+	if err != nil {
+		var sqliteErr sqlite3.Error
+		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
+			failure(w, http.StatusConflict, "Ez az export már szerepel az adott elem feltöltési sorában")
+		} else {
+			log.Printf("archive job creation failed: %v", err)
+			failure(w, http.StatusInternalServerError, "A feltöltés nem menthető")
+		}
+		return
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		failure(w, http.StatusServiceUnavailable, "A feltöltési sor megtelt")
+		return
+	}
+	jsonResponse(w, http.StatusAccepted, map[string]string{"id": id, "status": "pending"})
+}
+
+func (s *Server) publishSegment(w http.ResponseWriter, r *http.Request) {
+	if s.Archive == nil {
+		failure(w, http.StatusServiceUnavailable, "Az Archive.org nincs beállítva")
+		return
+	}
+	raw := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/segments/"), "/publish")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	var request publicationRequest
+	if err != nil || id < 1 || strconv.FormatInt(id, 10) != raw || decodeJSON(w, r, &request) != nil || !request.valid() {
+		failure(w, http.StatusBadRequest, "Érvénytelen közzétételi adatok vagy hiányzó jognyilatkozat")
+		return
+	}
+	var path string
+	err = s.DB.QueryRowContext(r.Context(), `SELECT s.filepath FROM segments s
+		JOIN go_finalized_segments f ON f.segment_id=s.id WHERE s.id=? AND s.status='completed'`, id).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusNotFound, "Az ellenőrzött szegmens nem található")
+		return
+	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A szegmens nem olvasható")
+		return
+	}
+	extension := strings.ToLower(filepath.Ext(path))
+	switch extension {
+	case ".mp3", ".aac", ".opus", ".ogg", ".m4a", ".flac":
+	default:
+		failure(w, http.StatusBadRequest, "A szegmens formátuma nem támogatott")
+		return
+	}
+	jobID, err := randomID(18)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A feltöltés nem indítható")
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	result, err := s.DB.ExecContext(r.Context(), `INSERT INTO go_archive_segment_jobs
+		(id,segment_id,item_id,filename,title,description,status,created_at,updated_at)
+		SELECT ?,?,?,?,?,?,'pending',?,? WHERE
+		((SELECT count(*) FROM go_archive_jobs WHERE status IN ('pending','uploading','staged','uncertain')) +
+		(SELECT count(*) FROM go_archive_segment_jobs WHERE status IN ('pending','uploading','staged','uncertain'))) < 100`,
+		jobID, id, request.ItemID, "oasa-"+jobID+extension, request.Title, request.Description, now, now)
+	if err != nil {
+		var sqliteErr sqlite3.Error
+		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
+			failure(w, http.StatusConflict, "Ez a szegmens már szerepel az adott elem feltöltési sorában")
+		} else {
+			log.Printf("segment archive job creation failed: %v", err)
+			failure(w, http.StatusInternalServerError, "A feltöltés nem menthető")
+		}
+		return
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		failure(w, http.StatusServiceUnavailable, "A feltöltési sor megtelt")
+		return
+	}
+	jsonResponse(w, http.StatusAccepted, map[string]string{"id": jobID, "status": "pending"})
+}
+
+func (s *Server) archiveJobs(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT id,source,item_id,filename,title,status,error,created_at,updated_at FROM (
+		SELECT id,export_id AS source,item_id,filename,title,status,error,created_at,updated_at FROM go_archive_jobs
+		UNION ALL SELECT id,'segment:' || segment_id,item_id,filename,title,status,error,created_at,updated_at FROM go_archive_segment_jobs
+		) ORDER BY created_at DESC LIMIT 100`)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A feltöltési sor nem olvasható")
+		return
+	}
+	defer rows.Close()
+	jobs := make([]map[string]string, 0)
+	for rows.Next() {
+		var id, exportID, item, name, title, status, message, created, updated string
+		if err := rows.Scan(&id, &exportID, &item, &name, &title, &status, &message, &created, &updated); err != nil {
+			failure(w, http.StatusInternalServerError, "A feltöltési sor nem olvasható")
+			return
+		}
+		jobs = append(jobs, map[string]string{"id": id, "export_id": exportID, "item_id": item, "filename": name,
+			"title": title, "status": status, "error": message, "created_at": created, "updated_at": updated})
+	}
+	if err := rows.Err(); err != nil {
+		failure(w, http.StatusInternalServerError, "A feltöltési sor nem olvasható")
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"configured": s.Archive != nil, "jobs": jobs})
+}
+
+// RunArchiveUploads must run once on the durable worker, independently of capture.
+// Interrupted uploads are uncertain and are never blindly replayed.
+func (s *Server) RunArchiveUploads(ctx context.Context) error {
+	if s.Archive == nil {
+		return errors.New("Archive.org is not configured")
+	}
+	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs"} {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',
+			error='A feltöltés megszakadt; ellenőrzésre vár',updated_at=? WHERE status='uploading'`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		if err := s.processArchiveUpload(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("Archive.org queue: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) processArchiveUpload(ctx context.Context) error {
+	if s.Archive == nil {
+		return errors.New("Archive.org is not configured")
+	}
+	var id, sourceID, item, name, title, description, path, sourceStatus, kind string
+	var attestedSize, attestedModified int64
+	err := s.DB.QueryRowContext(ctx, `SELECT kind,id,source_id,item_id,filename,title,description,path,source_status,attested_size,attested_modified FROM (
+		SELECT 'export' AS kind,j.id,j.export_id AS source_id,j.item_id,j.filename,j.title,j.description,
+			COALESCE(e.output_path,'') AS path,e.status AS source_status,0 AS attested_size,0 AS attested_modified,j.created_at
+			FROM go_archive_jobs j JOIN export_jobs e ON e.id=j.export_id WHERE j.status='pending'
+		UNION ALL
+		SELECT 'segment',j.id,CAST(j.segment_id AS TEXT),j.item_id,j.filename,j.title,j.description,
+			s.filepath,s.status,f.size_bytes,f.mtime_ns,j.created_at FROM go_archive_segment_jobs j
+			JOIN segments s ON s.id=j.segment_id JOIN go_finalized_segments f ON f.segment_id=s.id WHERE j.status='pending'
+		) ORDER BY created_at,id LIMIT 1`).
+		Scan(&kind, &id, &sourceID, &item, &name, &title, &description, &path, &sourceStatus, &attestedSize, &attestedModified)
+	if errors.Is(err, sql.ErrNoRows) {
+		if err := s.verifyArchiveUpload(ctx, "go_archive_jobs"); err != nil {
+			return err
+		}
+		return s.verifyArchiveUpload(ctx, "go_archive_segment_jobs")
+	}
+	if err != nil {
+		return err
+	}
+	table, root := "go_archive_jobs", s.Exports
+	if kind == "segment" {
+		table, root = "go_archive_segment_jobs", s.Recordings
+	}
+	if sourceStatus != "completed" {
+		return s.archiveJobStatus(ctx, table, id, "failed", "A helyi hanganyag már nem teljes")
+	}
+	path, err = archive.SafePath(root, path)
+	if err != nil {
+		return s.archiveJobStatus(ctx, table, id, "failed", "A helyi hanganyag nem érhető el")
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		return s.archiveJobStatus(ctx, table, id, "failed", "A helyi hanganyag nem olvasható")
+	}
+	if kind == "segment" && (before.Size() != attestedSize || before.ModTime().UnixNano() != attestedModified) {
+		return s.archiveJobStatus(ctx, table, id, "failed", "A lezárt szegmens megváltozott")
+	}
+	checksum, strongHash, size, err := uploadFingerprint(ctx, path)
+	after, statErr := os.Stat(path)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || statErr != nil || !os.SameFile(before, after) || before.Size() != size || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
+		return s.archiveJobStatus(ctx, table, id, "failed", "A helyi hanganyag megváltozott vagy nem olvasható")
+	}
+	if kind == "export" {
+		var publishedHash string
+		var publishedSize int64
+		err = s.DB.QueryRowContext(ctx, "SELECT sha256,size_bytes FROM go_export_artifacts WHERE job_id=?", sourceID).Scan(&publishedHash, &publishedSize)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && (strongHash != publishedHash || size != publishedSize) {
+			return s.archiveJobStatus(ctx, table, id, "failed", "A helyi export eltér az eredetitől")
+		}
+	}
+	result, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uploading',md5=?,size_bytes=?,error='',updated_at=?
+		WHERE id=? AND status='pending'`, checksum, size, time.Now().UTC().Format(time.RFC3339Nano), id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return err
+	}
+	uploadCtx, cancel := context.WithTimeout(ctx, 6*time.Hour)
+	defer cancel()
+	err = s.Archive.Upload(uploadCtx, item, name, path, internetarchive.Metadata{Title: title, Description: description})
+	after, statErr = os.Stat(path)
+	if err != nil || statErr != nil || !os.SameFile(before, after) || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
+		if err != nil {
+			log.Printf("Archive.org job %s upload: %v", id, err)
+		}
+		return s.archiveJobStatus(context.Background(), table, id, "uncertain", "A feltöltés állapota bizonytalan; ellenőrzésre vár")
+	}
+	return s.archiveJobStatus(context.Background(), table, id, "staged", "A feldolgozás és ellenőrzés folyamatban van")
+}
+
+func uploadFingerprint(ctx context.Context, path string) (string, string, int64, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", "", 0, err
+	}
+	defer file.Close()
+	digest := md5.New()
+	strong := sha256.New()
+	size, err := io.Copy(io.MultiWriter(digest, strong), contextReader{ctx: ctx, r: file})
+	if err != nil || size == 0 {
+		return "", "", 0, errors.New("cannot fingerprint export")
+	}
+	return hex.EncodeToString(digest.Sum(nil)), hex.EncodeToString(strong.Sum(nil)), size, nil
+}
+
+func (s *Server) verifyArchiveUpload(ctx context.Context, table string) error {
+	var id, item, name, checksum string
+	var size int64
+	cutoff := time.Now().UTC().Add(-30 * time.Second).Format(time.RFC3339Nano)
+	err := s.DB.QueryRowContext(ctx, `SELECT id,item_id,filename,md5,size_bytes FROM `+table+`
+		WHERE status IN ('staged','uncertain') AND md5!='' AND updated_at<=?
+		ORDER BY updated_at,id LIMIT 1`, cutoff).Scan(&id, &item, &name, &checksum, &size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	verified, err := s.Archive.Verify(ctx, item, name, checksum, size)
+	if err != nil {
+		log.Printf("Archive.org job %s verification: %v", id, err)
+		_, updateErr := s.DB.ExecContext(ctx, "UPDATE "+table+" SET error=?,updated_at=? WHERE id=?",
+			"Az Archive.org ellenőrzése sikertelen; újrapróbálás", time.Now().UTC().Format(time.RFC3339Nano), id)
+		return updateErr
+	}
+	if verified {
+		return s.archiveJobStatus(ctx, table, id, "verified", "")
+	}
+	_, err = s.DB.ExecContext(ctx, "UPDATE "+table+" SET updated_at=? WHERE id=?", time.Now().UTC().Format(time.RFC3339Nano), id)
+	return err
+}
+
+func (s *Server) archiveJobStatus(ctx context.Context, table, id, status, message string) error {
+	_, err := s.DB.ExecContext(ctx, "UPDATE "+table+" SET status=?,error=?,updated_at=? WHERE id=?",
+		status, message, time.Now().UTC().Format(time.RFC3339Nano), id)
+	if err != nil {
+		return fmt.Errorf("save Archive.org job status: %w", err)
+	}
+	return nil
+}

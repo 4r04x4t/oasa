@@ -1,0 +1,277 @@
+package recorder
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"sync"
+
+	"onlineaudiostreamarchiver/internal/metadata"
+)
+
+type Status struct {
+	State         string          `json:"state"`
+	Error         string          `json:"error,omitempty"`
+	RecoveryError string          `json:"recovery_error,omitempty"`
+	MetadataState string          `json:"metadata_state"`
+	MetadataError string          `json:"metadata_error,omitempty"`
+	CurrentTrack  *metadata.Track `json:"current_track,omitempty"`
+}
+
+type runningStation struct {
+	cancel         context.CancelFunc
+	done           chan struct{}
+	status         Status
+	metaCancel     context.CancelFunc
+	metaGeneration uint64
+	metaWG         sync.WaitGroup
+}
+
+// Manager ensures only one worker is started for each station in this process.
+type Manager struct {
+	Context context.Context
+	DB      *sql.DB
+	Root    string
+	FFmpeg  string
+	FFprobe string
+	mu      sync.Mutex
+	runs    map[int64]*runningStation
+}
+
+func NewManager(ctx context.Context, db *sql.DB, root, ffmpeg, ffprobe string) *Manager {
+	return &Manager{Context: ctx, DB: db, Root: root, FFmpeg: ffmpeg, FFprobe: ffprobe, runs: make(map[int64]*runningStation)}
+}
+
+func (m *Manager) Start(id int64) error {
+	if id <= 0 || m.Context == nil || m.DB == nil {
+		return errors.New("invalid recorder manager or station")
+	}
+	if err := m.Context.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if current := m.runs[id]; current != nil {
+		select {
+		case <-current.done:
+		default:
+			return errors.New("station recorder already started")
+		}
+	}
+	var station Station
+	var minutes int
+	var profile string
+	err := m.DB.QueryRowContext(m.Context, `SELECT s.id,s.slug,s.stream_url,COALESCE(s.mode,''),COALESCE(s.transcode_codec,''),
+		COALESCE(s.bitrate,''),s.segment_minutes,COALESCE(p.profile,'')
+		FROM stations s LEFT JOIN station_profiles p ON p.station_id=s.id WHERE s.id=?`, id).
+		Scan(&station.ID, &station.Slug, &station.URL, &station.Mode, &station.Codec, &station.Bitrate, &minutes, &profile)
+	if err != nil {
+		return err
+	}
+	station.SegmentSeconds = minutes * 60
+	station.Profile = Profile(profile)
+	if station.SegmentSeconds < 60 || station.SegmentSeconds > 3600 || !safeSlug.MatchString(station.Slug) {
+		return errors.New("invalid stored station configuration")
+	}
+	source := "mp3"
+	if _, _, err := station.encoding(source); err != nil {
+		return err
+	}
+	worker := &Worker{DB: m.DB, Root: m.Root, FFmpeg: m.FFmpeg, FFprobe: m.FFprobe}
+	runCtx, cancel := context.WithCancel(m.Context)
+	run := &runningStation{cancel: cancel, done: make(chan struct{}), status: Status{State: "recovering"}}
+	m.runs[id] = run
+	worker.OnEvent = func(state string, cause error) {
+		m.mu.Lock()
+		if m.runs[id] == run {
+			run.status.State = state
+			if cause == nil {
+				run.status.Error = ""
+			} else {
+				run.status.Error = cause.Error()
+			}
+			if run.metaCancel != nil && state != "recording" {
+				run.metaCancel()
+				run.metaCancel = nil
+				run.metaGeneration++
+				run.status.MetadataState = "stopped"
+				run.status.CurrentTrack = nil
+			}
+		}
+		m.mu.Unlock()
+		if state == "recording" {
+			m.startMetadata(runCtx, id, station.URL, run)
+		}
+		value := 0
+		if state == "recording" {
+			value = 1
+		}
+		if _, err := m.DB.ExecContext(context.Background(), "UPDATE stations SET is_recording=? WHERE id=?", value, id); err != nil {
+			log.Printf("station %d status update: %v", id, err)
+		}
+	}
+	go func() {
+		if recoveryErr := worker.Recover(runCtx, station); recoveryErr != nil {
+			m.mu.Lock()
+			run.status.RecoveryError = "Incomplete recordings need review; details in the server log"
+			m.mu.Unlock()
+			log.Printf("station %d recovery: %v", id, recoveryErr)
+		}
+		err := worker.Run(runCtx, station)
+		m.mu.Lock()
+		if run.metaCancel != nil {
+			run.metaCancel()
+			run.metaCancel = nil
+			run.metaGeneration++
+		}
+		m.mu.Unlock()
+		run.metaWG.Wait()
+		m.mu.Lock()
+		run.status.MetadataState = "stopped"
+		run.status.CurrentTrack = nil
+		if err != nil && runCtx.Err() == nil {
+			run.status.State = "failed"
+			run.status.Error = err.Error()
+		} else {
+			run.status.State = "stopped"
+		}
+		m.mu.Unlock()
+		if _, updateErr := m.DB.ExecContext(context.Background(), "UPDATE stations SET is_recording=0 WHERE id=?", id); updateErr != nil {
+			log.Printf("station %d stop status update: %v", id, updateErr)
+		}
+		close(run.done)
+	}()
+	return nil
+}
+
+func (m *Manager) startMetadata(parent context.Context, id int64, source string, run *runningStation) {
+	tracker, err := metadata.NewTracker(m.DB, id, source)
+	if err != nil {
+		m.mu.Lock()
+		run.status.MetadataState = "unavailable"
+		run.status.MetadataError = err.Error()
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(parent)
+	m.mu.Lock()
+	if run.metaCancel != nil || parent.Err() != nil {
+		m.mu.Unlock()
+		cancel()
+		return
+	}
+	run.metaGeneration++
+	generation := run.metaGeneration
+	run.metaCancel = cancel
+	run.status.MetadataState = "connecting"
+	run.status.MetadataError = ""
+	run.metaWG.Add(1)
+	m.mu.Unlock()
+	tracker.OnStatus = func(state string, track *metadata.Track, cause error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if run.metaGeneration != generation {
+			return
+		}
+		run.status.MetadataState = state
+		run.status.CurrentTrack = track
+		if cause == nil {
+			run.status.MetadataError = ""
+		} else {
+			run.status.MetadataError = cause.Error()
+		}
+	}
+	go func() {
+		defer run.metaWG.Done()
+		tracker.Run(ctx)
+	}()
+}
+
+func (m *Manager) Stop(ctx context.Context, id int64) error {
+	m.mu.Lock()
+	run := m.runs[id]
+	if run == nil {
+		m.mu.Unlock()
+		return errors.New("station recorder is not running")
+	}
+	run.cancel()
+	m.mu.Unlock()
+	select {
+	case <-run.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *Manager) Status(id int64) Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if run := m.runs[id]; run != nil {
+		return run.status
+	}
+	return Status{State: "stopped", MetadataState: "stopped"}
+}
+
+func (m *Manager) Snapshot(id int64) (string, string, string) {
+	status := m.Status(id)
+	return status.State, status.Error, status.RecoveryError
+}
+
+func (m *Manager) CurrentTrack(id int64) (string, *metadata.Track, string) {
+	status := m.Status(id)
+	return status.MetadataState, status.CurrentTrack, status.MetadataError
+}
+
+// SetProfile changes only the explicit profile override; legacy settings are
+// retained. A running recorder must be stopped before changing its profile.
+func (m *Manager) SetProfile(ctx context.Context, id int64, profile string) error {
+	if id <= 0 {
+		return errors.New("invalid station")
+	}
+	if profile != "legacy" {
+		if _, _, err := Profile(profile).Encoding("mp3"); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if run := m.runs[id]; run != nil {
+		select {
+		case <-run.done:
+		default:
+			return errors.New("stop recording before changing its profile")
+		}
+	}
+	var exists int
+	if err := m.DB.QueryRowContext(ctx, "SELECT 1 FROM stations WHERE id=?", id).Scan(&exists); err != nil {
+		return err
+	}
+	if profile == "legacy" {
+		_, err := m.DB.ExecContext(ctx, "DELETE FROM station_profiles WHERE station_id=?", id)
+		return err
+	}
+	_, err := m.DB.ExecContext(ctx, `INSERT INTO station_profiles(station_id,profile) VALUES(?,?)
+		ON CONFLICT(station_id) DO UPDATE SET profile=excluded.profile`, id, profile)
+	return err
+}
+
+func (m *Manager) StopAll(ctx context.Context) error {
+	m.mu.Lock()
+	runs := make([]*runningStation, 0, len(m.runs))
+	for _, run := range m.runs {
+		run.cancel()
+		runs = append(runs, run)
+	}
+	m.mu.Unlock()
+	for _, run := range runs {
+		select {
+		case <-run.done:
+		case <-ctx.Done():
+			return fmt.Errorf("stop recorders: %w", ctx.Err())
+		}
+	}
+	return nil
+}

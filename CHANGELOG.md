@@ -1,0 +1,69 @@
+# Changelog
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## Unreleased
+
+### Added
+
+- Experimental Go archive components can resolve indexed intervals, probe and
+  index finalized segments, and export contiguous clips as MP3 or Opus.
+- Experimental Go recorder and recording-profile definitions cover source copy
+  and Opus music and mono speech presets. They are connected to the
+  experimental Go application but are not ready for production recording.
+- Experimental Go ICY tracking uses a separate connection during recording,
+  persists observed track changes, and reports connection failures without
+  stopping capture. Historical lookups conservatively require verified
+  metadata coverage; legacy entries remain in the history. Timestamps are
+  observations, not authoritative broadcast times. The experimental UI shows
+  live status separately from the historical title at the playback position.
+- Experimental Archive.org publishing requires an administrator's rights
+  confirmation and queues completed clips or Go-attested finalized original
+  segments durably. Uploads use bounded
+  retries and restricted redirects; accepted uploads stay staged until the
+  public metadata lists matching size and MD5. Interrupted or ambiguous
+  uploads are not blindly repeated. The experimental server and interface
+  expose clip publishing when configured. No live upload has been performed.
+- An experimental Go HTTP API supports legacy-compatible login, private
+  segment range requests, timeline lookup and queued clip export. It is
+  exposed by an experimental, loopback-only Go executable.
+- An embedded Hungarian interface provides station controls, UTC archive
+  browsing, cross-segment playback, clip selection, downloads, expiring shares,
+  metadata TXT/CSV export, disk status and explicit Archive.org publication.
+  It is experimental and requires JavaScript.
+- Experimental clip jobs record a checksum before atomic publication so a
+  matching completed output can be recovered after interruption without
+  overwriting an unrelated existing file.
+- The experimental API can create validated stations for administrators; it
+  does not start recording as a side effect of station creation. Administrators
+  can edit settings without changing the station's archive identity; changes
+  apply at the next recording start.
+- Authenticated administrators can rotate credentials; changing them revokes
+  their existing sessions.
+- Legacy accounts require an explicit offline password rotation before they
+  can authenticate to the Go service; the legacy user rows are retained.
+- An experimental Telegram webhook inbox validates sender, chat, commands and
+  webhook secret, and durably deduplicates accepted updates. A stateless
+  HTTPS forwarding handler waits for worker acceptance, and the isolated bot
+  client handles rate limits. The worker dispatches basic station, track,
+  paginated archive and track queries with inline navigation, job queries and
+  durable admin recording, clip and share commands.
+- An experimental stateless web/API proxy authenticates separately to a TLS
+  worker while user sessions and media remain on the worker. A standalone
+  frontend process exposes this boundary; no provider-specific adapter is
+  included.
+- A project-local skill describes safe Go/audio development and validation.
+- Experimental systemd and container examples and Hungarian operator notes
+  describe migration, backup, access boundaries and current limitations.
+
+### Fixed
+
+- Startup validates optional integrations before starting any recorder, and
+  `/start` opens bot help rather than triggering a recording.
+- Clip output is probed for codec and duration before it is fingerprinted and
+  published.
+- Telegram checks current authorization again before delivering a queued reply.
+- A historical title can continue across adjacent recorded segments without
+  crossing a gap or an unverified metadata interval.
+- Recovery does not guess whether an unindexed legacy recording is finalized
+  or infer its timeline from a filename.

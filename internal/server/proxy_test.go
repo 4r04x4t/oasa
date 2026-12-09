@@ -1,0 +1,83 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestFrontendProxyKeepsWorkerAuthenticationAndSessions(t *testing.T) {
+	const secret = "test-backend-secret-123456789012345"
+	db, err := OpenDatabase(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := Bootstrap(context.Background(), db, "TEST-IDENTITY-01", "test-passphrase-long"); err != nil {
+		t.Fatal(err)
+	}
+	app := New(db, "", "", true)
+	worker, err := BackendHandler(app, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := httptest.NewTLSServer(worker)
+	defer backend.Close()
+	proxy, err := NewFrontendProxy(backend.URL, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy.Transport = backend.Client().Transport
+	frontend := httptest.NewTLSServer(proxy)
+	defer frontend.Close()
+	client := frontend.Client()
+	client.Jar, err = cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Get(frontend.URL + "/api/stations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("anonymous station access=%d", response.StatusCode)
+	}
+	login, err := http.NewRequest(http.MethodPost, frontend.URL+"/api/auth/login",
+		strings.NewReader(`{"identifier":"TEST-IDENTITY-01","password":"test-passphrase-long"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	login.Header.Set("Origin", frontend.URL)
+	login.Header.Set(backendSecretHeader, "spoofed")
+	response, err = client.Do(login)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("login=%d", response.StatusCode)
+	}
+	response, err = client.Get(frontend.URL + "/api/stations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated station access=%d", response.StatusCode)
+	}
+	response, err = backend.Client().Get(backend.URL + "/api/stations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusForbidden {
+		t.Fatalf("untrusted direct worker access=%d", response.StatusCode)
+	}
+	if _, err := NewFrontendProxy("http://example.test/", secret); err == nil {
+		t.Fatal("plaintext backend accepted")
+	}
+}

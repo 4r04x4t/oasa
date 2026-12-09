@@ -1,0 +1,54 @@
+# OASA – Online Audio Stream Archiver
+
+Kísérleti Go-alkalmazás internetes hangfolyamok rögzítésére, visszahallgatására
+és kiválasztott részletek megosztására. A folyamatosságot, az időpontokat és
+a hozzáféréseket körültekintően kell kezelni: a helyi tesztek nem igazolják
+a 24/7 működést vagy az adásidő pontos egyezését.
+
+Az alkalmazás egy mindig futó Linux VPS-en vagy számítógépen FFmpeg és
+ffprobe segítségével rögzít. A webes kezelőfelület és az opcionális Telegram
+webhook külön, állapot nélküli előtéren is futhat; a felvétel, SQLite,
+fájlok és háttérfeladatok továbbra is a tartós workeren maradnak. A rövid
+életű serverless függvények önmagukban nem biztosítanak folyamatos rögzítést.
+Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
+
+## Fő funkciók
+
+- Hitelesített állomáskezelés, indítás/leállítás, Opus profilok, valamint
+  forrásmásolás és MP3/AAC/Opus átkódolás.
+- Lezárt szegmensekből álló idővonal, tartománykérések, hézagokat tiszteletben
+  tartó visszajátszás és legfeljebb 12 órás MP3/Opus részletek.
+- ICY címváltozások és történeti műsorlista; a külön metadata-kapcsolat
+  pufferelése miatt a címek időzítése hozzávetőleges. Sok adó nem ad címet.
+- Lejáró, visszavonható helyi megosztások és külön jóváhagyott, **nyilvános**
+  Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
+- Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot
+  és tartós webhook-sor; a bot jelenleg nem támogat minden webes műveletet.
+
+## Fordítás
+
+Go 1.24, C fordító és CGO, valamint futtatáskor FFmpeg és ffprobe szükséges.
+Az FFmpeg `libopus` és `libmp3lame` kódolók a megfelelő formátumokhoz
+szükségesek. Python nem futásidejű függőség.
+
+```sh
+CGO_ENABLED=1 go build -o oasa ./cmd/oasa
+go build -o oasa-frontend ./cmd/oasa-frontend
+```
+
+Új telepítésnél külön, tartós, védett `OASA_STORAGE` könyvtárat, egy
+16 karakteres `OASA_ADMIN_ID` azonosítót és legalább 12 bájtos, egyedi
+`OASA_ADMIN_PASSWORD` jelszót kell beállítani. Nincs alapértelmezett
+jelszó. A kiszolgáló alapból csak `127.0.0.1:8000` címen figyel.
+
+A részletes beállítások, Telegram, Archive.org, TLS, biztonsági mentés,
+régi adatbázis migrációja és korlátok: [üzemeltetési útmutató](docs/experimental-go.md).
+Példák: [systemd](deploy/oasa.service), [Docker](Dockerfile) és
+[Compose](deploy/compose.yaml). A nyilvános eléréshez megfelelő HTTPS
+reverse proxy és hozzáférés-korlátozás szükséges.
+
+Az elődprojektek ötletei közül a rádiófelvétel és formátumválasztás
+[radioarchiver](https://github.com/4r04x4t/radioarchiver) alapján is újra
+lett tervezve; a megvalósítás önálló Go-kód.
+A webes felület a [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance)
+hozzáférhetőségi, űrlap- és médiavezérlési útmutatásait is figyelembe veszi.

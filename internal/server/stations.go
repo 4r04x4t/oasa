@@ -1,0 +1,180 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mattn/go-sqlite3"
+
+	"onlineaudiostreamarchiver/internal/recorder"
+)
+
+var stationSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$`)
+
+type sqlExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+type stationSettings struct {
+	Name           string `json:"name"`
+	Slug           string `json:"slug"`
+	StreamURL      string `json:"stream_url"`
+	Description    string `json:"description"`
+	Mode           string `json:"mode"`
+	TranscodeCodec string `json:"transcode_codec"`
+	Bitrate        string `json:"bitrate"`
+	SegmentMinutes int    `json:"segment_minutes"`
+	AutoStart      bool   `json:"auto_start"`
+	RetentionDays  int    `json:"retention_days"`
+}
+
+func (request *stationSettings) valid() bool {
+	request.Name = strings.TrimSpace(request.Name)
+	u, err := url.Parse(request.StreamURL)
+	_, _, encodingErr := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3")
+	return request.Name != "" && utf8.ValidString(request.Name) && len(request.Name) <= 200 &&
+		stationSlug.MatchString(request.Slug) && len(request.Description) <= 2000 &&
+		len(request.StreamURL) <= 2048 && err == nil && u.Hostname() != "" &&
+		(u.Scheme == "http" || u.Scheme == "https") && u.User == nil && u.Fragment == "" &&
+		(request.Mode == "bypass" || request.Mode == "transcode") &&
+		request.SegmentMinutes >= 1 && request.SegmentMinutes <= 60 &&
+		request.RetentionDays >= 1 && request.RetentionDays <= 365 && encodingErr == nil
+}
+
+func recordIntent(ctx context.Context, exec sqlExecer, id int64, desired bool) error {
+	result, err := exec.ExecContext(ctx, `INSERT INTO go_station_intents(station_id,desired,last_attempt,error)
+		SELECT id,?,0,'' FROM stations WHERE id=?
+		ON CONFLICT(station_id) DO UPDATE SET desired=excluded.desired,last_attempt=0,error=''`, desired, id)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool) error {
+	return recordIntent(ctx, s.DB, id, desired)
+}
+
+func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
+	var request stationSettings
+	if decodeJSON(w, r, &request) != nil || !request.valid() {
+		failure(w, http.StatusBadRequest, "Érvénytelen állomásadatok")
+		return
+	}
+	result, err := s.DB.ExecContext(r.Context(), `INSERT INTO stations
+		(name,slug,stream_url,description,mode,transcode_codec,bitrate,segment_minutes,auto_start,retention_days,is_recording,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,0,?)`, request.Name, request.Slug, request.StreamURL, request.Description,
+		request.Mode, request.TranscodeCodec, request.Bitrate, request.SegmentMinutes, request.AutoStart, request.RetentionDays,
+		time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		log.Printf("station creation failed: %v", err)
+		var sqliteErr sqlite3.Error
+		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
+			failure(w, http.StatusConflict, "Az állomás azonosítója már használatban van")
+		} else {
+			failure(w, http.StatusInternalServerError, "Az állomás nem menthető")
+		}
+		return
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "Az állomásazonosító nem olvasható")
+		return
+	}
+	jsonResponse(w, http.StatusCreated, map[string]int64{"id": id})
+}
+
+func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/stations/"), "/")
+	if len(parts) != 2 {
+		http.NotFound(w, r)
+		return
+	}
+	id, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || id < 1 {
+		failure(w, http.StatusBadRequest, "Érvénytelen állomás")
+		return
+	}
+	switch parts[1] {
+	case "settings":
+		var request stationSettings
+		if decodeJSON(w, r, &request) != nil || !request.valid() {
+			failure(w, http.StatusBadRequest, "Érvénytelen állomásadatok")
+			return
+		}
+		result, updateErr := s.DB.ExecContext(r.Context(), `UPDATE stations SET name=?,stream_url=?,description=?,mode=?,
+			transcode_codec=?,bitrate=?,segment_minutes=?,auto_start=?,retention_days=? WHERE id=? AND slug=?`,
+			request.Name, request.StreamURL, request.Description, request.Mode, request.TranscodeCodec,
+			request.Bitrate, request.SegmentMinutes, request.AutoStart, request.RetentionDays, id, request.Slug)
+		if updateErr != nil {
+			log.Printf("station settings update failed: %v", updateErr)
+			failure(w, http.StatusInternalServerError, "Az állomás nem módosítható")
+			return
+		}
+		n, updateErr := result.RowsAffected()
+		if updateErr != nil {
+			failure(w, http.StatusInternalServerError, "Az állomás nem módosítható")
+			return
+		}
+		if n != 1 {
+			failure(w, http.StatusNotFound, "Az állomás vagy változatlan azonosítója nem található")
+			return
+		}
+		jsonResponse(w, http.StatusOK, map[string]string{"status": "saved"})
+		return
+	case "start":
+		if s.Recorders == nil {
+			failure(w, http.StatusServiceUnavailable, "A rögzítő nem érhető el")
+			return
+		}
+		err = s.setRecordingIntent(r.Context(), id, true)
+	case "stop":
+		if s.Recorders == nil {
+			failure(w, http.StatusServiceUnavailable, "A rögzítő nem érhető el")
+			return
+		}
+		err = s.setRecordingIntent(r.Context(), id, false)
+	case "profile":
+		if s.Recorders == nil {
+			failure(w, http.StatusServiceUnavailable, "A rögzítő nem érhető el")
+			return
+		}
+		var payload struct {
+			Profile string `json:"profile"`
+		}
+		if decodeJSON(w, r, &payload) != nil {
+			failure(w, http.StatusBadRequest, "Érvénytelen profil")
+			return
+		}
+		err = s.Recorders.SetProfile(r.Context(), id, payload.Profile)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusNotFound, "Az állomás nem található")
+		return
+	}
+	if err != nil {
+		log.Printf("station %d %s: %v", id, parts[1], err)
+		failure(w, http.StatusConflict, "A művelet nem hajtható végre; részletek a szervernaplóban")
+		return
+	}
+	jsonResponse(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}

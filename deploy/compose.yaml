@@ -1,0 +1,22 @@
+services:
+  oasa:
+    build:
+      context: ..
+    network_mode: host
+    env_file:
+      - ./oasa.env
+    environment:
+      OASA_STORAGE: /data
+      OASA_LISTEN: 127.0.0.1:8000
+    volumes:
+      - oasa-data:/data
+    restart: unless-stopped
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  oasa-data:

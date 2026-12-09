@@ -1,0 +1,146 @@
+// Package archive reads the existing SQLite segment index and resolves
+// wall-clock intervals without modifying the original recordings.
+package archive
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+var ErrGap = errors.New("requested interval contains a gap in the archive")
+
+// Segment describes one completed recording in the legacy database.
+type Segment struct {
+	ID        int64
+	StationID int64
+	Path      string
+	Start     time.Time
+	End       time.Time
+}
+
+// Span is the portion of a segment needed to cover an interval.
+type Span struct {
+	Segment Segment
+	Offset  time.Duration
+	Length  time.Duration
+}
+
+// Segments loads the existing index without assuming that timestamp strings
+// with different UTC offsets sort chronologically in SQLite.
+func Segments(ctx context.Context, db interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, stationID int64) ([]Segment, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, station_id, filepath, start_time, end_time
+		FROM segments WHERE station_id = ? AND status = 'completed'`, stationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var segments []Segment
+	for rows.Next() {
+		var s Segment
+		var start string
+		var end sql.NullString
+		if err := rows.Scan(&s.ID, &s.StationID, &s.Path, &start, &end); err != nil {
+			return nil, err
+		}
+		if !end.Valid {
+			return nil, fmt.Errorf("segment %d has no end time", s.ID)
+		}
+		s.Start, err = time.Parse(time.RFC3339Nano, start)
+		if err != nil {
+			return nil, fmt.Errorf("segment %d: invalid start: %w", s.ID, err)
+		}
+		s.End, err = time.Parse(time.RFC3339Nano, end.String)
+		if err != nil || !s.End.After(s.Start) {
+			return nil, fmt.Errorf("segment %d: invalid end time %q", s.ID, end.String)
+		}
+		segments = append(segments, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(segments, func(i, j int) bool {
+		if segments[i].Start.Equal(segments[j].Start) {
+			return segments[i].ID < segments[j].ID
+		}
+		return segments[i].Start.Before(segments[j].Start)
+	})
+	return segments, nil
+}
+
+// Resolve returns exact segment offsets for a half-open wall-clock interval.
+// Segments may overlap; uncovered time is always reported rather than silently
+// compressing a gap out of the result.
+func Resolve(segments []Segment, start, end time.Time) ([]Span, error) {
+	if !end.After(start) {
+		return nil, errors.New("end must be later than start")
+	}
+	sorted := append([]Segment(nil), segments...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Start.Before(sorted[j].Start) })
+	cursor := start
+	var spans []Span
+	for cursor.Before(end) {
+		var best *Segment
+		for i := range sorted {
+			s := &sorted[i]
+			if s.Start.After(cursor) {
+				break
+			}
+			if s.End.After(cursor) && (best == nil || s.End.After(best.End)) {
+				best = s
+			}
+		}
+		if best == nil {
+			return nil, fmt.Errorf("%w at %s", ErrGap, cursor.Format(time.RFC3339Nano))
+		}
+		stop := best.End
+		if stop.After(end) {
+			stop = end
+		}
+		spans = append(spans, Span{Segment: *best, Offset: cursor.Sub(best.Start), Length: stop.Sub(cursor)})
+		cursor = stop
+	}
+	return spans, nil
+}
+
+// SafePath confines existing files to root, including after resolving symlinks.
+func SafePath(root, path string) (string, error) {
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || filepath.IsAbs(rel) || len(rel) >= 3 && rel[:3] == ".."+string(filepath.Separator) {
+		return "", fmt.Errorf("path is outside archive root")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("archive path is not a regular file")
+	}
+	return path, nil
+}

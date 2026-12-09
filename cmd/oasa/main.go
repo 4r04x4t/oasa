@@ -1,0 +1,324 @@
+// The executable remains experimental pending sustained operational validation.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"onlineaudiostreamarchiver/internal/internetarchive"
+	"onlineaudiostreamarchiver/internal/recorder"
+	"onlineaudiostreamarchiver/internal/server"
+	"onlineaudiostreamarchiver/internal/telegram"
+)
+
+type config struct {
+	storage, listen, ffmpeg, ffprobe, adminID, adminPassword                                 string
+	archiveAccess, archiveSecret                                                             string
+	telegramToken, telegramSecret, telegramBot, telegramUsers, telegramChats, telegramAdmins string
+	telegramWorkerSecret, backendSecret, publicURL                                           string
+	secureCookies, autoStart                                                                 bool
+}
+
+func settings() (config, error) {
+	c := config{
+		storage: os.Getenv("OASA_STORAGE"), listen: os.Getenv("OASA_LISTEN"),
+		ffmpeg: os.Getenv("OASA_FFMPEG"), ffprobe: os.Getenv("OASA_FFPROBE"),
+		adminID: os.Getenv("OASA_ADMIN_ID"), adminPassword: os.Getenv("OASA_ADMIN_PASSWORD"),
+		archiveAccess: os.Getenv("OASA_ARCHIVE_ACCESS_KEY"), archiveSecret: os.Getenv("OASA_ARCHIVE_SECRET_KEY"),
+		telegramToken: os.Getenv("OASA_TELEGRAM_TOKEN"), telegramSecret: os.Getenv("OASA_TELEGRAM_SECRET"),
+		telegramBot: os.Getenv("OASA_TELEGRAM_BOT_NAME"), telegramUsers: os.Getenv("OASA_TELEGRAM_USERS"),
+		telegramChats: os.Getenv("OASA_TELEGRAM_CHATS"), telegramAdmins: os.Getenv("OASA_TELEGRAM_ADMINS"),
+		telegramWorkerSecret: os.Getenv("OASA_TELEGRAM_WORKER_SECRET"),
+		backendSecret:        os.Getenv("OASA_BACKEND_SECRET"), publicURL: os.Getenv("OASA_PUBLIC_URL"),
+	}
+	if c.storage == "" {
+		return c, errors.New("OASA_STORAGE must be set explicitly")
+	}
+	if c.listen == "" {
+		c.listen = "127.0.0.1:8000"
+	}
+	host, portText, err := net.SplitHostPort(c.listen)
+	if err != nil {
+		return c, errors.New("invalid OASA_LISTEN")
+	}
+	ip := net.ParseIP(host)
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 0 || port > 65535 || (host != "localhost" && (ip == nil || !ip.IsLoopback())) {
+		return c, errors.New("experimental server only listens on a loopback address")
+	}
+	if c.ffmpeg == "" {
+		c.ffmpeg = "ffmpeg"
+	}
+	if c.ffprobe == "" {
+		c.ffprobe = "ffprobe"
+	}
+	if c.secureCookies, err = envBool("OASA_SECURE_COOKIES", false); err != nil {
+		return c, err
+	}
+	if c.autoStart, err = envBool("OASA_AUTOSTART", true); err != nil {
+		return c, err
+	}
+	if (c.archiveAccess == "") != (c.archiveSecret == "") {
+		return c, errors.New("both Archive.org keys must be configured together")
+	}
+	if c.publicURL != "" {
+		u, err := url.Parse(c.publicURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+			u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+			return c, errors.New("OASA_PUBLIC_URL must be an HTTPS origin")
+		}
+		c.publicURL = strings.TrimSuffix(u.String(), "/")
+	}
+	if c.backendSecret != "" && !c.secureCookies {
+		return c, errors.New("backend proxy mode requires OASA_SECURE_COOKIES=true")
+	}
+	if c.telegramToken == "" && (c.telegramSecret != "" || c.telegramUsers != "" || c.telegramChats != "" ||
+		c.telegramAdmins != "" || c.telegramBot != "" || c.telegramWorkerSecret != "") {
+		return c, errors.New("Telegram configuration requires a bot token")
+	}
+	return c, nil
+}
+
+func parseIDs(value string, positive bool) (map[int64]bool, error) {
+	result := make(map[int64]bool)
+	if value == "" {
+		return result, nil
+	}
+	for _, field := range strings.Split(value, ",") {
+		id, err := strconv.ParseInt(strings.TrimSpace(field), 10, 64)
+		if err != nil || id == 0 || positive && id < 0 {
+			return nil, errors.New("invalid Telegram ID list")
+		}
+		result[id] = true
+	}
+	return result, nil
+}
+
+func envBool(key string, fallback bool) (bool, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return fallback, nil
+	}
+	result, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", key)
+	}
+	return result, nil
+}
+
+func main() {
+	cfg, err := settings()
+	if err == nil && len(os.Args) > 1 {
+		if len(os.Args) != 2 || os.Args[1] != "migrate-user" {
+			err = errors.New("usage: oasa [migrate-user]")
+		} else {
+			err = migrateUser(cfg)
+			if err == nil {
+				log.Print("legacy user migrated")
+			}
+		}
+	} else if err == nil {
+		var listener net.Listener
+		listener, err = net.Listen("tcp", cfg.listen)
+		if err == nil {
+			defer listener.Close()
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			err = run(ctx, cfg, listener)
+		}
+	}
+	if err != nil {
+		log.Print(err)
+		os.Exit(1)
+	}
+}
+
+func migrateUser(cfg config) (result error) {
+	lock, err := server.AcquireLock(cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	db, err := server.OpenDatabase(context.Background(), cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, db.Close()) }()
+	return server.MigrateLegacyUser(context.Background(), db, os.Getenv("OASA_LEGACY_IDENTIFIER"),
+		os.Getenv("OASA_LEGACY_PASSWORD"), os.Getenv("OASA_NEW_PASSWORD"))
+}
+
+func run(ctx context.Context, cfg config, listener net.Listener) (result error) {
+	addr, ok := listener.Addr().(*net.TCPAddr)
+	if !ok || !addr.IP.IsLoopback() {
+		return errors.New("experimental server only listens on a loopback address")
+	}
+	for _, binary := range []string{cfg.ffmpeg, cfg.ffprobe} {
+		if _, err := exec.LookPath(binary); err != nil {
+			return fmt.Errorf("media tool %q is unavailable: %w", binary, err)
+		}
+	}
+	lock, err := server.AcquireLock(cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	db, err := server.OpenDatabase(ctx, cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, db.Close()) }()
+	if err := server.Bootstrap(ctx, db, cfg.adminID, cfg.adminPassword); err != nil {
+		return err
+	}
+	recordings, exports := filepath.Join(cfg.storage, "recordings"), filepath.Join(cfg.storage, "exports")
+	for _, dir := range []string{recordings, exports} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	workerCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	manager := recorder.NewManager(workerCtx, db, recordings, cfg.ffmpeg, cfg.ffprobe)
+	app := server.New(db, recordings, exports, cfg.secureCookies)
+	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
+	if cfg.archiveAccess != "" {
+		app.Archive, err = internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
+		if err != nil {
+			return err
+		}
+	}
+	var inbox *telegram.Inbox
+	var dispatcher *telegram.Dispatcher
+	if cfg.telegramToken != "" {
+		users, err := parseIDs(cfg.telegramUsers, true)
+		if err != nil {
+			return err
+		}
+		chats, err := parseIDs(cfg.telegramChats, false)
+		if err != nil {
+			return err
+		}
+		admins, err := parseIDs(cfg.telegramAdmins, true)
+		if err != nil {
+			return err
+		}
+		for admin := range admins {
+			if !users[admin] {
+				return errors.New("Telegram admins must also be allowed users")
+			}
+		}
+		inbox = &telegram.Inbox{DB: db, Secret: cfg.telegramSecret, BotName: cfg.telegramBot,
+			AllowedUsers: users, AllowedChats: chats, Admins: admins}
+		if err := inbox.Init(ctx); err != nil {
+			return err
+		}
+		client, err := telegram.NewClient(cfg.telegramToken)
+		if err != nil {
+			return err
+		}
+		dispatcher = &telegram.Dispatcher{Inbox: inbox, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports}, Sender: client}
+	}
+	var appHandler http.Handler = app
+	if cfg.backendSecret != "" {
+		appHandler, err = server.BackendHandler(app, cfg.backendSecret)
+		if err != nil {
+			return err
+		}
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/", appHandler)
+	if inbox != nil {
+		mux.Handle("/telegram/webhook", inbox)
+		if cfg.telegramWorkerSecret != "" {
+			worker, err := telegram.WorkerHandler(inbox, cfg.telegramWorkerSecret)
+			if err != nil {
+				return err
+			}
+			mux.Handle("/internal/telegram/enqueue", worker)
+		}
+	}
+	if cfg.autoStart {
+		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
+			WHERE COALESCE(i.desired,s.auto_start)=1 ORDER BY s.id`)
+		if err != nil {
+			return err
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := manager.Start(id); err != nil {
+				log.Printf("station %d could not start: %v", id, err)
+			}
+		}
+	}
+	queueErrors := make(chan error, 4)
+	workers := 2
+	go func() { queueErrors <- app.RunExports(workerCtx) }()
+	go func() { queueErrors <- app.RunRecorderIntents(workerCtx) }()
+	if app.Archive != nil {
+		workers++
+		go func() { queueErrors <- app.RunArchiveUploads(workerCtx) }()
+	}
+	if dispatcher != nil {
+		workers++
+		go func() { queueErrors <- dispatcher.Run(workerCtx) }()
+	}
+	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
+	serveErrors := make(chan error, 1)
+	go func() { serveErrors <- httpServer.Serve(listener) }()
+	select {
+	case <-ctx.Done():
+	case result = <-queueErrors:
+		workers--
+		if result == nil {
+			result = errors.New("background queue stopped unexpectedly")
+		}
+	case result = <-serveErrors:
+		if errors.Is(result, http.ErrServerClosed) {
+			result = nil
+		}
+	}
+	cancel()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer shutdownCancel()
+	result = errors.Join(result, httpServer.Shutdown(shutdownCtx), manager.StopAll(shutdownCtx))
+	for i := 0; i < workers; i++ {
+		select {
+		case err := <-queueErrors:
+			if !errors.Is(err, context.Canceled) {
+				result = errors.Join(result, err)
+			}
+		case <-shutdownCtx.Done():
+			return errors.Join(result, shutdownCtx.Err())
+		}
+	}
+	return result
+}

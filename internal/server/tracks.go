@@ -1,0 +1,106 @@
+package server
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/csv"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+)
+
+func safeCSV(value string) string {
+	trimmed := strings.TrimLeft(value, " \t\r\n")
+	if strings.HasPrefix(value, "\t") || strings.HasPrefix(value, "\r") || strings.HasPrefix(value, "\n") ||
+		trimmed != "" && strings.ContainsRune("=+-@", rune(trimmed[0])) {
+		return "'" + value
+	}
+	return value
+}
+
+func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
+	id, err := stationID(r)
+	format := r.URL.Query().Get("format")
+	if err != nil || (format != "txt" && format != "csv") {
+		failure(w, http.StatusBadRequest, "Érvénytelen állomás vagy formátum")
+		return
+	}
+	query := `SELECT timestamp,COALESCE(artist,''),COALESCE(title,''),raw_text FROM metadata_logs WHERE station_id=?`
+	args := []any{id}
+	if date := r.URL.Query().Get("date"); date != "" {
+		start, err := time.Parse("2006-01-02", date)
+		if err != nil {
+			failure(w, http.StatusBadRequest, "Érvénytelen dátum")
+			return
+		}
+		query += " AND timestamp_epoch>=? AND timestamp_epoch<?"
+		args = append(args, start.Unix(), start.Add(24*time.Hour).Unix())
+	}
+	query += " ORDER BY timestamp_epoch,id LIMIT 10001"
+	var exists int
+	if err := s.DB.QueryRowContext(r.Context(), "SELECT 1 FROM stations WHERE id=?", id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusNotFound, "Az állomás nem található")
+		return
+	} else if err != nil {
+		failure(w, http.StatusInternalServerError, "Az állomás nem olvasható")
+		return
+	}
+	rows, err := s.DB.QueryContext(r.Context(), query, args...)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		return
+	}
+	defer rows.Close()
+	var content bytes.Buffer
+	writer := csv.NewWriter(&content)
+	if format == "csv" {
+		if err := writer.Write([]string{"timestamp", "artist", "title", "raw_text"}); err != nil {
+			failure(w, http.StatusInternalServerError, "A műsorlista nem állítható elő")
+			return
+		}
+	}
+	count := 0
+	for rows.Next() {
+		count++
+		if count > 10000 || content.Len() > 16*1024*1024 {
+			failure(w, http.StatusRequestEntityTooLarge, "Túl nagy műsorlista; válasszon egy napot")
+			return
+		}
+		var stamp, artist, title, raw string
+		if err := rows.Scan(&stamp, &artist, &title, &raw); err != nil {
+			failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+			return
+		}
+		if format == "csv" {
+			if err := writer.Write([]string{safeCSV(stamp), safeCSV(artist), safeCSV(title), safeCSV(raw)}); err != nil {
+				failure(w, http.StatusInternalServerError, "A műsorlista nem állítható elő")
+				return
+			}
+			writer.Flush()
+			if writer.Error() != nil {
+				failure(w, http.StatusInternalServerError, "A műsorlista nem állítható elő")
+				return
+			}
+		} else {
+			line := strings.NewReplacer("\r", " ", "\n", " ").Replace(stamp + " " + raw)
+			content.WriteString(line + "\n")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		return
+	}
+	if content.Len() > 16*1024*1024 {
+		failure(w, http.StatusRequestEntityTooLarge, "Túl nagy műsorlista; válasszon egy napot")
+		return
+	}
+	if format == "csv" {
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	} else {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="tracks.`+format+`"`)
+	w.Header().Set("Cache-Control", "private, no-store")
+	_, _ = w.Write(content.Bytes())
+}
