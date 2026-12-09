@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/telegram"
+	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
 // TelegramCommands only performs reads and durable intent writes inside tx.
@@ -17,16 +18,22 @@ type TelegramCommands struct {
 	Recorders RecorderManager
 	PublicURL string
 	Exports   string
+	// Transcribers enables /transcribe; the bot only queues local jobs.
+	Transcribers map[string]transcribe.Engine
 }
 
 func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegram.AcceptedUpdate) (string, error) {
 	switch update.Command {
 	case "help":
-		return "/help - súgó\n/stations - állomások\n/now ID - aktuális cím\n/history ID [OLDAL] - műsorlista\n/archives ID [OLDAL] - archívum\n/jobs - feladatok\n/clip ID KEZDET VÉG - MP3 részlet (UTC, RFC3339, admin)\n/share FELADAT - 24 órás link (admin)\n/start_recording ID és /stop_recording ID - rögzítés (admin)", nil
+		return "/help - súgó\n/stations - állomások\n/now ID - aktuális cím\n/history ID [OLDAL] - műsorlista\n/archives ID [OLDAL] - archívum\n/jobs - feladatok\n/clip ID KEZDET VÉG - MP3 részlet (UTC, RFC3339, admin)\n/share FELADAT - 24 órás link (admin)\n/start_recording ID és /stop_recording ID - rögzítés (admin)\n/transcribe ID KEZDET VÉG - helyi átirat, legfeljebb 4 óra (admin)\n/transcript FELADAT - átirat", nil
 	case "clip":
 		return h.queueClip(ctx, tx, update.Argument)
 	case "share":
 		return h.shareClip(ctx, tx, update.Argument)
+	case "transcribe":
+		return h.queueTranscript(ctx, tx, update.Argument)
+	case "transcript":
+		return h.showTranscript(ctx, tx, update.Argument)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, "SELECT id,name FROM stations ORDER BY name,id LIMIT 50")
 		if err != nil {

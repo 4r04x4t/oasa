@@ -166,6 +166,20 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return name, strings.Join(fields[1:], " "), true
 	case "share":
 		return name, argument, len(fields) == 2 && shareIDPattern.MatchString(argument)
+	case "transcribe":
+		if len(fields) != 4 {
+			return "", "", false
+		}
+		id, err := strconv.ParseInt(fields[1], 10, 64)
+		start, startErr := time.Parse(time.RFC3339Nano, fields[2])
+		end, endErr := time.Parse(time.RFC3339Nano, fields[3])
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] ||
+			startErr != nil || endErr != nil || !end.After(start) || end.Sub(start) > 4*time.Hour {
+			return "", "", false
+		}
+		return name, strings.Join(fields[1:], " "), true
+	case "transcript":
+		return name, argument, len(fields) == 2 && transcriptIDPattern.MatchString(argument)
 	case "history", "archives":
 		if len(fields) != 2 && len(fields) != 3 {
 			return "", "", false
@@ -197,8 +211,10 @@ func parseCommand(text, botName string) (string, string, bool) {
 
 var shareIDPattern = regexp.MustCompile(`^go-[A-Za-z0-9_-]{1,97}$`)
 
+var transcriptIDPattern = regexp.MustCompile(`^tr-[A-Za-z0-9_-]{24}$`)
+
 func adminCommand(command string) bool {
-	return command == "start" || command == "stop" || command == "clip" || command == "share"
+	return command == "start" || command == "stop" || command == "clip" || command == "share" || command == "transcribe"
 }
 
 // ParseStationPage accepts a canonical station ID and optional bounded page.

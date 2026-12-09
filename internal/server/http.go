@@ -17,6 +17,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/metadata"
+	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
 const sessionCookie = "stream_archiver_session"
@@ -46,18 +47,23 @@ type ArchivePublisher interface {
 
 // Server is an authenticated HTTP API backed by the legacy-compatible database.
 type Server struct {
-	DB            *sql.DB
-	Recordings    string
-	Exports       string
-	FFmpeg        string
-	FFprobe       string
-	Recorders     RecorderManager
-	Archive       ArchivePublisher
-	Secure        bool
-	mu            sync.Mutex
-	authMu        sync.Mutex
-	loginFailures map[string]loginFailure
-	sessions      map[string]session
+	DB         *sql.DB
+	Recordings string
+	Exports    string
+	FFmpeg     string
+	FFprobe    string
+	Recorders  RecorderManager
+	Archive    ArchivePublisher
+	// Transcribers maps "local" and, only when explicitly configured,
+	// "cloud" to speech-to-text engines.
+	Transcribers map[string]transcribe.Engine
+	// transcriptChunk overrides the 10-minute transcription chunk in tests.
+	transcriptChunk time.Duration
+	Secure          bool
+	mu              sync.Mutex
+	authMu          sync.Mutex
+	loginFailures   map[string]loginFailure
+	sessions        map[string]session
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
@@ -169,6 +175,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.downloadExport(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/share") && r.Method == http.MethodPost:
 		s.createShare(w, r)
+	case r.URL.Path == "/api/transcripts" && r.Method == http.MethodGet:
+		s.listTranscripts(w, r)
+	case r.URL.Path == "/api/transcripts" && r.Method == http.MethodPost:
+		s.createTranscript(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/transcripts/"):
+		s.transcriptAction(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/shares/") && r.Method == http.MethodDelete:
 		s.revokeShare(w, r)
 	default:

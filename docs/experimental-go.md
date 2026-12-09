@@ -85,6 +85,62 @@ nincs megvalósítva; sok adó egyáltalán nem szolgáltat címet. A nyers cím
 lejáró bearer titok: bárki letöltheti, aki megszerzi. Ne ossza meg
 bizalmas tartalomhoz jogosulatlanokkal.
 
+## Átirat (beszédfelismerés)
+
+Adminisztrátor kérhet átiratot egy legfeljebb 4 órás, hézagmentes archív
+tartományról a webes felületen (Átirat szakasz), az API-n
+(`POST /api/transcripts`) vagy a botban (`/transcribe ID KEZDET VÉG`). A
+feladat tartós sorba kerül; a worker 10 perces részekben dolgozza fel,
+minden kész rész szövegét azonnal menti, így megszakítás után a következő
+résztől folytatja. Az eredmény a felületen TXT (UTC időbélyegekkel), SRT
+és VTT (a tartomány elejéhez viszonyított időkkel) formában tölthető le;
+a bot `/transcript FELADAT` paranccsal az első kb. 3500 karaktert mutatja.
+Az átirat törlése a hangfelvételt nem érinti.
+
+**Helyi motor (alapértelmezett, a hang nem hagyja el a gépet).** A
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) `whisper-cli`
+programját és egy ggml modellfájlt az üzemeltetőnek kell telepítenie, majd:
+
+```sh
+OASA_WHISPER_CLI=/usr/local/bin/whisper-cli
+OASA_WHISPER_MODEL=/var/lib/oasa-models/ggml-small.bin
+OASA_WHISPER_THREADS=4   # opcionális
+```
+
+A modell mérete és a hardver határozza meg a sebességet és a pontosságot;
+nagyobb modell pontosabb, de lassabb és több memóriát igényel. Ezt a
+fejlesztés során valódi whisper.cpp-vel és modellel nem mértük; mérje meg
+a saját gépén egy rövid tartományon, mielőtt hosszú feladatokat indít.
+A feldolgozás egyszerre egy feladaton fut, de közben CPU-t vesz el a
+rögzítéstől: transzkódoló állomások mellett korlátozza a szálak számát.
+A mellékelt Docker-kép nem tartalmazza a whisper.cpp-t.
+
+**Külső szolgáltató (csak kifejezett beállítással).** OpenAI-kompatibilis
+`/v1/audio/transcriptions` végpont:
+
+```sh
+OASA_TRANSCRIBE_API_URL=https://szolgaltato.example/v1/audio/transcriptions
+OASA_TRANSCRIBE_API_KEY=...   # titok, ne kerüljön verziókezelésbe
+OASA_TRANSCRIBE_API_MODEL=...
+```
+
+Ilyenkor a kijelölt hang (16 kHz mono, 32 kbit/s MP3 részekben) a
+szolgáltatóhoz kerül, aki látja a tartalmat és díjat számolhat fel.
+Csak olyan felvételhez használja, amelynek ilyen feldolgozására jogosult.
+A külső motort minden feladatnál külön ki kell választani és a felületen
+megerősíteni; a bot soha nem használja. Átirányítást és nem HTTPS címet
+nem fogad el. Újraindítás vagy leállítás után a külső feladat nem
+folytatódik magától (`interrupted`), mert a folytatás ismét elküldi a
+hangot; a helyi feladat automatikusan folytatódik.
+
+Korlátok: a felismerés hibázhat, különösen zene, átfedő beszéd, gyenge
+minőség vagy ritka nevek esetén; az időbélyegek a szegmensekéhez hasonlóan
+becslések. A 10 perces részek határán egy szó kettéválhat. Hézagot
+tartalmazó tartomány nem írható át (a hézag két oldalát külön kell kérni).
+A sorban legfeljebb 20 várakozó vagy futó feladat lehet. Az átiratok az
+SQLite adatbázisban vannak, a mentés része; tartalmuk ugyanolyan
+bizalmas, mint a hangé.
+
 ## Archive.org
 
 Az `OASA_ARCHIVE_ACCESS_KEY` és `OASA_ARCHIVE_SECRET_KEY` együtt szükséges;
