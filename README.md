@@ -24,6 +24,9 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
 - Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot
   és tartós webhook-sor; a bot jelenleg nem támogat minden webes műveletet.
+- Kísérleti rögzítésfigyelés: a hitelesített állapotjelzés és opcionális
+  Telegram-riasztás jelzi, ha egy rögzítendő állomás nem készít új lezárt
+  szegmenst. A worker saját kiesését nem tudja jelezni.
 
 ## Fordítás
 

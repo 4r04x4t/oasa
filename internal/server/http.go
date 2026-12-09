@@ -46,15 +46,19 @@ type ArchivePublisher interface {
 
 // Server is an authenticated HTTP API backed by the legacy-compatible database.
 type Server struct {
-	DB            *sql.DB
-	Recordings    string
-	Exports       string
-	FFmpeg        string
-	FFprobe       string
-	Recorders     RecorderManager
-	Archive       ArchivePublisher
-	Secure        bool
+	DB         *sql.DB
+	Recordings string
+	Exports    string
+	FFmpeg     string
+	FFprobe    string
+	Recorders  RecorderManager
+	Archive    ArchivePublisher
+	Secure     bool
+	// Now overrides the wall clock in tests.
+	Now           func() time.Time
 	mu            sync.Mutex
+	livenessMu    sync.Mutex
+	watching      map[int64]time.Time
 	authMu        sync.Mutex
 	loginFailures map[string]loginFailure
 	sessions      map[string]session
