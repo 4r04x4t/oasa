@@ -23,6 +23,11 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	} else if free < 1<<30 || float64(free)/float64(total) < 0.05 {
 		state = "low"
 	}
+	recording, stations := "unknown", []StationLiveness{}
+	if liveness, err := s.RecordingLiveness(r.Context()); err == nil {
+		recording, stations = summarizeLiveness(liveness), liveness
+	}
 	jsonResponse(w, http.StatusOK, map[string]any{"status": "ready", "storage_status": state,
-		"storage_free_bytes": free, "storage_total_bytes": total})
+		"storage_free_bytes": free, "storage_total_bytes": total,
+		"recording_status": recording, "stations": stations})
 }

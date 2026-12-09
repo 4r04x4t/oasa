@@ -60,10 +60,14 @@ type Server struct {
 	// transcriptChunk overrides the 10-minute transcription chunk in tests.
 	transcriptChunk time.Duration
 	Secure          bool
-	mu              sync.Mutex
-	authMu          sync.Mutex
-	loginFailures   map[string]loginFailure
-	sessions        map[string]session
+	// Now overrides the wall clock in tests.
+	Now           func() time.Time
+	mu            sync.Mutex
+	livenessMu    sync.Mutex
+	watching      map[int64]time.Time
+	authMu        sync.Mutex
+	loginFailures map[string]loginFailure
+	sessions      map[string]session
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {

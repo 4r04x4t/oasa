@@ -52,6 +52,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   worker while user sessions and media remain on the worker. A standalone
   frontend process exposes this boundary; no provider-specific adapter is
   included.
+- Experimental recording liveness: a background check compares, for every
+  station that is meant to record, the time the newest segment was indexed
+  against twice the segment length plus two minutes. The authenticated
+  `/api/health` response and the web status line report `recording_status`
+  (`idle`, `starting`, `ok`, `degraded` or `unknown`) and per-station states
+  (`idle`, `waiting`, `ok`, `stale`) without stream URLs or error details.
+  Transitions are logged. When `OASA_TELEGRAM_ALERT_CHATS` lists chats that
+  are also in `OASA_TELEGRAM_CHATS`, one Telegram message is sent per stale
+  or recovered transition; delivery failures are logged and not repeated.
+  The check never starts, stops or changes recorders or recordings, and it
+  cannot report downtime of the worker process itself.
 - Experimental on-request transcription of archived ranges of up to 4 hours.
   Jobs are queued durably and processed in 10-minute chunks whose text is
   committed as each chunk completes, so interrupted jobs resume after the last
