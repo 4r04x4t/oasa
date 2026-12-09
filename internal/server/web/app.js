@@ -264,6 +264,11 @@ async function loadHealth() {
   let text = "A szolgáltatás elérhető.";
   if (data.storage_status === "unknown") text += " A szabad tárhely nem ellenőrizhető.";
   else text += ` Szabad tárhely: ${(data.storage_free_bytes / 1073741824).toFixed(2)} GiB${data.storage_status === "low" ? " (kevés tárhely!)" : "."}`;
+  const stale = (data.stations || []).filter((station) => station.state === "stale");
+  if (data.recording_status === "degraded") text += ` Figyelem: nincs új lezárt szegmens: ${stale.map((station) => station.name).join(", ")}.`;
+  else if (data.recording_status === "starting") text += " A rögzítés indul, még nincs új lezárt szegmens.";
+  else if (data.recording_status === "ok") text += " A rögzítés új szegmenseket készít.";
+  else if (data.recording_status === "unknown") text += " A rögzítés haladása nem ellenőrizhető.";
   if ($("health").textContent !== text) $("health").textContent = text;
 }
 

@@ -28,7 +28,7 @@ type config struct {
 	storage, listen, ffmpeg, ffprobe, adminID, adminPassword                                 string
 	archiveAccess, archiveSecret                                                             string
 	telegramToken, telegramSecret, telegramBot, telegramUsers, telegramChats, telegramAdmins string
-	telegramWorkerSecret, backendSecret, publicURL                                           string
+	telegramWorkerSecret, telegramAlertChats, backendSecret, publicURL                       string
 	secureCookies, autoStart                                                                 bool
 }
 
@@ -42,6 +42,7 @@ func settings() (config, error) {
 		telegramBot: os.Getenv("OASA_TELEGRAM_BOT_NAME"), telegramUsers: os.Getenv("OASA_TELEGRAM_USERS"),
 		telegramChats: os.Getenv("OASA_TELEGRAM_CHATS"), telegramAdmins: os.Getenv("OASA_TELEGRAM_ADMINS"),
 		telegramWorkerSecret: os.Getenv("OASA_TELEGRAM_WORKER_SECRET"),
+		telegramAlertChats:   os.Getenv("OASA_TELEGRAM_ALERT_CHATS"),
 		backendSecret:        os.Getenv("OASA_BACKEND_SECRET"), publicURL: os.Getenv("OASA_PUBLIC_URL"),
 	}
 	if c.storage == "" {
@@ -86,7 +87,7 @@ func settings() (config, error) {
 		return c, errors.New("backend proxy mode requires OASA_SECURE_COOKIES=true")
 	}
 	if c.telegramToken == "" && (c.telegramSecret != "" || c.telegramUsers != "" || c.telegramChats != "" ||
-		c.telegramAdmins != "" || c.telegramBot != "" || c.telegramWorkerSecret != "") {
+		c.telegramAdmins != "" || c.telegramBot != "" || c.telegramWorkerSecret != "" || c.telegramAlertChats != "") {
 		return c, errors.New("Telegram configuration requires a bot token")
 	}
 	return c, nil
@@ -203,6 +204,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	}
 	var inbox *telegram.Inbox
 	var dispatcher *telegram.Dispatcher
+	var alerts server.LivenessNotifier
 	if cfg.telegramToken != "" {
 		users, err := parseIDs(cfg.telegramUsers, true)
 		if err != nil {
@@ -229,6 +231,15 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 		client, err := telegram.NewClient(cfg.telegramToken)
 		if err != nil {
 			return err
+		}
+		if cfg.telegramAlertChats != "" {
+			alertChats, err := parseIDs(cfg.telegramAlertChats, false)
+			if err != nil {
+				return err
+			}
+			if alerts, err = telegram.NewAlerter(client, alertChats, chats); err != nil {
+				return err
+			}
 		}
 		dispatcher = &telegram.Dispatcher{Inbox: inbox, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports}, Sender: client}
 	}
@@ -279,10 +290,11 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 			}
 		}
 	}
-	queueErrors := make(chan error, 4)
-	workers := 2
+	queueErrors := make(chan error, 5)
+	workers := 3
 	go func() { queueErrors <- app.RunExports(workerCtx) }()
 	go func() { queueErrors <- app.RunRecorderIntents(workerCtx) }()
+	go func() { queueErrors <- app.RunLiveness(workerCtx, 30*time.Second, alerts) }()
 	if app.Archive != nil {
 		workers++
 		go func() { queueErrors <- app.RunArchiveUploads(workerCtx) }()
