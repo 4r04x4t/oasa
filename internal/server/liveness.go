@@ -1,0 +1,243 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// livenessGrace is added to two segment lengths before a station that should
+// be recording, but has produced no newly indexed segment, is reported stale.
+const livenessGrace = 2 * time.Minute
+
+// StationLiveness is an observation of recording progress, not proof of
+// audio quality or of continuous capture between finalized segments.
+type StationLiveness struct {
+	ID                int64      `json:"id"`
+	Name              string     `json:"name"`
+	State             string     `json:"state"`
+	RecorderState     string     `json:"recorder_state"`
+	LastSegmentAt     *time.Time `json:"last_segment_at,omitempty"`
+	StaleAfterSeconds int64      `json:"stale_after_seconds"`
+}
+
+// LivenessNotifier delivers operator alerts. Implementations must not retry
+// blindly when delivery is uncertain.
+type LivenessNotifier interface {
+	Notify(context.Context, string) error
+}
+
+func livenessThreshold(segmentMinutes int64) time.Duration {
+	if segmentMinutes < 1 {
+		segmentMinutes = 1
+	}
+	if segmentMinutes > 60 {
+		segmentMinutes = 60
+	}
+	return 2*time.Duration(segmentMinutes)*time.Minute + livenessGrace
+}
+
+func (s *Server) clock() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// parseStoredTime accepts Go RFC3339 timestamps and legacy Python ISO values.
+func parseStoredTime(value string) (time.Time, bool) {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999", "2006-01-02 15:04:05.999999999"} {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// RecordingLiveness evaluates every station. A station is expected to record
+// when its durable intent is to record or, without an intent, when this
+// process has a recorder for it that has not been stopped. The newest indexed
+// segment row is the progress signal; the in-process recorder state alone is
+// not trusted. Salvaged segments are excluded: they are indexed when an
+// earlier, interrupted run is recovered, not because recording progresses. Each process starts a fresh grace period for every expected
+// station, so downtime of the process itself is not reported here.
+func (s *Server) RecordingLiveness(ctx context.Context) ([]StationLiveness, error) {
+	now := s.clock()
+	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,s.name,s.segment_minutes,i.desired,
+		(SELECT g.created_at FROM segments g WHERE g.station_id=s.id
+			AND g.id NOT IN (SELECT segment_id FROM go_salvaged_segments) ORDER BY g.id DESC LIMIT 1)
+		FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id ORDER BY s.id`)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		id      int64
+		name    string
+		minutes sql.NullInt64
+		desired sql.NullBool
+		last    sql.NullString
+	}
+	var stations []row
+	for rows.Next() {
+		var item row
+		if err := rows.Scan(&item.id, &item.name, &item.minutes, &item.desired, &item.last); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		stations = append(stations, item)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	result := make([]StationLiveness, 0, len(stations))
+	s.livenessMu.Lock()
+	defer s.livenessMu.Unlock()
+	watching := make(map[int64]time.Time, len(stations))
+	for _, item := range stations {
+		recorderState := "unavailable"
+		if s.Recorders != nil {
+			recorderState, _, _ = s.Recorders.Snapshot(item.id)
+		}
+		expected := item.desired.Valid && item.desired.Bool ||
+			!item.desired.Valid && recorderState != "stopped" && recorderState != "unavailable"
+		minutes := int64(5)
+		if item.minutes.Valid {
+			minutes = item.minutes.Int64
+		}
+		threshold := livenessThreshold(minutes)
+		status := StationLiveness{ID: item.id, Name: item.name, State: "idle", RecorderState: recorderState,
+			StaleAfterSeconds: int64(threshold / time.Second)}
+		var last time.Time
+		haveLast := false
+		if item.last.Valid {
+			if last, haveLast = parseStoredTime(item.last.String); haveLast {
+				if last.After(now) {
+					last = now
+				}
+				status.LastSegmentAt = &last
+			}
+		}
+		if expected {
+			since, ok := s.watching[item.id]
+			if !ok {
+				since = now
+			}
+			watching[item.id] = since
+			switch {
+			case haveLast && now.Sub(last) <= threshold:
+				status.State = "ok"
+			case now.Sub(since) <= threshold:
+				status.State = "waiting"
+			default:
+				status.State = "stale"
+			}
+		}
+		result = append(result, status)
+	}
+	s.watching = watching
+	return result, nil
+}
+
+func summarizeLiveness(stations []StationLiveness) string {
+	summary := "idle"
+	for _, station := range stations {
+		switch station.State {
+		case "stale":
+			return "degraded"
+		case "waiting":
+			summary = "starting"
+		case "ok":
+			if summary == "idle" {
+				summary = "ok"
+			}
+		}
+	}
+	return summary
+}
+
+func shortName(name string) string {
+	name = strings.Join(strings.Fields(name), " ")
+	if utf8.RuneCountInString(name) <= 80 {
+		return name
+	}
+	runes := []rune(name)
+	return string(runes[:80]) + "…"
+}
+
+func livenessMessage(station StationLiveness, recovered bool) string {
+	last := "nincs ismert lezárt szegmens"
+	if station.LastSegmentAt != nil {
+		last = "utolsó lezárt szegmens: " + station.LastSegmentAt.Format("2006-01-02 15:04:05") + " UTC"
+	}
+	if recovered {
+		return fmt.Sprintf("Rögzítés helyreállt – %d: %s (%s).", station.ID, shortName(station.Name), last)
+	}
+	return fmt.Sprintf("Rögzítési figyelmeztetés – %d: %s: %d perce nincs új lezárt szegmens (%s, állapot: %s). Ellenőrizze a naplót.",
+		station.ID, shortName(station.Name), station.StaleAfterSeconds/60, last, station.RecorderState)
+}
+
+// RunLiveness periodically evaluates recording progress, logs transitions and
+// optionally notifies operators once per transition. It does not restart,
+// stop or modify recorders or recordings.
+func (s *Server) RunLiveness(ctx context.Context, interval time.Duration, notifier LivenessNotifier) error {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	alerted := make(map[int64]bool)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		s.checkLiveness(ctx, notifier, alerted)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Server) checkLiveness(ctx context.Context, notifier LivenessNotifier, alerted map[int64]bool) {
+	stations, err := s.RecordingLiveness(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("recording liveness: %v", err)
+		}
+		return
+	}
+	seen := make(map[int64]bool, len(stations))
+	for _, station := range stations {
+		seen[station.ID] = true
+		var message string
+		switch {
+		case station.State == "stale" && !alerted[station.ID]:
+			alerted[station.ID] = true
+			log.Printf("station %d recording liveness: stale (recorder state %s)", station.ID, station.RecorderState)
+			message = livenessMessage(station, false)
+		case station.State == "ok" && alerted[station.ID]:
+			delete(alerted, station.ID)
+			log.Printf("station %d recording liveness: recovered", station.ID)
+			message = livenessMessage(station, true)
+		case station.State == "idle" && alerted[station.ID]:
+			delete(alerted, station.ID)
+			log.Printf("station %d recording liveness: no longer expected to record", station.ID)
+		}
+		if message != "" && notifier != nil {
+			if err := notifier.Notify(ctx, message); err != nil && ctx.Err() == nil {
+				log.Printf("station %d liveness alert not delivered: %v", station.ID, err)
+			}
+		}
+	}
+	for id := range alerted {
+		if !seen[id] {
+			delete(alerted, id)
+		}
+	}
+}

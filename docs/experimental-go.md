@@ -180,8 +180,9 @@ A Telegram BotFatherrel létrehozott tokenjét csak a workeren állítsa be
 `OASA_TELEGRAM_TOKEN` néven. Szükséges még az
 `OASA_TELEGRAM_SECRET` (16–256 betű/szám/kötőjel/aláhúzás),
 `OASA_TELEGRAM_USERS` és `OASA_TELEGRAM_CHATS` (vesszővel elválasztott
-azonosítók), opcionálisan `OASA_TELEGRAM_ADMINS` és
-`OASA_TELEGRAM_BOT_NAME`. Az admin is legyen engedélyezett felhasználó.
+azonosítók), opcionálisan `OASA_TELEGRAM_ADMINS`,
+`OASA_TELEGRAM_BOT_NAME` és `OASA_TELEGRAM_ALERT_CHATS` (riasztások,
+lásd lent). Az admin is legyen engedélyezett felhasználó.
 A webhook URL HTTPS legyen; hibrid módban az előtéren és workeren közös,
 eltérő `OASA_TELEGRAM_WORKER_SECRET` is szükséges. A webhook regisztrálása
 üzemeltetői feladat; a bot nem indíthat beszélgetést, amíg a felhasználó
@@ -192,8 +193,8 @@ felvételi parancsok adminhoz kötöttek. A jelenlegi parancsok: `/help`,
 (RFC3339 időpontokkal), valamint `/share FELADAT` a kész részlethez.
 Az utóbbi négy parancs adminjogot igényel. A műsorlista és archívum
 parancs opcionális oldalszámot és navigációs gombokat is támogat. Közvetlen
-hangküldés, értesítések és Archive.org-közzététel a botban még nincs; a `/share` 24 órás
-letöltési linket ad. A létrehozás és megosztás nem azonos a nyilvános
+hangküldés, a rögzítésfigyelésen kívüli értesítések és Archive.org-közzététel
+a botban még nincs; a `/share` 24 órás letöltési linket ad. A létrehozás és megosztás nem azonos a nyilvános
 Archive.org-közzététellel.
 Üzenetküldési bizonytalanságnál nincs vak automatikus ismétlés.
 
@@ -219,10 +220,44 @@ használatakor a 10001-es UID-nek írási jog kell. A képfájlt és az ideiglen
 adattáras helyi indítást Linuxon ellenőriztük; a tartós kötet, Compose-os
 üzem és konkrét felhőszolgáltatói telepítés még nincs validálva.
 
+### Rögzítés haladásának figyelése
+
+A worker 30 másodpercenként ellenőrzi azokat az állomásokat, amelyeknek
+rögzíteniük kell: ahol a tartós indítási kérés aktív, vagy kérés nélkül
+(például `OASA_AUTOSTART` miatt) a folyamat felvevője nincs leállítva.
+Ha a legutóbb indexelt szegmens óta eltelt idő meghaladja a szegmenshossz
+kétszeresét plusz két percet (5 perces szegmensnél 12 perc), az állomás
+`stale` állapotú, a `/api/health` `recording_status` mezője `degraded`, és
+a naplóban egy sor jelzi az átmenetet. Az indítás utáni első ilyen
+időtartam alatt az állapot `waiting`/`starting`. A megszakított futásokból
+mentett (`salvaged`) szegmensek nem számítanak haladásnak. A figyelő nem indít újra,
+nem állít le és nem módosít felvételt vagy fájlt.
+
+Opcionális Telegram-riasztáshoz az `OASA_TELEGRAM_ALERT_CHATS` vesszővel
+elválasztott chatazonosítóit kell megadni; mindegyiknek szerepelnie kell az
+`OASA_TELEGRAM_CHATS` listában is, és a botnak írhatnia kell oda (privát
+chatben a felhasználónak előbb el kell indítania a botot). Átmenetenként
+(`stale`, illetve helyreállás) egy üzenet megy, az állomás azonosítójával,
+nevével, az utolsó szegmens idejével és a felvevő állapotával, URL és
+hibaüzenet nélkül. Sikertelen vagy bizonytalan kézbesítést csak naplóz,
+nem ismétel; a riasztás nem tartós sor.
+
+Korlátok: a jelzés az indexelt szegmenseken alapul, ezért a hangminőséget,
+a csendet vagy a szegmenseken belüli rövid kimaradásokat nem észleli, és
+legalább egy szegmensnyi késéssel reagál. A grace időszak és a riasztási
+állapot csak memóriában él, így minden újraindítás után újrakezdődik; a
+worker leállását vagy lefagyását, a gép vagy a hálózat kiesését ez a
+folyamat nem tudja jelezni. A `/api/health` bejelentkezést igényel és
+`degraded` esetén is HTTP 200-at ad. Tartós üzemhez ezért külső
+megfigyelés is szükséges (például systemd `OnFailure=`, a napló
+figyelése, vagy a gépen futó, hitelesített ellenőrzés), és a menedzsment
+API-t ehhez sem szabad nyilvánossá tenni.
+
 128 kbit/s folyam közel 1,38 GB/nap/adó, 96 kbit/s közel 1,04 GB/nap,
 a konténer- és metaadat-többlet nélkül. Hagyjon helyet az exportoknak,
 WAL-nak, átmeneti fájloknak és a mentésnek; a hálózatot és transzkódolási
 CPU-t adónként méretezze. Az autentikált `/api/health` adatbázis- és
-médiaeszköz-ellenőrzést és Linuxon szabad helyet jelez; az `ok` állapot
-nem igazolja, hogy minden állomás ténylegesen rögzít. Rendszeresen
+médiaeszköz-ellenőrzést, Linuxon szabad helyet, valamint a fent leírt
+szegmensalapú rögzítési állapotot jelzi; ez sem igazolja a hézagmentes
+vagy hallhatóan helyes felvételt. Rendszeresen
 ellenőrizze a rögzítő állapotát, naplóit, szabad helyét és a visszaállítást.

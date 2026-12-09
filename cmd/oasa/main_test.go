@@ -106,6 +106,14 @@ func TestSettingsRejectsRemoteBind(t *testing.T) {
 	}
 }
 
+func TestSettingsRejectsAlertChatsWithoutTelegram(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	t.Setenv("OASA_TELEGRAM_ALERT_CHATS", "12345")
+	if _, err := settings(); err == nil {
+		t.Fatal("alert chats accepted without a Telegram bot token")
+	}
+}
+
 func TestInvalidTelegramConfigDoesNotStartStations(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
