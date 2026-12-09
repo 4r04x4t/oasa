@@ -67,15 +67,74 @@ részletet exportálni; egy export legfeljebb 12 óra és 256 szegmens lehet.
 A korábban nem indexelt, lezárásukat nem igazoló régi fájlokat a Go
 helyreállítás nem indexeli találgatással; a meglévő régi indexet megőrzi.
 
-Másolásnál MP3, AAC, Opus, Vorbis és FLAC bemenet támogatott; a kimenethez
-a forrás kodekjét ffprobe állapítja meg. Opus zenei 64/96/128 kbit/s és
-beszéd mono 24/32 kbit/s profilok, valamint a régi MP3/AAC/Opus átkódolás
-választható. A transzkódolás CPU-t igényel; a másolás nem garantál
-bitazonos konténert. Automatikus megőrzési törlés még nincs.
-A szintetikus tesztek ellenőrzik a kimeneti kodeket, a beszédprofilok
-monó csatornáját és hogy a 128k zenei profil az adott zajmintán nagyobb
-fájlt készít a 64k profilnál. Ez nem hallásos minőségértékelés; a VBR
-fájlméret és a hallható minőség a műsortól függ.
+### Formátumválasztás
+
+Minden indításkor és újracsatlakozáskor az ffprobe külön kapcsolaton
+megvizsgálja a forrást (kodek, bitráta, csatornaszám, mintavétel), az
+eredményt és a választott kódolást az állomáslista „Forrás” sora és az
+`/api/stations` `source` mezője mutatja. Élő adásnál a bitráta gyakran
+nem ismert; ilyenkor a döntés óvatos (másolás, illetve alapértelmezett
+Opus-bitráta). A profil csak leállított állomáson módosítható.
+
+| Profil | Mit csinál | Veszteség | Mikor ajánlott |
+| --- | --- | --- | --- |
+| `auto` (ajánlott) | Másolja a forrást; ha a kodek nem másolható (pl. MP2, AC-3, PCM), Opusra kódol a forrás bitrátájához igazítva (sztereó 32–128, mono 24–64 kbit/s, ismeretlennél 96/48), 2-nél több csatornát sztereóra kever | másolásnál nincs | általános archiválás |
+| `auto-compact` | Mint az `auto`, de 160 kbit/s feletti sztereó, 96 kbit/s feletti mono vagy FLAC forrást Opus 128/64 kbit/s-ra kódol | átkódoláskor kicsi, de visszafordíthatatlan | sok állomás, kevés tárhely |
+| `copy` | Csak másol; nem másolható kodeknél hibát jelez és újrapróbál | nincs | ha a bitazonos hang kötelező |
+| `music-64/96/128` | Opus zene a megadott bitrátán, de soha nem a forrás ismert bitrátája fölött | van | méretre optimalizált zene |
+| `speech-mono-24/32` | Opus mono beszéd | van | beszédrádió, podcast |
+| `legacy` | a régi mód/kodek/bitráta beállítás változatlanul | átkódolásnál van | meglévő állomások |
+
+Másolható kodekek és tárolók: MP3 (`.mp3`), AAC/HE-AAC (ADTS `.aac`),
+Opus (`.opus`), Vorbis (`.ogg`), FLAC (`.flac`).
+
+**Veszteségmentesség.** A másolás nem kódol újra: a hangkeretek bitre
+azonosak azzal, amit az adó küld; csak a tároló és a szegmenshatárok (keret
+határán) változnak, ezért a fájl nem bitazonos a teljes adásfolyammal. Az
+internetes rádiók szinte mind veszteséges (MP3, AAC, Opus) adást
+sugároznak; ennél jobb minőség nem nyerhető vissza, és veszteséges forrást
+FLAC-ba menteni csak a méretet növeli. Valódi veszteségmentes archívum csak
+FLAC forrás másolásával készül. Minden átkódolás újabb, visszafordíthatatlan
+veszteség; az Opus a forrásnál alacsonyabb bitrátán is gyakran hasonló
+minőséget ad, de ez műsorfüggő, és itt nem hallásvizsgálattal igazolt.
+A transzkódolás CPU-t igényel; a másolás gyakorlatilag nem.
+
+A szintetikus tesztek ellenőrzik a profilok döntéseit, a kimeneti kodeket,
+a beszédprofilok monó csatornáját és hogy a 128k zenei profil az adott
+zajmintán nagyobb fájlt készít a 64k profilnál. Ez nem hallásos
+minőségértékelés. Automatikus megőrzési törlés még nincs.
+
+### Megszakítások és sérülés elleni védelem
+
+A felvétel önálló szegmensfájlokból áll, ezért egy hiba legfeljebb az éppen
+írt szegmenst érinti, a korábbiakat soha. A rögzítő:
+
+- minden csomagot azonnal átad az operációs rendszernek (Ogg/Opus/Vorbis
+  esetén 0,5 másodperces lapokkal), így az FFmpeg leállása vagy kilövése
+  után a félkész szegmens a megszakításig olvasható marad;
+- a lezárt szegmenst indexelés előtt `fsync`-kel lemezre írja, és az
+  SQLite `synchronous=FULL` módban fut, így áramszünet után sem maradhat
+  indexelt, de üres fájl;
+- leálláskor, adásvégen, újracsatlakozáskor és induláskori helyreállításkor
+  „menti” a futás végét: a lezárt, de az utolsó időellenőrzés után végződő
+  szegmenst indexeli, a félkész szegmens olvasható részét pedig külön
+  `salvaged-*.ext` fájlba másolja (az eredeti fájlt nem módosítja) és azt
+  indexeli. Korábban minden leállás után az utolsó szegmens kimaradt az
+  idővonalból.
+
+A mentett szegmensek az idővonalon `salvaged` jelölést kapnak, lejátszhatók
+és kivághatók, de nem számítanak igazoltan lezártnak, ezért eredeti
+szegmensként nem tehetők közzé. Időzítésük legfeljebb 2 másodperccel
+nyúlhat túl az utolsó tartósan mentett médiaidőn; ha ennél tovább tartana,
+vagy nincs mentett időhorgony, a rögzítő nem indexeli találgatással.
+Régi `.m4a` (MP4) félkész szegmens nem menthető, ezért új AAC-felvétel
+ADTS `.aac` tárolót használ; a meglévő `.m4a` fájlok olvashatók maradnak.
+
+Korlátok: áramszünetkor az utolsó, még le nem zárt szegmensnek az a része
+elveszhet, amely csak az operációs rendszer gyorsítótárában volt; a
+kapcsolat megszakadása és az újracsatlakozás közti adás nem pótolható
+(az idővonalon hézag marad); a merevlemez vagy fájlrendszer meghibásodása
+ellen csak a mentés véd.
 
 Az ICY StreamTitle-t külön kapcsolat figyeli; a két kapcsolat pufferelése
 eltérhet, ezért az időzítés hozzávetőleges. A történeti cím csak igazolt

@@ -16,8 +16,10 @@ import (
 
 func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
-		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,'') FROM stations s
-		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id ORDER BY s.name,s.id`)
+		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
+		src.codec,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at FROM stations s
+		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
+		LEFT JOIN go_station_sources src ON src.station_id=s.id ORDER BY s.name,s.id`)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
 		return
@@ -27,7 +29,10 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id, segmentMinutes, autoStart, retentionDays int64
 		var name, slug, streamURL, mode, codec, bitrate, description, profile, intentError string
-		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError); err != nil {
+		var sourceCodec, decision, probedAt sql.NullString
+		var sourceRate, sourceChannels, sourceSampleRate sql.NullInt64
+		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
+			&sourceCodec, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt); err != nil {
 			failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
 			return
 		}
@@ -45,7 +50,8 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 			"transcode_codec": codec, "bitrate": bitrate, "segment_minutes": segmentMinutes, "auto_start": autoStart != 0,
 			"description": description, "retention_days": retentionDays,
 			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
-			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack})
+			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack,
+			"source": sourceSummary(sourceCodec, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt)})
 	}
 	if err := rows.Err(); err != nil {
 		failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
@@ -108,6 +114,11 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
 		return
 	}
+	salvaged, err := s.salvagedSegments(r, id)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+		return
+	}
 	var dayStart, dayEnd time.Time
 	if date := r.URL.Query().Get("date"); date != "" {
 		dayStart, err = time.Parse("2006-01-02", date)
@@ -135,7 +146,7 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		duration += segment.End.Sub(segment.Start).Seconds()
 		result = append(result, map[string]any{"id": segment.ID, "start_time": segment.Start.UTC().Format(time.RFC3339Nano),
 			"end_time": segment.End.UTC().Format(time.RFC3339Nano), "duration_sec": segment.End.Sub(segment.Start).Seconds(),
-			"publishable": finalized[segment.ID]})
+			"publishable": finalized[segment.ID], "salvaged": salvaged[segment.ID]})
 	}
 	query := `SELECT id,COALESCE(artist,''),COALESCE(title,''),raw_text,timestamp,timestamp_epoch,COALESCE(duration_sec,0)
 		FROM metadata_logs WHERE station_id=?`
@@ -282,4 +293,32 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+}
+
+// sourceSummary reports the last probed source format and the encoding the
+// recorder chose for it; nil when the station has not been probed yet.
+func sourceSummary(codec sql.NullString, rate, channels, sampleRate sql.NullInt64, decision, probedAt sql.NullString) map[string]any {
+	if !codec.Valid {
+		return nil
+	}
+	return map[string]any{"codec": codec.String, "bit_rate": rate.Int64, "channels": channels.Int64,
+		"sample_rate": sampleRate.Int64, "decision": decision.String, "probed_at": probedAt.String}
+}
+
+func (s *Server) salvagedSegments(r *http.Request, stationID int64) (map[int64]bool, error) {
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT g.segment_id FROM go_salvaged_segments g
+		JOIN segments s ON s.id=g.segment_id WHERE s.station_id=?`, stationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		result[id] = true
+	}
+	return result, rows.Err()
 }

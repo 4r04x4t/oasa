@@ -14,8 +14,13 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
 
 ## Fő funkciók
 
-- Hitelesített állomáskezelés, indítás/leállítás, Opus profilok, valamint
-  forrásmásolás és MP3/AAC/Opus átkódolás.
+- Hitelesített állomáskezelés, indítás/leállítás; automatikus formátumválasztás
+  forrásvizsgálattal (változatlan másolat, ha lehet), helytakarékos mód,
+  Opus profilok és MP3/AAC/Opus átkódolás. Részletek és veszteségmentesség:
+  [formátumválasztás](docs/experimental-go.md#formátumválasztás).
+- Megszakításálló rögzítés: önálló szegmensek, azonnali kiírás, `fsync`, és a
+  leállított vagy megszakadt felvétel végének mentése az eredeti módosítása
+  nélkül.
 - Lezárt szegmensekből álló idővonal, tartománykérések, hézagokat tiszteletben
   tartó visszajátszás és legfeljebb 12 órás MP3/Opus részletek.
 - ICY címváltozások és történeti műsorlista; a külön metadata-kapcsolat

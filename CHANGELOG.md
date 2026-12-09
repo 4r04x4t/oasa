@@ -52,11 +52,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   worker while user sessions and media remain on the worker. A standalone
   frontend process exposes this boundary; no provider-specific adapter is
   included.
+- Recording profiles `auto` and `auto-compact`. Each capture attempt probes
+  the source codec, bit rate, channels and sample rate. `auto` stores an
+  unchanged copy when the codec can be copied (MP3, AAC, Opus, Vorbis, FLAC)
+  and otherwise re-encodes to Opus at a bit rate matched to the source;
+  `auto-compact` additionally re-encodes FLAC and high-rate sources to Opus
+  128 kbit/s (stereo) or 64 kbit/s (mono). The probed source and the chosen
+  encoding are stored and shown in the station list and `/api/stations`.
+- The end of an interrupted, stopped or ended run is salvaged: a segment that
+  closed after the last media checkpoint is indexed, and the readable part of a
+  segment that was still being written is copied to a separate
+  `salvaged-*.ext` file and indexed, without modifying the original. Salvaged
+  segments are marked in the timeline, stay within 2 seconds of the last
+  durable media checkpoint and are not offered as attested original segments.
+- A format and interruption guide in the operator notes.
 - A project-local skill describes safe Go/audio development and validation.
 - Experimental systemd and container examples and Hungarian operator notes
   describe migration, backup, access boundaries and current limitations.
 
+### Changed
+
+- Fixed Opus profiles no longer exceed a known source bit rate.
+- FFmpeg hands every packet to the operating system immediately, and Ogg pages
+  close every 0.5 seconds, so a killed recorder leaves a readable partial
+  segment. Closed segments are synced to disk before they are indexed, and
+  SQLite runs with `synchronous=FULL`.
+- New legacy AAC transcoding segments use ADTS (`.aac`) instead of MP4
+  (`.m4a`), whose partially written files cannot be read. Existing `.m4a`
+  segments remain readable.
+
 ### Fixed
+
+- The last segment of every stopped or ended recording run was not indexed
+  because it closed after the last media checkpoint.
 
 - Startup validates optional integrations before starting any recorder, and
   `/start` opens bot help rather than triggering a recording.
