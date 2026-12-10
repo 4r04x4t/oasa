@@ -6,6 +6,59 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Summaries and translations with language models (experimental): a small
+  `internal/llm` package with three providers tried in the order of
+  `OASA_LLM_PROVIDERS` (default `workers-ai,local`): Cloudflare Workers AI on
+  the free tier (reusing the Workers AI account and token; chat model
+  `OASA_LLM_MODEL_WORKERS_AI`, default `@cf/google/gemma-4-26b-a4b-it`;
+  optional `@cf/meta/m2m100-1.2b` translation model; Neurons estimated from
+  the published token prices, booked before sending in the daily budget
+  shared with transcription, and held with `daily_budget` until 00:00 UTC; a
+  403/5035 answer asks for a free model), a local OpenAI-compatible server
+  (`OASA_LLM_LOCAL_URL`, loopback or private addresses only, and
+  `OASA_LLM_LOCAL_MODEL`), and the paid Claude API (`OASA_ANTHROPIC_API_KEY`,
+  `OASA_LLM_MODEL_ANTHROPIC`, default `claude-haiku-5-5`), used only when
+  listed and never for automatic work. Summaries of transcript jobs,
+  programmes and station days (transcripts, programme list and a compact
+  tracklist), map-reduce for long material, with provider, model and prompt
+  version stored; translations of transcripts segment by segment (translated
+  SRT and WebVTT), of summaries and of short texts, cached per text hash,
+  target, provider and model (`OASA_LLM_TARGETS`, default `en,hu`); opt-in
+  automatic day summaries, transcript translations and the summary in the
+  daily notes per station; a summary card and a translated-transcript toggle
+  in the Archive section; summaries and translations in the search; the API
+  `POST /api/llm/summarize`, `POST /api/llm/translate`, `GET /api/llm/results`
+  (with TXT, MD, SRT and VTT downloads), `GET /api/llm/status` and
+  `GET`/`POST /api/llm/auto`, for admins or, with `OASA_LLM_USERS=true`, all
+  users; Telegram `/summary ID [DATE]`, `/translate JOB LANG` and
+  `/ask ID DATE QUESTION` (answers from that day only, with times, or "Not in
+  the archive."). Broadcast text is placed in delimited blocks and never
+  treated as instructions. Only fake providers were used in development and
+  tests.
+- Transcription, extended (experimental): a free-tier Cloudflare Workers AI
+  engine (`@cf/openai/whisper-large-v3-turbo`, `OASA_WORKERS_AI_ACCOUNT` and
+  the write-only `OASA_WORKERS_AI_TOKEN`) with OASA's own daily Neuron budget
+  (`OASA_WORKERS_AI_DAILY_NEURONS`, default 9,500 of the free 10,000; 46.63
+  Neurons per audio minute booked before sending, jobs wait until 00:00 UTC
+  when it is used up, 429 and capacity errors are retried later); an
+  automatic engine order (`OASA_TRANSCRIBE_ENGINES`, default
+  `whisper-local,workers-ai`) in which the paid API is never chosen unless
+  listed and allowed with `OASA_TRANSCRIBE_API_AUTO`; parallel jobs
+  (`OASA_TRANSCRIBE_PARALLEL`); opt-in automatic transcription per station
+  (`speech` with a documented local FFmpeg heuristic and the thresholds
+  `OASA_SPEECH_MIN_SCORE` and `OASA_SPEECH_SILENCE_DB`, `programmes` by title
+  or category, or `all`, inside a daily window), never transcribing a range
+  twice; text-only and JSON (with confidence) downloads per job and TXT, SRT,
+  WebVTT and JSON per day (`GET /api/transcription/day`); a transcript pane in
+  the Archive section synced to playback; the day's transcript in the daily
+  archive notes (in uploaded notes only with the `late_transcripts` opt-in
+  and the rights confirmation); one search over transcript sentences, track
+  titles and programme titles with SQLite full-text search
+  (`GET /api/search`, a Search section, Telegram `/search TEXT [ID]` with
+  open and clip buttons); an engine status panel with the Neuron meter and
+  the queue (`GET /api/transcription/status`); per-station settings at
+  `GET`/`POST /api/transcription/auto`. Only fake Workers AI servers were
+  used in development and tests.
 - Programme guide (EPG): per-station sources from station web pages
   (schema.org JSON-LD, simple regular-expression extraction rules with a
   `{date}` address template), iCalendar feeds (with DAILY/WEEKLY recurrence
@@ -489,6 +542,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   long directory result list gets twice as many probes at once; a second search
   waits up to 30 s for a free `OASA_FINDER_MAX_REQUESTS` slot. A Telegram
   command over `OASA_TELEGRAM_RATE` is refused before it is prepared.
+- Transcription jobs run on the `OASA_TRANSCRIBE_PARALLEL` work pool of the
+  threads and rate limits (one setting, in the Performance group), and
+  language model jobs on a fixed `llm` pool of one; both show their busy and
+  queued jobs in the capacity panel and `/limits`. Transcription and the
+  language models book one shared Workers AI Neuron budget. Telegram
+  `/search` is answered before the bot's write transaction, so a slow
+  full-text search holds no database lock.
+- The transcript queue limit of 20 jobs now counts manual requests only
+  (automatic jobs have their own limit of 100). A request for the same range,
+  engine, model and language as an existing, not failed job returns that
+  job. Transcript downloads also offer `text` (no timestamps) and `json`.
+  The Docker images and install.sh build with the `sqlite_fts5` tag.
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a
   reconnect while it is still playing (the new connection carries it, so the
@@ -606,6 +671,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   covered by a better one. An older binary ignores the table and treats
   duplicates as not completed: it hides them as this version does, but its
   retention does not delete their files.
+  Transcription-plus adds the columns `origin`, `model`, `hold_until` and
+  `hold_reason` to `go_transcript_jobs`, and the tables
+  `go_transcript_line_confidence`, `go_transcribe_auto`, `go_ai_neuron_usage`,
+  `go_search_docs`, `go_search_state` and a full-text table (`go_search_fts5`
+  or `go_search_fts4`), all created at startup. An older binary ignores them:
+  automatic jobs waiting with engine `auto` then fail with "The engine is not
+  configured", and held jobs run without waiting for their hold; transcripts
+  are kept.
+  Summaries and translations add the tables `go_llm_results`,
+  `go_llm_translation_cache`, `go_llm_jobs` and `go_llm_auto`, and allow the
+  kind `llm` in the search index; an index created before this is dropped and
+  rebuilt from its sources at the next start. An older binary ignores the new
+  tables (results stay in `data.db`); its search may still list the
+  summaries and translations indexed before the downgrade, without a label.
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.
 - Telegram bot ID lists and secrets are validated with the other settings,
@@ -763,6 +842,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     instead of `tracks.<ext>`, accept `format=tracklist|timestamps` (with a
     `date`, the day's title log) and `bom=1`, and the TXT export cleans
     control characters and tabs of older rows.
+- Workers AI Neuron budget: refunds and corrections of a reservation now go
+  to the UTC day it was booked on. A transcription chunk or language model
+  call reserved before 00:00 UTC and refunded or settled after it used to
+  credit the new day, which let that day's use exceed the daily budget.
+- Deleting a transcript now also deletes the summaries made from it (its
+  own, the day's and overlapping programmes'), the translations of those
+  summaries, and their search entries, at once and even when no language
+  model is configured any more. Translations of removed summaries are also
+  cleaned up by the always-running search index worker.
+- `OASA_LLM_LOCAL_URL` no longer accepts link-local addresses
+  (169.254.0.0/16, fe80::/10, e.g. the cloud metadata service), the AWS
+  IPv6 metadata address or `.internal` names.
+- The automatic day summary waits until automatic transcription has planned
+  past the day's end (at most six hours after the day), is made again when a
+  transcript of the day is finished after it, and no longer treats a summary
+  made by hand during the day as done.
+- Day SRT and WebVTT downloads (transcripts and translations) use positions
+  in the daily archive file, which leaves out unrecorded time; cue times
+  used to count wall-clock time from 00:00 UTC and drifted by every gap.
+- SRT and WebVTT cues no longer contain blank lines (a translation could
+  contain one), which ended the cue early.
+- A long (map-reduce) summary or question held by the Workers AI budget or
+  a rate limit keeps its finished parts and resumes after them, and a run
+  held by Workers AI falls back to the next provider in
+  `OASA_LLM_PROVIDERS` (for example `local`) before the job is held.
+- The FTS4 search fallback ranks the newest 2000 matches instead of the
+  oldest documents.
+- Search hits of day and programme summaries no longer offer a 12-hour
+  clip, and a redone summary no longer shows up twice.
+- The day material sent to the language model no longer counts blank and
+  no-title metadata rows as played tracks.
+- Telegram `/search TEXT ID`: a trailing number is read as a station ID only
+  when that station exists; `/search "Apollo 11"` keeps the number in the
+  text, and an empty station result says how.
+
 - Recording no longer fails on servers that send a burst of buffered audio
   when a listener connects (most Icecast servers, e.g. SomaFM). The first
   progress reports arrived mid-burst, so the media clock ran ahead of the

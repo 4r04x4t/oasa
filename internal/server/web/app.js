@@ -522,6 +522,7 @@ async function loadTimeline() {
   lastTimeline = data;
   renderTimeline(data);
   scheduleLiveReload();
+  transcriptPaneLoad(station, $("day").value).then(() => llmPaneLoad(station, $("day").value)).catch((err) => notice(err.message));
 }
 
 // renderTimeline draws a loaded timeline in the current display zone; it is
@@ -764,9 +765,12 @@ async function loadTranscripts() {
   const form = $("transcript-form");
   form.hidden = engines.length === 0;
   $("transcript-engines").textContent = engines.length === 0 ? t("Transcription is not configured.")
-    : t("Available: {engines}.", { engines: engines.map((engine) => engine.external ? t("external provider") : t("local (audio stays on this machine)")).join(", ") });
-  updateOptions($("transcript-engine"), engines.map((engine) => [engine.name, engine.external ? t("External provider") : t("Local")]));
-  $("transcript-warning").hidden = !engines.some((engine) => engine.name === $("transcript-engine").value && engine.external);
+    : t("Available: {engines}.", { engines: engines.map((engine) => engine.external ? engineLabel(engine.name) : t("local (audio stays on this machine)")).join(", ") });
+  const choices = engines.map((engine) => [engine.name, engineLabel(engine.name)]);
+  if (data.auto_available) choices.unshift(["auto", engineLabel("auto")]);
+  updateOptions($("transcript-engine"), choices);
+  const chosen = $("transcript-engine").value;
+  $("transcript-warning").hidden = !engines.some((engine) => engine.external && (engine.name === chosen || chosen === "auto"));
   const rows = $("transcript-rows");
   if (rows.contains(document.activeElement)) return;
   rows.replaceChildren();
@@ -776,15 +780,17 @@ async function loadTranscripts() {
     const end = Date.parse(job.end_time);
     cell(row, Number.isNaN(start) || Number.isNaN(end) ? `${job.start_time} – ${job.end_time}`
       : OasaTime.range(start, end, displayZone(zoneOf(job.station_id))));
-    cell(row, job.engine === "local" ? t("Local") : t("External"));
-    const progress = job.status === "completed" ? t("done") : `${t(job.status)} (${job.chunks_done}/${job.chunks_total})`;
+    cell(row, engineLabel(job.engine) + (job.origin === "auto" ? ` (${t("automatic")})` : ""));
+    let progress = job.status === "completed" ? t("done") : `${t(job.status)} (${job.chunks_done}/${job.chunks_total})`;
+    if (job.status === "pending" && job.hold_reason === "daily_budget") progress += " – " + t("waiting for the daily Workers AI budget");
+    if (job.status === "pending" && job.hold_reason === "rate_limited") progress += " – " + t("the provider is busy; retrying later");
     cell(row, job.error ? `${progress}: ${t(job.error)}` : progress);
     const actions = cell(row, "");
     if (job.status === "completed") {
-      for (const format of ["txt", "srt", "vtt"]) {
+      for (const format of ["txt", "text", "srt", "vtt", "json"]) {
         const link = document.createElement("a");
         link.href = `/api/transcripts/${encodeURIComponent(job.id)}/download?format=${format}`;
-        link.textContent = format.toUpperCase();
+        link.textContent = format === "text" ? t("text only") : format.toUpperCase();
         actions.append(link, " ");
       }
     }
@@ -943,7 +949,7 @@ $("daily-form").addEventListener("submit", async (event) => {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -2238,7 +2244,7 @@ function poolName(name) {
   return ({
     exports: t("Exports and clips"), renders: t("Daily archive renders"), index: t("Segment indexing"),
     finder: t("Stream finder searches"), epg: t("Programme guide fetches"), observer: t("Icecast observer fetches"),
-    transcribe: t("Transcription jobs"),
+    transcribe: t("Transcription jobs"), llm: t("Language model jobs"),
   })[name];
 }
 function limitName(name) {

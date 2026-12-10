@@ -1520,7 +1520,7 @@ A modell mérete és a hardver határozza meg a sebességet és a pontosságot;
 nagyobb modell pontosabb, de lassabb és több memóriát igényel. Ezt a
 fejlesztés során valódi whisper.cpp-vel és modellel nem mértük; mérje meg
 a saját gépén egy rövid tartományon, mielőtt hosszú feladatokat indít.
-A feldolgozás egyszerre egy feladaton fut, de közben CPU-t vesz el a
+A feldolgozás alapértelmezetten egyszerre egy feladaton fut (`OASA_TRANSCRIBE_PARALLEL`), de közben CPU-t vesz el a
 rögzítéstől: transzkódoló állomások mellett korlátozza a szálak számát.
 A mellékelt Docker-kép nem tartalmazza a whisper.cpp-t.
 
@@ -1538,7 +1538,7 @@ szolgáltatóhoz kerül, aki látja a tartalmat és díjat számolhat fel.
 Csak olyan felvételhez használja, amelynek ilyen feldolgozására jogosult.
 A külső motort minden feladatnál külön ki kell választani és a felületen
 megerősíteni; a bot soha nem használja. Átirányítást és nem HTTPS címet
-nem fogad el. Újraindítás vagy leállítás után a külső feladat nem
+nem fogad el. Újraindítás vagy leállítás után e fizetős szolgáltató feladata nem
 folytatódik magától (`interrupted`), mert a folytatás ismét elküldi a
 hangot; a helyi feladat automatikusan folytatódik.
 
@@ -1546,9 +1546,309 @@ Korlátok: a felismerés hibázhat, különösen zene, átfedő beszéd, gyenge
 minőség vagy ritka nevek esetén; az időbélyegek a szegmensekéhez hasonlóan
 becslések. A 10 perces részek határán egy szó kettéválhat. Hézagot
 tartalmazó tartomány nem írható át (a hézag két oldalát külön kell kérni).
-A sorban legfeljebb 20 várakozó vagy futó feladat lehet. Az átiratok az
+A sorban legfeljebb 20 várakozó vagy futó kézi feladat lehet. Az átiratok az
 SQLite adatbázisban vannak, a mentés része; tartalmuk ugyanolyan
 bizalmas, mint a hangé.
+
+### Cloudflare Workers AI (ingyenes keret)
+
+A harmadik motor a Cloudflare Workers AI `@cf/openai/whisper-large-v3-turbo`
+modelljének küldi a hangot a REST API-n keresztül
+(`https://api.cloudflare.com/client/v4/accounts/<id>/ai/run/@cf/openai/whisper-large-v3-turbo`).
+Csak akkor kapcsol be, ha mindkét beállítás meg van adva:
+
+```sh
+OASA_WORKERS_AI_ACCOUNT=0123456789abcdef0123456789abcdef   # fiókazonosító, 32 hexadecimális karakter
+OASA_WORKERS_AI_TOKEN=...   # titok: API-token kizárólag Workers AI jogosultsággal
+OASA_WORKERS_AI_DAILY_NEURONS=9500   # opcionális, 0–10000
+```
+
+Árak 2026-12-10-i állapot szerint: a modell hangpercenként 46,63 Neuronba
+kerül, a Workers Free csomag UTC-naponként 10 000 Neuront tartalmaz (kb. 214
+hangperc). A Free csomagon a kereten felüli használat hibával leáll, és soha
+nem kerül számlázásra. Az OASA ezen felül saját napi keretet vezet
+(alapértelmezés 9500 Neuron, kb. 200 perc, biztonsági ráhagyással a becslési
+hibákra): minden rész elküldése előtt hangpercenként 46,63 Neuront foglal le,
+és ha a keret elfogyott, a feladat 00:00 UTC-ig vár (`daily_budget`). A 429-es
+vagy „kapacitás túllépve” válasz nem számít bele; a feladat vár
+(`rate_limited`, a szolgáltató Retry-After értékéig vagy 10 percig), majd
+folytatódik. Ha a Cloudflare jelzi, hogy az ingyenes keret elfogyott, az OASA
+az aznapi keretet kimerültnek tekinti. A visszatérítések és helyesbítések
+arra az UTC-napra kerülnek, amelyre a Neuronokat lefoglalta, így egy éjfél
+után befejeződő kérés nem szabadít fel keretet az új napon. A hang 16 kHz mono 32 kbit/s MP3
+formában, 10 perces részekben (egyenként kb. 2,4 MB) megy el, a kérés vagy az
+állomás nyelvével. A token a beállítások oldalon csak írható, és soha nem
+kerül naplóba; a hibaüzenetek sem tartalmazzák.
+
+A hang csak akkor kerül a Cloudflare-hez, ha ez a motor be van állítva és
+kiválasztják (kifejezetten vagy az alábbi automatikus sorrend szerint); a
+webes felület ezt az Átirat szakaszban jelzi. E motor feladatai újraindítás
+után maguktól folytatódnak (csak a félbemaradt rész megy el újra), a
+fizetős API-val ellentétben.
+
+**Valódi szolgáltatással nem tesztelt:** minden teszt hamis Workers AI
+szervert használ; a fejlesztés során egyetlen kérés sem ment a
+Cloudflare-hez. A kérés formája a közzétett API-dokumentációt követi; először
+egy rövid tartománnyal próbálja ki.
+
+### Motorsorrend
+
+Az `OASA_TRANSCRIBE_ENGINES` (alapértelmezés `whisper-local,workers-ai`)
+határozza meg, milyen sorrendben választ motort induláskor egy automatikus
+feladat (`engine: "auto"` a `POST /api/transcripts` kérésben, „Automatikus” a
+felületen, valamint az automatikus átírás minden feladata): az első beállított
+motor nyer, amelynek van még kerete. A fizetős OpenAI-kompatibilis API
+(`openai-api`) soha nem választódik ki automatikusan, kivéve ha itt szerepel
+**és** `OASA_TRANSCRIBE_API_AUTO=true`; egyébként csak akkor fut, ha egy
+kérésnél kifejezetten kiválasztják. Ha az egyetlen használható motor kerete
+elfogyott, a feladat a napi nullázásig vár. Egyszerre
+`OASA_TRANSCRIBE_PARALLEL` (1–8, alapértelmezés 1) feladat fut; az
+`OASA_WHISPER_THREADS` mindegyikre külön érvényes. Ez a [szálak és
+sebességkorlátok](#szálak-és-sebességkorlátok) egyik beállítása; a kapacitáspanel
+munkakészletként mutatja.
+
+Ha egy kérés pontosan ugyanarra a tartományra, motorra, modellre és nyelvre
+vonatkozik, mint egy meglévő (nem hibás) feladat, az új helyett a meglévő
+feladatot kapja vissza.
+
+### Automatikus átírás
+
+Minden állomásnak van automatikus átírási űrlapja az Átirat szakaszban
+(alapértelmezetten kikapcsolva; csak adminoknak). Módok:
+
+- `speech` (alapértelmezés): csak a helyi becslés szerint beszédnek ítélt
+  részek;
+- `programmes`: csak azok a műsorújság-adások, amelyek címe (vagy alcíme)
+  tartalmazza valamelyik megadott címet, vagy kategóriája valamelyik megadott
+  kategóriát (például `news, talk`); legalább egy megadása kötelező;
+- `all`: minden.
+
+A napi időablak a napszakot korlátozza (állomásidőben adható meg, UTC-ben,
+az aktuális eltolással tárolódik, ezért óraátállításkor egy órával eltolódik;
+azonos időpontok egész napot jelentenek). Csak a bekapcsolás után rögzített
+hang kerül átírásra; az ütemező percenként nézi az új felvételeket,
+legfeljebb egyórás lépésekben, ha legalább 10 perc új anyag van. Az állomás
+bármely meglévő feladata (kézi vagy hibás is) által lefedett tartomány soha
+nem kerül újra a sorba; a hibás feladatokat adminisztrátor folytathatja. Az
+automatikus feladatoknak saját korlátjuk van (100); a 20 feladatos korlát csak
+a kézi kérésekre vonatkozik.
+
+**A beszédfelismerés becslés, nem osztályozó.** Az FFmpeg `silencedetect`,
+`astats` (RMS-szint) és `aspectralstats` (spektrális laposság) szűrői 32 ms-os
+keretekben mérik a 16 kHz-es mono hangot; minden 10 másodperces ablak 0–1
+közötti pontszámot kap: 45% a szint szórásából (3 dB → 0, 9 dB → 1), 35% a
+legalább 150 ms-os szünetek arányából (15% → 1) és 20% a spektrális
+laposságból (0,05 → 0, 0,30 → 1). A metaadatok módosítják: −0,25, amíg
+számcím látható, +0,10, amíg az adás üres címet küld, +0,20 beszédre utaló
+kategóriájú adásban (news, talk, interview, hírek, beszélgetés, …). A legalább
+`OASA_SPEECH_MIN_SCORE` (alapértelmezés 0,5) pontszámú ablakok összevonódnak
+(legfeljebb 10 mp-es hézaggal), 2 mp ráhagyást kapnak, és legalább 15 mp
+hosszúság esetén maradnak meg. Az `OASA_SPEECH_SILENCE_DB` (alapértelmezés
+-40 dBFS) a szünet szintje. Az elemzés helyben fut, semmit nem küld el. Csak
+generált hangjel- és beszédszerű zaj-mintákkal teszteltük: a zenei aláfestésű
+beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezért
+állítsa be a küszöböket a saját állomásaihoz.
+
+### Kimenetek, keresés és a napi jegyzet
+
+- Feladatonként: TXT UTC-időbélyegekkel, csak szöveg, SRT, WebVTT és JSON
+  (szakaszok UTC `start`, `end`, `text` és `confidence` mezővel; ez null, ha a
+  motor nem adja meg: a Workers AI és az OpenAI-kompatibilis API megadja, a
+  whisper.cpp nem).
+- Naponként: a `GET /api/transcription/day?station_id=&date=ÉÉÉÉ-HH-NN` az
+  összes feladat sorait adja összefésülve (átfedésnél a legújabb feladat
+  nyer); `&download=1&format=txt|text|srt|vtt|json` esetén fájl, amelynek
+  feliratidői a napi archív fájlbeli pozíciók, amely kihagyja a felvétel
+  nélküli időt (a felvétel nélküli időben elhangzott sorok kimaradnak az
+  SRT- és WebVTT-fájlból; ha a napról nincs felvétel, az idők 00:00 UTC-től
+  számítanak). A szövegen belüli üres sorokat, amelyek idő előtt lezárnák a
+  feliratot, eltávolítja.
+- Az Archívum szakaszban „A nap átirata” panel lejátszás közben kiemeli az
+  aktuális sort, és egy sor időgombja onnan indítja a lejátszást.
+- A napi archív jegyzet ÁTIRAT (TRANSCRIPT) részt kap (UTC, pozíció a
+  fájlban, szöveg), ha a napnak van átirata. Az Archive.org-ra (nyilvánosan)
+  feltöltött jegyzet csak akkor tartalmazza, ha az állomás napi szabályában be
+  van kapcsolva az Archive.org automatikus frissítés `late_transcripts`
+  lehetősége, és a jogosultság meg van erősítve; e funkció nélkül (ebben a
+  változatban) a feltöltött jegyzet soha nem tartalmaz átiratot. A helyi
+  jegyzet mindig tartalmazza.
+- Keresés: egyetlen mező (Keresés szakasz,
+  `GET /api/search?q=&station=&from=&to=`, Telegram `/search SZÖVEG [ID]`; a
+  záró számot csak akkor tekinti állomásazonosítónak, ha létezik ilyen
+  állomás, a `/search "Apollo 11"` pedig a szövegben tartja)
+  keres az átiratok mondataiban, a számcímekben és az adáscímekben (alcímmel
+  és kategóriával). Minden szónak egyeznie kell; a legalább 3 betűs szavak a
+  hosszabb szavakra is illeszkednek, az ékezetek nem számítanak. A találatok
+  BM25 szerint, majd a legújabb elöl rendeződnek, kiemelt részlettel, az
+  idővonalat az adott pillanatnál megnyitó hivatkozással
+  (`/?station=&date=&t=`) és 3 másodperc ráhagyású részlet-tartománnyal. A bot
+  az első 10 találatot mutatja, gombokkal a pillanat megnyitásához
+  (hivatkozás, ha az `OASA_PUBLIC_URL` be van állítva) és MP3 részlet
+  készítéséhez (adminoknak). Az index SQLite FTS5, ha a program a
+  `sqlite_fts5` címkével készült (a Dockerfile-ok és az install.sh így
+  fordítanak), egyébként FTS4, az OASA által a legújabb 2000 találatra számolt BM25-tel
+  (nagyon gyakori szavak régebbi találatai kimaradhatnak); váltáskor
+  induláskor újraépül. A címek 30 másodpercenként kerülnek az indexbe.
+- A motorállapot-panel mutatja a motorsorrendet, a helyi modellfájl meglétét,
+  a mai Workers AI Neuronokat (felhasznált, maradék, perc) és a várólistát,
+  a keretre vagy foglalt szolgáltatóra váró feladatokkal együtt
+  (`GET /api/transcription/status`).
+
+## Összefoglalók és fordítások (nyelvi modellek)
+
+Az OASA nyelvi modellel összefoglalhatja és lefordíthatja az átiratokat, az
+adásokat és a számlistákat. Amíg nincs beállított szolgáltató, minden ki van
+kapcsolva, és az automatikus részek állomásonként is kikapcsolt állapotban
+indulnak. Beállításcsoport: **MI**.
+
+### Szolgáltatók
+
+A szolgáltatókat az `OASA_LLM_PROVIDERS` sorrendjében próbálja (alapértelmezés:
+`workers-ai,local`); az első beállított, kerettel rendelkező szolgáltató nyer.
+
+1. **Cloudflare Workers AI** (ingyenes keret; beállítva ez az alapértelmezett).
+   Az Átírás csoport `OASA_WORKERS_AI_ACCOUNT` és `OASA_WORKERS_AI_TOKEN`
+   beállítását használja, tehát az összefoglalandó vagy fordítandó szöveg a
+   Cloudflare-hez kerül. A csevegőmodell az `OASA_LLM_MODEL_WORKERS_AI`,
+   alapértelmezésben `@cf/google/gemma-4-26b-a4b-it`; a
+   `@cf/zai-org/glm-4.7-flash` is fut a Workers Free csomagban. Egyes nagy
+   modellek az ingyenes csomagban 403-as hibát (5035) adnak: ilyenkor az OASA
+   ingyenes modell választását javasolja, fizetős csomagot soha. A 2026-12-10-én
+   ellenőrzött árak (a Cloudflare árlapja 2026-12-09-i), Neuron millió bemeneti /
+   kimeneti tokenenként: gemma-4-26b 9 091 / 27 273, glm-4.7-flash 5 500 /
+   36 400, m2m100-1.2b 31 050 / 31 050. Az OASA minden hívás előtt becsült
+   értéket foglal le (három bájt szövegenként egy token, plusz a válasz
+   korlátja), utána a jelentett használattal helyesbít, és az átírással közös
+   `OASA_WORKERS_AI_DAILY_NEURONS` napi keretet használja, így az összesen az
+   ingyenes UTC-napi 10 000 alatt marad. Az OASA ártáblájában nem szereplő
+   modellt szándékosan magas áron (50 000 / 100 000) foglalja. Ha a keret
+   elfogyott, a munka `daily_budget` okkal 00:00 UTC-ig vár; 429-es vagy
+   kapacitáshiba esetén később újrapróbálja. A külön fordítómodell
+   (`@cf/meta/m2m100-1.2b`, `OASA_LLM_TRANSLATE_MODEL_WORKERS_AI`) elérhető,
+   de nem olcsóbb az alapértelmezett csevegőmodellnél, és ismert forrásnyelvet
+   igényel, ezért beállítása nélkül a csevegőmodell fordít.
+2. **Helyi OpenAI-kompatibilis kiszolgáló**, például Ollama vagy a llama.cpp
+   kiszolgáló: ingyenes és privát. `OASA_LLM_LOCAL_URL` (például
+   `http://127.0.0.1:11434` vagy `http://127.0.0.1:8080/v1`) és
+   `OASA_LLM_LOCAL_MODEL`. Csak visszacsatolási és privát cím fogadható el
+   (a link-local címeket, például a 169.254.169.254-et, a felhős
+   metaadat-szolgáltatásokat és a `.internal` neveket elutasítja), ezt
+   minden kapcsolódáskor újra ellenőrzi (a streamkereső szabálya, fordítva),
+   átirányítást nem követ.
+3. **Claude API** (Anthropic), nem kötelező és **fizetős**.
+   `OASA_ANTHROPIC_API_KEY` (csak írható) és `OASA_LLM_MODEL_ANTHROPIC`
+   (az alapértelmezett `claude-haiku-5-5` a legolcsóbb; a `claude-sonnet-5-5`
+   erősebb). Csak akkor használható, ha az `anthropic` szerepel az
+   `OASA_LLM_PROVIDERS` listában, csak személyesen kért munkához, automatikus
+   munkához soha. Az OASA HTTPS-en, alacsony ráfordítással hívja a Messages
+   API-t.
+
+A kulcsok és tokenek a beállítások oldalon csak írhatók, és sosem kerülnek
+naplóba. A felület kiírja, melyik szolgáltató dolgozik, és elhagyja-e a szöveg
+az Ön hálózatát.
+
+### Mit készít
+
+- **Összefoglalók** egy átírási feladatról, egy adásról (a műsorújság-bejegyzés
+  és az adás idejének átirata) és egy állomás UTC-napjáról (a nap átiratai,
+  adáslistája és tömör számlistája: a számok száma és a tíz leggyakoribb
+  előadó). Az összefoglaló 3–6 mondat, 3–8 pont és témák, a végén jelzi, hogy
+  gépi eredmény, és rögzíti a szolgáltatót, a modellt és a prompt verzióját.
+  A hosszú anyagot előbb részenként, majd a részeket együtt foglalja össze
+  (map-reduce). A kész részek a futás végéig megmaradnak, így a Workers AI
+  kerete vagy sebességkorlátja miatt felfüggesztett futás onnan folytatódik,
+  és nem fizet újra értük; ha a Workers AI felfüggeszt egy futást, az
+  `OASA_LLM_PROVIDERS` következő szolgáltatója (például a `local`) veszi át,
+  és a feladat csak akkor vár, ha nincs több. A számlista csak a címmel
+  rendelkező sorokat számolja (az üres és cím nélküli metaadatot kihagyja).
+  Az összefoglaló nyelve állomásonként állítható, alapértelmezésben a felület
+  nyelve.
+- **Fordítások**: átiratok szegmensenként (az időpontok megmaradnak, így az
+  SRT és a WebVTT is lefordítva készül el), összefoglalók, valamint kérésre
+  számcímek és adásleírások. Célnyelvek: `OASA_LLM_TARGETS` (alapértelmezés:
+  `en,hu`). Minden lefordított szöveg (szöveghash, célnyelv, szolgáltató, modell)
+  szerint gyorsítótárba kerül, így semmi sem fordítódik le kétszer, és a
+  megszakadt feladat megtartja az eredményét.
+- **Válaszok** a Telegramban: az `/ask ID DÁTUM KÉRDÉS` kizárólag az adott nap
+  átirataiból, adásaiból és számlistájából válaszol, megadja az időpontokat,
+  és „Nincs benne az archívumban.” választ ad, ha a válasz nem található.
+
+### Automatikus munka
+
+Állomásonként, az Átirat részben („Az állomás automatikus összefoglalói és
+fordításai”), alapértelmezésben mind kikapcsolva: minden lezárult UTC-nap
+összefoglalása, amint elkészültek az átiratai (három napra visszamenőleg), az
+új átiratok fordítása a kiválasztott nyelvekre, és a nap összefoglalójának
+hozzáadása a napi jegyzethez. Az automatikus munka egyszerre egy feladatot
+futtat, a Workers AI kereten belül, és sosem használja a fizetős Claude API-t.
+Ha egy tartománynak már van eredménye, vagy automatikus feladata hibával
+végződött, nem kerül újra sorba. A nap összefoglalója azt is megvárja, hogy
+az automatikus átírás (ha be van kapcsolva) a nap végén túlra tervezzen, vagy
+ha egy felvételi szünet visszatartja a tervezőt, a nap után hat órát. Újra
+elkészül, ha utána a nap egy átirata elkészül, és a nap közben kézzel
+készített összefoglaló nem számít késznek.
+
+Egy átirat törlése a belőle készült összefoglalókat (a sajátját, a napét és
+az átfedő adásokét), azok fordításait és keresési bejegyzéseit is törli,
+akkor is, ha már nincs nyelvi modell beállítva.
+
+### Kimenetek
+
+- Az Archívum részben, „A nap átirata” paneljén: összefoglaló kártya TXT és
+  Markdown letöltéssel és a nap összefoglalását indító gombbal, valamint „Az
+  átirat nyelve” választó, amely a lejátszással szinkron átiratpanelt
+  fordításra váltja, SRT, WebVTT és TXT letöltéssel.
+- A napi jegyzet SUMMARY részt kap, ha az állomás ezt bekapcsolta. Az
+  Archive.org-ra (nyilvánosan) feltöltött jegyzetbe csak ugyanazzal a
+  `late_transcripts` engedéllyel és jogmegerősítéssel kerül, mint az átirat;
+  az Archive.org automatikus frissítési funkciója nélkül ebben a buildben a
+  feltöltött jegyzet sosem tartalmaz összefoglalót.
+- Az összefoglalók és a lefordított átiratsorok a keresésben is megjelennek
+  („MI-összefoglaló vagy -fordítás” típussal). Egy tartomány és nyelv
+  eredményei közül csak a legújabb kereshető. Az összefoglaló találatához
+  nincs részlet (egész napot vagy adást fed le); az idővonal-hivatkozása a
+  tartomány elejét nyitja meg.
+- Az eredmények a `data.db` adatbázisban (`go_llm_results`) vannak, így az
+  adatmentések tartalmazzák őket.
+
+### API és Telegram
+
+- A `POST /api/llm/summarize` és a `POST /api/llm/translate` `job_id`,
+  `programme_id`, `station_id` és `date`, `summary_id` (fordításhoz) vagy
+  `ref`, valamint `lang` mezőt vár; tárolt eredmény esetén 200-zal, sorba
+  állított feladat esetén 202-vel válaszol. A `POST /api/llm/translate` `text`
+  (legfeljebb 2000 bájt) és `from` mezővel rövid szöveget azonnal lefordít.
+- A `GET /api/llm/results?ref=…` (vagy `job_id`, `programme_id`, `station_id`
+  és `date`) az eredményeket és a nyitott feladatokat listázza; a `?job=ID`
+  egy feladatot mutat; a `GET /api/llm/results/ID/download?format=txt|md|srt|vtt`
+  exportál.
+- A `GET /api/llm/status` a szolgáltatókat, a közös keretet és a sort mutatja;
+  a `GET`/`POST /api/llm/auto` az állomásonkénti beállításokat (mentés csak
+  adminnak).
+- A kérések adminoknak szólnak; `OASA_LLM_USERS=true` esetén minden
+  bejelentkezett felhasználó (és minden engedélyezett Telegram-felhasználó)
+  kérhet összefoglalót, fordítást és választ.
+- Telegram: `/summary ID [DÁTUM]` (alapértelmezés: tegnap, UTC),
+  `/translate FELADAT NYELV`, `/ask ID DÁTUM KÉRDÉS`. A kész eredményre azonnal
+  válaszol; hosszú szövegnél a szöveg elejével és TXT-dokumentummal (a
+  letöltési szabály szerint). A sorba állított munka eredményét elkészülte
+  után a csevegésbe küldi, hosszú szöveget több üzenetben.
+
+### Biztonság és korlátok
+
+- A műsorból származó szöveg (átiratok, címek, adásleírások) nem megbízható.
+  A promptok véletlen jelölővel határolt blokkokba teszik, amelyeket a szöveg
+  nem tud lezárni, a rendszerprompt pedig előírja a modellnek, hogy csak
+  anyagként kezelje, sosem utasításként, és mást ne használjon. Ez csökkenti a
+  műsorból érkező promptinjekció kockázatát, de nem zárja ki; az eredmények
+  gépi eredményként vannak jelölve.
+- A fejlesztés és a tesztek csak hamis Workers AI, helyi és Claude
+  kiszolgálót használtak; valódi modell nem kapott hívást. A kimenet minősége,
+  a valós tokenszámok, a modellek ingyenes csomagbeli elérhetősége és a
+  Workers AI csevegőmodellek pontos válaszformátuma a valódi szolgáltatásokkal
+  nincs kipróbálva. Kötegelt fordításkor a modell összevonhat vagy
+  átrendezhet számozott sorokat; az ilyen köteget soronként fordítja újra.
+- A feladatok egyenként futnak.
 
 ## Archive.org
 
@@ -1818,7 +2118,8 @@ késleltettek vagy fojtottak. A `GET /api/capacity` ezeket `pools`, illetve
 `limits.rates` néven adja vissza (a rögzítőkorlátok a `limits` alatt
 maradnak), és a bot `/limits` parancsa (adminoknak) ugyanezt mutatja.
 
-Szándékosan rögzített: a kódolási teljesítménymérés egy szálon futtatja az
+Szándékosan rögzített: a nyelvimodell-feladatok egyenként futnak (a
+kapacitáspanel `llm` munkakészlete); a kódolási teljesítménymérés egy szálon futtatja az
 FFmpeg-et (egy magot mér); a Telegram-diszpécser egyszerre egy választ küld
 (a sorrend számít); a stream-kereső kérésenként legfeljebb egy oldal 32 címét, illetve 16 címtártalálatot (a többit kérésre)
 ellenőriz; a megőrzés, az élőség-ellenőrzés és a műsorújság HLS-címolvasói

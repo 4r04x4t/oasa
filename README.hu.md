@@ -85,9 +85,20 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   Telegram `/metalog` paranccsal. Részletek:
   [címek](docs/experimental-go.hu.md#címek-és-csak-címeket-gyűjtő-állomások).
 - Kísérleti, kérésre készülő átirat (legfeljebb 4 órás tartomány) helyi
-  whisper.cpp-vel, vagy kifejezett beállítással külső OpenAI-kompatibilis
-  szolgáltatóval; TXT/SRT/VTT letöltés. Részletek:
+  whisper.cpp-vel, a Cloudflare Workers AI ingyenes keretével (napi
+  Neuron-kerettel), vagy kifejezett beállítással külső OpenAI-kompatibilis
+  szolgáltatóval; állomásonként bekapcsolható automatikus átírás (beszéd,
+  kiválasztott adások vagy minden); TXT/SRT/VTT/JSON letöltés feladatonként és
+  naponként, lejátszással szinkron átiratpanel, és egyetlen keresés az
+  átiratokban, számcímekben és adáscímekben (Telegram `/search` is). Részletek:
   [átirat](docs/experimental-go.hu.md#átirat-beszédfelismerés).
+- Összefoglalók és fordítások (kísérleti): átiratok, adások és teljes napok
+  gépi összefoglalója, átiratok (lefordított SRT/VTT-vel), összefoglalók és
+  adásszövegek fordítása, valamint Telegram `/summary`, `/translate` és
+  `/ask`; a Cloudflare Workers AI ingyenes keretével (az átírással közös
+  Neuron-kerettel), helyi OpenAI-kompatibilis kiszolgálóval (pl. Ollama),
+  vagy csak kifejezett felsorolás esetén a fizetős Claude API-val. Részletek:
+  [összefoglalók és fordítások](docs/experimental-go.hu.md#összefoglalók-és-fordítások-nyelvi-modellek).
 - Napi archívum: az állomás minden lezárult UTC-napja egy FLAC (vagy
   változatlan) fájlban és egy minden hézagot és címet felsoroló jegyzetfájlban,
   helyben megőrizve, és kérésre naponként nyilvános Archive.org elembe

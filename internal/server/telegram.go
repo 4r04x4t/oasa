@@ -38,6 +38,8 @@ type TelegramCommands struct {
 	Downloads string
 	// Limits answers /limits; nil reports the defaults with no activity.
 	Limits *limits.Registry
+	// LLM enables /summary, /translate and /ask; nil means off.
+	LLM *LLMConfig
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -61,6 +63,7 @@ var helpLines = []string{
 	"/start_recording ID and /stop_recording ID - recording (admin)",
 	"/transcribe ID START END - local transcript, at most 4 hours (admin)",
 	"/transcript JOB - transcript",
+	"/search TEXT [ID] - search transcripts, titles and programmes",
 	"/programmes ID [DATE] [PAGE] - programme guide (UTC)",
 	"/programme_clip PROGRAMME - MP3 clip of a programme (admin)",
 	"/top ID [24h|7d|30d] - most played tracks",
@@ -92,6 +95,10 @@ func (h *TelegramCommands) HandleReply(ctx context.Context, tx *sql.Tx, update t
 		return h.getDay(ctx, tx, update)
 	case "metalog":
 		return h.metalog(ctx, tx, update)
+	case "search":
+		return h.searchReply(ctx, tx, update.Argument)
+	case "summary", "translate", "ask":
+		return h.llmReply(ctx, tx, update)
 	}
 	text, err := h.handleText(ctx, tx, update)
 	return telegram.Reply{Text: text}, err
@@ -115,6 +122,10 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.queueTranscript(ctx, tx, update.Argument)
 	case "transcript":
 		return h.showTranscript(ctx, tx, update.Argument)
+	case "splay":
+		return h.searchMoment(ctx, tx, update.Argument)
+	case "sclip":
+		return h.searchClip(ctx, tx, update.Argument)
 	case "timeline":
 		return h.timelineReport(ctx, tx, update.Argument)
 	case "programmes":

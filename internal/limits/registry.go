@@ -14,7 +14,11 @@ const (
 	PoolEPG        = "epg"
 	PoolObserver   = "observer"
 	PoolTranscribe = "transcribe"
-	PoolUploads    = "upload"
+	// PoolLLM runs language model jobs; it has no setting and runs one job
+	// at a time, so a local model server or the shared Workers AI budget
+	// is never asked for two answers at once.
+	PoolLLM     = "llm"
+	PoolUploads = "upload"
 )
 
 // Limiter names.
@@ -68,6 +72,7 @@ func New(cfg Config) *Registry {
 		NewPool(PoolEPG, cfg.EPGParallel),
 		NewPool(PoolObserver, cfg.ObserverParallel),
 		NewPool(PoolTranscribe, cfg.TranscribeParallel),
+		NewPool(PoolLLM, 1),
 	} {
 		r.pools = append(r.pools, p)
 		r.byName[p.Name] = p

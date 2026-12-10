@@ -17,6 +17,7 @@ var poolLabels = map[string]string{
 	limits.PoolEPG:        "Programme guide fetches",
 	limits.PoolObserver:   "Icecast observer fetches",
 	limits.PoolTranscribe: "Transcription jobs",
+	limits.PoolLLM:        "Language model jobs",
 }
 
 // limitLabels name the rate limits in /limits.

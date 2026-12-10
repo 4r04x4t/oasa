@@ -289,6 +289,14 @@ func TestCapacityReportsPoolsAndLimits(t *testing.T) {
 	if first["name"] != limits.PoolExports || first["size"] != float64(2) || first["queued"] != float64(1) {
 		t.Fatalf("pools: %v", pools)
 	}
+	// Transcription and language model jobs run on the shared pools too.
+	names := map[string]bool{}
+	for _, p := range pools {
+		names[p.(map[string]any)["name"].(string)] = true
+	}
+	if !names[limits.PoolTranscribe] || !names[limits.PoolLLM] || !names[limits.PoolObserver] {
+		t.Fatalf("pools: %v", pools)
+	}
 	report := (&TelegramCommands{Language: "hu", Limits: s.Limits}).limitsReport()
 	if !strings.Contains(report, "Exportok és részletek: 0/2") || !strings.Contains(report, "Sebességkorlátok") {
 		t.Fatalf("Hungarian /limits: %s", report)

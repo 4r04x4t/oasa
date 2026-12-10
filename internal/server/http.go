@@ -60,6 +60,12 @@ type Server struct {
 	// Transcribers maps "local" and, only when explicitly configured,
 	// "cloud" to speech-to-text engines.
 	Transcribers map[string]transcribe.Engine
+	// Transcription holds the automatic-selection, budget, parallelism and
+	// speech detection settings; nil means the defaults.
+	Transcription *TranscriptionConfig
+	// LLM holds the language model providers for summaries and
+	// translations; nil means none are configured.
+	LLM *LLMConfig
 	// transcriptChunk overrides the 10-minute transcription chunk in tests.
 	transcriptChunk time.Duration
 	Secure          bool
@@ -190,7 +196,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusForbidden, "Invalid request origin")
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && user.Role != "admin" {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && user.Role != "admin" && !s.llmUserRequest(r) {
 		failure(w, http.StatusForbidden, "Administrator rights required")
 		return
 	}
@@ -290,6 +296,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.createTranscript(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/transcripts/"):
 		s.transcriptAction(w, r)
+	case r.URL.Path == "/api/search" || strings.HasPrefix(r.URL.Path, "/api/transcription/"):
+		s.transcriptionAPI(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/llm/"):
+		s.llmAPI(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/shares/") && r.Method == http.MethodDelete:
 		s.revokeShare(w, r)
 	case r.URL.Path == "/api/observer" || strings.HasPrefix(r.URL.Path, "/api/observer/"):

@@ -210,6 +210,7 @@ func (s *Server) limitsSnapshot(ctx context.Context) limits.Snapshot {
 		limits.PoolExports:    `SELECT COUNT(*) FROM export_jobs WHERE id LIKE 'go-%' AND status='pending'`,
 		limits.PoolRenders:    `SELECT COUNT(*) FROM go_daily_archive_days WHERE status='pending'`,
 		limits.PoolTranscribe: `SELECT COUNT(*) FROM go_transcript_jobs WHERE status='pending'`,
+		limits.PoolLLM:        `SELECT COUNT(*) FROM go_llm_jobs WHERE status='pending'`,
 	}
 	for i, p := range snap.Pools {
 		if query, ok := queued[p.Name]; ok {

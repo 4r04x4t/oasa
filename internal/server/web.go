@@ -34,6 +34,10 @@ func serveWeb(w http.ResponseWriter, r *http.Request, language string) bool {
 		path, contentType = "web/observer.js", "text/javascript; charset=utf-8"
 	case "/assets/stats.js":
 		path, contentType = "web/stats.js", "text/javascript; charset=utf-8"
+	case "/assets/transcription.js":
+		path, contentType = "web/transcription.js", "text/javascript; charset=utf-8"
+	case "/assets/llm.js":
+		path, contentType = "web/llm.js", "text/javascript; charset=utf-8"
 	case "/assets/style.css":
 		path, contentType = "web/style.css", "text/css; charset=utf-8"
 	case "/assets/i18n/" + i18n.Hungarian + ".json":

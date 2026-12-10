@@ -580,7 +580,7 @@ func (s *Server) trackStatsPlays(w http.ResponseWriter, r *http.Request, id int6
 	jsonResponse(w, http.StatusOK, map[string]any{"key": key, "plays": out})
 }
 
-// Prepare answers /top and /plays before the dispatcher's write
+// Prepare answers /top, /plays and /search before the dispatcher's write
 // transaction. They only read, for up to trackStatsTelegramBudget, so they
 // hold no lock that would make the recorder's indexing wait, and a commit
 // by another writer meanwhile cannot make the reply's write fail.
@@ -589,6 +589,9 @@ func (h *TelegramCommands) Prepare(ctx context.Context, db *sql.DB, update teleg
 	case "top", "plays":
 		text, err := h.trackStatsCommand(ctx, db, update.Command, update.Argument)
 		return telegram.Reply{Text: text}, err == nil, err
+	case "search":
+		reply, err := h.searchReply(ctx, db, update.Argument)
+		return reply, err == nil, err
 	}
 	return telegram.Reply{}, false, nil
 }

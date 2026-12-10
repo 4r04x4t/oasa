@@ -134,3 +134,12 @@ tr.observer-offline { opacity: .65; }
 .stats-hours .bar { fill: #3a6fb0; fill: light-dark(#3a6fb0, #8ab4ec); }
 .stats-hours text { fill: currentColor; font-size: 10px; }
 #stats-custom { grid-column: 1 / -1; }
+.transcript-lines { max-height: 22rem; overflow-y: auto; padding-left: 0; list-style: none; }
+.transcript-lines li { padding: .15rem .25rem; border-radius: .25rem; }
+.transcript-lines li.current { background: light-dark(#fff1c2, #4a3d12); }
+.transcript-lines .transcript-time { min-height: 2rem; padding: .1rem .5rem; font-variant-numeric: tabular-nums; }
+.transcript-lines .low-confidence { opacity: .7; font-style: italic; }
+mark { background: light-dark(#ffe58a, #6b5a10); color: inherit; }
+.llm-pane { border-top: 1px solid var(--border, #ccc); margin-top: 1rem; padding-top: .5rem; }
+.summary-card { border: 1px solid var(--border, #ccc); border-radius: 6px; padding: .5rem .75rem; margin: .5rem 0; }
+.summary-text { white-space: pre-wrap; }

@@ -28,6 +28,9 @@ import (
 type Line struct {
 	Start, End time.Duration
 	Text       string
+	// Confidence is the engine's probability estimate from 0 to 1, or 0
+	// when the engine reports none.
+	Confidence float64
 }
 
 // Engine transcribes one audio file. AudioFormat is the format the engine
@@ -75,7 +78,11 @@ func cleanLines(lines []Line, limit time.Duration) ([]Line, error) {
 		if limit > 0 {
 			line.Start, line.End = min(line.Start, limit), min(line.End, limit)
 		}
-		result = append(result, Line{Start: line.Start, End: line.End, Text: text})
+		confidence := line.Confidence
+		if math.IsNaN(confidence) || confidence < 0 || confidence > 1 {
+			confidence = 0
+		}
+		result = append(result, Line{Start: line.Start, End: line.End, Text: text, Confidence: confidence})
 	}
 	return result, nil
 }
@@ -272,9 +279,10 @@ func parseOpenAIJSON(data []byte) ([]Line, error) {
 		Text     string  `json:"text"`
 		Duration float64 `json:"duration"`
 		Segments []struct {
-			Start float64 `json:"start"`
-			End   float64 `json:"end"`
-			Text  string  `json:"text"`
+			Start      float64  `json:"start"`
+			End        float64  `json:"end"`
+			Text       string   `json:"text"`
+			AvgLogprob *float64 `json:"avg_logprob"`
 		} `json:"segments"`
 	}
 	if err := json.Unmarshal(data, &result); err != nil {
@@ -301,7 +309,7 @@ func parseOpenAIJSON(data []byte) ([]Line, error) {
 		if err := errors.Join(err1, err2); err != nil {
 			return nil, err
 		}
-		lines = append(lines, Line{Start: start, End: end, Text: segment.Text})
+		lines = append(lines, Line{Start: start, End: end, Text: segment.Text, Confidence: logprobConfidence(segment.AvgLogprob)})
 	}
 	return cleanLines(lines, 0)
 }
@@ -341,4 +349,13 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 		w.buffer.Write(p[:min(len(p), remaining)])
 	}
 	return len(p), nil
+}
+
+// logprobConfidence turns a Whisper segment's average token log probability
+// into a 0–1 confidence; nil (not reported) is 0, meaning unknown.
+func logprobConfidence(avg *float64) float64 {
+	if avg == nil || math.IsNaN(*avg) || *avg > 0 || *avg < -50 {
+		return 0
+	}
+	return math.Exp(*avg)
 }
