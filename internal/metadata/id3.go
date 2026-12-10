@@ -128,8 +128,12 @@ func ParseID3(b []byte) (map[string]string, int, error) {
 		}
 		switch name := string(id); name {
 		case "TIT2", "TPE1", "TALB":
+			// An empty title frame is kept as "": a source that clears its
+			// title (an ad, a station ID) ends the previous track.
 			if value := id3Text(data); value != "" {
 				frames[name] = value
+			} else if _, seen := frames[name]; !seen {
+				frames[name] = ""
 			}
 		case "TXXX":
 			if description, value, ok := id3UserText(data); ok && description != "" {

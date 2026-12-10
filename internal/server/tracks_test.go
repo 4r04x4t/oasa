@@ -18,7 +18,7 @@ func TestTrackExportIsPrivateAndEscapesSpreadsheetFormulas(t *testing.T) {
 	defer db.Close()
 	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'Test','test','https://invalid.example','2026-01-01');
 		INSERT INTO metadata_logs(station_id,artist,title,raw_text,timestamp,timestamp_epoch,duration_sec,created_at)
-		VALUES(1,'=formula','title','line1'||char(10)||'line2','2026-01-01T00:00:00Z',1767225600,0,'2026-01-01')`); err != nil {
+		VALUES(1,'=formula','ti'||char(10)||'tle','line1'||char(10)||'line2','2026-01-01T00:00:00Z',1767225600,0,'2026-01-01')`); err != nil {
 		t.Fatal(err)
 	}
 	s := New(db, "", "", false)
@@ -41,7 +41,7 @@ func TestTrackExportIsPrivateAndEscapesSpreadsheetFormulas(t *testing.T) {
 		t.Fatalf("CSV=%d records=%v error=%v", w.Code, records, err)
 	}
 	w = call("txt", true)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "line1 line2") {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "=formula - ti tle\n") {
 		t.Fatalf("text export=%d %q", w.Code, w.Body)
 	}
 }

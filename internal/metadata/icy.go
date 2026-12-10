@@ -78,9 +78,12 @@ func readICY(r io.Reader, interval int, onBlock func(*icyMeta, int64) error) err
 // parseICYBlock reads StreamTitle and StreamUrl from a metadata block. NUL
 // padding is removed first, and nothing but the parsed values is kept.
 func parseICYBlock(block []byte) icyMeta {
-	if i := bytes.IndexByte(block, 0); i >= 0 {
-		block = block[:i]
-	}
+	// The block ends at the first NUL that follows a closed value ("';"):
+	// some servers reuse their metadata buffer, so stale text of an older,
+	// longer title can follow the padding. A NUL inside a value is removed
+	// by DecodeText instead, so the text after it is not lost.
+	block = cutAfterClosedValue(block)
+	block = bytes.TrimRight(block, "\x00")
 	var meta icyMeta
 	if raw, ok := icyValue(block, "StreamTitle"); ok {
 		meta.title, meta.hasTitle = DecodeText(raw), true
@@ -89,6 +92,23 @@ func parseICYBlock(block []byte) icyMeta {
 		meta.streamURL = DecodeText(raw)
 	}
 	return meta
+}
+
+// cutAfterClosedValue cuts block at the first NUL that comes right after
+// "';" (spaces allowed in between), the end of the last real value.
+func cutAfterClosedValue(block []byte) []byte {
+	for from := 0; from < len(block); {
+		i := bytes.IndexByte(block[from:], 0)
+		if i < 0 {
+			break
+		}
+		i += from
+		if bytes.HasSuffix(bytes.TrimRight(block[:i], " "), []byte("';")) {
+			return block[:i]
+		}
+		from = i + 1
+	}
+	return block
 }
 
 // streamTitle returns the decoded StreamTitle of a block.
@@ -133,7 +153,10 @@ func icyValue(block []byte, key string) ([]byte, bool) {
 	var out []byte
 	for i := 0; i < len(value); i++ {
 		c := value[i]
-		if c == '\\' && i+1 < len(value) && (value[i+1] == '\\' || value[i+1] == '\'') {
+		// A backslash right before the closing quote is a literal one
+		// (StreamTitle='C:\';StreamUrl='';), never an escape that would let
+		// the next key leak into the title.
+		if c == '\\' && i+1 < len(value) && (value[i+1] == '\\' || value[i+1] == '\'' && !closesValue(value[i+2:])) {
 			i++
 			out = append(out, value[i])
 			continue

@@ -38,7 +38,8 @@ type OggComments struct {
 }
 
 // ReadOgg reads Ogg pages until the reader ends and calls onComments with
-// the comments of every logical stream that has a TITLE or ARTIST.
+// the TITLE and ARTIST comments of every logical stream; both are empty
+// for a stream (a chain) without them, which ends the previous title.
 func ReadOgg(r io.Reader, onComments func(OggComments) error) error {
 	br, ok := r.(*bufio.Reader)
 	if !ok {
@@ -184,17 +185,24 @@ func (s *oggStream) packet(p []byte, onComments func(OggComments) error) error {
 		return nil
 	}
 	s.done = true
-	found, ok := parseVorbisComments(comments)
-	if !ok || found.Artist == "" && found.Title == "" {
+	found, ok, complete := parseVorbisComments(comments)
+	if !ok {
 		return nil
 	}
+	if !complete && found.Title == "" && found.Artist == "" {
+		// A cut or partial block (a large cover picture before TITLE, a
+		// lost page) says nothing about the title: it is not a "no title".
+		return nil
+	}
+	// A new chain without TITLE or ARTIST (a jingle, an ad) is reported
+	// with both empty: a "no title" entry that ends the previous track.
 	return onComments(found)
 }
 
 // parseVorbisComments reads TITLE and ARTIST from a Vorbis comment block
-// (little-endian lengths). A truncated block yields what was read.
-func parseVorbisComments(b []byte) (OggComments, bool) {
-	var out OggComments
+// (little-endian lengths). A truncated block yields what was read, with
+// complete false.
+func parseVorbisComments(b []byte) (out OggComments, ok, complete bool) {
 	read32 := func() (int, bool) {
 		if len(b) < 4 {
 			return 0, false
@@ -208,14 +216,15 @@ func parseVorbisComments(b []byte) (OggComments, bool) {
 	}
 	vendor, ok := read32()
 	if !ok || vendor > len(b) {
-		return out, false
+		return out, false, false
 	}
 	b = b[vendor:]
 	count, ok := read32()
 	if !ok {
-		return out, false
+		return out, false, false
 	}
-	for i := 0; i < count && i < 1000; i++ {
+	read := 0
+	for ; read < count && read < 1000; read++ {
 		n, ok := read32()
 		if !ok || n > len(b) {
 			break
@@ -236,5 +245,5 @@ func parseVorbisComments(b []byte) (OggComments, bool) {
 			}
 		}
 	}
-	return out, true
+	return out, true, read == count
 }

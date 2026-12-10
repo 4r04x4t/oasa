@@ -51,6 +51,24 @@ func TestICYBlockParsing(t *testing.T) {
 		{"StreamTitle='';", "", "", true},
 		{"StreamUrl='http://x.example/c';", "", "http://x.example/c", false},
 		{"StreamTitle='Padded';\x00\x00\x00\x00", "Padded", "", true},
+		// The closing quote is the one followed by the next Key= or the end.
+		{"StreamTitle='Foo';Bar - Baz';StreamUrl='http://x.example/d';", "Foo';Bar - Baz", "http://x.example/d", true},
+		// A backslash before the closing quote is literal, not an escape
+		// that lets StreamUrl leak into the title.
+		{"StreamTitle='C:\\';StreamUrl='';", "C:\\", "", true},
+		{"StreamTitle='Don\\'t Stop';", "Don't Stop", "", true},
+		// NUL and control characters inside a title are removed without
+		// losing the text after them; line breaks and tabs become spaces.
+		{"StreamTitle='A\x00B\x07C - D';\x00\x00", "ABC - D", "", true},
+		{"StreamTitle='A\r\nB\tC - D';", "A  B C - D", "", true},
+		// A reused buffer: stale bytes of an older, longer title after the
+		// NUL that ends the block are not part of the title.
+		{"StreamTitle='New';\x00\x00\x00stale tail of an older longer title';", "New", "", true},
+		{"StreamTitle='New';\x00StreamTitle='Old long title';", "New", "", true},
+		{"StreamTitle='New';\x00tle='Old Longer Title';\x00\x00\x00", "New", "", true},
+		{"StreamTitle='New';StreamUrl='http://x.example/e'; \x00StreamUrl='http://old.example/';", "New", "http://x.example/e", true},
+		// Windows-1252 bytes inside an ICY block.
+		{"StreamTitle='Don\x92t \x96 Stop';", "Don’t – Stop", "", true},
 	} {
 		meta := parseICYBlock([]byte(test.block))
 		if meta.title != test.title || meta.hasTitle != test.ok || meta.streamURL != test.url {

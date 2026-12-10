@@ -6,10 +6,13 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/metadata"
 )
 
 func safeCSV(value string) string {
@@ -24,12 +27,22 @@ func safeCSV(value string) string {
 // exportTracks serves a station's observed titles as TXT, CSV or JSON,
 // optionally for one UTC day. Every format has the computed end of each
 // title. TXT leaves out ignored titles and writes "-" for a "no title"
-// entry; CSV and JSON keep every row with its flags.
+// entry; CSV and JSON keep every row with its flags. format=tracklist and
+// format=timestamps (with a date) serve the day's title log, as
+// /api/stations/{id}/metadata-log does. Files are named
+// <slug>-<YYYY-MM-DD or all>-tracks.<ext> (title logs
+// <slug>-YYYY-MM-DD-<format>.txt); ?bom=1 adds a UTF-8 BOM to the text
+// formats, for Windows Notepad.
 func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 	id, err := stationID(r)
 	format := r.URL.Query().Get("format")
-	if err != nil || (format != "txt" && format != "csv" && format != "json") {
+	if err != nil || (format != "txt" && format != "csv" && format != "json" &&
+		format != metadata.FormatTracklist && format != metadata.FormatTimestamps) {
 		failure(w, http.StatusBadRequest, "Invalid station or format")
+		return
+	}
+	if format == metadata.FormatTracklist || format == metadata.FormatTimestamps {
+		s.exportTitleLog(w, r, id, format)
 		return
 	}
 	from, to := time.Unix(0, 0).UTC(), time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -41,8 +54,8 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 		}
 		from, to = start, start.Add(24*time.Hour)
 	}
-	var exists int
-	if err := s.DB.QueryRowContext(r.Context(), "SELECT 1 FROM stations WHERE id=?", id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+	var slug string
+	if err := s.DB.QueryRowContext(r.Context(), "SELECT slug FROM stations WHERE id=?", id).Scan(&slug); errors.Is(err, sql.ErrNoRows) {
 		failure(w, http.StatusNotFound, "Station not found")
 		return
 	} else if err != nil {
@@ -103,12 +116,13 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 			if row.Ignored {
 				continue
 			}
-			text := row.Raw
+			// Older rows may hold control characters, tabs or line breaks:
+			// one line per title whatever the row holds.
+			text := metadata.DisplayText(row.Raw, row.Artist, row.Title)
 			if row.NoTitle || text == "" {
 				text = "-"
 			}
-			line := strings.NewReplacer("\r", " ", "\n", " ").Replace(stationStamp(epochTime(row.Epoch), loc, true) + " " + text)
-			content.WriteString(line + "\n")
+			content.WriteString(stationStamp(epochTime(row.Epoch), loc, true) + " " + text + "\n")
 		}
 	}
 	if content.Len() > 16*1024*1024 {
@@ -123,7 +137,46 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
-	w.Header().Set("Content-Disposition", `attachment; filename="tracks.`+format+`"`)
+	day := r.URL.Query().Get("date")
+	if day == "" {
+		day = "all"
+	}
+	writeTrackFile(w, r, slug+"-"+day+"-tracks."+format, content.Bytes(), format != "json")
+}
+
+// exportTitleLog serves the track export's tracklist and timestamps
+// formats: the day's title log rendered from the database.
+func (s *Server) exportTitleLog(w http.ResponseWriter, r *http.Request, id int64, format string) {
+	if r.URL.Query().Get("date") == "" {
+		failure(w, http.StatusBadRequest, "Invalid date")
+		return
+	}
+	file, err := stationTitleLog(r.Context(), s.DB, id, r.URL.Query().Get("date"), format)
+	switch {
+	case errors.Is(err, errBadTitleLogDate):
+		failure(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, sql.ErrNoRows):
+		failure(w, http.StatusNotFound, "Station not found")
+		return
+	case errors.Is(err, errTitleLogTooLarge):
+		failure(w, http.StatusRequestEntityTooLarge, "The title log is too large")
+		return
+	case err != nil:
+		failure(w, http.StatusInternalServerError, "The track list cannot be read")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	writeTrackFile(w, r, file.Name, file.Content, true)
+}
+
+// writeTrackFile sends a track download as an attachment named name, with
+// a UTF-8 BOM first when the request has ?bom=1 and text is set.
+func writeTrackFile(w http.ResponseWriter, r *http.Request, name string, body []byte, text bool) {
+	if text && r.URL.Query().Get("bom") == "1" {
+		body = append([]byte("\xef\xbb\xbf"), body...)
+	}
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	w.Header().Set("Cache-Control", "private, no-store")
-	_, _ = w.Write(content.Bytes())
+	_, _ = w.Write(body)
 }

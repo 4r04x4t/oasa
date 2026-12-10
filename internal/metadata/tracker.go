@@ -140,6 +140,7 @@ func (t *Tracker) Run(ctx context.Context) {
 		}
 	}()
 	backoff := time.Second
+	noMetadata := 0
 	for ctx.Err() == nil {
 		t.status("connecting", nil, nil)
 		started := time.Now()
@@ -154,12 +155,21 @@ func (t *Tracker) Run(ctx context.Context) {
 		if time.Since(started) > time.Minute {
 			backoff = time.Second
 		}
+		if errors.Is(err, ErrNoMetadata) {
+			noMetadata++
+		} else {
+			noMetadata = 0
+		}
 		wait := backoff
 		switch {
 		case errors.Is(err, ErrNoInStreamTags) && t.GiveUp > 0:
 			wait = t.GiveUp
 		case errors.Is(err, ErrNoTimedID3), errors.Is(err, ErrEncrypted):
+			// A stream that cannot carry titles is not re-opened every
+			// 30 seconds.
 			wait = 10 * time.Minute
+		case errors.Is(err, ErrNoMetadata):
+			wait = noMetadataWait(noMetadata, backoff)
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -257,14 +267,9 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 	}
 	bitrate := icyBitrate(resp.Header.Get("icy-br"))
 	connected := time.Now().UTC()
-	coverageID, err := startCoverage(ctx, t.DB, t.Station, connected)
-	if err != nil {
-		return err
-	}
 	observer := t.observer()
-	if err := observer.Begin(ctx, coverageID, connected); err != nil {
-		return errors.New("metadata persistence failed")
-	}
+	coverage := &coverageRow{db: t.DB, station: t.Station, start: connected, observer: observer}
+	coverage.begin(ctx)
 	t.status("connected", nil, nil)
 	t.source(kind)
 	lastCheckpoint := connected
@@ -274,9 +279,7 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 		}
 		lastCheckpoint = now
 		observer.Checkpoint(ctx)
-		if _, err := t.DB.ExecContext(ctx, "UPDATE go_metadata_coverage SET end_epoch=? WHERE id=?", epochOf(now), coverageID); err != nil {
-			return errors.New("metadata coverage persistence failed")
-		}
+		coverage.touch(ctx, now)
 		return nil
 	}
 	// observe stamps a title by its position in the audio received so far:
@@ -314,7 +317,9 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 		stop := t.giveUpTimer(resp.Body, &found)
 		defer stop()
 		err := ReadOgg(tickReader{body, func() error { return checkpoint(time.Now().UTC(), false) }}, func(c OggComments) error {
-			found.Store(true)
+			if c.Artist != "" || c.Title != "" {
+				found.Store(true)
+			}
 			return observe(Observation{Artist: c.Artist, Title: c.Title, Source: SourceOgg}, 0)
 		})
 		return t.giveUpError(err, found.Load())
@@ -330,7 +335,9 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 			n, err := body.Read(buf)
 			scanner.Feed(buf[:n], func(frames map[string]string) {
 				if obs, ok := id3Observation(frames); ok && observeErr == nil {
-					found.Store(true)
+					if obs.Artist != "" || obs.Title != "" {
+						found.Store(true)
+					}
 					observeErr = observe(obs, audio)
 				}
 			})
@@ -478,4 +485,59 @@ func ExtendCoverage(ctx context.Context, db *sql.DB, coverageID int64, at time.T
 		return errors.New("metadata coverage persistence failed")
 	}
 	return nil
+}
+
+// coverageRow is the go_metadata_coverage row of one connection. A
+// database error never ends the connection: the row is created at a later
+// checkpoint instead, and titles keep reaching the text log and the
+// Observer's retry queue meanwhile. Errors are logged with a rate limit.
+type coverageRow struct {
+	db       *sql.DB
+	station  int64
+	start    time.Time
+	id       int64
+	observer *Observer
+}
+
+// begin creates the row and starts the Observer's connection.
+func (c *coverageRow) begin(ctx context.Context) {
+	id, err := startCoverage(ctx, c.db, c.station, c.start)
+	if err != nil {
+		LogLimited(c.station, "title coverage (retrying)", err)
+	}
+	c.id = id
+	if c.observer != nil {
+		if err := c.observer.Begin(ctx, id, c.start); err != nil {
+			LogLimited(c.station, "title storage (retrying)", err)
+		}
+	}
+}
+
+// touch extends the row to now, creating it first when that failed before.
+func (c *coverageRow) touch(ctx context.Context, now time.Time) {
+	if c.id == 0 {
+		id, err := startCoverage(ctx, c.db, c.station, c.start)
+		if err != nil {
+			LogLimited(c.station, "title coverage (retrying)", err)
+			return
+		}
+		c.id = id
+		if c.observer != nil {
+			c.observer.SetCoverage(ctx, id)
+		}
+	}
+	if _, err := c.db.ExecContext(ctx, "UPDATE go_metadata_coverage SET end_epoch=? WHERE id=?", epochOf(now), c.id); err != nil {
+		LogLimited(c.station, "title coverage (retrying)", err)
+	}
+}
+
+// noMetadataWait is the wait after the n-th response in a row that carried
+// no supported title metadata. One such response may be a short failover
+// or maintenance page, so the normal backoff applies first; only a stream
+// that keeps answering this way is re-opened every 10 minutes.
+func noMetadataWait(n int, backoff time.Duration) time.Duration {
+	if n >= 3 {
+		return 10 * time.Minute
+	}
+	return backoff
 }

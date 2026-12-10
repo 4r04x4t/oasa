@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -139,7 +140,11 @@ type TextLog struct {
 	filter  LogFilter
 	open    *LogEntry
 	dirty   bool
-	synced  time.Time
+	// dirs are directories whose new entries (a new day file, a new
+	// metadata directory) are fsynced with the next sync.
+	dirs   []string
+	synced time.Time
+	timer  *time.Timer
 }
 
 var textLogs = struct {
@@ -206,13 +211,39 @@ func (l *TextLog) Append(e LogEntry) error {
 		return nil
 	}
 	if _, err := l.file.Write([]byte(line + "\n")); err != nil {
+		// A failed write may have left part of the line (a full disk): the
+		// file is closed, and the next line reopens it and ends the torn
+		// line first.
+		l.stopTimerLocked()
+		_ = l.file.Close()
+		l.file, l.day = nil, ""
 		return err
 	}
 	l.dirty = true
 	if time.Since(l.synced) >= syncInterval {
 		return l.syncLocked()
 	}
+	// No line waits longer than 10 seconds for its fsync, even when no
+	// other line or checkpoint follows.
+	if l.timer == nil {
+		l.timer = time.AfterFunc(syncInterval-time.Since(l.synced), func() {
+			l.mu.Lock()
+			l.timer = nil
+			err := l.syncLocked()
+			l.mu.Unlock()
+			if err != nil {
+				logLimited("title log "+l.dir, "title log: "+err.Error())
+			}
+		})
+	}
 	return nil
+}
+
+func (l *TextLog) stopTimerLocked() {
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
 }
 
 // Sync fsyncs written lines when force is set or 10 seconds have passed
@@ -232,7 +263,18 @@ func (l *TextLog) syncLocked() error {
 	}
 	l.synced = time.Now()
 	l.dirty = false
-	return l.file.Sync()
+	if err := l.file.Sync(); err != nil {
+		return err
+	}
+	// A synced line of a new file is only durable once its directory
+	// entry is.
+	for len(l.dirs) > 0 {
+		if err := syncDir(l.dirs[0]); err != nil {
+			return err
+		}
+		l.dirs = l.dirs[1:]
+	}
+	return nil
 }
 
 // Close fsyncs, and closes the file when the last user closes the log.
@@ -253,6 +295,7 @@ func (l *TextLog) closeFile() error {
 	if l.file == nil {
 		return nil
 	}
+	l.stopTimerLocked()
 	err := errors.Join(l.syncLocked(), l.file.Close())
 	l.file, l.day = nil, ""
 	return err
@@ -263,8 +306,11 @@ func (l *TextLog) openDay(day string) error {
 	if err := l.closeFile(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(l.dir, 0700); err != nil {
-		return err
+	if _, err := os.Stat(l.dir); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(l.dir, 0700); err != nil {
+			return err
+		}
+		l.dirs = append(l.dirs, filepath.Dir(l.dir))
 	}
 	path := filepath.Join(l.dir, day+".txt")
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
@@ -278,6 +324,7 @@ func (l *TextLog) openDay(day string) error {
 	}
 	filter := LogFilter{Format: l.format}
 	if info.Size() == 0 {
+		l.dirs = append(l.dirs, l.dir)
 		head := LogHeader(l.station, l.stream, l.format)
 		if l.open != nil {
 			start, _ := time.Parse("2006-01-02", day)
@@ -331,4 +378,18 @@ func lastLine(path string, size int64) (string, bool, error) {
 		tail = tail[i+1:]
 	}
 	return string(tail), false, nil
+}
+
+// syncDir fsyncs a directory. Systems that cannot fsync a directory
+// (Windows) are not an error.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil && runtime.GOOS != "windows" {
+		return err
+	}
+	return nil
 }
