@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/metadata"
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 type Status struct {
@@ -74,15 +75,17 @@ func (m *Manager) Start(id int64) error {
 	var minutes int
 	var profile string
 	err := m.DB.QueryRowContext(m.Context, `SELECT s.id,s.slug,s.stream_url,COALESCE(s.mode,''),COALESCE(s.transcode_codec,''),
-		COALESCE(s.bitrate,''),s.segment_minutes,COALESCE(p.profile,'')
-		FROM stations s LEFT JOIN station_profiles p ON p.station_id=s.id WHERE s.id=?`, id).
-		Scan(&station.ID, &station.Slug, &station.URL, &station.Mode, &station.Codec, &station.Bitrate, &minutes, &profile)
+		COALESCE(s.bitrate,''),s.segment_minutes,COALESCE(p.profile,''),COALESCE(o.user_agent,'')
+		FROM stations s LEFT JOIN station_profiles p ON p.station_id=s.id
+		LEFT JOIN go_station_options o ON o.station_id=s.id WHERE s.id=?`, id).
+		Scan(&station.ID, &station.Slug, &station.URL, &station.Mode, &station.Codec, &station.Bitrate, &minutes, &profile, &station.UserAgent)
 	if err != nil {
 		return err
 	}
 	station.SegmentSeconds = minutes * 60
 	station.Profile = Profile(profile)
-	if station.SegmentSeconds < 60 || station.SegmentSeconds > 3600 || !safeSlug.MatchString(station.Slug) {
+	if station.SegmentSeconds < 60 || station.SegmentSeconds > 3600 || !safeSlug.MatchString(station.Slug) ||
+		!useragent.Valid(station.UserAgent) {
 		return errors.New("invalid stored station configuration")
 	}
 	source := "mp3"
@@ -165,7 +168,7 @@ func (m *Manager) Start(id int64) error {
 		}
 		m.mu.Unlock()
 		if state == "recording" {
-			m.startMetadata(runCtx, id, station.URL, run)
+			m.startMetadata(runCtx, id, station.URL, station.UserAgent, run)
 		}
 		value := 0
 		if state == "recording" {
@@ -209,8 +212,11 @@ func (m *Manager) Start(id int64) error {
 	return nil
 }
 
-func (m *Manager) startMetadata(parent context.Context, id int64, source string, run *runningStation) {
+func (m *Manager) startMetadata(parent context.Context, id int64, source, userAgent string, run *runningStation) {
 	tracker, err := metadata.NewTracker(m.DB, id, source)
+	if err == nil {
+		tracker.UserAgent = userAgent
+	}
 	if err != nil {
 		m.mu.Lock()
 		run.status.MetadataState = "unavailable"

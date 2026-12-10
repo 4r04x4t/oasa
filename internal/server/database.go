@@ -254,4 +254,9 @@ CREATE TABLE IF NOT EXISTS share_tokens (
   export_id TEXT NOT NULL REFERENCES export_jobs(id) ON DELETE CASCADE,
   expires_at TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS go_station_options (
+  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+  user_agent TEXT NOT NULL DEFAULT '' CHECK(length(user_agent)<=256),
+  updated_at TEXT NOT NULL
+);
 `

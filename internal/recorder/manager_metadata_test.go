@@ -12,6 +12,11 @@ import (
 
 func TestMetadataTrackerFollowsRecordingLifecycle(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The station's User-Agent reaches the metadata connection.
+		if r.UserAgent() != "Custom/1.0" {
+			http.Error(w, "unknown player", http.StatusForbidden)
+			return
+		}
 		w.Header().Set("icy-metaint", "4")
 		_, _ = w.Write([]byte("abcd\x01StreamTitle='A';"))
 		w.(http.Flusher).Flush()
@@ -32,7 +37,7 @@ func TestMetadataTrackerFollowsRecordingLifecycle(t *testing.T) {
 	manager := NewManager(ctx, db, "", "", "")
 	run := &runningStation{}
 	manager.runs[1] = run
-	manager.startMetadata(ctx, 1, server.URL, run)
+	manager.startMetadata(ctx, 1, server.URL, "Custom/1.0", run)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		state, track, statusErr := manager.CurrentTrack(1)

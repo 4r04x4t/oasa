@@ -219,7 +219,10 @@ to reach internal services. For a station on the local network,
 administrators are trusted. `OASA_STREAM_DIRECTORIES` is `radio-browser`,
 `rcast`, both separated by a comma, or `none` (default: both);
 `OASA_STREAM_FINDER=false` disables the whole feature. Old SHOUTcast
-`ICY 200 OK` responses are also handled.
+`ICY 200 OK` responses are also handled. If the form's User-Agent field is
+filled in, the scan sends that value to the station page, its players and
+scripts and every candidate stream (see [Custom User-Agent](#custom-user-agent)),
+but never to the radio-browser.info or rcast.net APIs.
 
 Limitations: it does not see URLs loaded later by JavaScript (the directories
 may help in that case); it checks at most 12 candidates; "works" is only true
@@ -246,6 +249,51 @@ started and stopped on its own. Extra streams cannot have extra streams.
 The station list shows them under their main station. Recordings of the
 different streams are not merged or compared; a gap in one stream is not
 filled from another.
+
+### Custom User-Agent
+
+Some stream servers refuse unknown clients or serve only known players. The
+station form's "User-Agent sent to the stream server" field sets a custom
+value for one station or extra stream. Left empty (the default for every
+existing station), nothing changes:
+
+- FFmpeg recording and the ffprobe format check send FFmpeg's own
+  `Lavf/<version>`;
+- the ICY track-title connection sends `oasa-archiver/1.0`;
+- the stream finder sends `oasa-stream-finder/1.0`.
+
+A custom value is used for the recording (FFmpeg passes it on redirects and,
+for HLS, on the playlist and every segment request), the format check, the ICY
+track titles and the stream finder's page and stream checks. It is never sent
+to the radio-browser.info or rcast.net directory APIs, which always get the
+finder's own descriptive name.
+
+Rules: at most 256 printable ASCII characters, no line breaks or other control
+characters; surrounding spaces are removed; empty means the defaults. The
+value is checked in the form, by the API, at startup for `OASA_STATIONS`, and
+again before use. Like the stream URL, a change takes effect the next time the
+recording starts; a running recorder keeps the value it started with.
+
+A new extra stream copies the main station's value when it is added; later
+changes to the main station are not passed on. Each extra stream can be
+changed on its own through its Edit button. Only administrators see the value
+in the station list and the API (`GET /api/stations` leaves it out for other
+users), because some providers issue User-Agents that work as access tokens;
+the value is not written to logs. The list marks stations with a custom value
+("Custom User-Agent").
+
+In `OASA_STATIONS` the optional `user_agent` field is declarative like the
+other fields: it is applied at every start, and omitting it resets the station
+to the defaults, so a value set in the web interface for a declared station is
+replaced at the next start. Such stations are marked "Declared in
+OASA_STATIONS" in the list and the form.
+
+Responsibility: pretending to be a browser or a particular player can breach
+a provider's terms of use. The default stays honest; whether a custom value is
+acceptable is for the operator to decide, as is the lawfulness of recording.
+Tested with FFmpeg 9.1 (MP3 over HTTP, redirects and HLS) against local test
+servers only; very old FFmpeg builds without the `user_agent` option fail the
+capture with backoff, which shows as an error in the station list.
 
 ### Format selection
 

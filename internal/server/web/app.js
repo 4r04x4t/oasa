@@ -235,6 +235,18 @@ async function loadStations() {
       source.textContent = " " + t("Source: {source}", { source: describeSource(station.source) });
       status.appendChild(source);
     }
+    if (station.user_agent) {
+      const custom = document.createElement("small");
+      custom.className = "source-format";
+      custom.textContent = " · " + t("Custom User-Agent");
+      status.appendChild(custom);
+    }
+    if (station.declared) {
+      const declared = document.createElement("small");
+      declared.className = "source-format";
+      declared.textContent = " · " + t("Declared in OASA_STATIONS");
+      status.appendChild(declared);
+    }
     const track = station.current_track && station.current_track.raw_text;
     cell(row, track || (station.metadata_error ? t("Not available: {error}", { error: t(station.metadata_error) }) : t("Unknown")));
     const actions = cell(row, "");
@@ -263,8 +275,10 @@ async function loadStations() {
       for (const key of ["name", "slug", "stream_url", "description", "mode", "transcode_codec", "bitrate", "segment_minutes", "retention_days"]) {
         form.elements[key].value = station[key];
       }
+      form.elements.user_agent.value = station.user_agent || "";
       form.elements.auto_start.checked = station.auto_start;
       form.elements.retention_enabled.checked = station.retention_enabled;
+      $("station-declared-note").hidden = !station.declared;
       form.dataset.retentionWas = station.retention_enabled ? "1" : "";
       form.elements.slug.readOnly = true;
       $("extra-stream").hidden = Boolean(station.parent_id);
@@ -691,16 +705,28 @@ function showFinderResult(data) {
   }
 }
 
+// A custom User-Agent is at most 256 printable ASCII characters; the server
+// checks it again.
+function validUserAgent(value) {
+  return /^[ -~]{0,256}$/.test(value);
+}
+
 async function runFinder(mode) {
   const value = $("finder-input").value.trim();
   if (!value) throw new Error(t("Enter a web page or station name."));
   const asPage = mode === "page" || (mode === "auto" && /^https?:\/\//i.test(value));
+  if (!validUserAgent($("station-user-agent").value.trim())) throw new Error(t("The User-Agent may contain only printable ASCII characters, at most 256."));
   if (asPage && !/^https?:\/\//i.test(value)) throw new Error(t("The web page address must start with http:// or https://."));
   const buttons = [$("finder-page"), $("finder-search")];
   buttons.forEach((b) => { b.disabled = true; });
   $("finder-results").textContent = t("Searching; this can take up to half a minute…");
   try {
-    showFinderResult(await request("/api/stream-finder", "POST", asPage ? { page_url: value } : { query: value }));
+    // The form's User-Agent is used for the page and the candidate streams,
+    // never for the directory services.
+    const ua = $("station-user-agent").value.trim();
+    const body = asPage ? { page_url: value } : { query: value };
+    if (ua) body.user_agent = ua;
+    showFinderResult(await request("/api/stream-finder", "POST", body));
   } catch (err) {
     $("finder-results").textContent = "";
     throw err;
@@ -723,6 +749,8 @@ $("station-form").addEventListener("submit", async (event) => {
   const data = new FormData(form);
   try {
     const editing = form.dataset.edit;
+    const userAgent = String(data.get("user_agent") || "").trim();
+    if (!validUserAgent(userAgent)) throw new Error(t("The User-Agent may contain only printable ASCII characters, at most 256."));
     const retention = data.has("retention_enabled");
     if (retention && !form.dataset.retentionWas &&
         !confirm(t("Recordings older than {days} days can be deleted if the operator has enabled deletion. Deletion cannot be undone. Continue?", { days: data.get("retention_days") }))) return;
@@ -730,7 +758,7 @@ $("station-form").addEventListener("submit", async (event) => {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
       segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
-      auto_start: data.has("auto_start"), retention_enabled: retention
+      auto_start: data.has("auto_start"), retention_enabled: retention, user_agent: userAgent
     });
     resetStationForm();
     notice(editing ? t("Station saved; the change takes effect at the next start.") : t("Station saved; recording can be started separately."));
@@ -945,6 +973,7 @@ function resetStationForm() {
   delete form.dataset.retentionWas;
   form.elements.slug.readOnly = false;
   $("extra-stream").hidden = true;
+  $("station-declared-note").hidden = true;
 }
 
 async function addExtraStream() {

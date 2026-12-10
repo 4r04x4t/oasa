@@ -31,6 +31,9 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   indul. Részletek:
   [kiegészítő streamek](docs/experimental-go.hu.md#kiegészítő-streamek-állomásonként),
   [kapacitás](docs/experimental-go.hu.md#kapacitás-és-korlátok).
+- Opcionális egyedi User-Agent állomásonként vagy kiegészítő streamenként az
+  ismeretlen klienseket elutasító szerverekhez; üresen az alapértelmezés marad.
+  Részletek: [egyedi User-Agent](docs/experimental-go.hu.md#egyedi-user-agent).
 - Megszakításálló rögzítés: önálló szegmensek, azonnali kiírás, `fsync`, és a
   leállított vagy megszakadt felvétel végének mentése az eredeti módosítása
   nélkül.

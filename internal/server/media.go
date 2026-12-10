@@ -14,13 +14,15 @@ import (
 	"onlineaudiostreamarchiver/internal/metadata"
 )
 
-func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
+func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
 		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
-		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,'') FROM stations s
+		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,''),
+		COALESCE(o.user_agent,'') FROM stations s
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
 		LEFT JOIN go_station_sources src ON src.station_id=s.id
 		LEFT JOIN go_retention_policies rp ON rp.station_id=s.id LEFT JOIN go_station_streams l ON l.station_id=s.id
+		LEFT JOIN go_station_options o ON o.station_id=s.id
 		ORDER BY s.name,s.id`)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The stations cannot be read")
@@ -35,9 +37,9 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 		var sourceRate, sourceChannels, sourceSampleRate sql.NullInt64
 		var retentionEnabled bool
 		var parentID int64
-		var streamLabel string
+		var streamLabel, userAgent string
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
-			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel); err != nil {
+			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel, &userAgent); err != nil {
 			failure(w, http.StatusInternalServerError, "The stations cannot be read")
 			return
 		}
@@ -51,13 +53,19 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 		if intentError != "" {
 			stateError = intentError
 		}
-		stations = append(stations, map[string]any{"id": id, "name": name, "slug": slug, "stream_url": streamURL, "mode": mode,
+		station := map[string]any{"id": id, "name": name, "slug": slug, "stream_url": streamURL, "mode": mode,
 			"transcode_codec": codec, "bitrate": bitrate, "segment_minutes": segmentMinutes, "auto_start": autoStart != 0,
 			"description": description, "retention_days": retentionDays, "retention_enabled": retentionEnabled,
 			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
 			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack,
 			"source":    sourceSummary(sourceCodec, sourceProfile, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt),
-			"parent_id": parentID, "stream_label": streamLabel})
+			"parent_id": parentID, "stream_label": streamLabel, "declared": s.DeclaredSlugs[slug]}
+		// Some providers issue User-Agents that act as access tokens, and
+		// only admins can change the value, so only admins see it.
+		if user.Role == "admin" {
+			station["user_agent"] = userAgent
+		}
+		stations = append(stations, station)
 	}
 	if err := rows.Err(); err != nil {
 		failure(w, http.StatusInternalServerError, "The stations cannot be read")

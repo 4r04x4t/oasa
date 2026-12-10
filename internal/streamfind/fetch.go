@@ -17,8 +17,12 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
+// userAgent is the default User-Agent of a Fetcher whose UserAgent field is
+// empty.
 const userAgent = "oasa-stream-finder/1.0"
 
 // ErrBlockedAddress is returned when a request would reach a loopback,
@@ -94,7 +98,10 @@ func (c *icyConn) Read(p []byte) (int, error) {
 // unless AllowPrivate is set.
 type Fetcher struct {
 	AllowPrivate bool
-	client       *http.Client
+	// UserAgent is this fetcher's default User-Agent; "" means
+	// oasa-stream-finder/1.0. A request may override it (see get).
+	UserAgent string
+	client    *http.Client
 }
 
 // NewFetcher returns a fetcher with fixed timeouts and at most five redirects.
@@ -156,11 +163,21 @@ type response struct {
 }
 
 // get reads at most limit bytes of the body, stopping after wait once the
-// headers have arrived (live streams never end).
-func (f *Fetcher) get(ctx context.Context, raw string, limit int64, wait time.Duration, accept string) (*response, error) {
+// headers have arrived (live streams never end). ua is the User-Agent of this
+// request; "" means the fetcher's default.
+func (f *Fetcher) get(ctx context.Context, raw, ua string, limit int64, wait time.Duration, accept string) (*response, error) {
 	u, err := checkURL(raw)
 	if err != nil {
 		return nil, err
+	}
+	if ua == "" {
+		ua = f.UserAgent
+	}
+	if ua == "" {
+		ua = userAgent
+	}
+	if !useragent.Valid(ua) {
+		return nil, fmt.Errorf("%w: invalid User-Agent", ErrInvalidInput)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -168,7 +185,7 @@ func (f *Fetcher) get(ctx context.Context, raw string, limit int64, wait time.Du
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", userAgent)
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", accept)
 	resp, err := f.client.Do(req)
 	if err != nil {

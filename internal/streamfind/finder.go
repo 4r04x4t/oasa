@@ -90,15 +90,24 @@ func cleanText(value string, limit int) string {
 	return value
 }
 
+// Options are per-request settings of a page scan or directory search.
+type Options struct {
+	// UserAgent is sent to the station page, its frames and scripts and to
+	// every candidate stream; "" means the fetcher's default. Directory API
+	// requests never use it.
+	UserAgent string
+}
+
 // FromPage scans a station web page, its frames and player scripts.
-func (f *Finder) FromPage(ctx context.Context, pageURL string) (Result, error) {
+func (f *Finder) FromPage(ctx context.Context, pageURL string, opts Options) (Result, error) {
+	ua := opts.UserAgent
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	base, err := checkURL(pageURL)
 	if err != nil {
 		return Result{}, err
 	}
-	resp, err := f.Fetcher.get(ctx, base.String(), pageLimit, 15*time.Second,
+	resp, err := f.Fetcher.get(ctx, base.String(), ua, pageLimit, 15*time.Second,
 		"text/html,application/xhtml+xml,audio/*,application/vnd.apple.mpegurl;q=0.9,*/*;q=0.5")
 	if err != nil {
 		return Result{}, err
@@ -106,7 +115,7 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string) (Result, error) {
 	// The address may already be a stream or playlist.
 	if !strings.Contains(resp.ContentType, "html") && (strings.HasPrefix(resp.ContentType, "audio/") ||
 		strings.Contains(resp.ContentType, "mpegurl") || isHLS(resp.Body) || looksLikePlaylist(resp.ContentType, resp.Body, resp.URL)) {
-		return Result{Candidates: f.verifyAll(ctx, []found{{URL: base.String(), From: "given address", Score: 10}}, "")}, nil
+		return Result{Candidates: f.verifyAll(ctx, []found{{URL: base.String(), From: "given address", Score: 10}}, "", ua)}, nil
 	}
 	candidates, frames, scripts := extract(resp.URL, string(resp.Body))
 	title := titleOf(string(resp.Body))
@@ -115,7 +124,7 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string) (Result, error) {
 		if i >= maxFrames {
 			break
 		}
-		frameResp, err := f.Fetcher.get(ctx, frame, pageLimit, 10*time.Second, "text/html,*/*;q=0.5")
+		frameResp, err := f.Fetcher.get(ctx, frame, ua, pageLimit, 10*time.Second, "text/html,*/*;q=0.5")
 		if err != nil {
 			continue
 		}
@@ -127,14 +136,14 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string) (Result, error) {
 		if i >= maxScripts {
 			break
 		}
-		scriptResp, err := f.Fetcher.get(ctx, script, scriptLimit, 10*time.Second, "*/*")
+		scriptResp, err := f.Fetcher.get(ctx, script, ua, scriptLimit, 10*time.Second, "*/*")
 		if err != nil {
 			continue
 		}
 		more, _, _ := extract(scriptResp.URL, string(scriptResp.Body))
 		candidates = mergeFound(candidates, more, "player script")
 	}
-	verified := f.verifyAll(ctx, candidates, title)
+	verified := f.verifyAll(ctx, candidates, title, ua)
 	working := false
 	for _, c := range verified {
 		working = working || c.Verified
@@ -165,7 +174,7 @@ func mergeFound(list, more []found, from string) []found {
 // A stream whose name shares words with the page title ranks first among
 // otherwise equal streams, so a broadcaster page listing several channels
 // offers its own channel on top.
-func (f *Finder) verifyAll(ctx context.Context, list []found, title string) []Candidate {
+func (f *Finder) verifyAll(ctx context.Context, list []found, title, ua string) []Candidate {
 	if len(list) > maxVerified {
 		list = list[:maxVerified]
 	}
@@ -178,7 +187,7 @@ func (f *Finder) verifyAll(ctx context.Context, list []found, title string) []Ca
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			results[i] = f.verify(ctx, item, true)
+			results[i] = f.verify(ctx, item, true, ua)
 		}()
 	}
 	wg.Wait()
@@ -228,9 +237,9 @@ func rank(list []Candidate) {
 
 // verify reads the first bytes of a candidate. Playlists are expanded one
 // level; their entries are verified instead of the playlist itself.
-func (f *Finder) verify(ctx context.Context, item found, expand bool) []Candidate {
+func (f *Finder) verify(ctx context.Context, item found, expand bool, ua string) []Candidate {
 	c := Candidate{URL: item.URL, Found: item.From, Kind: "unknown", score: item.Score}
-	resp, err := f.Fetcher.get(ctx, item.URL, probeLimit, probeWait,
+	resp, err := f.Fetcher.get(ctx, item.URL, ua, probeLimit, probeWait,
 		"audio/*,application/vnd.apple.mpegurl,audio/x-mpegurl,audio/x-scpls;q=0.9,*/*;q=0.5")
 	if err != nil {
 		c.Problem = describeError(err)
@@ -262,7 +271,7 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool) []Candidat
 			if i >= 3 {
 				break
 			}
-			for _, sub := range f.verify(ctx, found{URL: entry, From: "playlist", Score: item.Score}, false) {
+			for _, sub := range f.verify(ctx, found{URL: entry, From: "playlist", Score: item.Score}, false, ua) {
 				if sub.Name == "" {
 					sub.Name = c.Name
 				}
@@ -328,7 +337,7 @@ func describeError(err error) string {
 
 // Search queries the enabled directories by station name and verifies the
 // best hits. The query is sent to those third-party services.
-func (f *Finder) Search(ctx context.Context, query string) (Result, error) {
+func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result, error) {
 	query = cleanText(query, 100)
 	if utf8.RuneCountInString(query) < 2 {
 		return Result{}, fmt.Errorf("%w: query is too short", ErrInvalidInput)
@@ -379,13 +388,13 @@ func (f *Finder) Search(ctx context.Context, query string) (Result, error) {
 			break
 		}
 	}
-	candidates := f.verifyHits(ctx, merged)
+	candidates := f.verifyHits(ctx, merged, opts.UserAgent)
 	sort.Strings(notes)
 	return Result{Candidates: candidates, Links: ManualLinks(query), Notes: notes}, nil
 }
 
 // verifyHits probes directory hits while keeping the directory's own data.
-func (f *Finder) verifyHits(ctx context.Context, hits []Candidate) []Candidate {
+func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []Candidate {
 	out := make([][]Candidate, len(hits))
 	sem := make(chan struct{}, parallelProbes)
 	var wg sync.WaitGroup
@@ -395,7 +404,7 @@ func (f *Finder) verifyHits(ctx context.Context, hits []Candidate) []Candidate {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			group := f.verify(ctx, found{URL: hit.URL, From: hit.Found, Score: len(hits) - i}, true)
+			group := f.verify(ctx, found{URL: hit.URL, From: hit.Found, Score: len(hits) - i}, true, ua)
 			for j := range group {
 				group[j].Name = hit.Name
 				group[j].Homepage, group[j].Country = hit.Homepage, hit.Country

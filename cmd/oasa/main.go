@@ -476,6 +476,10 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		*hooks.previous = app
 	}
 	app.OpusSpeed = opusSpeed
+	app.DeclaredSlugs = make(map[string]bool, len(cfg.stations))
+	for _, spec := range cfg.stations {
+		app.DeclaredSlugs[spec.Slug] = true
+	}
 	app.DailyGrace = cfg.dailyGrace
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
 	if cfg.streamFinder {

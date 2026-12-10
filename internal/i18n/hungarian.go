@@ -593,4 +593,11 @@ var hungarian = map[string]string{
 	"{n} updates waiting":                            "{n} frissítés várakozik",
 	"{recorded}, {gaps} gaps":                        "{recorded}, {gaps} hézag",
 	"{running} recorders running":                    "{running} rögzítő fut",
+	"User-Agent sent to the stream server":           "A stream-szervernek küldött User-Agent",
+	"Leave empty for the defaults. Set it only if the stream server refuses OASA; it is used for recording, the format check, track titles and the stream finder.": "Üresen hagyva az alapértelmezés érvényes. Csak akkor adja meg, ha a stream-szerver elutasítja az OASA-t; a rögzítés, a formátum-ellenőrzés, a számcímek és a stream-kereső is ezt használja.",
+	"The User-Agent may contain only printable ASCII characters, at most 256.":                                                                                     "A User-Agent legfeljebb 256 nyomtatható ASCII-karakterből állhat.",
+	"Invalid User-Agent: use at most 256 printable ASCII characters, without line breaks":                                                                          "Érvénytelen User-Agent: legfeljebb 256 nyomtatható ASCII-karakter, sortörés nélkül",
+	"Custom User-Agent":         "Egyedi User-Agent",
+	"Declared in OASA_STATIONS": "Az OASA_STATIONS-ben megadva",
+	"This station is declared in OASA_STATIONS: its name, stream URL, description, segment length, profile and User-Agent are reset from there at every start.": "Ez az állomás az OASA_STATIONS-ben van megadva: a neve, stream-címe, leírása, szegmenshossza, profilja és User-Agentje minden indításkor onnan áll vissza.",
 }

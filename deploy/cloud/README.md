@@ -38,7 +38,9 @@ Cloudflare Workers, free storage) see [../FREE-HOSTING.md](../FREE-HOSTING.md).
 
    Station fields: `slug`, `name`, `url`, optional `description`,
    `profile` (default `copy`), `segment_minutes` (default 5), `record`
-   (default true). Archive fields: `format` (`auto` default, `original`,
+   (default true), `user_agent` (optional custom User-Agent for the stream
+   server, at most 256 printable ASCII characters; empty means the defaults;
+   replaced at every start like the other fields). Archive fields: `format` (`auto` default, `original`,
    `flac`), `first_day` (default: the first start), `upload`,
    `item_prefix` and `rights_confirmed: true` (uploads are **public**),
    `keep_day_files` (default false: day files are removed after Archive.org

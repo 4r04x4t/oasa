@@ -229,7 +229,11 @@ belső szolgáltatások elérésére. Helyi hálózati adóhoz
 megbízható adminisztrátorok mellett kapcsolja be. A `OASA_STREAM_DIRECTORIES`
 értéke `radio-browser`, `rcast`, ezek vesszővel elválasztva, vagy `none`
 (alapértelmezés: mindkettő); `OASA_STREAM_FINDER=false` az egész funkciót
-kikapcsolja. A régi SHOUTcast `ICY 200 OK` válaszokat is kezeli.
+kikapcsolja. A régi SHOUTcast `ICY 200 OK` válaszokat is kezeli. Ha az űrlap
+User-Agent mezője ki van töltve, az átvizsgálás ezt küldi az állomásoldalnak,
+a lejátszóknak és szkripteknek és minden jelölt streamnek (lásd
+[Egyedi User-Agent](#egyedi-user-agent)), a radio-browser.info és az rcast.net
+API-jának azonban soha.
 
 Korlátok: JavaScriptből később betöltött címeket nem lát (ilyenkor a
 címtárak segíthetnek); legfeljebb 12 jelöltet ellenőriz; a „működik” csak az
@@ -257,6 +261,53 @@ azonnal indul); minden stream külön is indítható és leállítható. Kiegés
 streamnek nem lehet kiegészítő streamje. Az állomáslista a fő állomás alatt
 mutatja őket. A különböző streamek felvételeit nem fűzzük össze és nem
 hasonlítjuk össze; az egyik stream hézagát nem töltjük ki a másikból.
+
+### Egyedi User-Agent
+
+Egyes stream-szerverek elutasítják az ismeretlen klienseket, vagy csak ismert
+lejátszókat szolgálnak ki. Az állomásűrlap „A stream-szervernek küldött
+User-Agent” mezője egy állomáshoz vagy kiegészítő streamhez egyedi értéket
+állít be. Üresen (ez minden meglévő állomás alapállapota) semmi nem változik:
+
+- az FFmpeg-rögzítés és az ffprobe formátum-ellenőrzés az FFmpeg saját
+  `Lavf/<verzió>` értékét küldi;
+- az ICY számcím-kapcsolat `oasa-archiver/1.0`-t küld;
+- a stream-kereső `oasa-stream-finder/1.0`-t küld.
+
+Az egyedi értéket a rögzítés (az FFmpeg átirányításkor és HLS esetén a
+lejátszási listánál és minden szegmenskérésnél is továbbadja), a
+formátum-ellenőrzés, az ICY számcímek és a stream-kereső oldal- és
+stream-ellenőrzése használja. A radio-browser.info és az rcast.net címtár-API
+soha nem kapja meg; ezek mindig a kereső saját, leíró nevét kapják.
+
+Szabályok: legfeljebb 256 nyomtatható ASCII-karakter, sortörés és más
+vezérlőkarakter nélkül; a szélső szóközöket eltávolítjuk; üresen az
+alapértelmezés érvényes. Az értéket az űrlap, az API, az `OASA_STATIONS`
+esetén az indítás, és használat előtt újra ellenőrzi. A stream-címhez
+hasonlóan a módosítás a rögzítés következő indításakor lép életbe; a futó
+rögzítő az induláskori értéket használja.
+
+Az új kiegészítő stream hozzáadáskor átveszi a fő állomás értékét; a fő
+állomás későbbi módosítását nem örökli. Minden kiegészítő stream külön, a saját
+Szerkesztés gombjával módosítható. Az értéket csak adminisztrátorok látják az
+állomáslistában és az API-ban (a `GET /api/stations` más felhasználóknak
+kihagyja), mert egyes szolgáltatók hozzáférési kulcsként működő User-Agentet
+adnak ki; az érték nem kerül naplóba. A lista jelöli az egyedi értékű
+állomásokat („Egyedi User-Agent”).
+
+Az `OASA_STATIONS` opcionális `user_agent` mezője a többi mezőhöz hasonlóan
+deklaratív: minden indításkor érvényesül, elhagyása pedig visszaállítja az
+alapértelmezést, így egy deklarált állomásnál a webes felületen beállított
+érték a következő indításkor felülíródik. Az ilyen állomásokat a lista és az
+űrlap „Az OASA_STATIONS-ben megadva” jelzéssel mutatja.
+
+Felelősség: böngészőnek vagy adott lejátszónak látszani sértheti a
+szolgáltató felhasználási feltételeit. Az alapértelmezés őszinte marad; hogy
+egy egyedi érték elfogadható-e, azt — a rögzítés jogszerűségéhez hasonlóan —
+az üzemeltető dönti el. FFmpeg 9.1-gyel (MP3 HTTP-n, átirányítás és HLS) csak
+helyi tesztszerverekkel kipróbálva; a `user_agent` opciót nem ismerő nagyon
+régi FFmpeg-változatokkal a rögzítés hibával, várakozás után újrapróbálva
+áll le, ami az állomáslistában hibaként látszik.
 
 ### Formátumválasztás
 

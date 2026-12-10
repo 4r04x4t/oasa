@@ -77,6 +77,9 @@ type Server struct {
 	// Settings connects the settings page to the running program; nil
 	// makes settings read-only.
 	Settings *SettingsHooks
+	// DeclaredSlugs are the stations declared in OASA_STATIONS; their
+	// declared fields are reset from the environment at every start.
+	DeclaredSlugs map[string]bool
 	// Telegram is set when the bot is configured.
 	Telegram        *TelegramControl
 	settingsChanged atomic.Bool
@@ -186,7 +189,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/retention" && r.Method == http.MethodGet:
 		s.retentionReport(w, r)
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodGet:
-		s.stations(w, r)
+		s.stations(w, r, user)
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodPost:
 		s.createStation(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && r.Method == http.MethodPost:

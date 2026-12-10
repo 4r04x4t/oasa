@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/recorder"
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 // StationSpec declares a station in OASA_STATIONS (a JSON array). It is
@@ -18,14 +19,17 @@ import (
 // recreated on every deployment: the stations and their archiving come back
 // from the environment at each start.
 type StationSpec struct {
-	Slug           string       `json:"slug"`
-	Name           string       `json:"name"`
-	URL            string       `json:"url"`
-	Description    string       `json:"description,omitempty"`
-	Profile        string       `json:"profile,omitempty"`
-	SegmentMinutes int          `json:"segment_minutes,omitempty"`
-	Record         *bool        `json:"record,omitempty"`
-	Archive        *ArchiveSpec `json:"archive,omitempty"`
+	Slug           string `json:"slug"`
+	Name           string `json:"name"`
+	URL            string `json:"url"`
+	Description    string `json:"description,omitempty"`
+	Profile        string `json:"profile,omitempty"`
+	SegmentMinutes int    `json:"segment_minutes,omitempty"`
+	// UserAgent is declarative like the other fields: omitted or "" resets
+	// the station to the default User-Agents at every start.
+	UserAgent string       `json:"user_agent,omitempty"`
+	Record    *bool        `json:"record,omitempty"`
+	Archive   *ArchiveSpec `json:"archive,omitempty"`
 }
 
 // ArchiveSpec is a station's daily archive rule. Defaults favour low cost:
@@ -68,6 +72,9 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 			return nil, fmt.Errorf("%s: url must be an http or https stream address without credentials", where)
 		}
 		seen[spec.Slug] = true
+		if spec.UserAgent, err = useragent.Normalize(spec.UserAgent); err != nil {
+			return nil, fmt.Errorf("%s: user_agent must be at most 256 printable ASCII characters without line breaks", where)
+		}
 		if spec.Profile == "" {
 			spec.Profile = "copy"
 		}
@@ -149,6 +156,9 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 			ON CONFLICT(station_id) DO UPDATE SET profile=excluded.profile`, id, spec.Profile)
 	}
 	if err != nil {
+		return err
+	}
+	if err := setStationUserAgent(ctx, tx, id, spec.UserAgent, now); err != nil {
 		return err
 	}
 	if spec.Record == nil || *spec.Record {

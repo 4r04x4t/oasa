@@ -9,9 +9,12 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
-// UserAgent identifies the metadata connection to stream servers.
+// UserAgent identifies the metadata connection to stream servers when the
+// station has no custom User-Agent.
 const UserAgent = "oasa-archiver/1.0"
 
 type deadlineConn struct{ net.Conn }
@@ -33,11 +36,13 @@ func (c deadlineConn) Write(p []byte) (int, error) {
 // Tracker uses a separate ICY connection. Its timestamps are observations,
 // not guaranteed broadcaster transmission timestamps.
 type Tracker struct {
-	DB       *sql.DB
-	Station  int64
-	URL      string
-	OnStatus func(string, *Track, error)
-	client   *http.Client
+	DB      *sql.DB
+	Station int64
+	URL     string
+	// UserAgent is the station's custom User-Agent; "" sends UserAgent.
+	UserAgent string
+	OnStatus  func(string, *Track, error)
+	client    *http.Client
 }
 
 func NewTracker(db *sql.DB, stationID int64, source string) (*Tracker, error) {
@@ -107,13 +112,22 @@ func (t *Tracker) Run(ctx context.Context) {
 }
 
 func (t *Tracker) readOnce(ctx context.Context) error {
+	// The field is set after NewTracker, so it is checked at use; the error
+	// never includes the value, which may be a provider-issued token.
+	if !useragent.Valid(t.UserAgent) {
+		return errors.New("invalid metadata User-Agent")
+	}
+	ua := t.UserAgent
+	if ua == "" {
+		ua = UserAgent
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.URL, nil)
 	if err != nil {
 		return errors.New("invalid metadata request")
 	}
 	req.Header.Set("Icy-MetaData", "1")
 	// Some servers (e.g. SomaFM) refuse Go's default client name.
-	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := t.client.Do(req)
 	if err != nil {

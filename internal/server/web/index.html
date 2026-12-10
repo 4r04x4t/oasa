@@ -64,6 +64,7 @@
           <div><label for="station-name">Name</label><input id="station-name" name="name" required maxlength="200"></div>
           <div><label for="station-slug">Identifier (letters, digits, hyphen)</label><input id="station-slug" name="slug" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,100}"></div>
           <div class="wide"><label for="station-url">Stream URL</label><input id="station-url" name="stream_url" type="url" required maxlength="2048"></div>
+          <div class="wide"><label for="station-user-agent">User-Agent sent to the stream server</label><input id="station-user-agent" name="user_agent" maxlength="256" autocomplete="off" spellcheck="false" pattern="[ -~]*"><small>Leave empty for the defaults. Set it only if the stream server refuses OASA; it is used for recording, the format check, track titles and the stream finder.</small></div>
           <div class="wide finder">
             <label for="finder-input">Find stream: the station's web page or name</label>
             <input id="finder-input" maxlength="2048" autocomplete="off" placeholder="https://… or station name">
@@ -86,6 +87,7 @@
           <div><label for="retention-days">Retention (days)</label><input id="retention-days" name="retention_days" type="number" min="1" max="365" value="30" required><small>On its own this deletes nothing.</small></div>
           <div><input id="retention-enabled" name="retention_enabled" type="checkbox"><label for="retention-enabled">Automatically delete recordings older than the retention period</label><small>Deletes only if the operator has also set <code>OASA_RETENTION_DELETE=true</code>; until then only a preview is made.</small></div>
           <div><input id="auto-start" name="auto_start" type="checkbox"><label for="auto-start">Start when the server starts</label></div>
+          <p id="station-declared-note" class="wide" hidden>This station is declared in OASA_STATIONS: its name, stream URL, description, segment length, profile and User-Agent are reset from there at every start.</p>
           <div class="wide"><button>Save station</button> <button id="station-cancel" type="button">New station</button></div>
         </form>
         <p>Changes take effect the next time recording starts; the profile can override the custom codec settings.</p>

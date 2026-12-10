@@ -36,6 +36,16 @@ func TestParseStationSpecs(t *testing.T) {
 			t.Errorf("accepted %s", bad)
 		}
 	}
+	specs, err = ParseStationSpecs(`[{"slug":"a","name":"x","url":"https://a.example/","user_agent":"  VLC/3.0.20 LibVLC/3.0.20 "}]`)
+	if err != nil || specs[0].UserAgent != "VLC/3.0.20 LibVLC/3.0.20" {
+		t.Fatalf("user_agent: %+v %v", specs, err)
+	}
+	for _, bad := range []string{`"a\r\nX-Injected: 1"`, `"a\nb"`, `"` + strings.Repeat("a", 300) + `"`} {
+		_, err := ParseStationSpecs(`[{"slug":"a","name":"x","url":"https://a.example/","user_agent":` + bad + `}]`)
+		if err == nil || !strings.Contains(err.Error(), "OASA_STATIONS station 1: user_agent must") {
+			t.Errorf("user_agent %s: %v", bad, err)
+		}
+	}
 }
 
 func TestSyncStations(t *testing.T) {
@@ -86,6 +96,33 @@ func TestSyncStations(t *testing.T) {
 	_ = db.QueryRow(`SELECT count(*) FROM stations`).Scan(&stations)
 	if url != "https://ice2.example/mp3" || first != "2026-05-01" || stations != 3 {
 		t.Fatalf("resync: %s %s %d", url, first, stations)
+	}
+
+	// user_agent is declarative: set when given, removed when omitted,
+	// without touching the station, its profile or its archive rule.
+	userAgent := func() string {
+		var ua string
+		_ = db.QueryRow(`SELECT o.user_agent FROM go_station_options o JOIN stations s ON s.id=o.station_id WHERE s.slug='vapor'`).Scan(&ua)
+		return ua
+	}
+	specs[0].UserAgent = "Winamp/5.9"
+	if err := SyncStations(context.Background(), db, specs[:1], day1.AddDate(0, 0, 4)); err != nil {
+		t.Fatal(err)
+	}
+	if got := userAgent(); got != "Winamp/5.9" {
+		t.Fatalf("declared user_agent: %q", got)
+	}
+	specs[0].UserAgent = ""
+	if err := SyncStations(context.Background(), db, specs[:1], day1.AddDate(0, 0, 5)); err != nil {
+		t.Fatal(err)
+	}
+	if got := userAgent(); got != "" {
+		t.Fatalf("omitted user_agent kept: %q", got)
+	}
+	if err := db.QueryRow(`SELECT p.profile,r.first_day,s.stream_url FROM stations s JOIN station_profiles p ON p.station_id=s.id
+		JOIN go_daily_archive_rules r ON r.station_id=s.id WHERE s.slug='vapor'`).Scan(&profile, &first, &url); err != nil ||
+		profile != "efficient" || first != "2026-05-01" || url != "https://ice2.example/mp3" {
+		t.Fatalf("other fields changed: %s %s %s %v", profile, first, url, err)
 	}
 }
 

@@ -17,7 +17,10 @@ const directoryHits = 15
 // for applications and asks for a descriptive User-Agent.
 func (f *Finder) searchRadioBrowser(ctx context.Context, query string) ([]Candidate, error) {
 	params := url.Values{"name": {query}, "limit": {"15"}, "hidebroken": {"true"}, "order": {"votes"}, "reverse": {"true"}}
-	resp, err := f.Fetcher.get(ctx, strings.TrimRight(f.RadioBrowserURL, "/")+"/json/stations/search?"+params.Encode(),
+	// Directory APIs always get the finder's own descriptive User-Agent,
+	// never a station's custom one: these requests do not go to the station,
+	// and radio-browser asks applications to identify themselves.
+	resp, err := f.Fetcher.get(ctx, strings.TrimRight(f.RadioBrowserURL, "/")+"/json/stations/search?"+params.Encode(), "",
 		1<<20, 15*time.Second, "application/json")
 	if err != nil {
 		return nil, err
@@ -77,7 +80,8 @@ func (f *Finder) searchRcast(ctx context.Context, query string) ([]Candidate, er
 		return nil, err
 	}
 	params := url.Values{"q": {query}, "p": {"1"}, "v": {"grid"}}
-	resp, err := f.Fetcher.get(ctx, strings.TrimRight(base.String(), "/")+"/dir?"+params.Encode(), 2<<20, 15*time.Second, "text/html")
+	// As for radio-browser, the station's User-Agent is never sent here.
+	resp, err := f.Fetcher.get(ctx, strings.TrimRight(base.String(), "/")+"/dir?"+params.Encode(), "", 2<<20, 15*time.Second, "text/html")
 	if err != nil {
 		return nil, err
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 
 	"onlineaudiostreamarchiver/internal/recorder"
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 var stationSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$`)
@@ -38,9 +39,28 @@ type stationSettings struct {
 	// RetentionEnabled opts the station into retention; omitted keeps the
 	// current choice. retention_days alone never deletes anything.
 	RetentionEnabled *bool `json:"retention_enabled,omitempty"`
+	// UserAgent is the custom User-Agent sent to the stream server. Omitted
+	// keeps the current value (none on create); "" returns to the defaults.
+	UserAgent *string `json:"user_agent,omitempty"`
+}
+
+// normalizeUserAgent trims and checks the optional User-Agent in place.
+func (request *stationSettings) normalizeUserAgent() bool {
+	if request.UserAgent == nil {
+		return true
+	}
+	ua, err := useragent.Normalize(*request.UserAgent)
+	if err != nil {
+		return false
+	}
+	request.UserAgent = &ua
+	return true
 }
 
 func (request *stationSettings) valid() bool {
+	if !request.normalizeUserAgent() {
+		return false
+	}
 	request.Name = strings.TrimSpace(request.Name)
 	u, err := url.Parse(request.StreamURL)
 	_, _, encodingErr := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3")
@@ -107,7 +127,15 @@ func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool)
 
 func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 	var request stationSettings
-	if decodeJSON(w, r, &request) != nil || !request.valid() {
+	if decodeJSON(w, r, &request) != nil {
+		failure(w, http.StatusBadRequest, "Invalid station details")
+		return
+	}
+	if !request.normalizeUserAgent() {
+		failure(w, http.StatusBadRequest, invalidUserAgent)
+		return
+	}
+	if !request.valid() {
 		failure(w, http.StatusBadRequest, "Invalid station details")
 		return
 	}
@@ -143,6 +171,12 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if request.UserAgent != nil && *request.UserAgent != "" {
+		if err := setStationUserAgent(r.Context(), tx, id, *request.UserAgent, s.clock()); err != nil {
+			failure(w, http.StatusInternalServerError, "The station cannot be saved")
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
@@ -167,7 +201,15 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		return
 	case "settings":
 		var request stationSettings
-		if decodeJSON(w, r, &request) != nil || !request.valid() {
+		if decodeJSON(w, r, &request) != nil {
+			failure(w, http.StatusBadRequest, "Invalid station details")
+			return
+		}
+		if !request.normalizeUserAgent() {
+			failure(w, http.StatusBadRequest, invalidUserAgent)
+			return
+		}
+		if !request.valid() {
 			failure(w, http.StatusBadRequest, "Invalid station details")
 			return
 		}
@@ -197,6 +239,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if request.RetentionEnabled != nil {
 			updateErr = setRetentionPolicy(r.Context(), tx, id, *request.RetentionEnabled, s.clock())
+		}
+		if updateErr == nil && request.UserAgent != nil {
+			updateErr = setStationUserAgent(r.Context(), tx, id, *request.UserAgent, s.clock())
 		}
 		if updateErr != nil || tx.Commit() != nil {
 			failure(w, http.StatusInternalServerError, "The station cannot be changed")

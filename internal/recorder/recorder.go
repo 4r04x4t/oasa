@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 var safeSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$`)
@@ -31,6 +33,18 @@ type Station struct {
 	Bitrate        string
 	SourceCodec    string
 	SegmentSeconds int
+	// UserAgent is sent to the stream server by FFmpeg and ffprobe; ""
+	// keeps FFmpeg's own Lavf/<version>.
+	UserAgent string
+}
+
+// userAgentArgs returns the FFmpeg input option for a custom User-Agent. The
+// value is a separate argv element, so a leading "-" is still a value.
+func userAgentArgs(ua string) []string {
+	if ua == "" {
+		return nil
+	}
+	return []string{"-user_agent", ua}
 }
 
 // Worker supervises a single explicitly started station. It does not own db
@@ -133,6 +147,9 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("station URL must be HTTP or HTTPS")
 	}
+	if !useragent.Valid(station.UserAgent) {
+		return errors.New("station User-Agent is invalid")
+	}
 	codec := station.SourceCodec
 	if codec == "" {
 		codec = "mp3"
@@ -173,7 +190,7 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 		info := SourceInfo{Codec: station.SourceCodec}
 		var runErr error
 		if info.Codec == "" && station.probeUseful() {
-			info, runErr = w.probeSource(ctx, station.URL)
+			info, runErr = w.probeSource(ctx, station.URL, station.UserAgent)
 			if runErr != nil && !station.probeRequired() {
 				w.logf("station %d source probe failed; using the profile without a bit-rate cap", station.ID)
 				info, runErr = SourceInfo{}, nil
@@ -225,12 +242,14 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 	return nil
 }
 
-func (w *Worker) probeSource(ctx context.Context, source string) (SourceInfo, error) {
+func (w *Worker) probeSource(ctx context.Context, source, userAgent string) (SourceInfo, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(probeCtx, w.ffprobe(), "-v", "error", "-rw_timeout", "8000000",
-		"-protocol_whitelist", "http,https,tcp,tls,crypto", "-select_streams", "a:0",
+	args := []string{"-v", "error", "-rw_timeout", "8000000", "-protocol_whitelist", "http,https,tcp,tls,crypto"}
+	args = append(args, userAgentArgs(userAgent)...)
+	args = append(args, "-select_streams", "a:0",
 		"-show_entries", "stream=codec_name,profile,bit_rate,channels,sample_rate:format=bit_rate", "-of", "json", source)
+	cmd := exec.CommandContext(probeCtx, w.ffprobe(), args...)
 	output, err := cmd.Output()
 	if err != nil {
 		return SourceInfo{}, errors.New("source audio probe failed")
@@ -303,6 +322,23 @@ func archiveRoot(root, slug string) (string, error) {
 	return station, nil
 }
 
+// captureArgs builds the FFmpeg arguments of a capture into dir. A custom
+// User-Agent is an input (protocol) option, so it goes before -i; FFmpeg's
+// http protocol keeps it on redirects and the HLS demuxer uses it for the
+// playlist and segment requests.
+func captureArgs(station Station, encoding []string, ext, dir string) []string {
+	list := filepath.Join(dir, "segments.csv")
+	pattern := filepath.Join(dir, "segment-%09d"+ext)
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1", "-rw_timeout", "15000000", "-protocol_whitelist", "http,https,tcp,tls,crypto"}
+	args = append(args, userAgentArgs(station.UserAgent)...)
+	args = append(args, "-i", station.URL, "-map", "0:a:0", "-vn")
+	args = append(args, encoding...)
+	args = append(args, interruptionSafeOutput(ext)...)
+	args = append(args, "-f", "segment", "-segment_time", strconv.Itoa(station.SegmentSeconds), "-reset_timestamps", "1",
+		"-segment_list", list, "-segment_list_type", "csv", pattern)
+	return args
+}
+
 func (w *Worker) capture(ctx context.Context, root string, station Station, binary string, encoding []string, ext string) error {
 	stationDir, err := archiveRoot(root, station.Slug)
 	if err != nil {
@@ -312,14 +348,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	if err != nil {
 		return err
 	}
-	list := filepath.Join(dir, "segments.csv")
-	pattern := filepath.Join(dir, "segment-%09d"+ext)
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1", "-rw_timeout", "15000000", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-i", station.URL, "-map", "0:a:0", "-vn"}
-	args = append(args, encoding...)
-	args = append(args, interruptionSafeOutput(ext)...)
-	args = append(args, "-f", "segment", "-segment_time", strconv.Itoa(station.SegmentSeconds), "-reset_timestamps", "1",
-		"-segment_list", list, "-segment_list_type", "csv", pattern)
-	cmd := exec.Command(binary, args...)
+	cmd := exec.Command(binary, captureArgs(station, encoding, ext, dir)...)
 	// FFmpeg diagnostics can contain stream URLs or credentials; do not log them.
 	progress, err := cmd.StdoutPipe()
 	if err != nil {

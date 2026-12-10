@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Custom User-Agent per station and extra stream (station form, API,
+  `user_agent` in `OASA_STATIONS`): used by FFmpeg recording, the ffprobe
+  source check, the ICY metadata tracker and the stream finder's page and
+  stream checks (not the directory APIs). Empty keeps the defaults; at most
+  256 printable ASCII characters; takes effect at the next recording start.
+  A new extra stream copies its main station's value. Only admins see the
+  value; the station list marks stations declared in `OASA_STATIONS`.
+
 - Settings page: every runtime setting can be viewed and changed in the web
   interface (admins), grouped, with its source. Saved values override the
   environment; secrets are write-only; protected settings need the current
@@ -195,6 +203,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   describe migration, backup, access boundaries and current limitations.
 
 ### Changed
+
+- Database changes in this release: new databases and existing ones (on
+  their next start) get the `go_station_options` table (per-station options,
+  for now the custom User-Agent). No existing records are changed; a station
+  without a row keeps the defaults. An older binary ignores the table, so a
+  downgrade keeps working but records with the default User-Agents again.
 
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.

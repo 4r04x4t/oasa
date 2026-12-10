@@ -30,6 +30,9 @@ systems or architectures has not been verified.
   per recorder) and limits that refuse new recorders when reached. Details:
   [extra streams](docs/experimental-go.md#extra-streams-per-station),
   [capacity](docs/experimental-go.md#capacity-and-limits).
+- An optional custom User-Agent per station or extra stream, for servers that
+  refuse unknown clients; empty keeps the defaults. Details:
+  [custom User-Agent](docs/experimental-go.md#custom-user-agent).
 - Interruption-resistant recording: independent segments, immediate writes,
   `fsync`, and salvaging the end of a stopped or interrupted recording without
   modifying the original.

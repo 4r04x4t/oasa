@@ -14,6 +14,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 
 	"onlineaudiostreamarchiver/internal/recorder"
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 // An extra stream is recorded as its own station row (own recorder, timeline,
@@ -40,6 +41,9 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 		Label     string `json:"label"`
 		StreamURL string `json:"stream_url"`
 		Profile   string `json:"profile"`
+		// UserAgent omitted copies the main station's value; "" means the
+		// defaults.
+		UserAgent *string `json:"user_agent,omitempty"`
 	}
 	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
@@ -51,6 +55,14 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 		(u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
 		return
+	}
+	if request.UserAgent != nil {
+		ua, err := useragent.Normalize(*request.UserAgent)
+		if err != nil {
+			failure(w, http.StatusBadRequest, "Invalid stream details")
+			return
+		}
+		request.UserAgent = &ua
 	}
 	if request.Profile != "" && request.Profile != "legacy" {
 		if _, _, err := recorder.Profile(request.Profile).Encoding("mp3"); err != nil {
@@ -108,6 +120,13 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	}
 	if err == nil && request.Profile != "" && request.Profile != "legacy" {
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO station_profiles(station_id,profile) VALUES(?,?)`, id, request.Profile)
+	}
+	if err == nil {
+		if request.UserAgent == nil {
+			err = copyStationUserAgent(r.Context(), tx, id, parent, s.clock())
+		} else if *request.UserAgent != "" {
+			err = setStationUserAgent(r.Context(), tx, id, *request.UserAgent, s.clock())
+		}
 	}
 	if err == nil {
 		// A new stream of a station that is recording starts with it.
