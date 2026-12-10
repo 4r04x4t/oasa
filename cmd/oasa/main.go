@@ -56,6 +56,8 @@ type config struct {
 	epg, epgPrivate  bool
 	epgRefresh       time.Duration
 	epgDaysAhead     int
+	// transcription holds the transcription-plus settings.
+	transcription transcriptionSettings
 }
 
 func settings() (config, error) {
@@ -117,6 +119,9 @@ func settingsFrom(get func(string) string) (config, error) {
 	}
 	if (c.transcribeURL == "") != (c.transcribeKey == "") || (c.transcribeURL == "") != (c.transcribeModel == "") {
 		return c, errors.New("OASA_TRANSCRIBE_API_URL, OASA_TRANSCRIBE_API_KEY and OASA_TRANSCRIBE_API_MODEL must be configured together")
+	}
+	if c.transcription, err = parseTranscriptionSettings(get); err != nil {
+		return c, err
 	}
 	if c.retentionDelete, err = envBool(get, "OASA_RETENTION_DELETE", false); err != nil {
 		return c, err
@@ -578,6 +583,9 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		app.Transcribers["cloud"] = engine
 		log.Printf("external transcription is configured: audio of requested ranges is sent to the configured provider")
 	}
+	if err := setupTranscription(app, db, cfg); err != nil {
+		return err
+	}
 	var inbox *telegram.Inbox
 	var dispatcher *telegram.Dispatcher
 	var poller *telegram.Poller
@@ -702,7 +710,9 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	}
 	if len(app.Transcribers) > 0 {
 		workersToRun = append(workersToRun, func() error { return app.RunTranscripts(workerCtx) })
+		workersToRun = append(workersToRun, func() error { return app.RunTranscriptionPlanner(workerCtx, time.Minute) })
 	}
+	workersToRun = append(workersToRun, func() error { return app.RunSearchIndex(workerCtx, 30*time.Second) })
 	if poller != nil {
 		workersToRun = append(workersToRun, func() error { return poller.Run(workerCtx) })
 	}

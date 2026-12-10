@@ -1017,7 +1017,7 @@ A modell mérete és a hardver határozza meg a sebességet és a pontosságot;
 nagyobb modell pontosabb, de lassabb és több memóriát igényel. Ezt a
 fejlesztés során valódi whisper.cpp-vel és modellel nem mértük; mérje meg
 a saját gépén egy rövid tartományon, mielőtt hosszú feladatokat indít.
-A feldolgozás egyszerre egy feladaton fut, de közben CPU-t vesz el a
+A feldolgozás alapértelmezetten egyszerre egy feladaton fut (`OASA_TRANSCRIBE_PARALLEL`), de közben CPU-t vesz el a
 rögzítéstől: transzkódoló állomások mellett korlátozza a szálak számát.
 A mellékelt Docker-kép nem tartalmazza a whisper.cpp-t.
 
@@ -1035,7 +1035,7 @@ szolgáltatóhoz kerül, aki látja a tartalmat és díjat számolhat fel.
 Csak olyan felvételhez használja, amelynek ilyen feldolgozására jogosult.
 A külső motort minden feladatnál külön ki kell választani és a felületen
 megerősíteni; a bot soha nem használja. Átirányítást és nem HTTPS címet
-nem fogad el. Újraindítás vagy leállítás után a külső feladat nem
+nem fogad el. Újraindítás vagy leállítás után e fizetős szolgáltató feladata nem
 folytatódik magától (`interrupted`), mert a folytatás ismét elküldi a
 hangot; a helyi feladat automatikusan folytatódik.
 
@@ -1043,9 +1043,142 @@ Korlátok: a felismerés hibázhat, különösen zene, átfedő beszéd, gyenge
 minőség vagy ritka nevek esetén; az időbélyegek a szegmensekéhez hasonlóan
 becslések. A 10 perces részek határán egy szó kettéválhat. Hézagot
 tartalmazó tartomány nem írható át (a hézag két oldalát külön kell kérni).
-A sorban legfeljebb 20 várakozó vagy futó feladat lehet. Az átiratok az
+A sorban legfeljebb 20 várakozó vagy futó kézi feladat lehet. Az átiratok az
 SQLite adatbázisban vannak, a mentés része; tartalmuk ugyanolyan
 bizalmas, mint a hangé.
+
+### Cloudflare Workers AI (ingyenes keret)
+
+A harmadik motor a Cloudflare Workers AI `@cf/openai/whisper-large-v3-turbo`
+modelljének küldi a hangot a REST API-n keresztül
+(`https://api.cloudflare.com/client/v4/accounts/<id>/ai/run/@cf/openai/whisper-large-v3-turbo`).
+Csak akkor kapcsol be, ha mindkét beállítás meg van adva:
+
+```sh
+OASA_WORKERS_AI_ACCOUNT=0123456789abcdef0123456789abcdef   # fiókazonosító, 32 hexadecimális karakter
+OASA_WORKERS_AI_TOKEN=...   # titok: API-token kizárólag Workers AI jogosultsággal
+OASA_WORKERS_AI_DAILY_NEURONS=9500   # opcionális, 0–10000
+```
+
+Árak 2026-12-10-i állapot szerint: a modell hangpercenként 46,63 Neuronba
+kerül, a Workers Free csomag UTC-naponként 10 000 Neuront tartalmaz (kb. 214
+hangperc). A Free csomagon a kereten felüli használat hibával leáll, és soha
+nem kerül számlázásra. Az OASA ezen felül saját napi keretet vezet
+(alapértelmezés 9500 Neuron, kb. 200 perc, biztonsági ráhagyással a becslési
+hibákra): minden rész elküldése előtt hangpercenként 46,63 Neuront foglal le,
+és ha a keret elfogyott, a feladat 00:00 UTC-ig vár (`daily_budget`). A 429-es
+vagy „kapacitás túllépve” válasz nem számít bele; a feladat vár
+(`rate_limited`, a szolgáltató Retry-After értékéig vagy 10 percig), majd
+folytatódik. Ha a Cloudflare jelzi, hogy az ingyenes keret elfogyott, az OASA
+az aznapi keretet kimerültnek tekinti. A hang 16 kHz mono 32 kbit/s MP3
+formában, 10 perces részekben (egyenként kb. 2,4 MB) megy el, a kérés vagy az
+állomás nyelvével. A token a beállítások oldalon csak írható, és soha nem
+kerül naplóba; a hibaüzenetek sem tartalmazzák.
+
+A hang csak akkor kerül a Cloudflare-hez, ha ez a motor be van állítva és
+kiválasztják (kifejezetten vagy az alábbi automatikus sorrend szerint); a
+webes felület ezt az Átirat szakaszban jelzi. E motor feladatai újraindítás
+után maguktól folytatódnak (csak a félbemaradt rész megy el újra), a
+fizetős API-val ellentétben.
+
+**Valódi szolgáltatással nem tesztelt:** minden teszt hamis Workers AI
+szervert használ; a fejlesztés során egyetlen kérés sem ment a
+Cloudflare-hez. A kérés formája a közzétett API-dokumentációt követi; először
+egy rövid tartománnyal próbálja ki.
+
+### Motorsorrend
+
+Az `OASA_TRANSCRIBE_ENGINES` (alapértelmezés `whisper-local,workers-ai`)
+határozza meg, milyen sorrendben választ motort induláskor egy automatikus
+feladat (`engine: "auto"` a `POST /api/transcripts` kérésben, „Automatikus” a
+felületen, valamint az automatikus átírás minden feladata): az első beállított
+motor nyer, amelynek van még kerete. A fizetős OpenAI-kompatibilis API
+(`openai-api`) soha nem választódik ki automatikusan, kivéve ha itt szerepel
+**és** `OASA_TRANSCRIBE_API_AUTO=true`; egyébként csak akkor fut, ha egy
+kérésnél kifejezetten kiválasztják. Ha az egyetlen használható motor kerete
+elfogyott, a feladat a napi nullázásig vár. Egyszerre
+`OASA_TRANSCRIBE_PARALLEL` (1–8, alapértelmezés 1) feladat fut; az
+`OASA_WHISPER_THREADS` mindegyikre külön érvényes.
+
+Ha egy kérés pontosan ugyanarra a tartományra, motorra, modellre és nyelvre
+vonatkozik, mint egy meglévő (nem hibás) feladat, az új helyett a meglévő
+feladatot kapja vissza.
+
+### Automatikus átírás
+
+Minden állomásnak van automatikus átírási űrlapja az Átirat szakaszban
+(alapértelmezetten kikapcsolva; csak adminoknak). Módok:
+
+- `speech` (alapértelmezés): csak a helyi becslés szerint beszédnek ítélt
+  részek;
+- `programmes`: csak azok a műsorújság-adások, amelyek címe (vagy alcíme)
+  tartalmazza valamelyik megadott címet, vagy kategóriája valamelyik megadott
+  kategóriát (például `news, talk`); legalább egy megadása kötelező;
+- `all`: minden.
+
+A napi időablak a napszakot korlátozza (állomásidőben adható meg, UTC-ben,
+az aktuális eltolással tárolódik, ezért óraátállításkor egy órával eltolódik;
+azonos időpontok egész napot jelentenek). Csak a bekapcsolás után rögzített
+hang kerül átírásra; az ütemező percenként nézi az új felvételeket,
+legfeljebb egyórás lépésekben, ha legalább 10 perc új anyag van. Az állomás
+bármely meglévő feladata (kézi vagy hibás is) által lefedett tartomány soha
+nem kerül újra a sorba; a hibás feladatokat adminisztrátor folytathatja. Az
+automatikus feladatoknak saját korlátjuk van (100); a 20 feladatos korlát csak
+a kézi kérésekre vonatkozik.
+
+**A beszédfelismerés becslés, nem osztályozó.** Az FFmpeg `silencedetect`,
+`astats` (RMS-szint) és `aspectralstats` (spektrális laposság) szűrői 32 ms-os
+keretekben mérik a 16 kHz-es mono hangot; minden 10 másodperces ablak 0–1
+közötti pontszámot kap: 45% a szint szórásából (3 dB → 0, 9 dB → 1), 35% a
+legalább 150 ms-os szünetek arányából (15% → 1) és 20% a spektrális
+laposságból (0,05 → 0, 0,30 → 1). A metaadatok módosítják: −0,25, amíg
+számcím látható, +0,10, amíg az adás üres címet küld, +0,20 beszédre utaló
+kategóriájú adásban (news, talk, interview, hírek, beszélgetés, …). A legalább
+`OASA_SPEECH_MIN_SCORE` (alapértelmezés 0,5) pontszámú ablakok összevonódnak
+(legfeljebb 10 mp-es hézaggal), 2 mp ráhagyást kapnak, és legalább 15 mp
+hosszúság esetén maradnak meg. Az `OASA_SPEECH_SILENCE_DB` (alapértelmezés
+-40 dBFS) a szünet szintje. Az elemzés helyben fut, semmit nem küld el. Csak
+generált hangjel- és beszédszerű zaj-mintákkal teszteltük: a zenei aláfestésű
+beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezért
+állítsa be a küszöböket a saját állomásaihoz.
+
+### Kimenetek, keresés és a napi jegyzet
+
+- Feladatonként: TXT UTC-időbélyegekkel, csak szöveg, SRT, WebVTT és JSON
+  (szakaszok UTC `start`, `end`, `text` és `confidence` mezővel; ez null, ha a
+  motor nem adja meg: a Workers AI és az OpenAI-kompatibilis API megadja, a
+  whisper.cpp nem).
+- Naponként: a `GET /api/transcription/day?station_id=&date=ÉÉÉÉ-HH-NN` az
+  összes feladat sorait adja összefésülve (átfedésnél a legújabb feladat
+  nyer); `&download=1&format=txt|text|srt|vtt|json` esetén fájl, amelynek
+  feliratidői 00:00 UTC-től számítanak, mint a napi archív fájlban.
+- Az Archívum szakaszban „A nap átirata” panel lejátszás közben kiemeli az
+  aktuális sort, és egy sor időgombja onnan indítja a lejátszást.
+- A napi archív jegyzet ÁTIRAT (TRANSCRIPT) részt kap (UTC, pozíció a
+  fájlban, szöveg), ha a napnak van átirata. Az Archive.org-ra (nyilvánosan)
+  feltöltött jegyzet csak akkor tartalmazza, ha az állomás napi szabályában be
+  van kapcsolva az Archive.org automatikus frissítés `late_transcripts`
+  lehetősége, és a jogosultság meg van erősítve; e funkció nélkül (ebben a
+  változatban) a feltöltött jegyzet soha nem tartalmaz átiratot. A helyi
+  jegyzet mindig tartalmazza.
+- Keresés: egyetlen mező (Keresés szakasz,
+  `GET /api/search?q=&station=&from=&to=`, Telegram `/search SZÖVEG [ID]`)
+  keres az átiratok mondataiban, a számcímekben és az adáscímekben (alcímmel
+  és kategóriával). Minden szónak egyeznie kell; a legalább 3 betűs szavak a
+  hosszabb szavakra is illeszkednek, az ékezetek nem számítanak. A találatok
+  BM25 szerint, majd a legújabb elöl rendeződnek, kiemelt részlettel, az
+  idővonalat az adott pillanatnál megnyitó hivatkozással
+  (`/?station=&date=&t=`) és 3 másodperc ráhagyású részlet-tartománnyal. A bot
+  az első 10 találatot mutatja, gombokkal a pillanat megnyitásához
+  (hivatkozás, ha az `OASA_PUBLIC_URL` be van állítva) és MP3 részlet
+  készítéséhez (adminoknak). Az index SQLite FTS5, ha a program a
+  `sqlite_fts5` címkével készült (a Dockerfile-ok és az install.sh így
+  fordítanak), egyébként FTS4, az OASA által számolt BM25-tel; váltáskor
+  induláskor újraépül. A címek 30 másodpercenként kerülnek az indexbe.
+- A motorállapot-panel mutatja a motorsorrendet, a helyi modellfájl meglétét,
+  a mai Workers AI Neuronokat (felhasznált, maradék, perc) és a várólistát,
+  a keretre vagy foglalt szolgáltatóra váró feladatokkal együtt
+  (`GET /api/transcription/status`).
 
 ## Archive.org
 

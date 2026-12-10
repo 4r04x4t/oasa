@@ -22,6 +22,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/internetarchive"
+	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
 // Daily archiving joins each finished UTC day of a station into one file
@@ -305,9 +306,13 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if err != nil {
 		return "", err
 	}
+	transcript, err := s.notesTranscript(ctx, station, start, end, rule.Upload)
+	if err != nil {
+		return "", err
+	}
 	info := dayInfo{station: name, about: description, day: day, start: start, spans: spans, gaps: gaps, tracks: tracks,
 		recorded: recorded, missing: missing, format: rule.Format, ext: ext, source: source, notesName: filepath.Base(notesPath),
-		zone: zone, loc: loc, location: location, programmes: programmes}
+		zone: zone, loc: loc, location: location, programmes: programmes, transcript: transcript}
 	if err := writeSynced(notesPath, []byte(info.notes())); err != nil {
 		return "", err
 	}
@@ -418,6 +423,9 @@ type dayInfo struct {
 	// programmes are the merged programme guide entries overlapping the
 	// day; without any, the notes and description are unchanged.
 	programmes []dayProgramme
+	// transcript is the day's speech recognition, when allowed in the notes
+	// (see notesTranscript); without any, the notes are unchanged.
+	transcript []transcribe.TimedLine
 }
 
 // dayProgramme is a programme guide entry of a daily archive day.
@@ -612,6 +620,7 @@ func (d dayInfo) notes() string {
 		}
 		fmt.Fprintf(&b, "%s  %-12s  %s\n", track.at.Format("15:04:05"), where, track.title)
 	}
+	b.WriteString(d.transcriptNotes())
 	b.WriteString("\nArchived by OASA (online audio stream archiver).\n")
 	return b.String()
 }

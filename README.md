@@ -66,8 +66,12 @@ systems or architectures has not been verified.
   with Telegram `/metalog`. Details:
   [titles](docs/experimental-go.md#titles-and-titles-only-stations).
 - Experimental, on-demand transcripts (ranges of up to 4 hours) with local
-  whisper.cpp or, when explicitly configured, an external OpenAI-compatible
-  provider; TXT/SRT/VTT download. Details:
+  whisper.cpp, the free tier of Cloudflare Workers AI (with a daily Neuron
+  budget) or, when explicitly configured, an external OpenAI-compatible
+  provider; opt-in automatic transcription per station (speech, chosen
+  programmes or everything); TXT/SRT/VTT/JSON download per job and per day,
+  a transcript pane synced to playback, and one search over transcripts,
+  track titles and programme titles (also Telegram `/search`). Details:
   [transcripts](docs/experimental-go.md#transcripts-speech-recognition).
 - Daily archive: each finished UTC day of a station as one FLAC (or
   unchanged) file plus a notes file with every gap and title, kept locally and

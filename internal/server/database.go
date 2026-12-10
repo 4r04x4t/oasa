@@ -51,6 +51,10 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
+	if err := migrateTranscriptionPlus(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
 	return db, nil
 }
 
@@ -79,6 +83,12 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"metadata_logs", "stream_url", "TEXT NOT NULL DEFAULT ''"},
 	{"metadata_logs", "source", "TEXT NOT NULL DEFAULT ''"},
 	{"go_metadata_coverage", "carried_id", "INTEGER NULL"},
+	// transcription-plus: automatic jobs, the model, and holds for the daily
+	// Workers AI budget or a busy provider.
+	{"go_transcript_jobs", "origin", "TEXT NOT NULL DEFAULT 'manual' CHECK(origin IN ('manual','auto'))"},
+	{"go_transcript_jobs", "model", "TEXT NOT NULL DEFAULT ''"},
+	{"go_transcript_jobs", "hold_until", "TEXT NOT NULL DEFAULT ''"},
+	{"go_transcript_jobs", "hold_reason", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.

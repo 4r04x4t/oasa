@@ -983,7 +983,7 @@ The model size and the hardware determine speed and accuracy; a larger model
 is more accurate but slower and needs more memory. We did not measure this
 during development with a real whisper.cpp and model; measure it on your own
 machine on a short range before starting long jobs.
-Processing runs on one job at a time, but meanwhile it takes CPU away from
+Processing runs on one job at a time by default (`OASA_TRANSCRIBE_PARALLEL`), but meanwhile it takes CPU away from
 recording: limit the number of threads alongside transcoding stations.
 The bundled Docker image does not include whisper.cpp.
 
@@ -1001,7 +1001,7 @@ sent to the provider, who can see the content and may charge for it.
 Only use it for recordings you are entitled to have processed this way.
 The external engine must be selected separately for every job and confirmed
 in the interface; the bot never uses it. Redirects and non-HTTPS URLs are not
-accepted. After a restart or stop, an external job does not resume by itself
+accepted. After a restart or stop, a job of this paid provider does not resume by itself
 (`interrupted`), because resuming would send the audio again; a local job
 resumes automatically.
 
@@ -1010,9 +1010,132 @@ overlapping speech, poor quality or rare names; the timestamps are estimates,
 like those of the segments. A word may be split at the boundary of the
 10-minute parts. A range that contains a gap cannot be transcribed (the two
 sides of the gap must be requested separately).
-At most 20 queued or running jobs can be in the queue. Transcripts are stored
+At most 20 queued or running manual jobs can be in the queue. Transcripts are stored
 in the SQLite database and are part of the backup; their content is as
 confidential as the audio.
+
+### Cloudflare Workers AI (free tier)
+
+A third engine sends audio to Cloudflare Workers AI's
+`@cf/openai/whisper-large-v3-turbo` model through the REST API
+(`https://api.cloudflare.com/client/v4/accounts/<id>/ai/run/@cf/openai/whisper-large-v3-turbo`).
+It is enabled only when both settings are present:
+
+```sh
+OASA_WORKERS_AI_ACCOUNT=0123456789abcdef0123456789abcdef   # account ID, 32 hex characters
+OASA_WORKERS_AI_TOKEN=...   # secret: an API token with only the Workers AI permission
+OASA_WORKERS_AI_DAILY_NEURONS=9500   # optional, 0 to 10000
+```
+
+Pricing checked on 2026-12-10: the model costs 46.63 Neurons per audio
+minute, and the Workers Free plan includes 10,000 Neurons per UTC day (about
+214 audio minutes). On the Free plan, usage over the allowance fails and is
+never billed. OASA also keeps its own daily budget (default 9,500 Neurons,
+about 200 minutes, a safety margin for estimation errors): before sending a
+part it books 46.63 Neurons per audio minute, and when the budget is used up
+the job waits (`daily_budget`) until 00:00 UTC. A 429 or "capacity exceeded"
+answer is not counted; the job waits (`rate_limited`, the provider's
+Retry-After or 10 minutes) and continues. If Cloudflare reports the free
+allocation as used up, OASA treats the day as exhausted. The audio is sent as
+16 kHz mono 32 kbit/s MP3 in parts of 10 minutes (about 2.4 MB each), with the
+language hint of the request or station. The token is write-only in the
+settings page and is never logged; error messages never contain it.
+
+Audio is sent to Cloudflare only when this engine is configured and chosen
+(explicitly, or by the automatic order below); the web interface says so in
+the Transcript section. Jobs of this engine resume by themselves after a
+restart (only the part in progress is sent again), unlike the paid API.
+
+**Untested against the real service:** all tests use a fake Workers AI
+server; no request was made to Cloudflare during development. The request
+shape follows the published API documentation; check a short range first.
+
+### Engine order
+
+`OASA_TRANSCRIBE_ENGINES` (default `whisper-local,workers-ai`) is the order
+in which an automatic job (`engine: "auto"` in `POST /api/transcripts`,
+"Automatic" in the interface, and every job of automatic transcription)
+chooses its engine when it starts: the first configured engine that has
+budget left wins. The paid OpenAI-compatible API (`openai-api`) is never
+chosen automatically, unless it is listed here **and**
+`OASA_TRANSCRIBE_API_AUTO=true`; otherwise it runs only when chosen for a
+single request. When the only usable engine is out of budget, the job waits
+for the daily reset. `OASA_TRANSCRIBE_PARALLEL` (1 to 8, default 1) jobs run at
+once; `OASA_WHISPER_THREADS` applies to each.
+
+A request for exactly the same range, engine, model and language as an
+existing job (other than a failed one) returns that job instead of a new
+one.
+
+### Automatic transcription
+
+Each station has an automatic transcription form in the Transcript section
+(off by default; admins only). Modes:
+
+- `speech` (default): only parts that a local heuristic scores as speech;
+- `programmes`: only programme guide entries whose title (or subtitle)
+  contains one of the given titles, or whose category contains one of the
+  given categories (for example `news, talk`); at least one is required;
+- `all`: everything.
+
+A daily window limits the time of day (typed in station time, stored in UTC
+at the current offset, so it moves by an hour at clock changes; equal times
+mean the whole day). Only audio recorded after the form is turned on is
+transcribed; a planner looks at new recordings every minute, in steps of up
+to an hour once at least 10 minutes are new. A range covered by any existing
+job of the station (also a manual or failed one) is never queued again;
+failed jobs are resumed by an administrator. Automatic jobs have their own
+queue limit (100); the 20-job limit applies to manual requests only.
+
+**Speech detection is a heuristic, not a classifier.** FFmpeg's
+`silencedetect`, `astats` (RMS level) and `aspectralstats` (spectral flatness)
+measure 16 kHz mono audio in 32 ms frames; each 10-second window gets a 0–1
+score: 45 % from the spread of the level (3 dB → 0, 9 dB → 1), 35 % from the
+share of pauses of at least 150 ms (15 % → 1) and 20 % from the spectral
+flatness (0.05 → 0, 0.30 → 1). Metadata adjusts it: −0.25 while a track title
+is shown, +0.10 while the stream sends a blank title, +0.20 inside a programme
+whose category suggests speech (news, talk, interview, hírek, beszélgetés,
+…). Windows scoring at least `OASA_SPEECH_MIN_SCORE` (default 0.5) are joined
+(gaps up to 10 s), padded by 2 s and kept when at least 15 s long.
+`OASA_SPEECH_SILENCE_DB` (default -40 dBFS) is the pause level. The analysis
+runs locally and sends nothing. It was tested with generated tone and
+speech-like noise fixtures only: speech over a music bed, rap or very dynamic
+music can be misjudged, so tune the thresholds on your stations.
+
+### Outputs, search and the daily notes
+
+- Per job: TXT with UTC timestamps, text only, SRT, WebVTT and JSON (segments
+  with UTC `start`, `end`, `text` and `confidence`, null when the engine gives
+  none; Workers AI and the OpenAI-compatible API report it, whisper.cpp does
+  not).
+- Per day: `GET /api/transcription/day?station_id=&date=YYYY-MM-DD` returns
+  the merged lines of all jobs (where jobs overlap, the newest wins); with
+  `&download=1&format=txt|text|srt|vtt|json` it is a file whose subtitle times
+  count from 00:00 UTC, like the daily archive file.
+- The Archive section has a "Transcript of the day" pane: the current line is
+  highlighted during playback, and a line's time button plays from there.
+- The daily archive notes get a TRANSCRIPT section (UTC, position in the
+  file, text) when the day has transcripts. Notes uploaded to Archive.org
+  (public) contain it only when the station's daily rule has the
+  `late_transcripts` opt-in of the Archive.org auto-update feature and the
+  rights confirmation; without that feature in this build, uploaded notes
+  never contain transcripts. Local notes always do.
+- Search: one box (Search section, `GET /api/search?q=&station=&from=&to=`,
+  Telegram `/search TEXT [ID]`) covers transcript sentences, track titles and
+  programme titles (with subtitle and category). Every word must match;
+  words of 3 or more letters also match longer words, accents are ignored.
+  Results are ranked by BM25, then newest first, with a highlighted snippet,
+  a link that opens the timeline at the moment (`/?station=&date=&t=`) and a
+  clip range with 3 seconds of padding. The bot shows the top 10 with buttons
+  to open the moment (a link when `OASA_PUBLIC_URL` is set) and to make an MP3
+  clip (admins). The index is SQLite FTS5 when the binary is built with the
+  `sqlite_fts5` tag (the Dockerfiles and install.sh do), otherwise FTS4 with
+  BM25 computed by OASA; switching rebuilds it at startup. Titles are
+  indexed every 30 seconds.
+- The engine status panel shows the engine order, whether the local model
+  file exists, today's Workers AI Neurons (used, left, minutes) and the queue,
+  including jobs waiting for the budget or a busy provider
+  (`GET /api/transcription/status`).
 
 ## Archive.org
 

@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Transcription, extended (experimental): a free-tier Cloudflare Workers AI
+  engine (`@cf/openai/whisper-large-v3-turbo`, `OASA_WORKERS_AI_ACCOUNT` and
+  the write-only `OASA_WORKERS_AI_TOKEN`) with OASA's own daily Neuron budget
+  (`OASA_WORKERS_AI_DAILY_NEURONS`, default 9,500 of the free 10,000; 46.63
+  Neurons per audio minute booked before sending, jobs wait until 00:00 UTC
+  when it is used up, 429 and capacity errors are retried later); an
+  automatic engine order (`OASA_TRANSCRIBE_ENGINES`, default
+  `whisper-local,workers-ai`) in which the paid API is never chosen unless
+  listed and allowed with `OASA_TRANSCRIBE_API_AUTO`; parallel jobs
+  (`OASA_TRANSCRIBE_PARALLEL`); opt-in automatic transcription per station
+  (`speech` with a documented local FFmpeg heuristic and the thresholds
+  `OASA_SPEECH_MIN_SCORE` and `OASA_SPEECH_SILENCE_DB`, `programmes` by title
+  or category, or `all`, inside a daily window), never transcribing a range
+  twice; text-only and JSON (with confidence) downloads per job and TXT, SRT,
+  WebVTT and JSON per day (`GET /api/transcription/day`); a transcript pane in
+  the Archive section synced to playback; the day's transcript in the daily
+  archive notes (in uploaded notes only with the `late_transcripts` opt-in
+  and the rights confirmation); one search over transcript sentences, track
+  titles and programme titles with SQLite full-text search
+  (`GET /api/search`, a Search section, Telegram `/search TEXT [ID]` with
+  open and clip buttons); an engine status panel with the Neuron meter and
+  the queue (`GET /api/transcription/status`); per-station settings at
+  `GET`/`POST /api/transcription/auto`. Only fake Workers AI servers were
+  used in development and tests.
 - Programme guide (EPG): per-station sources from station web pages
   (schema.org JSON-LD, simple regular-expression extraction rules with a
   `{date}` address template), iCalendar feeds (with DAILY/WEEKLY recurrence
@@ -344,6 +368,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The transcript queue limit of 20 jobs now counts manual requests only
+  (automatic jobs have their own limit of 100). A request for the same range,
+  engine, model and language as an existing, not failed job returns that
+  job. Transcript downloads also offer `text` (no timestamps) and `json`.
+  The Docker images and install.sh build with the `sqlite_fts5` tag.
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a
   reconnect while it is still playing (the new connection carries it, so the
@@ -430,6 +459,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for now the custom User-Agent). No existing records are changed; a station
   without a row keeps the defaults. An older binary ignores the table, so a
   downgrade keeps working but records with the default User-Agents again.
+  Transcription-plus adds the columns `origin`, `model`, `hold_until` and
+  `hold_reason` to `go_transcript_jobs`, and the tables
+  `go_transcript_line_confidence`, `go_transcribe_auto`, `go_ai_neuron_usage`,
+  `go_search_docs`, `go_search_state` and a full-text table (`go_search_fts5`
+  or `go_search_fts4`), all created at startup. An older binary ignores them:
+  automatic jobs waiting with engine `auto` then fail with "The engine is not
+  configured", and held jobs run without waiting for their hold; transcripts
+  are kept.
 
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.

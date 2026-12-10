@@ -4,7 +4,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=1 go build -o /oasa ./cmd/oasa
+RUN CGO_ENABLED=1 go build -tags sqlite_fts5 -o /oasa ./cmd/oasa
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg \

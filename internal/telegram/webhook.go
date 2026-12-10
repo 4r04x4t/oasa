@@ -210,6 +210,9 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 }
 
 func parseCommand(text, botName string) (string, string, bool) {
+	if name, argument, ok, handled := parseSearchCommand(text, botName); handled {
+		return name, argument, ok
+	}
 	fields := strings.Fields(text)
 	if len(fields) == 0 || len(fields) > 4 || len(text) > 4096 || !strings.HasPrefix(fields[0], "/") {
 		return "", "", false
@@ -396,7 +399,7 @@ var callbackExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,56}$`)
 
 // adminCommands are the commands only admins may use.
 var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true,
-	"programme_clip": true}
+	"programme_clip": true, "sclip": true}
 
 // adminOnly reports whether command needs an admin. /get is admin-only
 // unless the downloads policy is "users"; /day is open to every allowed
@@ -545,6 +548,9 @@ func parseCallback(data string) (string, string, bool) {
 		return name, argument, ok && day != ""
 	case "programmes":
 		_, _, _, ok := ParseProgrammeArgs(argument)
+		return name, argument, ok
+	case "splay", "sclip":
+		_, _, ok := ParseSearchCallback(name, argument)
 		return name, argument, ok
 	case "now", "start", "stop":
 		id, err := strconv.ParseInt(argument, 10, 64)

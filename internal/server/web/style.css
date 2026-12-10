@@ -117,3 +117,9 @@ tr.gap-row td { font-style: italic; color: #4a5568; color: light-dark(#4a5568, #
 .tl-programme.observed { fill-opacity: .6; stroke-dasharray: 3 2; }
 .tl-programme.partial { stroke: var(--tl-pending); stroke-width: 1.5; }
 #confirm-dialog { max-width: min(36em, calc(100vw - 2em)); }
+.transcript-lines { max-height: 22rem; overflow-y: auto; padding-left: 0; list-style: none; }
+.transcript-lines li { padding: .15rem .25rem; border-radius: .25rem; }
+.transcript-lines li.current { background: light-dark(#fff1c2, #4a3d12); }
+.transcript-lines .transcript-time { min-height: 2rem; padding: .1rem .5rem; font-variant-numeric: tabular-nums; }
+.transcript-lines .low-confidence { opacity: .7; font-style: italic; }
+mark { background: light-dark(#ffe58a, #6b5a10); color: inherit; }

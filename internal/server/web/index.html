@@ -8,6 +8,7 @@
   <script src="/assets/time.js" defer></script>
   <script src="/assets/timeline.js" defer></script>
   <script src="/assets/app.js" defer></script>
+  <script src="/assets/transcription.js" defer></script>
 </head>
 <body>
 <header><div class="wrap toolbar"><div><h1>OASA</h1><p>Audio archive and playback</p></div><div><label for="language">Language / Nyelv</label><select id="language" translate="no"><option value="en">English</option><option value="hu">Magyar</option></select></div></div></header>
@@ -247,6 +248,12 @@
       <audio id="audio" controls preload="none" aria-label="Archived audio playback"></audio>
       <p id="playing-track" aria-live="polite">The title of the programme being played is unknown.</p>
       <p id="playing-programme" aria-live="polite" hidden></p>
+      <details id="transcript-pane" class="transcript-pane">
+        <summary>Transcript of the day</summary>
+        <p id="transcript-pane-status" aria-live="polite">No transcript for this day.</p>
+        <p id="transcript-pane-downloads" hidden>Download the day's transcript: <a id="transcript-day-txt">text with times</a> · <a id="transcript-day-text">text only</a> · <a id="transcript-day-srt">SRT subtitles</a> · <a id="transcript-day-vtt">WebVTT subtitles</a> · <a id="transcript-day-json">JSON with confidence</a> <small>(subtitle times count from 00:00 UTC, like the daily archive file)</small></p>
+        <ol id="transcript-pane-lines" class="transcript-lines" aria-label="Transcript lines; activate a line to play from it"></ol>
+      </details>
       <div class="table-wrap">
         <table><caption>Programmes</caption>
           <thead><tr><th scope="col">Time</th><th scope="col">Programme</th><th scope="col">Recorded</th><th scope="col">Actions</th></tr></thead>
@@ -285,6 +292,26 @@
     <section aria-labelledby="transcripts-heading">
       <h2 id="transcripts-heading">Transcript (speech recognition)</h2>
       <p id="transcript-engines">Transcription is not configured.</p>
+      <div id="transcription-status-panel">
+        <h3>Engines, budget and queue</h3>
+        <ul id="transcription-status"></ul>
+        <p id="workers-ai-privacy" class="warning" hidden>Workers AI is enabled: the audio of ranges transcribed with it is sent to Cloudflare. Local whisper.cpp keeps audio on this machine.</p>
+      </div>
+      <details id="auto-transcription">
+        <summary>Automatic transcription of this station</summary>
+        <form id="auto-form" class="grid">
+          <div class="wide"><input id="auto-enabled" type="checkbox"> <label for="auto-enabled">Transcribe new recordings of this station automatically</label></div>
+          <div><label for="auto-mode">What to transcribe</label><select id="auto-mode"><option value="speech">Only parts detected as speech</option><option value="programmes">Only matching programmes</option><option value="all">Everything</option></select></div>
+          <div><label for="auto-language">Language</label><select id="auto-language"><option value="auto">Automatic</option><option value="hu">Hungarian</option><option value="en">English</option><option value="de">German</option></select></div>
+          <div><label for="auto-window-start">Daily window from (station time)</label><input id="auto-window-start" type="time" required value="00:00"></div>
+          <div><label for="auto-window-end">until (equal times: all day)</label><input id="auto-window-end" type="time" required value="00:00"></div>
+          <div class="wide"><label for="auto-titles">Programme titles (comma-separated)</label><input id="auto-titles" maxlength="2000"></div>
+          <div class="wide"><label for="auto-categories">Programme categories (comma-separated, e.g. news, talk)</label><input id="auto-categories" maxlength="2000"></div>
+          <small id="auto-help" class="wide">Speech detection is a simple local heuristic (pauses, level changes, spectral flatness, missing titles and the programme category); it can misjudge speech over music. Only new recordings are transcribed, each range once.</small>
+          <p id="auto-status" class="wide" aria-live="polite"></p>
+          <div class="wide"><button>Save automatic transcription</button></div>
+        </form>
+      </details>
       <form id="transcript-form" class="grid">
         <div><label for="transcript-start">Start</label><input id="transcript-start" type="datetime-local" step="1" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
         <div><label for="transcript-end">End (at most 4 hours)</label><input id="transcript-end" type="datetime-local" step="1" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
@@ -297,6 +324,24 @@
         <table><caption>Transcripts</caption>
           <thead><tr><th scope="col">Range</th><th scope="col">Engine</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
           <tbody id="transcript-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section aria-labelledby="search-heading">
+      <h2 id="search-heading">Search</h2>
+      <p>Searches transcripts, track titles and programme titles together.</p>
+      <form id="search-form" class="grid" role="search">
+        <div class="wide"><label for="search-text">Words to find</label><input id="search-text" type="search" maxlength="200" required></div>
+        <div><label for="search-station">Station</label><select id="search-station"><option value="">All stations</option></select></div>
+        <div><label for="search-from">From (UTC day)</label><input id="search-from" type="date"></div>
+        <div><label for="search-to">Until (UTC day)</label><input id="search-to" type="date"></div>
+        <div><button>Search</button></div>
+      </form>
+      <p id="search-summary" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table><caption>Search results</caption>
+          <thead><tr><th scope="col">Time</th><th scope="col">Station</th><th scope="col">Found in</th><th scope="col">Text</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="search-rows"></tbody>
         </table>
       </div>
     </section>
