@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"onlineaudiostreamarchiver/internal/destination"
 	"onlineaudiostreamarchiver/internal/destination/destinationtest"
@@ -158,6 +159,14 @@ func TestFTPNoDowngradeAndErrors(t *testing.T) {
 	}
 	for name := range cut.Files() {
 		t.Fatalf("file left after abort: %s", name)
+	}
+	// The client sends QUIT without waiting for the reply, so the fake may
+	// log it after Abort has returned.
+	for i := 0; i < 100; i++ {
+		if commands := cut.Commands(); len(commands) > 0 && commands[len(commands)-1] == "QUIT" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	before := len(cut.Commands())
 	if _, err := cutClient.Stat(ctx, "bad\r\nDELE x"); err == nil {
