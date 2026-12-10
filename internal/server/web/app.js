@@ -758,6 +758,7 @@ $("credentials-form").addEventListener("submit", async (event) => {
 function describeCandidate(c) {
   const parts = [];
   parts.push(t({ audio: "audio stream", hls: "HLS", playlist: "playlist", page: "web page" }[c.kind] || "unknown"));
+  if (c.directory) parts.push(...describeChannel(c));
   if (c.codec) parts.push(codecName(c.codec, c.profile));
   const rate = c.bit_rate || c.directory_bit_rate;
   if (rate) parts.push(`${Math.round(rate / 1000)} kbit/s${c.bit_rate ? "" : " " + t("(per directory)")}`);
@@ -784,8 +785,11 @@ function showFinderResult(data) {
   }
   const list = document.createElement("ul");
   list.className = "finder-list";
+  let group = null;
   for (const c of data.candidates) {
+    group = appendFinderGroup(list, c, group, data.candidates);
     const item = document.createElement("li");
+    if (c.directory) item.classList.add("finder-channel");
     const title = document.createElement("strong");
     title.textContent = c.name || new URL(c.url).hostname;
     const address = document.createElement("code");
@@ -1274,3 +1278,33 @@ loadLanguage().then(() => request("/api/auth/me")).then((data) => {
   return refresh().then(applyStationLink);
 }).catch((err) => { if (err.message !== t("Login required")) notice(err.message); });
 setInterval(refresh, 10000);
+
+// Channels of a multi-channel directory (onlinestream.live): the channel
+// number and label, the directory's own format, sample rate and listeners,
+// so a station's SQ, HQ, LQ and Hi-Fi channels can be compared side by side.
+function describeChannel(c) {
+  const d = c.directory;
+  const parts = [d.label ? `#${d.channel} ${d.label}` : `#${d.channel}`];
+  if (!c.codec && c.directory_codec) parts.push(`${c.directory_codec} ${t("(per directory)")}`);
+  if (!c.sample_rate && d.sample_rate) parts.push(`${d.sample_rate / 1000} kHz ${t("(per directory)")}`);
+  if (d.genre) parts.push(d.genre);
+  if (d.listeners != null) {
+    parts.push(d.listener_peak != null ? t("{n} listeners (peak {peak})", { n: d.listeners, peak: d.listener_peak }) : t("{n} listeners", { n: d.listeners }));
+  }
+  return parts;
+}
+
+// Starts a heading row when the candidates of a new directory station begin;
+// the server already orders each station's channels together.
+function appendFinderGroup(list, c, current, all) {
+  const id = c.directory ? c.directory.station_id : null;
+  if (id === null || id === current) return id;
+  const count = all.filter((other) => other.directory && other.directory.station_id === id).length;
+  const heading = document.createElement("li");
+  heading.className = "finder-group";
+  heading.textContent = count > 1
+    ? t("{name}: {n} channels on onlinestream.live", { name: c.directory.station, n: count })
+    : t("{name} on onlinestream.live", { name: c.directory.station });
+  list.appendChild(heading);
+  return id;
+}

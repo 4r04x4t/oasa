@@ -197,13 +197,23 @@ func TestLanguageSetting(t *testing.T) {
 func TestStreamFinderSettings(t *testing.T) {
 	t.Setenv("OASA_STORAGE", t.TempDir())
 	c, err := settings()
-	if err != nil || !c.streamFinder || c.streamFinderPrivate || strings.Join(c.streamDirectories, ",") != "radio-browser,rcast" {
+	if err != nil || !c.streamFinder || c.streamFinderPrivate || strings.Join(c.streamDirectories, ",") != "radio-browser,rcast,onlinestream" || c.onlinestreamUA != "" {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
 	t.Setenv("OASA_STREAM_DIRECTORIES", " rcast , rcast ")
 	if c, err = settings(); err != nil || strings.Join(c.streamDirectories, ",") != "rcast" {
 		t.Fatalf("one directory: %v %v", c.streamDirectories, err)
 	}
+	t.Setenv("OASA_STREAM_DIRECTORIES", "onlinestream, rcast")
+	t.Setenv("OASA_ONLINESTREAM_USER_AGENT", " Example-Finder/1.0 (+https://example.org) ")
+	if c, err = settings(); err != nil || strings.Join(c.streamDirectories, ",") != "onlinestream,rcast" || c.onlinestreamUA != "Example-Finder/1.0 (+https://example.org)" {
+		t.Fatalf("onlinestream: %v %q %v", c.streamDirectories, c.onlinestreamUA, err)
+	}
+	t.Setenv("OASA_ONLINESTREAM_USER_AGENT", "Böngésző/1.0")
+	if _, err = settings(); err == nil {
+		t.Fatal("invalid onlinestream User-Agent accepted")
+	}
+	t.Setenv("OASA_ONLINESTREAM_USER_AGENT", "")
 	t.Setenv("OASA_STREAM_DIRECTORIES", "none")
 	if c, err = settings(); err != nil || len(c.streamDirectories) != 0 {
 		t.Fatalf("none: %v %v", c.streamDirectories, err)

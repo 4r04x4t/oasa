@@ -61,7 +61,8 @@ systems or architectures has not been verified.
   persistent webhook queue; the bot does not currently support every web
   action.
 - Stream URL finder on the station form: searches the station's web page or,
-  by name, the radio-browser.info and rcast.net directories, and checks the
+  by name, the radio-browser.info, rcast.net and onlinestream.live
+  directories (channels of one station grouped for comparison), and checks the
   candidates with a short read (codec, bitrate, whether it is live). It does
   not reach private networks and saves nothing; details:
   [finding a stream URL](docs/experimental-go.md#finding-a-stream-url).

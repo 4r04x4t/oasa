@@ -50,6 +50,10 @@ type Candidate struct {
 	Problem          string `json:"problem,omitempty"`
 	score            int
 	match            int
+
+	// Directory holds per-channel details from a directory that lists
+	// several channels per station (onlinestream.live).
+	Directory *DirectoryInfo `json:"directory,omitempty"`
 }
 
 // Link is a directory page the operator can open in their own browser.
@@ -73,12 +77,19 @@ type Finder struct {
 	// Base URLs of the directory services; tests replace them.
 	RadioBrowserURL string
 	RcastURL        string
+	// OnlinestreamURL is the onlinestream.live base URL; tests replace it.
+	OnlinestreamURL string
+	// OnlinestreamUserAgent overrides the User-Agent sent to
+	// onlinestream.live; "" means the finder's default.
+	OnlinestreamUserAgent string
+	onlinestream          onlinestreamCache
 }
 
 // NewFinder returns a finder using the public directory services.
 func NewFinder(fetcher *Fetcher, ffprobe string, directories []string) *Finder {
 	return &Finder{Fetcher: fetcher, FFprobe: ffprobe, Directories: directories,
-		RadioBrowserURL: "https://all.api.radio-browser.info", RcastURL: "https://www.rcast.net"}
+		RadioBrowserURL: "https://all.api.radio-browser.info", RcastURL: "https://www.rcast.net",
+		OnlinestreamURL: "https://onlinestream.live"}
 }
 
 func cleanText(value string, limit int) string {
@@ -327,6 +338,8 @@ func describeError(err error) string {
 		return "Local or private network address; not checked, for security"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "Timed out"
+	case errors.Is(err, errDirectoryFormat):
+		return "directory format not recognised"
 	}
 	text := err.Error()
 	if strings.HasPrefix(text, "HTTP status ") {
@@ -352,7 +365,7 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 	)
 	for _, name := range f.Directories {
 		search, ok := map[string]func(context.Context, string) ([]Candidate, error){
-			"radio-browser": f.searchRadioBrowser, "rcast": f.searchRcast}[name]
+			"radio-browser": f.searchRadioBrowser, "rcast": f.searchRcast, "onlinestream": f.searchOnlinestream}[name]
 		if !ok {
 			continue
 		}
@@ -376,6 +389,9 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 	for i := 0; len(merged) < maxVerified; i++ {
 		added := false
 		for _, name := range f.Directories {
+			if name == "onlinestream" {
+				continue // its channels are added below, grouped by station
+			}
 			if i < len(hits[name]) {
 				added = true
 				if c := hits[name][i]; !seen[c.URL] && len(merged) < maxVerified {
@@ -388,7 +404,8 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 			break
 		}
 	}
-	candidates := f.verifyHits(ctx, merged, opts.UserAgent)
+	merged = mergeChannelHits(merged, hits["onlinestream"])
+	candidates := groupByStation(f.verifyHits(ctx, merged, opts.UserAgent))
 	sort.Strings(notes)
 	return Result{Candidates: candidates, Links: ManualLinks(query), Notes: notes}, nil
 }
@@ -409,6 +426,7 @@ func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []
 				group[j].Name = hit.Name
 				group[j].Homepage, group[j].Country = hit.Homepage, hit.Country
 				group[j].DirectoryCodec, group[j].DirectoryBitRate = hit.DirectoryCodec, hit.DirectoryBitRate
+				group[j].Directory = hit.Directory
 			}
 			out[i] = group
 		}()

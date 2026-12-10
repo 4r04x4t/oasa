@@ -110,7 +110,7 @@ var hungarian = map[string]string{
 	"Description":                     "Leírás",
 	"Directories to search":           "Keresett címtárak",
 	"Directory search is turned off.": "A címtárkeresés ki van kapcsolva.",
-	"Directory search sends the name you enter to radio-browser.info and rcast.net. Only a few seconds of each candidate are read to check it; nothing is recorded or saved. Whether recording a stream is lawful is for you to judge.": "A címtárkeresés a beírt nevet elküldi a radio-browser.info és az rcast.net szolgáltatásnak. A jelöltekből csak néhány másodpercnyi adatot olvasunk be ellenőrzésre; nem rögzítünk és nem mentünk semmit. A felvétel jogszerűségét Önnek kell megítélnie.",
+	"Directory search sends the name you enter to the directories turned on in the settings: radio-browser.info, rcast.net and onlinestream.live by default. Only a few seconds of each candidate are read to check it; nothing is recorded or saved. Whether recording a stream is lawful is for you to judge.": "A címtárkeresés a beírt nevet elküldi a beállításokban bekapcsolt címtáraknak: alapértelmezés szerint a radio-browser.info, az rcast.net és az onlinestream.live szolgáltatásnak. A jelöltekből csak néhány másodpercnyi adatot olvasunk be ellenőrzésre; nem rögzítünk és nem mentünk semmit. A felvétel jogszerűségét Önnek kell megítélnie.",
 	"Download":                                   "Letöltés",
 	"Download track list (CSV)":                  "Műsorlista letöltése (CSV)",
 	"Download track list (TXT)":                  "Műsorlista letöltése (TXT)",
@@ -553,7 +553,7 @@ var hungarian = map[string]string{
 	"player script":                       "lejátszó szkript",
 	"playlist":                            "lejátszási lista",
 	"polling: the worker fetches updates itself, no public address needed. webhook: Telegram calls a public HTTPS address (this server through a reverse proxy, the hybrid frontend or a serverless relay).": "polling: a worker maga kéri le a frissítéseket, nyilvános cím nem kell. webhook: a Telegram egy nyilvános HTTPS címet hív (ezt a szervert reverse proxyn át, a hibrid előteret vagy egy serverless továbbítót).",
-	"radio-browser, rcast (comma-separated) or none. The searched name is sent to these services.":                                                                                                           "radio-browser, rcast (vesszővel elválasztva) vagy none. A keresett nevet ezek a szolgáltatások megkapják.",
+	"radio-browser, rcast, onlinestream (comma-separated) or none. The searched name is sent to these services.":                                                                                             "radio-browser, rcast, onlinestream (vesszővel elválasztva) vagy none. A keresett nevet ezek a szolgáltatások megkapják.",
 	"recording":                     "rögzít",
 	"recovering":                    "helyreállít",
 	"rendering":                     "készül",
@@ -633,4 +633,15 @@ var hungarian = map[string]string{
 	"Times are shown in {zone} ({offset}). The day filter and the daily archive use UTC days.": "Az idők ebben az időzónában jelennek meg: {zone} ({offset}). A napszűrő és a napi archívum UTC-napokat használ.",
 	"Enter both coordinates or neither.":                     "Mindkét koordinátát adja meg, vagy egyiket sem.",
 	"The country must be a two-letter ISO code, such as HU.": "Az ország kétbetűs ISO-kód legyen, például HU.",
+
+	// directory-onlinestream
+	"User-Agent for onlinestream.live": "User-Agent az onlinestream.live számára",
+	"Sent only to the onlinestream.live directory. Empty: the general web-scraping User-Agent if set, otherwise oasa-stream-finder/1.0.": "Csak az onlinestream.live címtár kapja meg. Üresen: az általános webes adatgyűjtési User-Agent, ha be van állítva, különben oasa-stream-finder/1.0.",
+	"{n} listeners (peak {peak})":               "{n} hallgató (csúcs: {peak})",
+	"{n} listeners":                             "{n} hallgató",
+	"{name}: {n} channels on onlinestream.live": "{name}: {n} csatorna az onlinestream.live-on",
+	"{name} on onlinestream.live":               "{name} az onlinestream.live-on",
+	"directory format not recognised":           "a címtár formátuma nem ismerhető fel",
+	"OASA_STREAM_DIRECTORIES accepts radio-browser, rcast, onlinestream or none":            "Az OASA_STREAM_DIRECTORIES értéke radio-browser, rcast, onlinestream vagy none lehet",
+	"OASA_ONLINESTREAM_USER_AGENT may contain only printable ASCII characters, at most 256": "Az OASA_ONLINESTREAM_USER_AGENT legfeljebb 256 nyomtatható ASCII-karakterből állhat",
 }

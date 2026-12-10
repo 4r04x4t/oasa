@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- onlinestream.live as a stream finder directory beside radio-browser and
+  rcast: one search page is read, up to 20 channels are resolved through
+  their `play.m3u` playlists (at most four at a time) and probed like other
+  candidates. Candidates show the channel label (SQ, HQ, LQ, Hi-Fi), format,
+  bitrate, sample rate and listeners, grouped by station. Only `main.cgi`
+  and `play.m3u` are ever requested (robots.txt is respected, also on
+  redirects); results are cached for 10 minutes and a changed page layout
+  fails soft with "directory format not recognised". New setting
+  `OASA_ONLINESTREAM_USER_AGENT` overrides the User-Agent sent to it.
 - Per-station time zone (IANA name, default UTC) for display: the timeline,
   track lists, input fields, transcript list, daily notes files, Archive.org
   descriptions and Telegram replies show station time with its UTC offset
@@ -221,6 +230,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- `OASA_STREAM_DIRECTORIES` accepts `onlinestream`, and its default is now
+  `radio-browser,rcast,onlinestream`, so a directory search also sends the
+  searched name to onlinestream.live; set the old value to opt out. The
+  station form notice and the setting help name the services.
 - Track list TXT downloads and Telegram `/history` and `/archives` show
   readable station-time and UTC stamps instead of raw RFC3339; the track list
   CSV gains `local_time` and `time_zone` columns at the end. Labels in the web
