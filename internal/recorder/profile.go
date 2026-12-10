@@ -137,6 +137,38 @@ func (p Profile) Plan(info SourceInfo) (Plan, error) {
 // effort sets the encoders' compression level; it changes CPU use and size,
 // never the selected bit rate.
 func (p Profile) PlanWith(info SourceInfo, effort Effort) (Plan, error) {
+	plan, err := p.planWith(info, effort)
+	if err == nil && plan.Decision == "copy" && info.Codec == "flac" {
+		plan = Plan{Args: flacArgs(effort), Ext: ".flac", Decision: flacRecode}
+	}
+	if err == nil && info.Codec == "flac" {
+		plan.Args = append([]string{"-af", sampleClock}, plan.Args...)
+	}
+	return plan, err
+}
+
+// sampleClock times a decoded FLAC source by its sample count. At every Ogg
+// chain boundary (a title change) FFmpeg's timestamp correction loses one
+// FLAC frame (4096 samples, 93 ms at 44.1 kHz) of media time while every
+// sample is still decoded and written, so out_time and the segment list fell
+// behind the audio by about 4 s an hour: segments were placed early and
+// long runs ended with "media clock diverged". Counting samples keeps the
+// media clock equal to the audio written; the samples themselves are
+// unchanged.
+const sampleClock = "asetpts=N/SR/TB"
+
+// flacRecode is the decision for a FLAC source that a profile would copy.
+// FLAC frames carry their own frame numbers; copied from a chained Ogg FLAC
+// stream (the usual way FLAC is broadcast: a new chain at every title
+// change) into a .flac file, the numbers restart at every chain boundary,
+// so the file's timestamps jump backwards, it has no total sample count and
+// players, seeking, indexing and salvage stumble over it. Decoding and
+// encoding again with FLAC is lossless (the decoded samples are
+// bit-identical to the source's) and writes continuous frame numbers; it
+// costs well under 1% of one CPU core for CD-quality stereo.
+const flacRecode = "flac (lossless re-encode of flac for continuous timestamps)"
+
+func (p Profile) planWith(info SourceInfo, effort Effort) (Plan, error) {
 	ext, copyable := copyExtensions[info.Codec]
 	switch p {
 	case Efficient:

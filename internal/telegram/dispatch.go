@@ -48,7 +48,11 @@ type botIdentity interface {
 }
 
 type Dispatcher struct {
-	Inbox   *Inbox
+	Inbox *Inbox
+	// DB, when set, is the database handle of the transaction each command
+	// is handled in (a handle with deferred transactions, so a command that
+	// only reads holds no write lock); nil uses Inbox.DB.
+	DB      *sql.DB
 	Handler CommandHandler
 	Sender  Messenger
 	// Language is used for button labels ("en" or "hu").
@@ -155,7 +159,11 @@ func (d *Dispatcher) handle(ctx context.Context, tx *sql.Tx, update AcceptedUpda
 }
 
 func (d *Dispatcher) process(ctx context.Context) error {
-	tx, err := d.Inbox.DB.BeginTx(ctx, nil)
+	db := d.Inbox.DB
+	if d.DB != nil {
+		db = d.DB
+	}
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

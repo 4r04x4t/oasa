@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -307,7 +308,19 @@ func TestTrackStatsLongHistoryAndTelegramLimits(t *testing.T) {
 	if _, err := s.DB.Exec(`DELETE FROM go_track_stats_daily; DELETE FROM go_track_stats_days`); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := s.DB.Begin()
+	// The dispatcher handles commands on the deferred-transaction handle
+	// (OpenCommandDatabase); the server's own handle uses IMMEDIATE
+	// transactions, which would take the write lock at BEGIN.
+	var file string
+	if err := s.DB.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&file); err != nil {
+		t.Fatal(err)
+	}
+	commandDB, err := OpenCommandDatabase(filepath.Dir(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer commandDB.Close()
+	tx, err := commandDB.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -73,3 +73,21 @@ func RecordedDuration(bands []Band) time.Duration {
 	}
 	return total
 }
+
+// CoveredDuration is the time covered by segments, counting time covered
+// by overlapping segments once. segments must be sorted by start.
+func CoveredDuration(segments []Segment) time.Duration {
+	var total time.Duration
+	var end time.Time
+	for _, segment := range segments {
+		from := segment.Start
+		if from.Before(end) {
+			from = end
+		}
+		if segment.End.After(from) {
+			total += segment.End.Sub(from)
+			end = segment.End
+		}
+	}
+	return total
+}

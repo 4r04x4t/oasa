@@ -166,7 +166,7 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 	var shown []archive.Segment
 	var earliest, latest any
 	var latestTime time.Time
-	var duration float64
+	var included []archive.Segment
 	for _, segment := range segments {
 		if windowed && (!segment.End.After(windowStart) || !segment.Start.Before(windowEnd)) {
 			continue
@@ -178,7 +178,7 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 			latestTime = segment.End
 			latest = latestTime.UTC().Format(time.RFC3339Nano)
 		}
-		duration += segment.End.Sub(segment.Start).Seconds()
+		included = append(included, segment)
 		result = append(result, map[string]any{"id": segment.ID, "start_time": segment.Start.UTC().Format(time.RFC3339Nano),
 			"end_time": segment.End.UTC().Format(time.RFC3339Nano), "duration_sec": segment.End.Sub(segment.Start).Seconds(),
 			"publishable": finalized[segment.ID], "salvaged": salvaged[segment.ID],
@@ -236,7 +236,13 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 	}
 	response := map[string]any{"station": map[string]any{"id": id, "name": name, "slug": slug, "timezone": zone},
 		"segments": result, "tracks": tracks, "tracks_truncated": truncated, "earliest_time": earliest, "latest_time": latest,
-		"total_segments": len(result), "total_duration_sec": duration}
+		"total_segments": len(result), "total_duration_sec": archive.CoveredDuration(included).Seconds()}
+	unindexable, err := unindexableSegments(r.Context(), s.DB, id, windowStart, windowEnd, windowed)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The segment status cannot be read")
+		return
+	}
+	response["unindexable"] = unindexable
 	if windowed {
 		if err := s.addTimelineWindow(r.Context(), response, id, segments, salvaged, windowStart, windowEnd,
 			time.Duration(segmentMinutes)*time.Minute); err != nil {

@@ -31,6 +31,11 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   indul. Részletek:
   [kiegészítő streamek](docs/experimental-go.hu.md#kiegészítő-streamek-állomásonként),
   [kapacitás](docs/experimental-go.hu.md#kapacitás-és-korlátok).
+- Löketszerű források (élő HLS, Ogg FLAC) folyamatos újracsatlakozás nélkül
+  rögzíthetők: a médiaóra tűréshatára a forrás szállítási módját követi; a
+  FLAC forrásokat folytonos időbélyegekkel, veszteségmentesen kódolja újra.
+  Részletek:
+  [médiaóra és löketszerű források](docs/experimental-go.hu.md#médiaóra-és-löketszerű-források).
 - Opcionális egyedi User-Agent állomásonként vagy kiegészítő streamenként az
   ismeretlen klienseket elutasító szerverekhez; üresen az alapértelmezés marad.
   Részletek: [egyedi User-Agent](docs/experimental-go.hu.md#egyedi-user-agent).

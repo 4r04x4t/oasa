@@ -1148,4 +1148,10 @@ var hungarian = map[string]string{
 	"The statistics are busy; try again in a moment": "A statisztika számítása most foglalt; kérjük, próbálja újra egy kis idő múlva",
 	"%s: the statistics take too long to compute here. Open them once in the web interface for the whole period, then try again.": "%s: a statisztika kiszámítása itt túl sokáig tartana. Kérjük, nyissa meg egyszer a webes felületen a teljes időszakra, majd próbálja újra.",
 	"/plays ID TEXT - when a track was played (last 10 in the past year)":                                                         "/plays ID SZÖVEG - mikor szólt egy műsorszám (az utolsó 10, az elmúlt egy évből)",
+	// recorder live-test fixes
+	"Invalid stream folder name":                               "Érvénytelen stream-mappanév",
+	"A station or stream with this folder name already exists": "Ilyen mappanevű állomás vagy stream már létezik",
+	"Extra stream folder name":                                 "Kiegészítő stream mappaneve",
+	"Optional. Letters, digits, - and _; empty derives it from the station and the label.":           "Nem kötelező. Betűk, számjegyek, - és _; üresen hagyva az állomásból és a címkéből képződik.",
+	"{start} – {end}: recorded file {file} could not be indexed after {attempts} attempts: {reason}": "{start} – {end}: a(z) {file} rögzített fájl {attempts} kísérlet után sem indexelhető: {reason}",
 }

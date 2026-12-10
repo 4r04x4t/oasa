@@ -329,9 +329,14 @@ func archiveRoot(root, slug string) (string, error) {
 func captureArgs(station Station, encoding []string, ext, dir string) []string {
 	list := filepath.Join(dir, "segments.csv")
 	pattern := filepath.Join(dir, "segment-%09d"+ext)
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1", "-rw_timeout", "15000000", "-protocol_whitelist", "http,https,tcp,tls,crypto"}
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-stats_period", strconv.FormatFloat(progressPeriod.Seconds(), 'f', -1, 64), "-progress", "pipe:1", "-rw_timeout", "15000000", "-protocol_whitelist", "http,https,tcp,tls,crypto"}
 	args = append(args, userAgentArgs(station.UserAgent)...)
-	args = append(args, "-i", station.URL, "-map", "0:a:0", "-vn")
+	// -icy 0: the recorder's own connection asks for no inline ICY titles
+	// (the metadata tracker has its own connection), and -map_metadata -1
+	// keeps the source's tags (ICY headers, Ogg comments) out of the
+	// segments: a title from connect time does not describe a segment. The
+	// archive's own tags can be added after these options.
+	args = append(args, "-icy", "0", "-i", station.URL, "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-map_metadata:s:a", "-1")
 	args = append(args, encoding...)
 	args = append(args, interruptionSafeOutput(ext)...)
 	args = append(args, "-f", "segment", "-segment_time", strconv.Itoa(station.SegmentSeconds), "-reset_timestamps", "1",
@@ -413,64 +418,56 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	defer ticker.Stop()
 	lastChange := time.Now()
 	var lastSize int64 = -1
-	indexed := make(map[string]bool)
-	anchorReady := false
-	settled, calm := false, 0
-	var firstReport time.Time
-	var checkpoint runAnchor
+	indexed := newIndexState()
+	var clock runClock
 	saveResult := func(result anchorResult) error {
 		if result.err != nil {
 			return result.err
 		}
-		first := !anchorReady
-		var next runAnchor
-		var err error
-		switch {
-		case first:
-			next, err = advanceCheckpoint(checkpoint, result.at, result.micros)
-			firstReport = result.at
-		case !settled:
-			var drift time.Duration
-			next, drift, err = absorbBurst(checkpoint, result.at, result.micros)
-			if drift <= settleCalm {
-				calm++
-			} else {
-				calm = 0
-			}
-			if calm >= settleReports || result.at.Sub(firstReport) >= settleDeadline {
-				settled = true
-			}
-		default:
-			next, err = advanceCheckpoint(checkpoint, result.at, result.micros)
-		}
-		if err != nil {
+		first := !clock.ready
+		next, changed, err := clock.report(result.at, result.micros)
+		if err != nil || !changed {
 			return err
 		}
 		if err := saveCheckpoint(dir, next, first); err != nil {
 			return fmt.Errorf("save run anchor: %w", err)
 		}
-		checkpoint = next
-		anchorReady = true
+		clock.commit(next)
 		if first && w.OnEvent != nil {
 			w.OnEvent("recording", nil)
 		}
 		return nil
 	}
-	index := func() {
-		if !anchorReady {
+	// index indexes the closed segments. The final pass of a run retries
+	// failed segments regardless of their backoff and keeps trying for
+	// about 15 s while the database is locked, so the last segment of a
+	// stopped station is not left for the next start.
+	index := func(final bool) {
+		if !clock.ready {
 			return
 		}
-		indexCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := indexManifest(indexCtx, w.DB, root, station.ID, dir, w.ffprobe(), indexed); err != nil {
+		indexed.force = final
+		delays := []time.Duration(nil)
+		if final {
+			delays = finalRetryDelays
+		}
+		err := retryLocked(delays, func() error {
+			indexCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			return indexManifest(indexCtx, w.DB, root, station.ID, dir, w.ffprobe(), indexed)
+		})
+		if err != nil {
 			w.logf("station %d indexing finalized segments: %v", station.ID, err)
 		}
 	}
 	// salvage runs only after FFmpeg has exited, so no file is still written.
 	salvage := func() {
-		salvageCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		if err := salvageRun(salvageCtx, w.DB, root, station.ID, dir, binary, w.ffprobe()); err != nil {
+		err := retryLocked(finalRetryDelays, func() error {
+			salvageCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			return salvageRun(salvageCtx, w.DB, root, station.ID, dir, binary, w.ffprobe())
+		})
+		if err != nil {
 			w.logf("station %d salvaging the end of an interrupted run: %v", station.ID, err)
 		}
 	}
@@ -503,7 +500,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 				salvage()
 				return anchorErr
 			}
-			index()
+			index(true)
 			salvage()
 			if err == nil {
 				return errors.New("stream ended")
@@ -512,8 +509,8 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		case <-ticker.C:
 			// Segments are indexed only with a settled anchor; at the end
 			// of the run the best anchor so far is used.
-			if settled {
-				index()
+			if clock.settled {
+				index(false)
 			}
 			size, err := totalAudioBytes(dir, ext)
 			if err == nil && w.OnProgress != nil {
@@ -545,7 +542,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			return err
 		}
 	}
-	index()
+	index(true)
 	salvage()
 	return cause
 }

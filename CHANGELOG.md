@@ -419,6 +419,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Retention applies to the title files of stations with retention enabled,
   and deletes them only with `OASA_RETENTION_DELETE`.
 
+- The timeline API (`GET /api/timeshift/timeline`) lists recorded files the
+  recorder gave up indexing (`unindexable`: time, file, reason, attempts), and
+  the segment table shows them, so audio that exists on disk but cannot be
+  played is not silently missing.
+- An extra stream's folder name (slug) can be chosen when it is added
+  (`slug` in `POST /api/stations/{id}/streams`, "Extra stream folder name" in
+  the station form); it must be unique and use letters, digits, `-` and `_`.
+  Without one it is derived as before (`<station>-<label>`).
+
 ### Changed
 
 - Track statistics use the title rules of metadata-dynamics: the stored
@@ -538,6 +547,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the cache tables `go_track_stats_daily` and `go_track_stats_days`.
   Older binaries ignore them; the cache holds only aggregates of the stored
   title changes and can be deleted at any time.
+  New and existing databases also get the `go_unindexable_segments` table
+  (recorded files that failed to index, with the reason and the attempt
+  count), and `segments.status` may be `duplicate` for a segment wholly
+  covered by a better one. An older binary ignores the table and treats
+  duplicates as not completed: it hides them as this version does, but its
+  retention does not delete their files.
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.
 - Telegram bot ID lists and secrets are validated with the other settings,
@@ -564,6 +579,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - New legacy AAC transcoding segments use ADTS (`.aac`) instead of MP4
   (`.m4a`), whose partially written files cannot be read. Existing `.m4a`
   segments remain readable.
+
+- The media-clock check adapts to how the source delivers audio. Instead of a
+  fixed ±1.5 s, the tolerance is 1.5 s plus twice the source's observed
+  delivery granularity beyond the 0.5 s progress period (at most 30 s), and a
+  report whose media time has not advanced (the source is between two
+  deliveries) is not checked. Continuous Icecast MP3/AAC keeps 1.5 s; live
+  HLS with 6 s segments gets about 12.5 s, Ogg FLAC about 2.5–3.5 s. Lost
+  audio without catch-up beyond the tolerance and sources slower than real
+  time are still detected (tested on recorded progress traces of real HLS and
+  Ogg FLAC streams with 35 s, 20 s and, for Ogg FLAC, 5 s of lost audio). For
+  HLS, a loss within the tolerance (one 6 s segment) is not detected by this
+  check; a segment FFmpeg skips leaves a gap in the timestamps, not a shift
+  (see the operator guide).
+- FLAC sources are no longer copied frame by frame but decoded and encoded
+  again with FLAC by every profile that would copy them (`copy`, `auto`,
+  `lossless`): lossless (the decoded samples are bit-identical to the
+  source's), with continuous timestamps, for well under 1 % of one CPU core.
+  The station's "Source" row shows `flac (lossless re-encode of flac for
+  continuous timestamps), level N`. See the operator guide for the
+  measurements.
+- For FLAC and ADTS AAC segments, whose length is measured from their packets,
+  the measured length now takes precedence over the segment manifest: a file
+  holding less audio than its manifest span is no longer stretched over it,
+  and the first segment of a run is aligned to the end of its span (the
+  manifest starts it at 0 even when the first packet is later). Packet
+  lengths are summed instead of taking the span of packet timestamps.
+- Recorded segments carry no tags from the source any more: the recorder's
+  connection asks for no inline ICY titles (`-icy 0`) and source metadata is
+  not copied (`-map_metadata -1`), so a title from connect time no longer
+  appears in every segment's tags.
+- Startup recovery indexes only what is missing (segments a run left
+  unindexed); segments already finalized and unchanged are not probed again
+  at every start.
+- SQLite transactions start as `IMMEDIATE` (`_txlock=immediate`), so a
+  transaction that reads and then writes waits for the busy timeout instead of
+  failing with "database is locked". Telegram commands are the exception:
+  they run in deferred transactions on a separate database handle, so a
+  command that reads the track statistics (up to 2 seconds) holds no write
+  lock and does not delay indexing.
 
 ### Fixed
 
@@ -682,3 +736,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   crossing a gap or an unverified metadata interval.
 - Recovery does not guess whether an unindexed legacy recording is finalized
   or infer its timeline from a filename.
+- Live HLS and Ogg FLAC sources no longer reconnect every few segments with
+  "media clock diverged" (live test: about 30 reconnects in 20 minutes per
+  HLS stream, 17 for Ogg FLAC, less than half of the time indexed).
+- A connect burst spread over more than three progress reports no longer
+  settles mid-burst and fails 4 s after the start (Danubius MP3: a 25 s burst
+  over about 4 s).
+- Recordings of chained Ogg FLAC streams (a new chain at every title change)
+  had timestamps that jumped backwards at every chain boundary and no total
+  sample count, so most segments failed to index or salvage ("manifest
+  duration differs from probe"). Already recorded files of this kind are now
+  indexed with their measured length.
+- The final indexing of a stopped or ended run retries for about 15 s while
+  the database is locked; before, one "database is locked" error left the
+  last segment out of the timeline until the next start.
+- A segment that cannot be indexed is retried with exponential backoff (1 s
+  up to 1 minute) instead of every second, which starved the recorder's
+  progress handling, and after 6 attempts recorded as unindexable. Only
+  failures that concern the file count: a missing or broken ffprobe (for
+  example during an FFmpeg library upgrade), a crash, a timeout or a system
+  error such as "Resource temporarily unavailable" is only retried, so a good
+  segment is indexed once ffprobe works again instead of being given up.
+- When a reconnect's connect burst replays audio the previous run recorded, a
+  segment that another covers except for at most 0.5 s is marked as a
+  duplicate (when both cover each other, the finalized, then the longer one is
+  kept), and the timeline's `total_duration_sec` counts overlapping time once.
+  A partial overlap, however large, keeps both segments, so audio that only
+  one of them holds is not hidden.
+- The first segment of a copied Ogg FLAC run no longer claims more audio than
+  it holds (it was placed up to 6 s too early).
+- Ogg FLAC recordings are timed by their sample count. At every chain
+  boundary (title change) FFmpeg lost 93 ms of media time while still writing
+  every sample, so the media clock fell behind the audio by about 4 s an hour:
+  segments were placed early and overlapped, and long runs still ended with
+  "media clock diverged". The segment list of a 349 s real capture now ends
+  where its audio ends (349.32 s instead of 349.04 s), with identical samples.
+- A stopped station no longer shows its last capture error as
+  `recorder_error`.

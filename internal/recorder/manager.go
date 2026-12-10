@@ -246,7 +246,9 @@ func (m *Manager) Start(id int64) error {
 			run.status.State = "failed"
 			run.status.Error = err.Error()
 		} else {
+			// A stop is not a failure: the last capture error is history.
 			run.status.State = "stopped"
+			run.status.Error = ""
 		}
 		m.mu.Unlock()
 		if _, updateErr := m.DB.ExecContext(context.Background(), "UPDATE stations SET is_recording=0 WHERE id=?", id); updateErr != nil {

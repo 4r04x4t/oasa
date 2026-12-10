@@ -79,6 +79,7 @@
           <div id="extra-stream" class="wide grid" hidden>
             <div><label for="extra-label">Extra stream label</label><input id="extra-label" maxlength="40" placeholder="AAC 128k"></div>
             <div class="wide"><label for="extra-url">Extra stream URL</label><input id="extra-url" maxlength="2048" autocomplete="off"></div>
+            <div><label for="extra-slug">Extra stream folder name</label><input id="extra-slug" maxlength="101" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" autocomplete="off" spellcheck="false"><small>Optional. Letters, digits, - and _; empty derives it from the station and the label.</small></div>
             <div><label for="extra-profile">Extra stream profile</label><select id="extra-profile"></select></div>
             <div><button id="extra-add" type="button">Add extra stream</button></div>
             <small class="wide">An extra stream (e.g. another format or a backup server of this station) is recorded in parallel as its own track with its own timeline, and starts and stops with this station.</small>

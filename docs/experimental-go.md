@@ -641,7 +641,9 @@ while editing a main station, the "Extra stream" fields (label, URL, profile)
 add one, and the stream finder's results offer "Add as extra stream".
 
 An extra stream is stored as its own station row (`<slug>-<label>`, named
-"Station (label)"), linked to the main station, with its own recorder,
+"Station (label)"; the optional "Extra stream folder name" field, `slug` in
+the API, chooses another unique folder name of letters, digits, `-` and `_`),
+linked to the main station, with its own recorder,
 timeline, metadata, profile, daily archive rule and retention. It copies the
 main station's segment length, retention and description when added. Starting
 or stopping the main station starts or stops its extra streams too (a stream
@@ -980,7 +982,7 @@ chosen.
 
 | Profile | What it does | Loss | When recommended |
 | --- | --- | --- | --- |
-| `copy` (default) | Only copies; with a non-copyable codec it reports an error and retries | none | archiving exactly what the station sends |
+| `copy` (default) | Only copies (FLAC: lossless re-encode, see below); with a non-copyable codec it reports an error and retries | none | archiving exactly what the station sends |
 | `efficient` | Encodes MP3 sources to Opus in real time at about half the MP3 bitrate (stereo 48–128, mono 24–64 kbit/s; 96/48 when unknown; e.g. MP3 128k → Opus 64k); copies AAC, Opus and Vorbis; encodes FLAC to Opus 128/64 kbit/s and other non-copyable codecs like `auto` | yes for MP3 and FLAC sources, irreversible | many MP3 stations, saving about half the space |
 | `lossless` | Copies copyable codecs; encodes non-copyable sources (e.g. PCM, AC-3, MP2) to FLAC instead of Opus | none beyond the source's own | keeping every bit the decoder produces |
 | `auto` | Copies the source; if the codec cannot be copied (e.g. MP2, AC-3, PCM), encodes to Opus matched to the source bitrate (stereo 32–128, mono 24–64 kbit/s, 96/48 when unknown), downmixes more than 2 channels to stereo | none when copying | general archiving |
@@ -1029,7 +1031,55 @@ other load are not included.
 
 **FLAC segments.** FFmpeg writes no reliable duration into FLAC segments
 (none, or for the last segment the length of the whole run), so the indexer
-measures FLAC segments from their audio packets.
+measures FLAC (and ADTS AAC) segments by adding up their audio packets'
+lengths. For these formats the measured length wins over the segment list: a
+file holding less audio than its span is not stretched over it, and the first
+segment of a run, which FFmpeg lists from 0 even when its first packet is
+later (an Ogg stream joined in the middle of a chain), is placed at the end
+of its span.
+
+**FLAC sources are re-encoded losslessly, not copied.** FLAC radio is
+broadcast as chained Ogg FLAC: a new chain, with its own headers and frame
+numbers starting at 0, at every title change. FLAC frames carry their frame
+number, so frames copied into a `.flac` file restart their timestamps at every
+chain boundary; the file has no total sample count, and players, seeking,
+indexing and salvage stumble over it (live test: 13 of 25 files with
+timestamps running backwards, 344 failed indexing attempts, 556 s of a
+1225 s window usable). Every profile that would copy a FLAC source (`copy`,
+`auto`, `lossless`) therefore decodes it and encodes it again with FLAC at the
+current FLAC effort level. Measured on a 349-second capture of a real chained
+Ogg FLAC stream (3 chains, 44.1 kHz stereo, ~1.1 Mbit/s; FFmpeg 9.1, Ryzen 7
+6800H), with the recorder's segment options:
+
+| Variant | CPU time | Timestamps | Decoded samples | Size |
+| --- | --- | --- | --- | --- |
+| copy into `.flac` (before) | 0.37 s | 4 resets in the segment with the chain boundaries, 695 decoder errors | identical | 46.46 MB |
+| copy into Ogg (`.oga`) | 0.35 s | continuous, but the segment with a chain boundary has no duration and new stream headers inside | identical | 46.64 MB |
+| FLAC re-encode, level 5 | 1.43 s | continuous | identical | 46.45 MB |
+| FLAC re-encode, level 8 | 1.46 s | continuous | identical | 45.42 MB |
+
+"Identical" means the MD5 of the decoded PCM of all segments equals that of
+the source stream decoded by FFmpeg and by the reference `flac` decoder. The
+re-encode costs about 0.4 % of one CPU core, writes continuous frame numbers
+and keeps the audio bit-exact, so it was chosen. The FLAC files are not
+byte-identical to the broadcast frames (encoder choices and the frame
+numbering differ), and the source's Ogg comments (titles) are not kept. The
+station's "Source" row shows `flac (lossless re-encode of flac for continuous
+timestamps), level N`. Recordings made by earlier versions are indexed with
+their measured length; their files are not rewritten.
+
+FLAC sources are also timed by their sample count (`-af asetpts=N/SR/TB`,
+also when a profile encodes them to Opus). At every chain boundary FFmpeg's
+timestamp correction loses one FLAC frame (4096 samples, 93 ms at 44.1 kHz)
+of media time while every sample is still written, so the media clock and
+the segment list fell behind the audio by about 0.09 s per title change
+(about 4 s an hour on a station with 45 title changes an hour): segments
+were placed early, consecutive segments overlapped, and long runs still
+ended with "media clock diverged". On the 349-second capture the segment
+list now ends at 349.32 s, where the decoded audio ends (before: 349.04 s),
+with the same PCM MD5. A test records 30 chains and checks that the segment
+list ends where the audio ends (before: 2.7 s short). Other chained Ogg
+sources (Vorbis, Opus) are copied and were not measured for this effect.
 
 The synthetic tests check the profiles' decisions, the output codec, the mono
 channel of the speech profiles, and that the 128k music profile produces a
@@ -1063,6 +1113,41 @@ or there is no saved time anchor, the recorder does not index them by
 guessing. An old `.m4a` (MP4) partial segment cannot be salvaged, so new AAC
 recordings use the ADTS `.aac` container; existing `.m4a` files remain
 readable.
+
+Indexing a closed segment can fail: the database is locked, or the file
+cannot be probed or its length contradicts the segment list. A failed segment
+is retried with exponential backoff (1 s, 2 s, 4 s … at most one minute), not
+every second. Only a failure that concerns the file counts against it: a
+length that contradicts the segment list, unreadable packet timing, or an
+ffprobe run that ended normally with an error naming the file. A missing or
+broken ffprobe (for example shared libraries missing during an FFmpeg
+upgrade, exit status 127), a crash or signal, a timeout and system errors such
+as "Resource temporarily unavailable" are only retried, so such a segment is
+indexed once ffprobe works again. A file that fails because of its content 6
+times is recorded in `go_unindexable_segments` with the reason; it is not probed again (also not by
+recovery) unless the file changes, and the timeline (`unindexable` in
+`/api/timeshift/timeline`, rows in the segment table) shows its time, file and
+reason. When a run ends (stop, end of stream, reconnect), its final indexing
+and salvage are retried for about 15 seconds while the database is locked, and
+SQLite transactions start as `IMMEDIATE`, so a lock makes them wait instead of
+failing (except the Telegram commands, which run in deferred transactions on
+a separate database handle, so a command that reads the track statistics for
+up to 2 seconds does not hold the write lock and delay indexing).
+Startup recovery indexes every segment a previous run left unindexed;
+segments already finalized and unchanged are skipped.
+
+After a reconnect, the server's connect burst can replay audio the previous
+run already recorded, so the two runs' segments overlap. A segment that
+another one covers except for at most 0.5 s is marked `duplicate`: it
+disappears from the timeline, clips and totals, its file stays until
+retention deletes it. When the two cover each other, the finalized (verified)
+one is kept over a salvaged one, then the longer one. Partial overlaps, however
+large, keep both segments, so audio that only one of them holds is never
+hidden; the timeline's `total_duration_sec` counts overlapping time once.
+
+Segments carry no tags from the source: the recorder's connection asks for no
+inline ICY titles and FFmpeg copies no source metadata, so a title from the
+moment of connecting no longer appears in every segment.
 
 Limitations: on a power failure, the part of the last, not yet finalized
 segment that was only in the operating system's cache may be lost; the
@@ -1280,6 +1365,54 @@ not used, so HLS times stay on the recording clock; encrypted HLS is not
 supported; an HLS station on a local network needs `OASA_EPG_ALLOW_PRIVATE`
 for ID3 reading. All parsers are tested with fixtures and local test
 servers only; no real station guide was used during development.
+
+### Media clock and bursty sources
+
+The recorder places audio on the UTC timeline with a run anchor and checks
+each of FFmpeg's progress reports (every 0.5 s) against it. When the media
+clock and real time drift apart by more than a tolerance, the run is ended as
+"media clock diverged" and later audio is not indexed until the reconnect.
+Sources deliver audio differently: Icecast MP3/AAC continuously, live HLS one
+media segment at a time (typically 6 s, after a playlist reload), Ogg FLAC in
+pages of about 0.4 s with network jitter. Between two deliveries the media
+clock stands still while real time runs on, so the earlier fixed ±1.5 s made
+HLS and Ogg FLAC reconnect every few segments (live test: about 30 reconnects
+in 20 minutes per HLS stream, 17 for Ogg FLAC).
+
+The tolerance now follows the source's observed delivery granularity: for
+each progress report whose media time advanced, the smaller of the media step
+and the time since the previous advance; the largest of the last 16 counts. A
+report whose media time did not advance is not checked (a source that stops
+delivering is caught by the stall timeout instead). The tolerance is 1.5 s
+plus twice the granularity beyond the 0.5 s progress period, at most 30 s:
+1.5 s for continuous sources, about 12.5 s for 6-second HLS segments, about
+2.5–3.5 s for Ogg FLAC. A connect burst (large steps in quick succession) and
+a stall without catch-up (a small step after a long wait) count as fine
+granularity, so neither widens the tolerance. A genuinely diverging clock is
+still detected: lost audio as soon as the drift exceeds the tolerance, a
+source slower than real time after its drift has grown that far (with 6-second
+HLS a lag of up to about 12 s is accepted). The tests replay progress traces
+recorded from real HLS (radiorecord.ru, 235 s each) and Ogg FLAC
+(danubiusradio.hu, 210 and 330 s) streams, which the fixed tolerance rejected
+within seconds to minutes, and check that the same traces with 35 s or 20 s
+(Ogg FLAC also 5 s) of injected lost audio or a 10 % slow clock are rejected.
+
+Limitation for HLS: a loss of audio within the tolerance, such as one 6 s
+media segment, is not detected by the clock check. Right after a delivery the
+drift legitimately wanders by up to one segment duration, because FFmpeg's
+playlist reloads slip a little later each time (in the recorded traces it
+rose from 0.6 s to 2.9 s in 200 s) until one reload brings two segments, so a
+tighter check would reconnect healthy streams. When FFmpeg skips a segment
+that failed to load or expired, its MPEG-TS timestamps go with it: the media
+clock jumps over the missing audio, the segment list shows the gap and later
+segments keep their place (tested with a missing segment of a local HLS
+server). Only a source whose own timestamps run on across missing audio would
+shift the rest of the run, by up to about 12 s, without a log line.
+
+While a run settles after connecting, a report that moves the anchor (media
+running ahead during the burst) no longer counts as calm; before, a burst
+spread over more than three reports could settle mid-burst and fail 4 seconds
+after the start.
 
 ## Transcripts (speech recognition)
 

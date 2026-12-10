@@ -1,8 +1,10 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -12,6 +14,11 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrUnreadableMedia marks indexing failures caused by the file itself (it
+// cannot be probed, or its length contradicts its manifest), as opposed to
+// database errors that a retry may resolve.
+var ErrUnreadableMedia = errors.New("segment media cannot be indexed")
 
 // IndexFile probes a finalized segment and inserts or refreshes its legacy
 // SQLite record. It never removes recordings or guesses an unprobeable duration.
@@ -37,7 +44,7 @@ func IndexFileWithProbe(ctx context.Context, db *sql.DB, root string, stationID 
 	if err != nil {
 		return fmt.Errorf("segment filename timestamp: %w", err)
 	}
-	return indexFile(ctx, db, stationID, path, start, 0, ffprobe)
+	return indexFile(ctx, db, stationID, path, start, 0, false, ffprobe)
 }
 
 // IndexFileAt indexes a finalized segment with media timing supplied by its
@@ -49,6 +56,17 @@ func IndexFileAt(ctx context.Context, db *sql.DB, root string, stationID int64, 
 
 // IndexFileAtWithProbe is IndexFileAt with an explicit ffprobe executable.
 func IndexFileAtWithProbe(ctx context.Context, db *sql.DB, root string, stationID int64, path string, start time.Time, mediaDuration time.Duration, ffprobe string) error {
+	return IndexManifestSegment(ctx, db, root, stationID, path, start, mediaDuration, false, ffprobe)
+}
+
+// IndexManifestSegment is IndexFileAtWithProbe for a segment whose manifest
+// span may begin before its first packet: FFmpeg's segment list starts the
+// first segment of a run at 0 even when the source's first packet carries a
+// later timestamp (an Ogg stream joined mid-chain). With alignEnd, a segment
+// that holds less audio than its span is placed at the end of the span,
+// where the manifest's cut point is exact, instead of at its start.
+func IndexManifestSegment(ctx context.Context, db *sql.DB, root string, stationID int64, path string, start time.Time,
+	mediaDuration time.Duration, alignEnd bool, ffprobe string) error {
 	if start.IsZero() || mediaDuration <= 0 || mediaDuration > 24*time.Hour {
 		return fmt.Errorf("invalid segment timing")
 	}
@@ -59,36 +77,37 @@ func IndexFileAtWithProbe(ctx context.Context, db *sql.DB, root string, stationI
 	if err != nil {
 		return err
 	}
-	return indexFile(ctx, db, stationID, path, start.UTC(), mediaDuration, ffprobe)
+	return indexFile(ctx, db, stationID, path, start.UTC(), mediaDuration, alignEnd, ffprobe)
 }
 
-func indexFile(ctx context.Context, db *sql.DB, stationID int64, path string, start time.Time, mediaDuration time.Duration, ffprobe string) error {
+func indexFile(ctx context.Context, db *sql.DB, stationID int64, path string, start time.Time, mediaDuration time.Duration, alignEnd bool, ffprobe string) error {
 	name := filepath.Base(path)
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).CombinedOutput()
+	seconds, measured, err := measureDuration(ctx, ffprobe, path)
 	if err != nil {
-		return fmt.Errorf("ffprobe %s: %w: %s", name, err, strings.TrimSpace(string(output)))
-	}
-	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(output)), 64)
-	if ext := strings.ToLower(filepath.Ext(path)); ext == ".flac" || ext == ".aac" || strings.TrimSpace(string(output)) == "N/A" {
-		// FFmpeg's segment muxer writes no total sample count into FLAC
-		// segments, or, for the last segment of a run, the count since the run
-		// started; raw ADTS AAC (including HE-AAC) has no length at all and
-		// ffprobe only estimates it from the bit rate. Measure the packets.
-		seconds, err = packetDuration(ctx, ffprobe, path)
-	}
-	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > (24*time.Hour).Seconds() {
-		return fmt.Errorf("invalid duration for %s: %q", name, output)
+		return err
 	}
 	if mediaDuration > 0 {
-		difference := math.Abs(seconds - mediaDuration.Seconds())
-		if difference > math.Max(0.5, mediaDuration.Seconds()*0.05) {
-			return fmt.Errorf("segment %s manifest duration differs from probe", name)
+		manifest := mediaDuration.Seconds()
+		slack := math.Max(0.5, manifest*0.05)
+		switch {
+		case measured && seconds <= manifest+slack:
+			// Measured packets are the audio the file holds; the manifest
+			// span only bounds it. A file holding less than its span is not
+			// stretched over it (it would claim audio it does not have).
+			if alignEnd && seconds < manifest {
+				start = start.Add(time.Duration((manifest - seconds) * float64(time.Second)))
+			}
+		case measured || math.Abs(seconds-manifest) > slack:
+			return fmt.Errorf("%w: segment %s manifest duration differs from probe", ErrUnreadableMedia, name)
+		default:
+			// An estimated duration (e.g. MP3 without a length header) is
+			// less exact than the manifest.
+			seconds = manifest
 		}
-		seconds = mediaDuration.Seconds()
 	}
 	end := start.Add(time.Duration(seconds * float64(time.Second)))
 	tx, err := db.BeginTx(ctx, nil)
@@ -116,30 +135,101 @@ func indexFile(ctx context.Context, db *sql.DB, stationID int64, path string, st
 	return tx.Commit()
 }
 
-// packetDuration is the span from the first audio packet's start to the last
-// packet's end. It reads packet headers only, not the decoded audio.
-func packetDuration(ctx context.Context, ffprobe, path string) (float64, error) {
-	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "a:0",
-		"-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", path).Output()
+// MeasureDuration returns the audio length of a finished segment file the
+// way indexing measures it.
+func MeasureDuration(ctx context.Context, ffprobe, path string) (time.Duration, error) {
+	seconds, _, err := measureDuration(ctx, ffprobe, path)
 	if err != nil {
 		return 0, err
 	}
-	var first, end float64
+	return time.Duration(seconds * float64(time.Second)), nil
+}
+
+// measureDuration probes a file's length. measured is true when the packets
+// were counted, which is exact, rather than a header or bit-rate estimate.
+func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64, measured bool, err error) {
+	name := filepath.Base(path)
+	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).CombinedOutput()
+	if err != nil {
+		return 0, false, probeFailure(ctx, path, err, output)
+	}
+	seconds, err = strconv.ParseFloat(strings.TrimSpace(string(output)), 64)
+	if ext := strings.ToLower(filepath.Ext(path)); ext == ".flac" || ext == ".aac" || strings.TrimSpace(string(output)) == "N/A" {
+		// FFmpeg's segment muxer writes no total sample count into FLAC
+		// segments, or, for the last segment of a run, the count since the run
+		// started; raw ADTS AAC (including HE-AAC) has no length at all and
+		// ffprobe only estimates it from the bit rate. Measure the packets.
+		seconds, err = packetDuration(ctx, ffprobe, path)
+		if err != nil && !errors.Is(err, ErrUnreadableMedia) {
+			return 0, false, err
+		}
+		measured = err == nil
+	}
+	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > (24*time.Hour).Seconds() {
+		return 0, false, fmt.Errorf("%w: invalid duration for %s: %q", ErrUnreadableMedia, name, output)
+	}
+	return seconds, measured, nil
+}
+
+// packetDuration is the audio a file holds: the sum of its packets'
+// durations. It reads packet headers only, not the decoded audio. Packet
+// timestamps are not used: FLAC frames copied from a chained Ogg stream keep
+// each chain's own frame numbers, so timestamps restart at every chain
+// boundary while the durations stay exact.
+func packetDuration(ctx context.Context, ffprobe, path string) (float64, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "a:0",
+		"-show_entries", "packet=duration_time", "-of", "csv=p=0", path)
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		return 0, probeFailure(ctx, path, err, stderr.Bytes())
+	}
+	var total float64
 	seen := false
 	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		pts, duration, ok := strings.Cut(strings.TrimSpace(line), ",")
-		start, err1 := strconv.ParseFloat(pts, 64)
-		length, err2 := strconv.ParseFloat(duration, 64)
-		if !ok || err1 != nil || err2 != nil || length < 0 {
-			return 0, fmt.Errorf("unreadable packet timing %q", line)
+		length, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(line), ","), 64)
+		if err != nil || length < 0 || math.IsNaN(length) || math.IsInf(length, 0) {
+			return 0, fmt.Errorf("%w: unreadable packet timing %q", ErrUnreadableMedia, line)
 		}
-		if !seen {
-			first, seen = start, true
-		}
-		end = max(end, start+length)
+		total += length
+		seen = true
 	}
 	if !seen {
-		return 0, fmt.Errorf("no audio packets")
+		return 0, fmt.Errorf("%w: no audio packets", ErrUnreadableMedia)
 	}
-	return end - first, nil
+	return total, nil
+}
+
+// transientProbeErrors are system errors in ffprobe's output that say
+// nothing about the file's content.
+var transientProbeErrors = []string{"Resource temporarily unavailable", "Cannot allocate memory",
+	"Too many open files", "Input/output error", "Interrupted system call"}
+
+// probeFailure classifies a failed ffprobe run. Only a run that ended
+// normally and blamed the file itself (FFmpeg prefixes such errors with the
+// file's path, e.g. "…/segment-000000001.mp3: Invalid data found when
+// processing input") is a content failure (ErrUnreadableMedia), which may
+// eventually give the segment up. A missing or broken ffprobe (exec errors,
+// shared libraries missing during an FFmpeg upgrade: exit status 127, not
+// executable: 126), a signal, a timeout and system errors such as EAGAIN are transient: the
+// segment is retried with backoff and indexed once ffprobe works again.
+func probeFailure(ctx context.Context, path string, err error, output []byte) error {
+	name := filepath.Base(path)
+	text := strings.TrimSpace(string(output))
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	var exit *exec.ExitError
+	content := ctx.Err() == nil && errors.As(err, &exit) && exit.Exited() && exit.ExitCode() != 126 && exit.ExitCode() != 127 &&
+		(strings.Contains(text, path) || strings.Contains(text, name))
+	for _, system := range transientProbeErrors {
+		if strings.Contains(text, system) {
+			content = false
+		}
+	}
+	if content {
+		return fmt.Errorf("%w: ffprobe %s: %v: %s", ErrUnreadableMedia, name, err, text)
+	}
+	return fmt.Errorf("ffprobe %s (not counted against the file): %v: %s", name, err, text)
 }
