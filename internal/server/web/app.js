@@ -77,6 +77,15 @@ function updateOptions(select, items) {
   if (items.some(([value]) => value === before)) select.value = before;
 }
 
+function describeSource(source) {
+  const parts = [source.codec];
+  if (source.bit_rate) parts.push(`${Math.round(source.bit_rate / 1000)} kbit/s`);
+  if (source.channels) parts.push(source.channels === 1 ? "mono" : `${source.channels} csatorna`);
+  if (source.sample_rate) parts.push(`${(source.sample_rate / 1000).toLocaleString("hu-HU")} kHz`);
+  const decision = source.decision === "copy" ? "változatlan másolat" : source.decision;
+  return `${parts.join(", ")} → ${decision}`;
+}
+
 async function loadStations() {
   const data = await request("/api/stations");
   const rows = $("station-rows");
@@ -86,7 +95,13 @@ async function loadStations() {
   for (const station of data.stations) {
     const row = document.createElement("tr");
     cell(row, station.name);
-    cell(row, station.recorder_error || station.recorder_state || "ismeretlen");
+    const status = cell(row, station.recorder_error || station.recorder_state || "ismeretlen");
+    if (station.source) {
+      const source = document.createElement("small");
+      source.className = "source-format";
+      source.textContent = ` Forrás: ${describeSource(station.source)}`;
+      status.appendChild(source);
+    }
     const track = station.current_track && station.current_track.raw_text;
     cell(row, track || (station.metadata_error ? `Nem elérhető: ${station.metadata_error}` : "Ismeretlen"));
     const actions = cell(row, "");
@@ -97,7 +112,7 @@ async function loadStations() {
     }));
     const profile = document.createElement("select");
     profile.setAttribute("aria-label", `${station.name} rögzítési profil`);
-    for (const [value, label] of [["legacy", "Egyéni beállítás"], ["copy", "Eredeti"], ["music-64", "Zene 64k"], ["music-96", "Zene 96k"], ["music-128", "Zene 128k"], ["speech-mono-24", "Beszéd 24k"], ["speech-mono-32", "Beszéd 32k"]]) {
+    for (const [value, label] of [["legacy", "Egyéni beállítás"], ["auto", "Automatikus (eredeti, ha lehet)"], ["auto-compact", "Automatikus, helytakarékos"], ["copy", "Eredeti"], ["music-64", "Zene 64k"], ["music-96", "Zene 96k"], ["music-128", "Zene 128k"], ["speech-mono-24", "Beszéd 24k"], ["speech-mono-32", "Beszéd 32k"]]) {
       const option = document.createElement("option");
       option.value = value;
       option.textContent = label;

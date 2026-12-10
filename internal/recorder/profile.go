@@ -2,68 +2,183 @@
 package recorder
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
-// Profile selects source copy or an explicitly chosen Opus encoding profile.
+// Profile selects how a station's audio is stored: an unchanged copy of the
+// source, an automatic choice based on the probed source, or an explicitly
+// chosen Opus encoding.
 type Profile string
 
 const (
-	Copy     Profile = "copy"
-	Music64  Profile = "music-64"
-	Music96  Profile = "music-96"
-	Music128 Profile = "music-128"
-	Speech24 Profile = "speech-mono-24"
-	Speech32 Profile = "speech-mono-32"
+	Copy        Profile = "copy"
+	Auto        Profile = "auto"
+	AutoCompact Profile = "auto-compact"
+	Music64     Profile = "music-64"
+	Music96     Profile = "music-96"
+	Music128    Profile = "music-128"
+	Speech24    Profile = "speech-mono-24"
+	Speech32    Profile = "speech-mono-32"
 )
 
-// Encoding returns FFmpeg output arguments and the output extension.
-// Copy requires a codec determined by probing the input; unknown codecs fail
-// explicitly rather than being mislabeled as MP3.
-func (p Profile) Encoding(sourceCodec string) ([]string, string, error) {
-	if p == Copy {
-		var ext string
-		switch sourceCodec {
-		case "mp3":
-			ext = ".mp3"
-		case "aac":
-			ext = ".aac"
-		case "opus":
-			ext = ".opus"
-		case "vorbis":
-			ext = ".ogg"
-		case "flac":
-			ext = ".flac"
-		default:
-			return nil, "", fmt.Errorf("unsupported source codec for copy: %q", sourceCodec)
-		}
+// SourceInfo describes the probed first audio stream. Zero values mean the
+// property is unknown; live streams frequently omit the bit rate.
+type SourceInfo struct {
+	Codec      string `json:"codec"`
+	BitRate    int64  `json:"bit_rate"`
+	Channels   int    `json:"channels"`
+	SampleRate int    `json:"sample_rate"`
+}
 
-		return []string{"-c:a", "copy"}, ext, nil
+// Plan is the FFmpeg output encoding chosen for a source.
+type Plan struct {
+	Args []string
+	Ext  string
+	// Decision is a short operator-facing explanation, e.g. "copy" or
+	// "opus 64k (capped at source bit rate)".
+	Decision string
+}
+
+// Copy keeps the source frames unchanged; these extensions select a
+// container whose partially written file remains readable up to the last
+// complete frame or page after an interruption.
+var copyExtensions = map[string]string{"mp3": ".mp3", "aac": ".aac", "opus": ".opus", "vorbis": ".ogg", "flac": ".flac"}
+
+// compactThreshold is the highest source bit rate auto-compact keeps as an
+// unchanged copy; higher rates are re-encoded to compactRate.
+func compactThreshold(channels int) int64 {
+	if channels == 1 {
+		return 96000
 	}
-	var rate string
+	return 160000
+}
+
+func compactRate(channels int) int64 {
+	if channels == 1 {
+		return 64000
+	}
+	return 128000
+}
+
+func opusLimits(channels int) (int64, int64, int64) {
+	if channels == 1 {
+		return 24000, 64000, 48000
+	}
+	return 32000, 128000, 96000
+}
+
+func opusArgs(rate int64, channels int, forceMono bool) []string {
+	args := []string{"-c:a", "libopus", "-b:a", strconv.FormatInt(rate/1000, 10) + "k", "-vbr", "on"}
+	switch {
+	case forceMono || channels == 1:
+		args = append(args, "-ac", "1")
+	case channels > 2:
+		args = append(args, "-ac", "2")
+	}
+	return args
+}
+
+// autoOpusRate follows the source bit rate within Opus' useful range so that
+// re-encoding does not inflate a low-rate source or waste space.
+func autoOpusRate(info SourceInfo) int64 {
+	low, high, fallback := opusLimits(info.Channels)
+	if info.BitRate <= 0 {
+		return fallback
+	}
+	rate := info.BitRate / 1000 * 1000
+	if rate < low {
+		return low
+	}
+	if rate > high {
+		return high
+	}
+	return rate
+}
+
+// Plan chooses the encoding for a probed source. Copy and the automatic
+// profiles need the source codec; fixed Opus profiles never exceed a known
+// source bit rate, because a higher rate only adds size, not quality.
+func (p Profile) Plan(info SourceInfo) (Plan, error) {
+	ext, copyable := copyExtensions[info.Codec]
+	switch p {
+	case Copy:
+		if !copyable {
+			return Plan{}, fmt.Errorf("unsupported source codec for copy: %q", info.Codec)
+		}
+		return Plan{Args: []string{"-c:a", "copy"}, Ext: ext, Decision: "copy"}, nil
+	case Auto, AutoCompact:
+		if info.Codec == "" {
+			return Plan{}, errors.New("automatic profile requires a probed source codec")
+		}
+		if copyable {
+			if p == Auto {
+				return Plan{Args: []string{"-c:a", "copy"}, Ext: ext, Decision: "copy"}, nil
+			}
+			high := info.Codec == "flac" || info.BitRate > compactThreshold(info.Channels)
+			if !high {
+				return Plan{Args: []string{"-c:a", "copy"}, Ext: ext, Decision: "copy"}, nil
+			}
+			rate := compactRate(info.Channels)
+			return Plan{Args: opusArgs(rate, info.Channels, false), Ext: ".opus",
+				Decision: fmt.Sprintf("opus %dk (compacted high-rate source)", rate/1000)}, nil
+		}
+		rate := autoOpusRate(info)
+		return Plan{Args: opusArgs(rate, info.Channels, false), Ext: ".opus",
+			Decision: fmt.Sprintf("opus %dk (source codec %s cannot be copied)", rate/1000, info.Codec)}, nil
+	}
+	var rate int64
 	var mono bool
 	switch p {
 	case Music64:
-		rate = "64k"
+		rate = 64000
 	case Music96:
-		rate = "96k"
+		rate = 96000
 	case Music128:
-		rate = "128k"
+		rate = 128000
 	case Speech24:
-		rate, mono = "24k", true
+		rate, mono = 24000, true
 	case Speech32:
-		rate, mono = "32k", true
+		rate, mono = 32000, true
 	default:
-		return nil, "", fmt.Errorf("unknown recording profile %q", p)
+		return Plan{}, fmt.Errorf("unknown recording profile %q", p)
 	}
-	args := []string{"-c:a", "libopus", "-b:a", rate, "-vbr", "on"}
-	if mono {
-		args = append(args, "-ac", "1")
+	decision := fmt.Sprintf("opus %dk", rate/1000)
+	if info.BitRate > 0 {
+		channels := info.Channels
+		if mono {
+			channels = 1
+		}
+		low, _, _ := opusLimits(channels)
+		if capped := info.BitRate / 1000 * 1000; capped < rate {
+			if capped < low {
+				capped = low
+			}
+			if capped < rate {
+				rate = capped
+				decision = fmt.Sprintf("opus %dk (capped at source bit rate)", rate/1000)
+			}
+		}
 	}
-	return args, ".opus", nil
+	args := opusArgs(rate, 2, mono)
+	if !mono && info.Channels > 2 {
+		args = opusArgs(rate, info.Channels, false)
+	}
+	return Plan{Args: args, Ext: ".opus", Decision: decision}, nil
+}
+
+// Encoding returns FFmpeg output arguments and the output extension for a
+// source whose only known property is its codec. Copy requires a probed codec;
+// unknown codecs fail explicitly rather than being mislabeled as MP3.
+func (p Profile) Encoding(sourceCodec string) ([]string, string, error) {
+	plan, err := p.Plan(SourceInfo{Codec: sourceCodec})
+	if err != nil {
+		return nil, "", err
+	}
+	return plan.Args, plan.Ext, nil
 }
 
 var legacyBitrate = regexp.MustCompile(`^[0-9]{2,3}k$`)
@@ -87,7 +202,9 @@ func LegacyEncoding(mode, codec, bitrate, sourceCodec string) ([]string, string,
 	case "mp3":
 		encoder, ext = "libmp3lame", ".mp3"
 	case "aac":
-		encoder, ext = "aac", ".m4a"
+		// ADTS rather than MP4: a partially written MP4 segment has no index
+		// and cannot be read after an interruption.
+		encoder, ext = "aac", ".aac"
 	default:
 		return nil, "", fmt.Errorf("unsupported legacy codec %q", codec)
 	}

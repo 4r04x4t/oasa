@@ -62,12 +62,14 @@ func parseStoredTime(value string) (time.Time, bool) {
 // when its durable intent is to record or, without an intent, when this
 // process has a recorder for it that has not been stopped. The newest indexed
 // segment row is the progress signal; the in-process recorder state alone is
-// not trusted. Each process starts a fresh grace period for every expected
+// not trusted. Salvaged segments are excluded: they are indexed when an
+// earlier, interrupted run is recovered, not because recording progresses. Each process starts a fresh grace period for every expected
 // station, so downtime of the process itself is not reported here.
 func (s *Server) RecordingLiveness(ctx context.Context) ([]StationLiveness, error) {
 	now := s.clock()
 	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,s.name,s.segment_minutes,i.desired,
-		(SELECT g.created_at FROM segments g WHERE g.station_id=s.id ORDER BY g.id DESC LIMIT 1)
+		(SELECT g.created_at FROM segments g WHERE g.station_id=s.id
+			AND g.id NOT IN (SELECT segment_id FROM go_salvaged_segments) ORDER BY g.id DESC LIMIT 1)
 		FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id ORDER BY s.id`)
 	if err != nil {
 		return nil, err

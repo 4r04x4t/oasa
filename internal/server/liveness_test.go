@@ -282,3 +282,29 @@ func TestHealthReportsRecordingLiveness(t *testing.T) {
 		t.Fatalf("station: %v", station)
 	}
 }
+
+func TestRecordingLivenessIgnoresSalvagedSegments(t *testing.T) {
+	s, now := livenessServer(t)
+	if _, err := s.DB.Exec(`INSERT INTO stations(id,name,slug,stream_url,segment_minutes,created_at)
+		VALUES(1,'One','one','https://invalid.example',1,'2026-01-01');
+		INSERT INTO go_station_intents(station_id,desired) VALUES(1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	s.Recorders = stateRecorder{1: "backoff"}
+	livenessByID(t, s)
+	*now = now.Add(time.Hour)
+	// Recovery of an interrupted run indexes its tail now, although the
+	// recorder itself produces nothing.
+	addSegment(t, s, 1, now.Format(time.RFC3339Nano))
+	if _, err := s.DB.Exec(`INSERT INTO go_salvaged_segments(segment_id,reason,created_at)
+		SELECT id,'partial segment of an interrupted run','x' FROM segments`); err != nil {
+		t.Fatal(err)
+	}
+	if got := livenessByID(t, s); got[1].State != "stale" || got[1].LastSegmentAt != nil {
+		t.Fatalf("salvaged segment counted as progress: %+v", got[1])
+	}
+	addSegment(t, s, 1, now.Format(time.RFC3339Nano))
+	if got := livenessByID(t, s); got[1].State != "ok" {
+		t.Fatalf("recorded segment not counted: %+v", got[1])
+	}
+}
