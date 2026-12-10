@@ -3,10 +3,14 @@ package recorder
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/metadata"
@@ -22,6 +26,20 @@ type Status struct {
 	CurrentTrack  *metadata.Track `json:"current_track,omitempty"`
 	Source        *SourceInfo     `json:"source,omitempty"`
 	Decision      string          `json:"decision,omitempty"`
+	// Capture is "metadata" for a station that collects only titles.
+	Capture string `json:"capture,omitempty"`
+	// MetadataSource is where the titles come from: icy, id3, ogg or hls.
+	MetadataSource string `json:"metadata_source,omitempty"`
+}
+
+// StateTracking is the state of a running metadata-only station: titles
+// are collected, no audio is recorded.
+const StateTracking = "tracking"
+
+// titleOptions are a station's title options from go_station_options.
+type titleOptions struct {
+	capture, logFormat, order string
+	ignore                    []string
 }
 
 type runningStation struct {
@@ -32,6 +50,10 @@ type runningStation struct {
 	metaGeneration uint64
 	metaWG         sync.WaitGroup
 	proc           processSample
+	rules          metadata.Rules
+	// bytes counts the stream bytes of a metadata-only station.
+	bytes   *atomic.Int64
+	started time.Time
 }
 
 // Manager ensures only one worker is started for each station in this process.
@@ -73,20 +95,34 @@ func (m *Manager) Start(id int64) error {
 	}
 	var station Station
 	var minutes int
-	var profile string
+	var profile, name, ignoreJSON string
+	var options titleOptions
 	err := m.DB.QueryRowContext(m.Context, `SELECT s.id,s.slug,s.stream_url,COALESCE(s.mode,''),COALESCE(s.transcode_codec,''),
-		COALESCE(s.bitrate,''),s.segment_minutes,COALESCE(p.profile,''),COALESCE(o.user_agent,'')
+		COALESCE(s.bitrate,''),s.segment_minutes,COALESCE(p.profile,''),COALESCE(o.user_agent,''),COALESCE(s.name,''),
+		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]')
 		FROM stations s LEFT JOIN station_profiles p ON p.station_id=s.id
 		LEFT JOIN go_station_options o ON o.station_id=s.id WHERE s.id=?`, id).
-		Scan(&station.ID, &station.Slug, &station.URL, &station.Mode, &station.Codec, &station.Bitrate, &minutes, &profile, &station.UserAgent)
+		Scan(&station.ID, &station.Slug, &station.URL, &station.Mode, &station.Codec, &station.Bitrate, &minutes, &profile, &station.UserAgent,
+			&name, &options.capture, &options.logFormat, &options.order, &ignoreJSON)
 	if err != nil {
 		return err
+	}
+	if json.Unmarshal([]byte(ignoreJSON), &options.ignore) != nil {
+		options.ignore = nil
+	}
+	rules := metadata.Rules{Order: options.order}
+	if rules.Ignore, err = metadata.CompileIgnore(options.ignore); err != nil {
+		log.Printf("station %d title ignore list: %v", id, err)
+		rules.Ignore = nil
 	}
 	station.SegmentSeconds = minutes * 60
 	station.Profile = Profile(profile)
 	if station.SegmentSeconds < 60 || station.SegmentSeconds > 3600 || !safeSlug.MatchString(station.Slug) ||
 		!useragent.Valid(station.UserAgent) {
 		return errors.New("invalid stored station configuration")
+	}
+	if options.capture == "metadata" {
+		return m.startTitlesOnly(id, station, name, options.logFormat, rules)
 	}
 	source := "mp3"
 	if _, _, err := station.encoding(source); err != nil {
@@ -114,7 +150,7 @@ func (m *Manager) Start(id int64) error {
 		}
 	}
 	runCtx, cancel := context.WithCancel(m.Context)
-	run := &runningStation{cancel: cancel, done: make(chan struct{}), status: Status{State: "recovering"}}
+	run := &runningStation{cancel: cancel, done: make(chan struct{}), status: Status{State: "recovering"}, rules: rules}
 	m.runs[id] = run
 	worker.OnProcess = func(pid int) {
 		m.mu.Lock()
@@ -216,6 +252,10 @@ func (m *Manager) startMetadata(parent context.Context, id int64, source, userAg
 	tracker, err := metadata.NewTracker(m.DB, id, source)
 	if err == nil {
 		tracker.UserAgent = userAgent
+		tracker.Observer.Rules = run.rules
+		// An audio station's separate title connection stops reading a
+		// stream that carries no title tags for a while.
+		tracker.GiveUp = 15 * time.Minute
 	}
 	if err != nil {
 		m.mu.Lock()
@@ -244,18 +284,114 @@ func (m *Manager) startMetadata(parent context.Context, id int64, source, userAg
 		if run.metaGeneration != generation {
 			return
 		}
-		run.status.MetadataState = state
-		run.status.CurrentTrack = track
-		if cause == nil {
-			run.status.MetadataError = ""
-		} else {
-			run.status.MetadataError = cause.Error()
+		setMetadataStatus(&run.status, state, track, cause)
+	}
+	tracker.OnSource = func(source string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if run.metaGeneration == generation {
+			run.status.MetadataSource = source
 		}
 	}
 	go func() {
 		defer run.metaWG.Done()
 		tracker.Run(ctx)
 	}()
+}
+
+// setMetadataStatus records a tracker status; an unknown title (nil or no
+// title) is a nil current track.
+func setMetadataStatus(status *Status, state string, track *metadata.Track, cause error) {
+	status.MetadataState = state
+	if track != nil && track.Raw == "" {
+		track = nil
+	}
+	if track != nil {
+		copied := *track
+		track = &copied
+	}
+	status.CurrentTrack = track
+	if state != "connected" {
+		status.MetadataSource = ""
+	}
+	if cause == nil {
+		status.MetadataError = ""
+	} else {
+		status.MetadataError = cause.Error()
+	}
+}
+
+// startTitlesOnly runs a metadata-only station: the title tracker reads the
+// stream and discards the audio as it arrives; no FFmpeg capture runs and no
+// segment is written. Titles go to the database and to the plain-text log
+// <root>/<slug>/metadata/YYYY-MM-DD.txt. m.mu is held.
+func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat string, rules metadata.Rules) error {
+	if err := checkCapacity(m.Limits, m.usageLocked(time.Now()), 0, Cores()); err != nil {
+		return err
+	}
+	root, err := filepath.Abs(m.Root)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(root, station.Slug), 0700); err != nil {
+		return err
+	}
+	stationDir, err := archiveRoot(root, station.Slug)
+	if err != nil {
+		return err
+	}
+	textLog, err := metadata.OpenTextLog(filepath.Join(stationDir, "metadata"), name, station.URL, logFormat)
+	if err != nil {
+		return err
+	}
+	tracker, err := metadata.NewTracker(m.DB, id, station.URL)
+	if err != nil {
+		textLog.Close()
+		return err
+	}
+	tracker.UserAgent = station.UserAgent
+	tracker.Observer.Rules = rules
+	tracker.Observer.Log = textLog
+	runCtx, cancel := context.WithCancel(m.Context)
+	run := &runningStation{cancel: cancel, done: make(chan struct{}), rules: rules, bytes: &atomic.Int64{}, started: time.Now(),
+		status: Status{State: StateTracking, Capture: "metadata", MetadataState: "connecting"}}
+	m.runs[id] = run
+	tracker.Bytes = run.bytes
+	tracker.OnStatus = func(state string, track *metadata.Track, cause error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if state == "stopped" {
+			return
+		}
+		setMetadataStatus(&run.status, state, track, cause)
+	}
+	tracker.OnSource = func(source string) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		run.status.MetadataSource = source
+	}
+	if _, err := m.DB.ExecContext(m.Context, "UPDATE stations SET is_recording=0 WHERE id=?", id); err != nil {
+		log.Printf("station %d status update: %v", id, err)
+	}
+	go func() {
+		tracker.Run(runCtx)
+		if err := textLog.Close(); err != nil {
+			log.Printf("station %d title log: %v", id, err)
+		}
+		m.mu.Lock()
+		run.status.State = "stopped"
+		setMetadataStatus(&run.status, "stopped", nil, nil)
+		m.mu.Unlock()
+		close(run.done)
+	}()
+	return nil
+}
+
+// MetadataSource returns a station's capture mode ("metadata" or "") and
+// where its titles come from now.
+func (m *Manager) MetadataSource(id int64) (string, string) {
+	status := m.Status(id)
+	return status.Capture, status.MetadataSource
 }
 
 func (m *Manager) Stop(ctx context.Context, id int64) error {
@@ -297,6 +433,13 @@ func (m *Manager) usageLocked(now time.Time) []Usage {
 			CPUPercent: run.proc.sample(now), OutputKbps: run.proc.outputKbps()}
 		if run.status.Source != nil && run.status.Source.BitRate > 0 {
 			u.InputKbps = run.status.Source.BitRate / 1000
+		}
+		if run.bytes != nil {
+			// A metadata-only station: the measured stream bandwidth; the
+			// tracker runs inside this process, so there is no process CPU.
+			if elapsed := now.Sub(run.started).Seconds(); elapsed >= 5 {
+				u.InputKbps = int64(float64(run.bytes.Load()) * 8 / 1000 / elapsed)
+			}
 		}
 		usage = append(usage, u)
 	}

@@ -129,10 +129,16 @@
   // titleSpans turns title changes into spans: a title lasts until the next
   // change or the end of the verified metadata coverage it was seen in.
   // Changes outside coverage are ticks only (end === start). trackBefore
-  // (the title playing when the window starts) begins at windowStart.
+  // (the title playing when the window starts) begins at windowStart. A
+  // coverage interval whose connection confirmed a still-playing title
+  // (carried) restarts that title at its start. An empty title (a "no
+  // title" entry or an ignored one) only ends the title before it.
   function titleSpans(tracks, trackBefore, coverage, windowStart, windowEnd) {
     const events = [];
     if (trackBefore) events.push({ ms: windowStart, title: trackBefore });
+    for (const c of coverage) {
+      if (c.carried && c.start >= windowStart && c.start < windowEnd) events.push({ ms: c.start, title: c.carried });
+    }
     for (const track of tracks) {
       if (track.ms >= windowStart && track.ms < windowEnd) events.push(track);
     }
@@ -185,8 +191,11 @@
       bands: (data.bands || []).map((band) => ({ ...interval(band), salvaged: band.kind === "salvaged" })).filter(valid),
       gaps: (data.gaps || []).map(interval).filter(valid),
       pending: data.pending && valid(interval(data.pending)) ? interval(data.pending) : null,
-      coverage: (data.metadata_coverage || []).map(interval).filter(valid),
-      tracks: (data.tracks || []).map((track) => ({ ms: Math.round(Number(track.timestamp_epoch) * 1000), title: String(track.raw_text || "") }))
+      coverage: (data.metadata_coverage || []).map((item) => ({ ...interval(item), carried: item.carried ? String(item.carried) : "" })).filter(valid),
+      // Flapping entries are left out; "no title" and ignored entries keep
+      // their place as the end of the title before them.
+      tracks: (data.tracks || []).filter((track) => !track.flap)
+        .map((track) => ({ ms: Math.round(Number(track.timestamp_epoch) * 1000), title: track.no_title || track.ignored ? "" : String(track.raw_text || "") }))
         .filter((track) => Number.isFinite(track.ms)),
       trackBefore: data.track_before && data.track_before.raw_text ? String(data.track_before.raw_text) : "",
       // Programme guide entries (start_time/end_time from the EPG feature).
@@ -351,6 +360,7 @@
       // Titles lane.
       const titleLane = node("g", {}, svg, "tl-lane");
       titles.forEach((span, index) => {
+        if (!span.title) return;
         if (span.end <= span.start) {
           if (span.start < view.start || span.start > view.end) return;
           const x = scale.x(span.start).toFixed(2);

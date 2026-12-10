@@ -48,6 +48,57 @@ type stationSettings struct {
 	// Location is where the station broadcasts from. Omitted keeps the
 	// current one; an empty object clears it.
 	Location *stationLocation `json:"location,omitempty"`
+	// Capture ("audio" or "metadata"), MetadataLog ("timestamps" or
+	// "tracklist"), TitleOrder and TitleIgnore are the title options; each
+	// omitted keeps the current value (the default on create).
+	Capture     *string   `json:"capture,omitempty"`
+	MetadataLog *string   `json:"metadata_log,omitempty"`
+	TitleOrder  *string   `json:"title_order,omitempty"`
+	TitleIgnore *[]string `json:"title_ignore,omitempty"`
+}
+
+// mergeTitles applies the sent title options to current.
+func (request *stationSettings) mergeTitles(current titleOptions) titleOptions {
+	if request.Capture != nil {
+		current.Capture = *request.Capture
+	}
+	if request.MetadataLog != nil {
+		current.MetadataLog = *request.MetadataLog
+	}
+	if request.TitleOrder != nil {
+		current.TitleOrder = *request.TitleOrder
+	}
+	if request.TitleIgnore != nil {
+		current.TitleIgnore = append([]string{}, (*request.TitleIgnore)...)
+	}
+	return current
+}
+
+// titlesSent reports whether any title option was sent.
+func (request *stationSettings) titlesSent() bool {
+	return request.Capture != nil || request.MetadataLog != nil || request.TitleOrder != nil || request.TitleIgnore != nil
+}
+
+// checkTitles validates the sent title options and returns the API error
+// message, or "".
+func (request *stationSettings) checkTitles() string {
+	merged := request.mergeTitles(defaultTitleOptions())
+	if merged.normalize() != nil {
+		return invalidTitleOptions
+	}
+	return ""
+}
+
+// saveTitles stores the sent title options merged into the current ones.
+func (request *stationSettings) saveTitles(ctx context.Context, tx *sql.Tx, id int64, now time.Time) error {
+	if !request.titlesSent() {
+		return nil
+	}
+	current, err := loadTitleOptions(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	return setTitleOptions(ctx, tx, id, request.mergeTitles(current), now)
 }
 
 // normalizePlace checks the optional time zone and location in place and
@@ -178,6 +229,10 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, message)
 		return
 	}
+	if message := request.checkTitles(); message != "" {
+		failure(w, http.StatusBadRequest, message)
+		return
+	}
 	if !request.valid() {
 		failure(w, http.StatusBadRequest, "Invalid station details")
 		return
@@ -224,6 +279,10 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
 	}
+	if err := request.saveTitles(r.Context(), tx, id, s.clock()); err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be saved")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
@@ -257,6 +316,10 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if message := request.normalizePlace(); message != "" {
+			failure(w, http.StatusBadRequest, message)
+			return
+		}
+		if message := request.checkTitles(); message != "" {
 			failure(w, http.StatusBadRequest, message)
 			return
 		}
@@ -296,6 +359,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if updateErr == nil {
 			updateErr = request.savePlace(r.Context(), tx, id, s.clock())
+		}
+		if updateErr == nil {
+			updateErr = request.saveTitles(r.Context(), tx, id, s.clock())
 		}
 		if updateErr != nil || tx.Commit() != nil {
 			failure(w, http.StatusInternalServerError, "The station cannot be changed")

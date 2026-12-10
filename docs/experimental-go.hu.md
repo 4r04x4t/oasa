@@ -164,6 +164,9 @@ A bot listázni és küldeni tudja a kész részleteket és a napi archívum nap
   rögzített idővel és kimaradásokkal; a nap gombja megnyitja a napot.
 - `/day ID ÉÉÉÉ-HH-NN` a nap összefoglalóját mutatja (UTC-nap), majd elküldi
   a jegyzetfájlt és a hangot, például `/day 1 2026-12-09`.
+- `/metalog ID ÉÉÉÉ-HH-NN [tracklist|timestamps]` egy nap címeit küldi
+  TXT-fájlként, az adatbázisból a választott formátumban (alapértelmezés: az
+  állomás beállítása), például `/metalog 1 2026-12-09 tracklist`.
 
 A listázást minden engedélyezett felhasználó használhatja. Az
 `OASA_TELEGRAM_DOWNLOADS` dönti el, ki kap fájlt: `admins` (alapértelmezés)
@@ -634,6 +637,131 @@ helyi tesztszerverekkel kipróbálva; a `user_agent` opciót nem ismerő nagyon
 régi FFmpeg-változatokkal a rögzítés hibával, várakozás után újrapróbálva
 áll le, ami az állomáslistában hibaként látszik.
 
+### Címek és csak címeket gyűjtő állomások
+
+Az OASA egy állomás címeit a rögzítéstől külön, saját kapcsolaton olvassa. Ha
+a szerver küld `icy-metaint` fejlécet, ICY metaadatot használ; ha nem, az
+adásba ágyazott címeket olvassa:
+
+- MP3/ADTS adásba illesztett ID3v2 címkék (Triton vagy iHeart módra): TIT2,
+  TPE1, TALB, TXXX, WXXX, COMM és a nyomtatható Triton `com.*` PRIV szöveg. A
+  kereső szigorúan ellenőrzi a fejlécet („ID3”, 3-as vagy 4-es verzió,
+  syncsafe méretbájtok, címkénként legfeljebb 256 KiB), egyszerre legfeljebb
+  egy címkét tart, és fuzz-teszttel ellenőrzött.
+- Láncolt Ogg Vorbis, Opus és FLAC adások Vorbis-megjegyzései (`TITLE`,
+  `ARTIST`); minden új lánc új cím.
+- HLS szegmensek időzített ID3 címkéi (minden szegmensnek csak az eleje
+  töltődik le) és az `X-TITLE`/`X-ARTIST` mezős `EXT-X-DATERANGE` sorok.
+
+Az állomáslista mutatja, honnan jönnek a címek („címek ICY-ból”, „címek az
+adásba ágyazott címkékből (a hang eldobva)”). Rögzítő állomásnál az olyan
+adást, amelyben egyáltalán nincs címcímke, 15 percenként feladja, hogy ne
+töltse le kétszer feleslegesen.
+
+**Változási szabályok.** Minden változás a megfigyelés idejével tárolódik
+(érkezési idő, nem a műsorszóró időbélyege). Az egymás után ismétlődő cím
+nem tárolódik újra, újrakapcsolódás vagy újraindítás után sem, amíg még
+szól; az új kapcsolat ilyenkor átviszi, így a mostani cím ismert marad. Az
+A→B→A váltás 3 másodpercen belül tárolódik, de villogásként jelölve, és a
+listák összevonják. Az üres vagy csak írásjelekből álló cím (reklám,
+állomásazonosító) kifejezett „nincs cím” bejegyzés, amely lezárja az előző
+számot; exportban sosem üres sor. Ugyanaz a dal 5 másodpercen belül más
+kis- és nagybetűkkel vagy fordított sorrendben egyszer marad meg, a rendes
+írásmódú változat előnyével. A kapcsolódáskori pufferben érkező címek már
+lejátszott hanghoz tartoznak: `icy-br` fejléc esetén a puffer hosszával
+korábbra kerülnek, egyébként `late` jelölést kapnak. A szöveg UTF-8 marad, ha
+érvényes, egyébként Windows-1252, majd Latin-1 szerint olvasódik, így az
+ékezetek sosem válnak „�”-vé; a NUL-kitöltés és a vezérlőkarakterek
+eltűnnek, a sortörések szóközzé válnak, és egy cím legfeljebb 1000 bájt. A
+nyers szöveg tárolódik, az előadó és a cím pedig a „ - ” mentén válik szét,
+ha ez egyértelmű. Az ICY `StreamUrl` és az ID3 `WXXX` érték tárolódik, de
+sosem töltődik le. A bontások és hibák állomásonként legfeljebb percenként
+egyszer kerülnek a naplóba, címek nélkül.
+
+**Állomásbeállítások** (állomásűrlap, „Címek”; zárójelben az
+`OASA_STATIONS` kulcsa):
+
+- Mit mentsen (`capture`): „Hangot és címeket” (`audio`, alapértelmezés)
+  vagy „Csak címeket, hangot nem” (`metadata`).
+- Címek szövegfájlja (`metadata_log`): „Időbélyegekkel” (`timestamps`,
+  alapértelmezés) vagy „Csak műsorlista” (`tracklist`).
+- Előadó és cím sorrendje (`title_order`): `artist-title` (alapértelmezés),
+  `title-artist` vagy `auto`. Az `auto` a váltakozó forrásokhoz való, például
+  ha csupa nagybetűs „ELŐADÓ - CÍM” után „Cím - Előadó” jön: a nagybetűs
+  változat előadóval kezdődőnek számít, és a rendes írásmódú marad meg.
+- Kizárólista (`title_ignore`): legfeljebb 20 reguláris kifejezés (RE2,
+  kis- és nagybetűtől függetlenül, egyenként legfeljebb 200 karakter)
+  szlogenekhez és állomásazonosítókhoz, például `^www\.` vagy `Hudba na
+  maximum`. Az illeszkedő címek `ignored` jelöléssel tárolódnak, de
+  kimaradnak a műsorlistákból, a szövegfájlból és a napi jegyzetekből.
+
+**Csak címek.** A csak címeket gyűjtő állomás indítása csak a címolvasót
+indítja. Nem fut FFmpeg-rögzítés, és nem készül szegmens vagy szegmenssor. Az
+adás továbbra is érkezik, mert a címek benne utaznak, de a hang érkezéskor
+eldobódik, és sosem kerül lemezre; HLS esetén csak a lejátszási listák és a
+szegmensek eleje töltődik le. A címek az adatbázisba és állomásonként és
+UTC-naponként egy szövegfájlba kerülnek:
+`<OASA_STORAGE>/recordings/<slug>/metadata/ÉÉÉÉ-HH-NN.txt`. A fájl fejléce
+megnevezi az állomást és az adást (felhasználónév, jelszó és lekérdezés
+nélkül), és jelzi, hogy az idők UTC-ben vannak:
+
+```
+# OASA title log: Example Radio
+# Stream: https://radio.example/live
+# Times are UTC (RFC 3339). Format: with timestamps
+2026-12-10T08:15:03Z	Artist - Title
+2026-12-10T08:18:00Z	-
+```
+
+Egy sor `idő<TAB>szöveg`, cím nélküli időnél `-`. A műsorlista formátum
+soronként egy `Előadó - Cím` sort ír, üres bejegyzés, villogás és egymás
+utáni ismétlés nélkül (a 3 másodpercnél rövidebb szünet után visszatérő cím
+ugyanaz a lejátszás). Az éjfél után létrejövő fájl `# Playing at …`
+megjegyzéssel kezdődik a még szóló címről, ami folytatja, nem ismétli azt.
+Állomásonként egy író fűzi hozzá a sorokat, soronként egyetlen írással egy
+nyitva tartott, éjfélkor (UTC) váltott `O_APPEND` fájlba; a sorok 10
+másodpercen belül és leállításkor fsync-et kapnak. Összeomlás után a
+megszakadt utolsó sort sortörés zárja le; a fájlok sosem rövidülnek. Az
+adatbázishiba sosem veszíti el a szöveges sort (a sor újra próbálkozik), a
+megtelt lemez pedig sosem akasztja meg az adatbázist (percenként egyszer
+naplózódik).
+
+A csak címeket gyűjtő állomás állapota `tracking`, a listában „Csak címeket,
+hangot nem” jelölést kap, és az indítás/leállítás, az automatikus indítás, a
+Telegram `/start_recording` és `/stop_recording`, a kapacitáskorlátok és az
+`OASA_STATIONS` ugyanúgy működik, mint rögzítő állomásnál. A sávszélessége
+(mért) beleszámít az `OASA_MAX_INPUT_KBPS` korlátba; FFmpeg-folyamat nincs,
+ezért CPU-értéke sincs. Az állapot- és haladásfigyelés a címkapcsolatot
+jelenti, nem azt, hogy „nincs új szegmens”. Az üzemmódok közti váltás a
+következő indításkor lép életbe.
+
+**Letöltés.** A `GET /api/stations/{id}/metadata-log?date=ÉÉÉÉ-HH-NN` egy
+UTC-napot az adatbázisból állít elő `text/plain; charset=utf-8` típussal,
+`<slug>-ÉÉÉÉ-HH-NN-<formátum>.txt` mellékletként. A `format=tracklist|timestamps`
+választja a formátumot (alapértelmezés: az állomás beállítása), a `bom=1`
+UTF-8 bájtsorrend-jelet tesz elé a Windows Jegyzettömbhöz. Minden
+bejelentkezett felhasználó használhatja, rögzítő állomásokra is. Az Archívum
+rész a választott naphoz mindkét formátumot linkeli, a Telegramon pedig
+`/metalog ID DÁTUM [tracklist|timestamps]` van. A műsorlista-export
+(`/api/timeshift/tracks/export`) `format=json` értéket is elfogad; minden
+export és az idővonal megadja a címek végét a következő változásból, de sosem
+az igazolt metaadat-lefedettségen túl.
+
+A csak címeket gyűjtő állomás napi archívumszabálya a nap címfájlját
+(időbélyegekkel) archiválja a nap egyetlen fájljaként, és a szabály
+beállításai és jogi megerősítése szerint tölti fel; az Archive.org elem
+médiatípusa ilyenkor is „audio”, hangot pedig sosem tölt fel. A megőrzés a
+megőrzési időnél régebbi napok címfájljait csak engedélyezett megőrzésű
+állomásoknál és csak `OASA_RETENTION_DELETE` mellett törli; az adatbázisban
+lévő címek megmaradnak.
+
+Korlátok: az Ogg-, az adásba ágyazott ID3- és a HLS-olvasót csak helyi
+utánzatokkal és FFmpeg által készített Ogg FLAC-kal teszteltük, valódi
+Triton-, iHeart- vagy Danubius-adással nem. A pufferidő szerinti
+visszadátumozáshoz `icy-br` kell; az Ogg és az adásba ágyazott ID3 címek a
+kapcsolódáskor `late` jelölést kapnak. Ha egy dal két változata összevonódik,
+az adatbázis frissül, de a szövegfájlba már kiírt sor marad.
+
 ### Formátumválasztás
 
 Minden indításkor és újracsatlakozáskor az ffprobe külön kapcsolaton
@@ -1031,7 +1159,7 @@ nem kezdte el. A kérések tartós elfogadás után kapnak választ, a
 felvételi parancsok adminhoz kötöttek. A jelenlegi parancsok: `/help`,
 `/start`, `/stations`, `/now ID`, `/history ID`, `/archives ID`,
 `/timeline ID [ÉÉÉÉ-HH-NN]`, `/jobs`, `/clips [OLDAL]`, `/get FELADAT`,
-`/days ID [OLDAL]`, `/day ID ÉÉÉÉ-HH-NN` (lásd „Letöltés a boton
+`/days ID [OLDAL]`, `/day ID ÉÉÉÉ-HH-NN`, `/metalog ID ÉÉÉÉ-HH-NN [tracklist|timestamps]` (lásd „Letöltés a boton
 keresztül”), `/programmes ID [DÁTUM] [OLDAL]` (egy UTC-nap műsorújsága,
 oldalanként 15 adás az azonosítóval és a rögzített hányaddal; a megfigyelt
 adások `~` jelet kapnak), `/programme_clip ADÁS` (admin; MP3 részlet egy

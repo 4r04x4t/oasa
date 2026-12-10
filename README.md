@@ -55,9 +55,16 @@ systems or architectures has not been verified.
   or HLS ID3 tags: see the day's programmes, play one from its start or clip
   it titled after the programme, and list them in Telegram with
   `/programmes`. Details: [programme guide](docs/experimental-go.md#programme-guide-epg).
-- ICY title changes and a historical playlist; because the separate metadata
-  connection is buffered, title timing is approximate. Many stations provide
-  no titles.
+- Title changes and a historical playlist from ICY metadata, ID3 tags inside
+  MP3/ADTS streams, Ogg Vorbis/Opus/FLAC comments and HLS ID3 or
+  `EXT-X-DATERANGE` titles, with start and end, per-station artist/title order
+  and an ignore list for slogans. Title timing is approximate (an observation
+  time). Many stations provide no titles.
+- Titles-only stations: save the changing titles to a daily TXT file (track
+  list only, or with timestamps) without saving the audio; every day's titles
+  can also be downloaded as TXT in either format, in the web interface and
+  with Telegram `/metalog`. Details:
+  [titles](docs/experimental-go.md#titles-and-titles-only-stations).
 - Experimental, on-demand transcripts (ranges of up to 4 hours) with local
   whisper.cpp or, when explicitly configured, an external OpenAI-compatible
   provider; TXT/SRT/VTT download. Details:

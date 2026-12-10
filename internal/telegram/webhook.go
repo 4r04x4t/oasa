@@ -275,6 +275,15 @@ func parseCommand(text, botName string) (string, string, bool) {
 		argument = fields[1] + ":" + fields[2]
 		_, day, ok := ParseStationDay(argument)
 		return name, argument, ok && day != ""
+	case "metalog":
+		// /metalog ID YYYY-MM-DD [tracklist|timestamps]; the argument is
+		// "ID:YYYY-MM-DD[:FORMAT]".
+		if len(fields) != 3 && len(fields) != 4 {
+			return "", "", false
+		}
+		argument = strings.Join(fields[1:], ":")
+		_, _, _, ok := ParseMetalog(argument)
+		return name, argument, ok
 	case "history", "archives", "days":
 		if len(fields) != 2 && len(fields) != 3 {
 			return "", "", false
@@ -465,6 +474,26 @@ func ParseStationDay(value string) (int64, string, bool) {
 		}
 	}
 	return id, day, true
+}
+
+// ParseMetalog reads "ID:YYYY-MM-DD" or "ID:YYYY-MM-DD:FORMAT" (FORMAT is
+// tracklist or timestamps; "" when not given).
+func ParseMetalog(value string) (station int64, day, format string, ok bool) {
+	parts := strings.Split(value, ":")
+	if len(parts) != 2 && len(parts) != 3 {
+		return 0, "", "", false
+	}
+	station, day, ok = ParseStationDay(parts[0] + ":" + parts[1])
+	if !ok || day == "" {
+		return 0, "", "", false
+	}
+	if len(parts) == 3 {
+		format = strings.ToLower(parts[2])
+		if format != "tracklist" && format != "timestamps" {
+			return 0, "", "", false
+		}
+	}
+	return station, day, format, true
 }
 
 // ParseProgrammeArgs reads "ID", "ID:YYYY-MM-DD" or "ID:YYYY-MM-DD:PAGE"

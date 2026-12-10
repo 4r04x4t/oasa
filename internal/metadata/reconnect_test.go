@@ -17,8 +17,10 @@ func TestTrackerReconnectStartsNewCoverage(t *testing.T) {
 	}
 	defer db.Close()
 	if _, err := db.Exec(`CREATE TABLE metadata_logs (id INTEGER PRIMARY KEY,station_id INTEGER,artist TEXT,title TEXT,
-		raw_text TEXT,timestamp TEXT,timestamp_epoch REAL,duration_sec REAL,created_at TEXT);
-		CREATE TABLE go_metadata_coverage (id INTEGER PRIMARY KEY,station_id INTEGER,start_epoch REAL,end_epoch REAL)`); err != nil {
+		raw_text TEXT,timestamp TEXT,timestamp_epoch REAL,duration_sec REAL,created_at TEXT,
+		no_title INTEGER NOT NULL DEFAULT 0,flap INTEGER NOT NULL DEFAULT 0,late INTEGER NOT NULL DEFAULT 0,
+		ignored INTEGER NOT NULL DEFAULT 0,stream_url TEXT NOT NULL DEFAULT '',source TEXT NOT NULL DEFAULT '');
+		CREATE TABLE go_metadata_coverage (id INTEGER PRIMARY KEY,station_id INTEGER,start_epoch REAL,end_epoch REAL,carried_id INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +61,13 @@ func TestTrackerReconnectStartsNewCoverage(t *testing.T) {
 	if err := db.QueryRow("SELECT count(*) FROM go_metadata_coverage").Scan(&coverage); err != nil {
 		t.Fatal(err)
 	}
-	if tracks != 2 || coverage != 2 {
+	// metadata-dynamics: the still-open title is not stored again after a
+	// reconnect; the new connection carries it instead.
+	if tracks != 1 || coverage != 2 {
 		t.Fatalf("tracks=%d coverage=%d", tracks, coverage)
+	}
+	var carried int
+	if err := db.QueryRow("SELECT count(*) FROM go_metadata_coverage WHERE carried_id IS NOT NULL").Scan(&carried); err != nil || carried != 1 {
+		t.Fatalf("carried=%d err=%v", carried, err)
 	}
 }

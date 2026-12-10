@@ -1,13 +1,19 @@
 package metadata
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/useragent"
@@ -16,6 +22,24 @@ import (
 // UserAgent identifies the metadata connection to stream servers when the
 // station has no custom User-Agent.
 const UserAgent = "oasa-archiver/1.0"
+
+// Title sources of a connection, as reported to OnSource.
+const (
+	SourceICY = "icy"
+	SourceID3 = "id3"
+	SourceOgg = "ogg"
+	SourceHLS = "hls"
+)
+
+// Errors of the tracker. Their texts never contain addresses.
+var (
+	ErrNoMetadata     = errors.New("the stream has no supported title metadata")
+	ErrNoInStreamTags = errors.New("no title tags were found in the stream")
+)
+
+// burstWindow is how long after connecting titles count as part of the
+// connect burst when their time cannot be corrected.
+const burstWindow = 3 * time.Second
 
 type deadlineConn struct{ net.Conn }
 
@@ -33,8 +57,14 @@ func (c deadlineConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// Tracker uses a separate ICY connection. Its timestamps are observations,
-// not guaranteed broadcaster transmission timestamps.
+// Tracker reads the titles of a station over its own connection. It uses
+// ICY metadata when the server sends icy-metaint; otherwise it reads the
+// titles carried inside the stream: ID3v2 tags in MP3/ADTS, Vorbis comments
+// of chained Ogg (Vorbis, Opus, FLAC) and the timed ID3 tags and
+// EXT-X-DATERANGE titles of HLS. Audio bytes are discarded as they arrive
+// and never written anywhere. Its timestamps are observations, not
+// broadcaster transmission timestamps; titles of the connect burst are
+// back-dated by the burst's length when the bit rate is known (icy-br).
 type Tracker struct {
 	DB      *sql.DB
 	Station int64
@@ -42,7 +72,20 @@ type Tracker struct {
 	// UserAgent is the station's custom User-Agent; "" sends UserAgent.
 	UserAgent string
 	OnStatus  func(string, *Track, error)
-	client    *http.Client
+	// OnSource reports where a connection's titles come from (SourceICY,
+	// SourceID3, SourceOgg or SourceHLS).
+	OnSource func(string)
+	// Observer applies the change rules and stores titles; NewTracker sets
+	// one with the default rules and no text log.
+	Observer *Observer
+	// Bytes counts the stream bytes received, for bandwidth limits.
+	Bytes *atomic.Int64
+	// GiveUp, when positive, ends a connection without ICY that has found no
+	// title tag within it, and waits as long before retrying. Audio
+	// stations set it so a stream without titles is not read twice for
+	// nothing.
+	GiveUp time.Duration
+	client *http.Client
 }
 
 func NewTracker(db *sql.DB, stationID int64, source string) (*Tracker, error) {
@@ -71,7 +114,7 @@ func NewTracker(db *sql.DB, stationID int64, source string) (*Tracker, error) {
 		}
 		return nil
 	}}
-	return &Tracker{DB: db, Station: stationID, URL: source, client: client}, nil
+	return &Tracker{DB: db, Station: stationID, URL: source, client: client, Observer: &Observer{DB: db, Station: stationID}}, nil
 }
 
 func (t *Tracker) status(state string, track *Track, err error) {
@@ -80,24 +123,45 @@ func (t *Tracker) status(state string, track *Track, err error) {
 	}
 }
 
+func (t *Tracker) source(kind string) {
+	if t.OnSource != nil {
+		t.OnSource(kind)
+	}
+}
+
 // Run retries metadata failures independently of the recording worker.
+// Disconnects and errors are logged at most once a minute.
 func (t *Tracker) Run(ctx context.Context) {
 	defer t.client.CloseIdleConnections()
 	defer t.status("stopped", nil, nil)
+	defer func() {
+		if t.Observer != nil {
+			t.Observer.Flush(context.Background())
+		}
+	}()
 	backoff := time.Second
 	for ctx.Err() == nil {
 		t.status("connecting", nil, nil)
 		started := time.Now()
-		if err := t.readOnce(ctx); err != nil && ctx.Err() == nil {
-			t.status("unavailable", nil, err)
-		}
+		err := t.readOnce(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		if err != nil {
+			t.status("unavailable", nil, err)
+			LogLimited(t.Station, "disconnected", err)
 		}
 		if time.Since(started) > time.Minute {
 			backoff = time.Second
 		}
-		timer := time.NewTimer(backoff)
+		wait := backoff
+		switch {
+		case errors.Is(err, ErrNoInStreamTags) && t.GiveUp > 0:
+			wait = t.GiveUp
+		case errors.Is(err, ErrNoTimedID3), errors.Is(err, ErrEncrypted):
+			wait = 10 * time.Minute
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -111,15 +175,53 @@ func (t *Tracker) Run(ctx context.Context) {
 	}
 }
 
-func (t *Tracker) readOnce(ctx context.Context) error {
+// countingReader adds the bytes read to a counter.
+type countingReader struct {
+	r io.Reader
+	n *atomic.Int64
+}
+
+func (c countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if c.n != nil && n > 0 {
+		c.n.Add(int64(n))
+	}
+	return n, err
+}
+
+// sniff decides how a stream without ICY carries titles.
+func sniff(contentType string, head []byte) string {
+	media, _, _ := mime.ParseMediaType(contentType)
+	media = strings.ToLower(media)
+	trimmed := bytes.TrimPrefix(head, []byte("\xef\xbb\xbf"))
+	switch {
+	case bytes.HasPrefix(bytes.TrimLeft(trimmed, " \r\n\t"), []byte("#EXTM3U")), strings.Contains(media, "mpegurl"):
+		return SourceHLS
+	case bytes.HasPrefix(head, []byte("OggS")), media == "application/ogg", media == "audio/ogg", media == "audio/opus":
+		return SourceOgg
+	case bytes.HasPrefix(head, []byte("ID3")), len(head) >= 2 && head[0] == 0xff && head[1]&0xe0 == 0xe0,
+		media == "audio/mpeg", media == "audio/mp3", media == "audio/aac", media == "audio/aacp", media == "audio/x-aac":
+		return SourceID3
+	}
+	return ""
+}
+
+func (t *Tracker) userAgent() (string, error) {
 	// The field is set after NewTracker, so it is checked at use; the error
 	// never includes the value, which may be a provider-issued token.
 	if !useragent.Valid(t.UserAgent) {
-		return errors.New("invalid metadata User-Agent")
+		return "", errors.New("invalid metadata User-Agent")
 	}
-	ua := t.UserAgent
-	if ua == "" {
-		ua = UserAgent
+	if t.UserAgent == "" {
+		return UserAgent, nil
+	}
+	return t.UserAgent, nil
+}
+
+func (t *Tracker) readOnce(ctx context.Context) error {
+	ua, err := t.userAgent()
+	if err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.URL, nil)
 	if err != nil {
@@ -137,40 +239,224 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return errors.New("metadata stream returned an error")
 	}
-	interval, err := strconv.Atoi(resp.Header.Get("icy-metaint"))
-	if err != nil || interval < 1 || interval > 16*1024*1024 {
-		return errors.New("stream has no supported ICY metadata")
+	body := bufio.NewReaderSize(countingReader{r: resp.Body, n: t.Bytes}, 32<<10)
+	kind := ""
+	interval, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("icy-metaint")))
+	if err == nil && interval >= 1 && interval <= 16*1024*1024 {
+		kind = SourceICY
+	} else {
+		head, _ := body.Peek(16)
+		kind = sniff(resp.Header.Get("Content-Type"), head)
 	}
-	continuityStart := time.Now().UTC()
-	epoch := func(t time.Time) float64 { return float64(t.Unix()) + float64(t.Nanosecond())/1e9 }
-	result, err := t.DB.ExecContext(ctx, `INSERT INTO go_metadata_coverage(station_id,start_epoch,end_epoch) VALUES(?,?,?)`,
-		t.Station, epoch(continuityStart), epoch(continuityStart))
-	if err != nil {
-		return errors.New("metadata coverage persistence failed")
+	switch kind {
+	case "":
+		return ErrNoMetadata
+	case SourceHLS:
+		resp.Body.Close()
+		return t.readHLS(ctx, ua)
 	}
-	coverageID, err := result.LastInsertId()
+	bitrate := icyBitrate(resp.Header.Get("icy-br"))
+	connected := time.Now().UTC()
+	coverageID, err := startCoverage(ctx, t.DB, t.Station, connected)
 	if err != nil {
-		return errors.New("metadata coverage persistence failed")
+		return err
+	}
+	observer := t.observer()
+	if err := observer.Begin(ctx, coverageID, connected); err != nil {
+		return errors.New("metadata persistence failed")
 	}
 	t.status("connected", nil, nil)
-	lastCheckpoint := continuityStart
-	return readICY(resp.Body, interval, func(track *Track) error {
-		now := time.Now().UTC()
-		if track != nil {
-			_, err := Store(ctx, t.DB, t.Station, *track, now, continuityStart)
-			if err != nil {
-				return errors.New("metadata persistence failed")
-			}
+	t.source(kind)
+	lastCheckpoint := connected
+	checkpoint := func(now time.Time, force bool) error {
+		if !force && now.Sub(lastCheckpoint) < 5*time.Second {
+			return nil
 		}
-		if track != nil || now.Sub(lastCheckpoint) >= 5*time.Second {
-			if _, err := t.DB.ExecContext(ctx, "UPDATE go_metadata_coverage SET end_epoch=? WHERE id=?", epoch(now), coverageID); err != nil {
-				return errors.New("metadata coverage persistence failed")
-			}
-			lastCheckpoint = now
-		}
-		if track != nil {
-			t.status("connected", track, nil)
+		lastCheckpoint = now
+		observer.Checkpoint(ctx)
+		if _, err := t.DB.ExecContext(ctx, "UPDATE go_metadata_coverage SET end_epoch=? WHERE id=?", epochOf(now), coverageID); err != nil {
+			return errors.New("metadata coverage persistence failed")
 		}
 		return nil
+	}
+	// observe stamps a title by its position in the audio received so far:
+	// during the connect burst the audio runs ahead of the clock, and the
+	// title belongs to audio that was already broadcast.
+	observe := func(obs Observation, audioBytes int64) error {
+		now := time.Now().UTC()
+		obs.At = now
+		elapsed := now.Sub(connected)
+		if bitrate > 0 {
+			lead := time.Duration(float64(audioBytes) * 8 / float64(bitrate*1000) * float64(time.Second))
+			if ahead := lead - elapsed; ahead > 500*time.Millisecond {
+				obs.At = now.Add(-min(ahead, time.Minute))
+			}
+		} else if elapsed < burstWindow {
+			obs.Late = true
+		}
+		track, _, err := observer.Observe(ctx, obs)
+		if err != nil {
+			return errors.New("metadata persistence failed")
+		}
+		t.status("connected", &track, nil)
+		return checkpoint(now, true)
+	}
+	switch kind {
+	case SourceICY:
+		return readICY(body, interval, func(meta *icyMeta, audio int64) error {
+			if meta == nil || !meta.hasTitle {
+				return checkpoint(time.Now().UTC(), false)
+			}
+			return observe(Observation{Raw: meta.title, StreamURL: meta.streamURL, Source: SourceICY}, audio)
+		})
+	case SourceOgg:
+		var found atomic.Bool
+		stop := t.giveUpTimer(resp.Body, &found)
+		defer stop()
+		err := ReadOgg(tickReader{body, func() error { return checkpoint(time.Now().UTC(), false) }}, func(c OggComments) error {
+			found.Store(true)
+			return observe(Observation{Artist: c.Artist, Title: c.Title, Source: SourceOgg}, 0)
+		})
+		return t.giveUpError(err, found.Load())
+	default:
+		var scanner ID3Scanner
+		buf := make([]byte, 32<<10)
+		var audio int64
+		var observeErr error
+		var found atomic.Bool
+		stop := t.giveUpTimer(resp.Body, &found)
+		defer stop()
+		for {
+			n, err := body.Read(buf)
+			scanner.Feed(buf[:n], func(frames map[string]string) {
+				if obs, ok := id3Observation(frames); ok && observeErr == nil {
+					found.Store(true)
+					observeErr = observe(obs, audio)
+				}
+			})
+			audio += int64(n)
+			if observeErr != nil {
+				return observeErr
+			}
+			if err != nil {
+				return t.giveUpError(err, found.Load())
+			}
+			if err := checkpoint(time.Now().UTC(), false); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// giveUpTimer closes the stream when GiveUp passes without a title tag.
+// The returned function stops it.
+func (t *Tracker) giveUpTimer(body io.Closer, found *atomic.Bool) func() {
+	if t.GiveUp <= 0 {
+		return func() {}
+	}
+	timer := time.AfterFunc(t.GiveUp, func() {
+		if !found.Load() {
+			body.Close()
+		}
 	})
+	return func() { timer.Stop() }
+}
+
+// giveUpError reports a stream that ended without any tag in a way that
+// makes Run wait longer before trying again.
+func (t *Tracker) giveUpError(err error, found bool) error {
+	if !found && t.GiveUp > 0 {
+		return ErrNoInStreamTags
+	}
+	return err
+}
+
+// tickReader calls tick after every read, for checkpoints while a parser
+// consumes the stream.
+type tickReader struct {
+	r    io.Reader
+	tick func() error
+}
+
+func (t tickReader) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if err == nil {
+		err = t.tick()
+	}
+	return n, err
+}
+
+func (t *Tracker) observer() *Observer {
+	if t.Observer == nil {
+		t.Observer = &Observer{DB: t.DB, Station: t.Station}
+	}
+	return t.Observer
+}
+
+// icyBitrate reads an icy-br header ("128" or "128,128"), in kbit/s.
+func icyBitrate(value string) int64 {
+	first, _, _ := strings.Cut(value, ",")
+	n, err := strconv.ParseInt(strings.TrimSpace(first), 10, 64)
+	if err != nil || n < 8 || n > 10000 {
+		return 0
+	}
+	return n
+}
+
+// startCoverage records the start of a verified metadata connection.
+func startCoverage(ctx context.Context, db *sql.DB, station int64, at time.Time) (int64, error) {
+	result, err := db.ExecContext(ctx, `INSERT INTO go_metadata_coverage(station_id,start_epoch,end_epoch) VALUES(?,?,?)`,
+		station, epochOf(at), epochOf(at))
+	if err != nil {
+		return 0, errors.New("metadata coverage persistence failed")
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, errors.New("metadata coverage persistence failed")
+	}
+	return id, nil
+}
+
+// readHLS reads the titles of an HLS stream with the HLS reader.
+func (t *Tracker) readHLS(ctx context.Context, ua string) error {
+	h := &HLSTracker{DB: t.DB, Station: t.Station, URL: t.URL, Fetch: t.fetchFunc(ua), StoreTracks: true, Observer: t.observer(),
+		OnStatus: func(state string, err error) {
+			if state == "connected" {
+				t.status("connected", nil, nil)
+				t.source(SourceHLS)
+			}
+		},
+		OnTrack: func(track Track) { t.status("connected", &track, nil) }}
+	return h.readOnce(ctx)
+}
+
+// fetchFunc reads playlists and the start of segments over the tracker's
+// client. Errors never contain the address.
+func (t *Tracker) fetchFunc(ua string) FetchFunc {
+	return func(ctx context.Context, address string, rangeEnd int64) ([]byte, string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil {
+			return nil, "", errors.New("invalid HLS address")
+		}
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Accept-Encoding", "identity")
+		limit := int64(1 << 20)
+		if rangeEnd > 0 {
+			req.Header.Set("Range", "bytes=0-"+strconv.FormatInt(rangeEnd, 10))
+			limit = rangeEnd + 1
+		}
+		resp, err := t.client.Do(req)
+		if err != nil {
+			return nil, "", errors.New("HLS request failed")
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+			return nil, "", errors.New("HLS server returned an error")
+		}
+		data, err := io.ReadAll(io.LimitReader(countingReader{r: resp.Body, n: t.Bytes}, limit))
+		if err != nil {
+			return nil, "", errors.New("HLS read failed")
+		}
+		return data, resp.Request.URL.String(), nil
+	}
 }

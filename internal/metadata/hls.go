@@ -32,6 +32,17 @@ type MediaPlaylist struct {
 	Ended     bool
 	Encrypted bool
 	Variants  []Variant
+	// DateRanges are the EXT-X-DATERANGE entries that carry a title
+	// (X-TITLE and/or X-ARTIST), at most 100.
+	DateRanges []DateRange
+}
+
+// DateRange is an EXT-X-DATERANGE title.
+type DateRange struct {
+	ID     string
+	Start  time.Time
+	Artist string
+	Title  string
 }
 
 // Errors of the HLS reader.
@@ -110,6 +121,17 @@ func ParsePlaylist(base *url.URL, body []byte) (MediaPlaylist, error) {
 			if n, err := strconv.ParseInt(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"), 10, 64); err == nil && n >= 0 {
 				p.Sequence = n
 			}
+		case strings.HasPrefix(line, "#EXT-X-DATERANGE:"):
+			list := strings.TrimPrefix(line, "#EXT-X-DATERANGE:")
+			r := DateRange{ID: attribute(list, "ID"), Artist: DecodeText([]byte(attribute(list, "X-ARTIST"))),
+				Title: DecodeText([]byte(attribute(list, "X-TITLE")))}
+			if r.Title == "" {
+				r.Title = DecodeText([]byte(attribute(list, "X-COM-TITLE")))
+			}
+			r.Start, _ = time.Parse(time.RFC3339Nano, attribute(list, "START-DATE"))
+			if r.ID != "" && len(r.ID) <= 256 && (r.Artist != "" || r.Title != "") && len(p.DateRanges) < 100 {
+				p.DateRanges = append(p.DateRanges, r)
+			}
 		case line == "#EXT-X-ENDLIST":
 			p.Ended = true
 		case strings.HasPrefix(line, "#EXT-X-KEY:"):
@@ -161,6 +183,10 @@ type HLSTracker struct {
 	Frame    string
 	OnFrame  func(at time.Time, value string) error
 	OnStatus func(state string, err error)
+	// Observer, when set, stores titles with the change rules instead of
+	// Store; OnTrack then receives every title seen.
+	Observer *Observer
+	OnTrack  func(Track)
 	// minGap is the least time between two requests (1 s).
 	minGap      time.Duration
 	lastRequest time.Time
@@ -313,6 +339,11 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 	if err != nil {
 		return errors.New("metadata coverage persistence failed")
 	}
+	if t.Observer != nil {
+		if err := t.Observer.Begin(ctx, coverageID, continuityStart); err != nil {
+			return errors.New("metadata persistence failed")
+		}
+	}
 	t.status("connected", nil)
 	// Only the newest segment of the first playlist is read; older ones
 	// were played before the tracker started.
@@ -320,8 +351,38 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 	lastFrame, haveFrame := "", false
 	lastTrack := ""
 	withoutTags := 0
+	seenRanges := map[string]bool{}
+	firstPlaylist := true
 	for {
 		now := time.Now().UTC()
+		if t.StoreTracks && t.Observer != nil {
+			for _, r := range p.DateRanges {
+				if seenRanges[r.ID] {
+					continue
+				}
+				if len(seenRanges) > 1000 {
+					seenRanges = map[string]bool{}
+				}
+				seenRanges[r.ID] = true
+				at := now
+				// The announced start is used when it is plausible; titles of
+				// the first playlist were already playing.
+				if !r.Start.IsZero() && r.Start.Before(now) && now.Sub(r.Start) < 10*time.Minute && !firstPlaylist {
+					at = r.Start.UTC()
+				}
+				track, _, err := t.Observer.Observe(ctx, Observation{At: at, Artist: r.Artist, Title: r.Title, Source: SourceHLS})
+				if err != nil {
+					return errors.New("metadata persistence failed")
+				}
+				if t.OnTrack != nil {
+					t.OnTrack(track)
+				}
+			}
+			if len(p.DateRanges) > 0 {
+				withoutTags = 0
+			}
+		}
+		firstPlaylist = false
 		for i, segment := range p.Segments {
 			sequence := p.Sequence + int64(i)
 			if sequence <= last {
@@ -334,7 +395,7 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 			}
 			seen := time.Now().UTC()
 			if !tagged {
-				if withoutTags++; withoutTags >= 5 {
+				if withoutTags++; withoutTags >= 5 && len(seenRanges) == 0 {
 					return ErrNoTimedID3
 				}
 				continue
@@ -348,7 +409,16 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 				} else if artist != "" {
 					raw = artist
 				}
-				if raw != "" && raw != lastTrack {
+				if t.Observer != nil && raw != "" {
+					track, _, err := t.Observer.Observe(ctx, Observation{At: seen, Artist: artist, Title: title,
+						StreamURL: frames["WXXX"], Source: SourceHLS})
+					if err != nil {
+						return errors.New("metadata persistence failed")
+					}
+					if t.OnTrack != nil {
+						t.OnTrack(track)
+					}
+				} else if raw != "" && raw != lastTrack {
 					if _, err := Store(ctx, t.DB, t.Station, Track{Raw: raw, Artist: artist, Title: title}, seen, continuityStart); err != nil {
 						return errors.New("metadata persistence failed")
 					}
@@ -363,6 +433,9 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 					lastFrame, haveFrame = value, true
 				}
 			}
+		}
+		if t.Observer != nil {
+			t.Observer.Checkpoint(ctx)
 		}
 		if _, err := t.DB.ExecContext(ctx, "UPDATE go_metadata_coverage SET end_epoch=? WHERE id=?", epochOf(time.Now().UTC()), coverageID); err != nil {
 			return errors.New("metadata coverage persistence failed")

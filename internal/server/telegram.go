@@ -51,6 +51,7 @@ var helpLines = []string{
 	"/get JOB - get a clip file",
 	"/days ID [PAGE] - daily archive",
 	"/day ID DATE - a day's notes and audio (DATE: 2026-12-31)",
+	"/metalog ID DATE [tracklist|timestamps] - a day's titles as a TXT file (DATE: 2026-12-31)",
 	"/clip ID START END - MP3 clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset",
 	"/clip_opus, /clip_flac, /clip_copy ID START END - Opus, FLAC or original-format clip (admin)",
 	"/share JOB - 24-hour link (admin)",
@@ -83,6 +84,8 @@ func (h *TelegramCommands) HandleReply(ctx context.Context, tx *sql.Tx, update t
 		return h.listDays(ctx, tx, update)
 	case "day":
 		return h.getDay(ctx, tx, update)
+	case "metalog":
+		return h.metalog(ctx, tx, update)
 	}
 	text, err := h.handleText(ctx, tx, update)
 	return telegram.Reply{Text: text}, err
@@ -237,23 +240,37 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 			}
 			return telegramText(h.Language, name, lines), nil
 		case "history":
-			rows, err := tx.QueryContext(ctx, `SELECT timestamp_epoch,raw_text FROM metadata_logs WHERE station_id=?
+			// "No title" entries, ignored titles and flapping are hidden;
+			// each title shows how long it played when that is known.
+			rows, err := tx.QueryContext(ctx, `SELECT `+trackColumns+` FROM metadata_logs WHERE station_id=?
+				AND no_title=0 AND ignored=0 AND flap=0 AND raw_text<>''
 				ORDER BY timestamp_epoch DESC,id DESC LIMIT 10 OFFSET ?`, id, (page-1)*10)
 			if err != nil {
 				return "", err
 			}
-			defer rows.Close()
-			var lines []string
+			var found []trackRow
 			for rows.Next() {
-				var epoch float64
-				var raw string
-				if err := rows.Scan(&epoch, &raw); err != nil {
+				row, err := scanTrack(rows)
+				if err != nil {
+					rows.Close()
 					return "", err
 				}
-				lines = append(lines, stationStamp(epochTime(epoch), loc, true)+" "+raw)
+				found = append(found, row)
 			}
-			if err := rows.Err(); err != nil {
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 				return "", err
+			}
+			var lines []string
+			for _, row := range found {
+				one := []trackRow{row}
+				if err := fillTrackEnds(ctx, tx, id, one, time.Now()); err != nil {
+					return "", err
+				}
+				line := stationStamp(epochTime(row.Epoch), loc, true) + " " + row.Raw
+				if one[0].End > row.Epoch {
+					line += " (" + formatPlayLength(one[0].End-row.Epoch) + ")"
+				}
+				lines = append(lines, line)
 			}
 			return telegramText(h.Language, i18n.Tf(h.Language, "%s - track changes (page %d)", name, page), lines), nil
 		case "archives":
@@ -308,4 +325,13 @@ func telegramText(lang, heading string, lines []string) string {
 		}
 	}
 	return text
+}
+
+// formatPlayLength shows how long a title played, as M:SS or H:MM:SS.
+func formatPlayLength(seconds float64) string {
+	total := int64(seconds + 0.5)
+	if total >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", total/3600, total%3600/60, total%60)
+	}
+	return fmt.Sprintf("%d:%02d", total/60, total%60)
 }

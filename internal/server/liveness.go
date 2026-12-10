@@ -24,7 +24,17 @@ type StationLiveness struct {
 	RecorderState     string     `json:"recorder_state"`
 	LastSegmentAt     *time.Time `json:"last_segment_at,omitempty"`
 	StaleAfterSeconds int64      `json:"stale_after_seconds"`
+	// Capture is "metadata" for a titles-only station: it records no
+	// audio, so its progress is the metadata connection's verified
+	// coverage (LastMetadataAt), never "no audio".
+	Capture        string     `json:"capture,omitempty"`
+	LastMetadataAt *time.Time `json:"last_metadata_at,omitempty"`
 }
+
+// metadataLivenessThreshold is how long a titles-only station may go
+// without a verified metadata connection before it is reported stale. The
+// tracker confirms its connection at least every 30 seconds.
+const metadataLivenessThreshold = 2*time.Minute + livenessGrace
 
 // LivenessNotifier delivers operator alerts. Implementations must not retry
 // blindly when delivery is uncertain.
@@ -70,8 +80,10 @@ func (s *Server) RecordingLiveness(ctx context.Context) ([]StationLiveness, erro
 	now := s.clock()
 	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,s.name,s.segment_minutes,i.desired,
 		(SELECT g.created_at FROM segments g WHERE g.station_id=s.id
-			AND g.id NOT IN (SELECT segment_id FROM go_salvaged_segments) ORDER BY g.id DESC LIMIT 1)
-		FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id ORDER BY s.id`)
+			AND g.id NOT IN (SELECT segment_id FROM go_salvaged_segments) ORDER BY g.id DESC LIMIT 1),
+		COALESCE(o.capture,'audio'),(SELECT max(c.end_epoch) FROM go_metadata_coverage c WHERE c.station_id=s.id)
+		FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
+		LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -81,11 +93,13 @@ func (s *Server) RecordingLiveness(ctx context.Context) ([]StationLiveness, erro
 		minutes sql.NullInt64
 		desired sql.NullBool
 		last    sql.NullString
+		capture string
+		meta    sql.NullFloat64
 	}
 	var stations []row
 	for rows.Next() {
 		var item row
-		if err := rows.Scan(&item.id, &item.name, &item.minutes, &item.desired, &item.last); err != nil {
+		if err := rows.Scan(&item.id, &item.name, &item.minutes, &item.desired, &item.last, &item.capture, &item.meta); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -118,7 +132,18 @@ func (s *Server) RecordingLiveness(ctx context.Context) ([]StationLiveness, erro
 			StaleAfterSeconds: int64(threshold / time.Second)}
 		var last time.Time
 		haveLast := false
-		if item.last.Valid {
+		if item.capture == "metadata" {
+			status.Capture = "metadata"
+			threshold = metadataLivenessThreshold
+			status.StaleAfterSeconds = int64(threshold / time.Second)
+			if item.meta.Valid {
+				last, haveLast = epochTime(item.meta.Float64), true
+				if last.After(now) {
+					last = now
+				}
+				status.LastMetadataAt = &last
+			}
+		} else if item.last.Valid {
 			if last, haveLast = parseStoredTime(item.last.String); haveLast {
 				if last.After(now) {
 					last = now
@@ -174,6 +199,17 @@ func shortName(name string) string {
 }
 
 func livenessMessage(lang string, station StationLiveness, recovered bool) string {
+	if station.Capture == "metadata" {
+		last := i18n.T(lang, "no verified title connection yet")
+		if station.LastMetadataAt != nil {
+			last = i18n.Tf(lang, "last verified title connection: %s UTC", station.LastMetadataAt.Format("2006-01-02 15:04:05"))
+		}
+		if recovered {
+			return i18n.Tf(lang, "Title collection recovered – %d: %s (%s).", station.ID, shortName(station.Name), last)
+		}
+		return i18n.Tf(lang, "Title collection warning – %d: %s: no title connection for %d minutes (%s, state: %s). Check the log.",
+			station.ID, shortName(station.Name), station.StaleAfterSeconds/60, last, station.RecorderState)
+	}
 	last := i18n.T(lang, "no known finalized segment")
 	if station.LastSegmentAt != nil {
 		last = i18n.Tf(lang, "last finalized segment: %s UTC", station.LastSegmentAt.Format("2006-01-02 15:04:05"))

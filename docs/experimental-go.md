@@ -154,6 +154,9 @@ The bot can list and send finished clips and daily archive days:
   recorded time and gaps; a day's button opens it.
 - `/day ID YYYY-MM-DD` shows a day's summary (UTC day), then sends the notes
   file and the audio, for example `/day 1 2026-12-09`.
+- `/metalog ID YYYY-MM-DD [tracklist|timestamps]` sends a day's titles as a
+  TXT file, rendered from the database in the chosen format (default: the
+  station's choice), for example `/metalog 1 2026-12-09 tracklist`.
 
 Listing is open to every allowed user. `OASA_TELEGRAM_DOWNLOADS` decides who
 gets files: `admins` (default) sends files only to admins and only in their
@@ -603,6 +606,126 @@ Tested with FFmpeg 9.1 (MP3 over HTTP, redirects and HLS) against local test
 servers only; very old FFmpeg builds without the `user_agent` option fail the
 capture with backoff, which shows as an error in the station list.
 
+### Titles and titles-only stations
+
+OASA reads a station's titles over its own connection, separately from the
+recording. With `icy-metaint` it uses ICY metadata; without it, it reads the
+titles carried inside the stream:
+
+- ID3v2 tags inserted into MP3/ADTS streams (Triton or iHeart style): TIT2,
+  TPE1, TALB, TXXX, WXXX, COMM and printable Triton `com.*` PRIV text. The
+  scanner checks headers strictly ("ID3", version 3 or 4, syncsafe size
+  bytes, at most 256 KiB per tag), never holds more than one tag and is
+  fuzz-tested.
+- Vorbis comments (`TITLE`, `ARTIST`) of chained Ogg Vorbis, Opus and FLAC
+  streams; every new chain is a new title.
+- Timed ID3 tags of HLS segments (only the start of each segment is read) and
+  `EXT-X-DATERANGE` entries with `X-TITLE`/`X-ARTIST`.
+
+The station list shows where the titles come from ("titles from ICY",
+"titles from in-stream tags (audio discarded)"). For a recording station, a
+stream that carries no title tag at all is given up for 15 minutes at a
+time, so it is not downloaded twice for nothing.
+
+**Change rules.** Every change is stored with the time it was observed (an
+arrival time, not a broadcaster timestamp). An identical consecutive title
+is not stored again, also not after a reconnect or restart while it is still
+playing; the new connection then carries it, so the current title stays
+known. A→B→A within 3 seconds is stored but marked as flapping, and lists
+collapse it. An empty or punctuation-only title (ads, station IDs) is stored
+as an explicit "no title" entry that ends the previous track; it is never a
+blank line in an export. The same song again within 5 seconds in another case
+or order is kept once, preferring the proper-case version. Titles that arrive
+in the connect burst describe audio that was already played: with an
+`icy-br` header they are back-dated by the burst's length, otherwise they
+are marked `late`. Text is kept as UTF-8 when it is valid and read as
+Windows-1252, then Latin-1, otherwise, so accents are never replaced by "�";
+NUL padding and control characters are removed, line breaks become spaces,
+and a title is at most 1,000 bytes. The raw text is stored, with artist and
+title split on " - " when that is unambiguous. ICY `StreamUrl` and ID3 `WXXX`
+values are stored, never fetched. Disconnects and errors are logged at most
+once a minute per station, without addresses.
+
+**Station options** (station form, "Titles"; `OASA_STATIONS` keys in
+brackets):
+
+- What to save (`capture`): "Audio and titles" (`audio`, the default) or
+  "Titles only, no audio" (`metadata`).
+- Title text file (`metadata_log`): "With timestamps" (`timestamps`, the
+  default) or "Track list only" (`tracklist`).
+- Artist and title order (`title_order`): `artist-title` (default),
+  `title-artist` or `auto`. `auto` is for sources that alternate, such as
+  "ARTIST - TITLE" in capitals followed by "Title - Artist": the capitalised
+  variant is read as artist first, and the proper-case version is kept.
+- Ignore list (`title_ignore`): up to 20 regular expressions (RE2 syntax,
+  case-insensitive, at most 200 characters each) for slogans and station
+  IDs, for example `^www\.` or `Hudba na maximum`. Matching titles are stored
+  with an `ignored` flag but left out of track lists, the text file and the
+  daily notes.
+
+**Titles only.** Starting a titles-only station runs only the title reader.
+No FFmpeg capture runs and no segment or segment row is written. The stream
+is still received, because the titles travel inside it, but the audio is
+discarded as it arrives and never reaches the disk; HLS reads only playlists
+and segment starts. Titles go to the database and to one plain-text file per
+station and UTC day, `<OASA_STORAGE>/recordings/<slug>/metadata/YYYY-MM-DD.txt`.
+The file starts with a header naming the station and the stream (without
+user name, password or query) and saying that times are UTC:
+
+```
+# OASA title log: Example Radio
+# Stream: https://radio.example/live
+# Times are UTC (RFC 3339). Format: with timestamps
+2026-12-10T08:15:03Z	Artist - Title
+2026-12-10T08:18:00Z	-
+```
+
+A line is `time<TAB>text`, with `-` for a time without a title. The track
+list format writes one `Artist - Title` per line, without blanks, flapping or
+consecutive repeats (a title that comes back after a blank of less than 3
+seconds is the same play). A file created after midnight starts with a
+`# Playing at …` comment for the title still playing, which continues it
+rather than repeating it. One writer per station appends each line with a
+single write to an `O_APPEND` file kept open and rotated at midnight UTC;
+lines are fsynced within 10 seconds and on stop. After a crash a torn last
+line is closed with a line break; files are never truncated. A database
+error never loses the text line (the row is retried), and a full disk never
+blocks the database (it is logged once a minute).
+
+The state of a titles-only station is `tracking`, its list row has a "Titles
+only" badge, and Start/Stop, autostart, Telegram `/start_recording` and
+`/stop_recording`, capacity limits and `OASA_STATIONS` work as for recording
+stations. Its bandwidth counts toward `OASA_MAX_INPUT_KBPS` (measured); there
+is no FFmpeg process, so no CPU is shown for it. Health and liveness report
+the title connection, not "no new segment". Switching a station between the
+modes applies at its next start.
+
+**Downloads.** `GET /api/stations/{id}/metadata-log?date=YYYY-MM-DD` renders
+a UTC day from the database as `text/plain; charset=utf-8`, attached as
+`<slug>-YYYY-MM-DD-<format>.txt`. `format=tracklist|timestamps` chooses the
+format (default: the station's choice) and `bom=1` adds a UTF-8 byte order
+mark for Windows Notepad. It works for every logged-in user and for
+recording stations too. The Archive section links both formats for the
+chosen day, and Telegram has `/metalog ID DATE [tracklist|timestamps]`.
+Track exports (`/api/timeshift/tracks/export`) also accept `format=json`; all
+exports and the timeline give each title its end from the next change, never
+beyond the verified metadata coverage.
+
+Daily archive rules of a titles-only station archive the day's title file
+(with timestamps) as the day's only file and upload it with the rule's
+settings and rights confirmation; the Archive.org item still has media type
+"audio", and no audio is ever uploaded. Retention deletes title files of
+days older than the retention period only for stations with retention
+enabled and only with `OASA_RETENTION_DELETE`; titles in the database are
+kept.
+
+Limitations: the Ogg, in-band ID3 and HLS readers were tested against local
+fakes and FFmpeg-generated Ogg FLAC only, not against real Triton, iHeart or
+Danubius streams. Burst back-dating needs `icy-br`; Ogg and in-stream ID3
+titles of the connect burst are marked `late` instead. A merge of two
+versions of a song updates the database, but the line already written to
+the text file stays as it was.
+
 ### Format selection
 
 On every start and reconnect, ffprobe probes the source over a separate
@@ -1002,7 +1125,7 @@ conversation until the user has started it. Requests receive a reply after
 persistent acceptance; the recording commands are restricted to admins. The
 current commands: `/help`, `/start`, `/stations`, `/now ID`, `/history ID`,
 `/archives ID`, `/timeline ID [YYYY-MM-DD]`, `/jobs`, `/clips [PAGE]`, `/get JOB`,
-`/days ID [PAGE]`, `/day ID YYYY-MM-DD` (see "Downloads through the bot"),
+`/days ID [PAGE]`, `/day ID YYYY-MM-DD`, `/metalog ID YYYY-MM-DD [tracklist|timestamps]` (see "Downloads through the bot"),
 `/programmes ID [DATE] [PAGE]` (the programme guide of a UTC day, 15 per
 page with each programme's ID and recorded share; observed programmes are
 marked `~`), `/programme_clip PROGRAMME` (admin; an MP3 clip of a completely

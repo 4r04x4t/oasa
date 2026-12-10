@@ -91,6 +91,14 @@ assert.equal(H.rangeHasGap(data.gaps, 199, 250), true);
     { start: 700, end: 700, title: "C" },
   ]);
   assert.deepEqual(H.titleSpans([{ ms: 50, title: "X" }], "", [], 0, 1000), [{ start: 50, end: 50, title: "X" }]);
+  // metadata-dynamics: a reconnect that carried "A" restarts it at the
+  // connection's start; an empty title only ends the title before it.
+  assert.deepEqual(H.titleSpans([{ ms: 100, title: "A" }, { ms: 800, title: "" }], "",
+    [{ start: 0, end: 200 }, { start: 500, end: 1000, carried: "A" }], 0, 1000), [
+    { start: 100, end: 200, title: "A" },
+    { start: 500, end: 800, title: "A" },
+    { start: 800, end: 1000, title: "" },
+  ]);
 }
 
 // (11) transcriptRange.

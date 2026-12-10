@@ -58,8 +58,16 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   megtekinthetők, egy adás az elejétől lejátszható vagy az adás címével
   részletként kivágható, a Telegramon pedig a `/programmes` listázza őket.
   Részletek: [műsorújság](docs/experimental-go.hu.md#műsorújság-epg).
-- ICY címváltozások és történeti műsorlista; a külön metadata-kapcsolat
-  pufferelése miatt a címek időzítése hozzávetőleges. Sok adó nem ad címet.
+- Címváltozások és történeti műsorlista ICY metaadatból, MP3/ADTS adásba
+  ágyazott ID3 címkékből, Ogg Vorbis/Opus/FLAC megjegyzésekből és HLS ID3 vagy
+  `EXT-X-DATERANGE` címekből, kezdettel és véggel, állomásonkénti
+  előadó/cím sorrenddel és szlogeneket kiszűrő kizárólistával. A címek
+  időzítése hozzávetőleges (megfigyelési idő). Sok adó nem ad címet.
+- Csak címeket gyűjtő állomások: a változó címek napi TXT-fájlba mentése
+  (csak műsorlista vagy időbélyegekkel) a hang mentése nélkül; bármely nap
+  címei TXT-ként is letölthetők mindkét formátumban, a webes felületen és a
+  Telegram `/metalog` paranccsal. Részletek:
+  [címek](docs/experimental-go.hu.md#címek-és-csak-címeket-gyűjtő-állomások).
 - Kísérleti, kérésre készülő átirat (legfeljebb 4 órás tartomány) helyi
   whisper.cpp-vel, vagy kifejezett beállítással külső OpenAI-kompatibilis
   szolgáltatóval; TXT/SRT/VTT letöltés. Részletek:

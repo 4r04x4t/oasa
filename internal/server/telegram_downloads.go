@@ -455,6 +455,10 @@ func (h *TelegramCommands) fileDelivery(ctx context.Context, tx *sql.Tx, u teleg
 	switch {
 	case f.ArchiveItem != "":
 		return reason + "\n" + i18n.Tf(h.Language, "Archive.org copy: %s", archiveDownloadURL(f.ArchiveItem, f.ArchiveName)), nil, nil
+	case f.ShareTable == "":
+		// Files without share links (title logs) are offered in the web
+		// interface instead.
+		return reason + "\n" + i18n.T(h.Language, "Download it in the web interface, in the Archive section."), nil, nil
 	case !u.Admin:
 		return reason + "\n" + i18n.T(h.Language, "Ask an admin in a private chat for a download link."), nil, nil
 	case !private:

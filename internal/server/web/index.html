@@ -91,6 +91,19 @@
             <div><label for="station-longitude">Longitude (−180 to 180)</label><input id="station-longitude" name="longitude" type="number" min="-180" max="180" step="any"></div>
             <small class="wide">Optional, for example Budapest and HU. Shown in the station list and in Telegram, and written into the daily notes and the Archive.org metadata (coverage). Coordinates need both values.</small>
           </fieldset>
+          <fieldset class="wide grid station-titles">
+            <legend>Titles</legend>
+            <div class="wide" role="radiogroup" aria-labelledby="capture-legend"><span id="capture-legend">What to save</span>
+              <label><input type="radio" name="capture" value="audio" checked> Audio and titles</label>
+              <label><input type="radio" name="capture" value="metadata"> Titles only, no audio</label>
+              <small>Titles only keeps receiving the stream, because the titles travel inside it, but discards the audio as it arrives: nothing is recorded and no segments are written. The titles go to the database and to a daily text file. A change applies at the next start.</small></div>
+            <div class="wide" role="radiogroup" aria-labelledby="log-legend"><span id="log-legend">Title text file</span>
+              <label><input type="radio" name="metadata_log" value="timestamps" checked> With timestamps</label>
+              <label><input type="radio" name="metadata_log" value="tracklist"> Track list only</label>
+              <small>The format of the daily text file and the default for downloads; every download can still choose either format.</small></div>
+            <div><label for="station-title-order">Artist and title order</label><select id="station-title-order" name="title_order"><option value="artist-title">Artist - Title</option><option value="title-artist">Title - Artist</option><option value="auto">Detect from the stream</option></select></div>
+            <div class="wide"><label for="station-title-ignore">Ignore titles matching (one regular expression per line, at most 20)</label><textarea id="station-title-ignore" name="title_ignore" rows="3" spellcheck="false"></textarea><small>For slogans and station IDs. Ignored titles are kept in the database but left out of track lists and the text file.</small></div>
+          </fieldset>
           <div><label for="station-mode">Recording</label><select id="station-mode" name="mode"><option value="bypass">Copy original (bit-identical)</option><option value="transcode">Transcode</option></select></div>
           <div><label for="station-codec">Transcode format</label><select id="station-codec" name="transcode_codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="aac">AAC</option></select></div>
           <div><label for="station-bitrate">Bit rate</label><input id="station-bitrate" name="bitrate" value="96k" required pattern="[0-9]{2,3}k"></div>
@@ -98,7 +111,7 @@
           <div><label for="retention-days">Retention (days)</label><input id="retention-days" name="retention_days" type="number" min="1" max="365" value="30" required><small>On its own this deletes nothing.</small></div>
           <div><input id="retention-enabled" name="retention_enabled" type="checkbox"><label for="retention-enabled">Automatically delete recordings older than the retention period</label><small>Deletes only if the operator has also set <code>OASA_RETENTION_DELETE=true</code>; until then only a preview is made.</small></div>
           <div><input id="auto-start" name="auto_start" type="checkbox"><label for="auto-start">Start when the server starts</label></div>
-          <p id="station-declared-note" class="wide" hidden>This station is declared in OASA_STATIONS: its name, stream URL, description, segment length, profile, User-Agent, time zone and location are reset from there at every start.</p>
+          <p id="station-declared-note" class="wide" hidden>This station is declared in OASA_STATIONS: its name, stream URL, description, segment length, profile, User-Agent, time zone, location and title options are reset from there at every start.</p>
           <div class="wide"><button>Save station</button> <button id="station-cancel" type="button">New station</button></div>
         </form>
         <p>Changes take effect the next time recording starts; the profile can override the custom codec settings.</p>
@@ -191,7 +204,8 @@
       <p>Times are estimated recording times, not the broadcaster's exact times. Missing parts are not joined together.</p>
       <p id="timeline-summary"></p>
       <p id="time-zone-note" aria-live="polite"></p>
-      <p><a id="tracks-txt">Download track list (TXT)</a> · <a id="tracks-csv">Download track list (CSV)</a></p>
+      <p><a id="tracks-txt">Download track list (TXT)</a> · <a id="tracks-csv">Download track list (CSV)</a> · <a id="tracks-json">Download track list (JSON)</a></p>
+      <p>Titles of the day as a text file: <a id="titles-tracklist">track list only</a> · <a id="titles-timestamps">with timestamps</a> <small>(UTC day; also in Telegram with /metalog)</small></p>
       <div id="tl" class="timeline" hidden>
         <p id="tl-summary"></p>
         <div class="tl-controls" role="toolbar" aria-label="Timeline controls">

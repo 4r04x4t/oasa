@@ -66,6 +66,19 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"go_station_options", "country", "TEXT NOT NULL DEFAULT '' CHECK(country='' OR (length(country)=2 AND country=upper(country)))"},
 	{"go_station_options", "latitude", "REAL NULL CHECK(latitude IS NULL OR latitude BETWEEN -90 AND 90)"},
 	{"go_station_options", "longitude", "REAL NULL CHECK((latitude IS NULL)=(longitude IS NULL) AND (longitude IS NULL OR longitude BETWEEN -180 AND 180))"},
+	// metadata-dynamics: metadata-only capture, the title log format, title
+	// parsing options and the change flags of stored titles.
+	{"go_station_options", "capture", "TEXT NOT NULL DEFAULT 'audio' CHECK(capture IN ('audio','metadata'))"},
+	{"go_station_options", "metadata_log", "TEXT NOT NULL DEFAULT 'timestamps' CHECK(metadata_log IN ('timestamps','tracklist'))"},
+	{"go_station_options", "title_order", "TEXT NOT NULL DEFAULT 'artist-title' CHECK(title_order IN ('artist-title','title-artist','auto'))"},
+	{"go_station_options", "title_ignore", "TEXT NOT NULL DEFAULT '[]' CHECK(length(title_ignore)<=8192)"},
+	{"metadata_logs", "no_title", "INTEGER NOT NULL DEFAULT 0"},
+	{"metadata_logs", "flap", "INTEGER NOT NULL DEFAULT 0"},
+	{"metadata_logs", "late", "INTEGER NOT NULL DEFAULT 0"},
+	{"metadata_logs", "ignored", "INTEGER NOT NULL DEFAULT 0"},
+	{"metadata_logs", "stream_url", "TEXT NOT NULL DEFAULT ''"},
+	{"metadata_logs", "source", "TEXT NOT NULL DEFAULT ''"},
+	{"go_metadata_coverage", "carried_id", "INTEGER NULL"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.

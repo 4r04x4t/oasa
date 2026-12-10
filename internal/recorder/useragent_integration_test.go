@@ -240,21 +240,23 @@ func TestManagerStartSendsStoredUserAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE stations (id INTEGER PRIMARY KEY,slug TEXT,stream_url TEXT,mode TEXT,transcode_codec TEXT,bitrate TEXT,segment_minutes INTEGER,is_recording INTEGER);
+	if _, err := db.Exec(`CREATE TABLE stations (id INTEGER PRIMARY KEY,name TEXT,slug TEXT,stream_url TEXT,mode TEXT,transcode_codec TEXT,bitrate TEXT,segment_minutes INTEGER,is_recording INTEGER);
 		CREATE TABLE station_profiles (station_id INTEGER PRIMARY KEY,profile TEXT);
-		CREATE TABLE go_station_options (station_id INTEGER PRIMARY KEY,user_agent TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
+		CREATE TABLE go_station_options (station_id INTEGER PRIMARY KEY,user_agent TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL,capture TEXT NOT NULL DEFAULT 'audio',metadata_log TEXT NOT NULL DEFAULT 'timestamps',title_order TEXT NOT NULL DEFAULT 'artist-title',title_ignore TEXT NOT NULL DEFAULT '[]');
 		CREATE TABLE go_station_sources (station_id INTEGER PRIMARY KEY,codec TEXT,profile TEXT,bit_rate INTEGER,channels INTEGER,sample_rate INTEGER,decision TEXT,probed_at TEXT);
 		CREATE TABLE segments (id INTEGER PRIMARY KEY,station_id INTEGER,filename TEXT,filepath TEXT,start_time TEXT,end_time TEXT,
 			duration_sec REAL,size_bytes INTEGER,codec TEXT,status TEXT,created_at TEXT);
 		CREATE TABLE go_finalized_segments(segment_id INTEGER PRIMARY KEY,size_bytes INTEGER,mtime_ns INTEGER);
 		CREATE TABLE metadata_logs (id INTEGER PRIMARY KEY,station_id INTEGER,artist TEXT,title TEXT,
-			raw_text TEXT,timestamp TEXT,timestamp_epoch REAL,duration_sec REAL,created_at TEXT);
-		CREATE TABLE go_metadata_coverage (id INTEGER PRIMARY KEY,station_id INTEGER,start_epoch REAL,end_epoch REAL);
+		raw_text TEXT,timestamp TEXT,timestamp_epoch REAL,duration_sec REAL,created_at TEXT,
+		no_title INTEGER NOT NULL DEFAULT 0,flap INTEGER NOT NULL DEFAULT 0,late INTEGER NOT NULL DEFAULT 0,
+		ignored INTEGER NOT NULL DEFAULT 0,stream_url TEXT NOT NULL DEFAULT '',source TEXT NOT NULL DEFAULT '');
+		CREATE TABLE go_metadata_coverage (id INTEGER PRIMARY KEY,station_id INTEGER,start_epoch REAL,end_epoch REAL,carried_id INTEGER);
 		INSERT INTO station_profiles VALUES(1,'copy');
-		INSERT INTO go_station_options VALUES(1,'Custom/1.0 (stored)','x')`); err != nil {
+		INSERT INTO go_station_options(station_id,user_agent,updated_at) VALUES(1,'Custom/1.0 (stored)','x')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT INTO stations VALUES(1,'local',?,'bypass','opus','96k',1,0)", server.URL); err != nil {
+	if _, err := db.Exec("INSERT INTO stations(id,slug,stream_url,mode,transcode_codec,bitrate,segment_minutes,is_recording) VALUES(1,'local',?,'bypass','opus','96k',1,0)", server.URL); err != nil {
 		t.Fatal(err)
 	}
 	manager := NewManager(context.Background(), db, filepath.Join(dir, "recordings"), "", "")

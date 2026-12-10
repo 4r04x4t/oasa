@@ -290,7 +290,82 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Experimental systemd and container examples and Hungarian operator notes
   describe migration, backup, access boundaries and current limitations.
 
+- Titles only, without audio: a station's capture can be set to
+  "metadata" (station form "Titles only, no audio", `OASA_STATIONS`
+  `"capture": "metadata"`). Starting it runs only the title reader: no FFmpeg
+  capture runs and no segment is written. The stream is still received,
+  because titles travel inside it, but the audio is discarded as it arrives
+  (Go `io.Discard` semantics, nothing reaches the disk). Titles are stored in
+  the database as usual and appended to a plain-text file per station and
+  UTC day, `<OASA_STORAGE>/recordings/<slug>/metadata/YYYY-MM-DD.txt`, with a
+  header naming the station and the stream (without credentials or query)
+  and "times are UTC". The file is written append-only by one writer per
+  station, one write per line, fsynced within 10 seconds and on stop; a torn
+  last line after a crash is closed before appending and files are never
+  truncated. The station list shows a "Titles only" badge and where the
+  titles come from; the state is `tracking`. Capacity limits count these
+  stations with their measured bandwidth (there is no FFmpeg process to
+  measure CPU for). Health and liveness report the title connection instead
+  of "no new segment". Switching a station between modes applies at its next
+  start.
+- The title file format is per station: "With timestamps"
+  (`2026-12-10T08:15:03Z<TAB>Artist - Title`, `-` for a time without a title)
+  or "Track list only" (one `Artist - Title` per line, no blanks, no
+  consecutive repeats). `GET /api/stations/{id}/metadata-log?date=YYYY-MM-DD`
+  (`&format=tracklist|timestamps`, default the station's choice, `&bom=1` for
+  Windows Notepad) renders a day from the database for every logged-in user,
+  for audio stations too, as `<slug>-YYYY-MM-DD-<format>.txt`; Telegram gets
+  `/metalog ID DATE [tracklist|timestamps]` under the downloads policy. Both
+  are linked in the Archive section.
+- More title sources: when the server sends no `icy-metaint`, the title
+  reader reads ID3v2 tags inside MP3/ADTS streams (Triton/iHeart style; strict
+  header checks, at most 256 KiB per tag, fuzz-tested), Vorbis comments of
+  chained Ogg Vorbis, Opus and FLAC streams (such as Danubius Hi-Fi), and the
+  timed ID3 tags and `EXT-X-DATERANGE` titles of HLS playlists. ICY
+  `StreamUrl` and ID3 `WXXX` values are stored (never fetched). For an audio
+  station, a stream without any title tag is given up for 15 minutes at a
+  time, so it is not read twice for nothing.
+- Per-station title options: artist/title order (`artist-title`,
+  `title-artist` or `auto`, which reads the capitalised variant of a song sent
+  in both orders) and an ignore list of up to 20 regular expressions for
+  slogans and station IDs; ignored titles are stored with a flag and left out
+  of track lists, the text file and the daily notes.
+- Track exports accept `format=json`; every export and the timeline give
+  each title its end (`end_time`, `duration_sec`) from the next change, but
+  not beyond the verified metadata coverage. The windowed timeline lists the
+  titles heard in each segment (`segments[].titles`, with `continued` for a
+  title carried over from before the segment). Telegram `/history` shows how
+  long each title played.
+- Daily archive rules of a titles-only station archive the day's title file
+  (with timestamps) as the day's only file, and upload it under the rule's
+  settings; such an upload never includes audio.
+- Retention applies to the title files of stations with retention enabled,
+  and deletes them only with `OASA_RETENTION_DELETE`.
+
 ### Changed
+
+- Title change handling: every change is stored with its observation time;
+  an identical consecutive title is not stored again, also not after a
+  reconnect while it is still playing (the new connection carries it, so the
+  current title stays known); A→B→A within 3 seconds is stored but marked as
+  flapping; an empty or punctuation-only title is stored as an explicit "no
+  title" entry that ends the previous track (exports print `-` or leave it
+  out, never a blank line); the same song again within 5 seconds in another
+  case or order is kept once, preferring the proper-case version. Titles of
+  the connect burst are back-dated by the burst length when `icy-br` is
+  known, and otherwise marked `late`. Text is kept as UTF-8 when valid and
+  read as Windows-1252/Latin-1 otherwise, control characters (NUL padding
+  included) are removed, line breaks become spaces, and titles are capped at
+  1,000 bytes. ICY parsing keeps apostrophes and semicolons in titles and
+  never stores the raw metadata block. Metadata disconnects and errors are
+  logged at most once a minute per station, without addresses.
+- `current_track` is `null` whenever the title is unknown, in every endpoint.
+- The track CSV export gains the columns `end_time`, `duration_sec` and
+  `flags`; the TXT export prints `-` for a time without a title and leaves
+  ignored titles out.
+- The programme guide's HLS reader stores titles only while the station's
+  own title reader is neither connected nor connecting, so one station never
+  has two title writers.
 
 - The observed-tracks table column "Programme" is now called "Title"; in the
   programme guide an item is a programme ("adás" in Hungarian).
@@ -340,6 +415,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   binary ignores them, so a downgrade keeps working without the guide; the
   stored programmes come back with the newer version. Deleting a station
   deletes its sources, programmes and observations too.
+  Titles-only stations and the title change rules add the columns
+  `go_station_options.capture`, `metadata_log`, `title_order` and
+  `title_ignore`, `metadata_logs.no_title`, `flap`, `late`, `ignored`,
+  `stream_url` and `source`, and `go_metadata_coverage.carried_id`, added at
+  startup to existing databases with defaults that keep old rows as they
+  were (`metadata.At` and the history return the same text for them). An
+  older binary ignores the columns: it records audio for a titles-only
+  station again, shows "no title" entries as empty titles and no longer
+  knows a title that a reconnect carried over; nothing is lost.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

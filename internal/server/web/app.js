@@ -431,6 +431,19 @@ async function loadStations() {
       source.textContent = " " + t("Source: {source}", { source: describeSource(station.source) });
       status.appendChild(source);
     }
+    if (station.capture === "metadata") {
+      const badge = document.createElement("small");
+      badge.className = "capture-badge";
+      badge.textContent = " · " + t("Titles only, no audio");
+      status.appendChild(badge);
+    }
+    if (station.metadata_source) {
+      const source = document.createElement("small");
+      source.className = "source-format";
+      source.textContent = " · " + (station.metadata_source === "icy" ? t("titles from ICY")
+        : station.metadata_source === "hls" ? t("titles from HLS tags") : t("titles from in-stream tags (audio discarded)"));
+      status.appendChild(source);
+    }
     if (station.user_agent) {
       const custom = document.createElement("small");
       custom.className = "source-format";
@@ -446,8 +459,11 @@ async function loadStations() {
     const track = station.current_track && station.current_track.raw_text;
     cell(row, track || (station.metadata_error ? t("Not available: {error}", { error: t(station.metadata_error) }) : t("Unknown")));
     const actions = cell(row, "");
-    actions.appendChild(button(station.is_recording ? t("Stop recording") : t("Start recording"), async () => {
-      await request(`/api/stations/${station.id}/${station.is_recording ? "stop" : "start"}`, "POST", {});
+    const running = station.is_running === undefined ? station.is_recording : station.is_running;
+    const titlesOnly = station.capture === "metadata";
+    actions.appendChild(button(running ? (titlesOnly ? t("Stop collecting titles") : t("Stop recording"))
+      : (titlesOnly ? t("Start collecting titles") : t("Start recording")), async () => {
+      await request(`/api/stations/${station.id}/${running ? "stop" : "start"}`, "POST", {});
       notice(t("Action accepted."));
       await loadStations();
     }));
@@ -478,6 +494,10 @@ async function loadStations() {
       form.elements.country.value = location.country || "";
       form.elements.latitude.value = location.lat == null ? "" : String(location.lat);
       form.elements.longitude.value = location.lon == null ? "" : String(location.lon);
+      form.elements.capture.value = station.capture || "audio";
+      form.elements.metadata_log.value = station.metadata_log || "timestamps";
+      form.elements.title_order.value = station.title_order || "artist-title";
+      form.elements.title_ignore.value = (station.title_ignore || []).join("\n");
       form.elements.auto_start.checked = station.auto_start;
       form.elements.retention_enabled.checked = station.retention_enabled;
       $("station-declared-note").hidden = !station.declared;
@@ -518,6 +538,15 @@ function renderTimeline(data) {
   csvParams.set("format", "csv");
   $("tracks-txt").href = `/api/timeshift/tracks/export?${txtParams}`;
   $("tracks-csv").href = `/api/timeshift/tracks/export?${csvParams}`;
+  const jsonParams = new URLSearchParams(params);
+  jsonParams.set("format", "json");
+  $("tracks-json").href = `/api/timeshift/tracks/export?${jsonParams}`;
+  // The title text file is per UTC day: the chosen day, else today.
+  const titleDay = params.get("date") || new Date().toISOString().slice(0, 10);
+  for (const format of ["tracklist", "timestamps"]) {
+    const titleParams = new URLSearchParams({ date: titleDay, format });
+    $(`titles-${format}`).href = `/api/stations/${encodeURIComponent(data.station.id)}/metadata-log?${titleParams}`;
+  }
   $("timeline-summary").textContent = t("{n} segments; {seconds} seconds.", { n: data.total_segments, seconds: Math.round(data.total_duration_sec) });
   const segmentRows = $("segment-rows");
   segmentRows.replaceChildren();
@@ -560,10 +589,16 @@ function renderTimeline(data) {
   const rows = $("track-rows");
   rows.replaceChildren();
   for (const track of data.tracks) {
+    // "No title" entries only end the title before them; ignored titles
+    // and flapping are kept in the database but not listed.
+    if (track.no_title || track.ignored || track.flap) continue;
     const date = new Date(track.timestamp_epoch * 1000);
     const row = document.createElement("tr");
-    const stampCell = cell(row, Number.isNaN(date.getTime()) ? track.timestamp : OasaTime.stamp(date.getTime(), zone, true));
-    if (!Number.isNaN(date.getTime())) stampCell.title = date.toISOString();
+    const end = track.end_time ? Date.parse(track.end_time) : NaN;
+    const stampText = Number.isNaN(date.getTime()) ? track.timestamp
+      : Number.isFinite(end) ? OasaTime.range(date.getTime(), end, zone) : OasaTime.stamp(date.getTime(), zone, true);
+    const stampCell = cell(row, stampText);
+    if (!Number.isNaN(date.getTime())) stampCell.title = date.toISOString() + (Number.isFinite(end) ? " – " + new Date(end).toISOString() : "");
     cell(row, track.raw_text || t("Unknown"));
     const actions = cell(row, "");
     if (!Number.isNaN(date.getTime())) {
@@ -1098,12 +1133,19 @@ $("station-form").addEventListener("submit", async (event) => {
     if (country && !/^[A-Z]{2}$/.test(country)) throw new Error(t("The country must be a two-letter ISO code, such as HU."));
     const location = { name: String(data.get("location") || "").trim(), country,
       lat: lat === "" ? null : Number(lat), lon: lon === "" ? null : Number(lon) };
+    const titleIgnore = String(data.get("title_ignore") || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (titleIgnore.length > 20) throw new Error(t("At most 20 ignore patterns."));
+    for (const pattern of titleIgnore) {
+      try { new RegExp(pattern, "i"); } catch { throw new Error(t("Not a valid regular expression: {pattern}", { pattern })); }
+    }
     await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
       segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
       auto_start: data.has("auto_start"), retention_enabled: retention, user_agent: userAgent,
-      timezone: canonicalZone(data.get("timezone")), location
+      timezone: canonicalZone(data.get("timezone")), location,
+      capture: data.get("capture") || "audio", metadata_log: data.get("metadata_log") || "timestamps",
+      title_order: data.get("title_order") || "artist-title", title_ignore: titleIgnore
     });
     resetStationForm();
     notice(editing ? t("Station saved; the change takes effect at the next start.") : t("Station saved; recording can be started separately."));

@@ -32,7 +32,9 @@ func synchsafe(b []byte) (int, bool) {
 }
 
 // ParseID3 reads an ID3v2.3 or v2.4 tag at the start of b and returns its
-// TIT2, TPE1 and TXXX:<description> values with the total tag size. Tags
+// TIT2, TPE1, TALB, TXXX:<description>, COMM, WXXX and PRIV:<owner> values
+// (PRIV only for printable text of "com.*" owners, as Triton sends) with
+// the total tag size. Tags
 // using unsynchronisation, compressed or encrypted frames are not read. When
 // b holds only part of the tag, it returns ErrID3Short with the full size.
 func ParseID3(b []byte) (map[string]string, int, error) {
@@ -125,7 +127,7 @@ func ParseID3(b []byte) (map[string]string, int, error) {
 			}
 		}
 		switch name := string(id); name {
-		case "TIT2", "TPE1":
+		case "TIT2", "TPE1", "TALB":
 			if value := id3Text(data); value != "" {
 				frames[name] = value
 			}
@@ -133,9 +135,47 @@ func ParseID3(b []byte) (map[string]string, int, error) {
 			if description, value, ok := id3UserText(data); ok && description != "" {
 				frames["TXXX:"+description] = value
 			}
+		case "COMM":
+			// Encoding, a 3-byte language, then description and text.
+			if len(data) > 4 {
+				if _, value, ok := id3UserText(append([]byte{data[0]}, data[4:]...)); ok && value != "" {
+					frames["COMM"] = value
+				}
+			}
+		case "WXXX":
+			// The description uses the encoding; the URL is Latin-1.
+			if len(data) > 1 {
+				if _, rest, ok := splitTerminated(data[0], data[1:]); ok {
+					if value, ok := decodeID3(0, bytes.TrimRight(rest, "\x00")); ok && value != "" {
+						frames["WXXX"] = value
+					}
+				}
+			}
+		case "PRIV":
+			// Only printable text of Triton-style "com.*" owners.
+			if owner, value, ok := bytes.Cut(data, []byte{0}); ok && bytes.HasPrefix(owner, []byte("com.")) && len(owner) <= 64 {
+				if text, ok := printableText(value); ok {
+					frames["PRIV:"+string(owner)] = text
+				}
+			}
 		}
 	}
 	return frames, total, nil
+}
+
+// printableText returns b as text when it is valid UTF-8 without control
+// characters (a trailing NUL is allowed).
+func printableText(b []byte) (string, bool) {
+	b = bytes.TrimRight(b, "\x00")
+	if len(b) == 0 || len(b) > maxID3Value || !utf8.Valid(b) {
+		return "", false
+	}
+	for _, r := range string(b) {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return cleanID3(string(b)), true
 }
 
 // splitTerminated splits data at the first terminator of the encoding.

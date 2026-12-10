@@ -268,8 +268,9 @@ func TestTimelineAndTrackExportInStationTime(t *testing.T) {
 	}
 	records, err := csv.NewReader(strings.NewReader(get(export + "csv").Body.String())).ReadAll()
 	if err != nil || len(records) != 2 ||
-		strings.Join(records[0], ",") != "timestamp,artist,title,raw_text,local_time,time_zone" ||
-		strings.Join(records[1], ",") != "2026-03-01T13:00:05Z,Artist,Song,Artist - Song,2026-03-01T14:00:05+01:00,Europe/Budapest" {
+		// metadata-dynamics appended end_time, duration_sec and flags.
+		strings.Join(records[0], ",") != "timestamp,artist,title,raw_text,local_time,time_zone,end_time,duration_sec,flags" ||
+		strings.Join(records[1], ",") != "2026-03-01T13:00:05Z,Artist,Song,Artist - Song,2026-03-01T14:00:05+01:00,Europe/Budapest,,," {
 		t.Fatalf("CSV: %v %v", records, err)
 	}
 	code, out := roleCall(t, s, "viewer", http.MethodGet, "/api/timeshift/timeline?station_id=1&date=2026-03-01", "")

@@ -200,6 +200,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.createStation(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && r.Method == http.MethodPost:
 		s.stationAction(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/stations/") && strings.HasSuffix(r.URL.Path, "/metadata-log") &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.metadataLog(w, r)
 	case r.URL.Path == "/api/stream-finder" && r.Method == http.MethodPost:
 		s.findStream(w, r)
 	case r.URL.Path == "/api/settings" && r.Method == http.MethodGet:

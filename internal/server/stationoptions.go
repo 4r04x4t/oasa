@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/useragent"
 )
 
@@ -101,5 +104,95 @@ func copyStationPlace(ctx context.Context, exec sqlExecer, child, parent int64, 
 		ON CONFLICT(station_id) DO UPDATE SET timezone=excluded.timezone,location=excluded.location,country=excluded.country,
 			latitude=excluded.latitude,longitude=excluded.longitude,updated_at=excluded.updated_at`,
 		child, now.UTC().Format(time.RFC3339Nano), parent)
+	return err
+}
+
+// invalidTitleOptions is the API error for title options that are not
+// valid.
+const invalidTitleOptions = "Invalid title options: use capture audio or metadata, title log tracklist or timestamps, title order artist-title, title-artist or auto, and at most 20 valid ignore patterns"
+
+// titleOptions are a station's title capture options: capture "audio"
+// (recording, the default) or "metadata" (titles only, no audio), the
+// format of the plain-text title log, the artist/title order and the
+// ignore list of regular expressions.
+type titleOptions struct {
+	Capture     string   `json:"capture"`
+	MetadataLog string   `json:"metadata_log"`
+	TitleOrder  string   `json:"title_order"`
+	TitleIgnore []string `json:"title_ignore"`
+}
+
+func defaultTitleOptions() titleOptions {
+	return titleOptions{Capture: "audio", MetadataLog: metadata.FormatTimestamps, TitleOrder: metadata.OrderArtistTitle, TitleIgnore: []string{}}
+}
+
+// normalize fills defaults, trims the ignore patterns and checks every
+// option.
+func (o *titleOptions) normalize() error {
+	if o.Capture == "" {
+		o.Capture = "audio"
+	}
+	if o.MetadataLog == "" {
+		o.MetadataLog = metadata.FormatTimestamps
+	}
+	if o.TitleOrder == "" {
+		o.TitleOrder = metadata.OrderArtistTitle
+	}
+	patterns := make([]string, 0, len(o.TitleIgnore))
+	for _, pattern := range o.TitleIgnore {
+		if pattern = strings.TrimSpace(pattern); pattern != "" {
+			patterns = append(patterns, pattern)
+		}
+	}
+	o.TitleIgnore = patterns
+	if o.Capture != "audio" && o.Capture != "metadata" || !metadata.ValidLogFormat(o.MetadataLog) || !metadata.ValidOrder(o.TitleOrder) {
+		return errors.New(invalidTitleOptions)
+	}
+	if _, err := metadata.CompileIgnore(o.TitleIgnore); err != nil {
+		return errors.New(invalidTitleOptions)
+	}
+	return nil
+}
+
+// loadTitleOptions reads a station's title options; a missing row gives the
+// defaults.
+func loadTitleOptions(ctx context.Context, q rowQuerier, id int64) (titleOptions, error) {
+	options := defaultTitleOptions()
+	var ignore string
+	err := q.QueryRowContext(ctx, `SELECT capture,metadata_log,title_order,title_ignore FROM go_station_options WHERE station_id=?`, id).
+		Scan(&options.Capture, &options.MetadataLog, &options.TitleOrder, &ignore)
+	if errors.Is(err, sql.ErrNoRows) {
+		return options, nil
+	}
+	if err != nil {
+		return options, err
+	}
+	options.TitleIgnore = parseIgnoreList(ignore)
+	return options, nil
+}
+
+// parseIgnoreList reads the stored JSON list of ignore patterns.
+func parseIgnoreList(stored string) []string {
+	var list []string
+	if json.Unmarshal([]byte(stored), &list) != nil || list == nil {
+		return []string{}
+	}
+	return list
+}
+
+// setTitleOptions stores normalized title options. Switching the capture
+// mode takes effect at the next start.
+func setTitleOptions(ctx context.Context, exec sqlExecer, id int64, o titleOptions, now time.Time) error {
+	if err := o.normalize(); err != nil {
+		return err
+	}
+	ignore, err := json.Marshal(o.TitleIgnore)
+	if err != nil {
+		return err
+	}
+	_, err = exec.ExecContext(ctx, `INSERT INTO go_station_options(station_id,capture,metadata_log,title_order,title_ignore,updated_at)
+		VALUES(?,?,?,?,?,?) ON CONFLICT(station_id) DO UPDATE SET capture=excluded.capture,metadata_log=excluded.metadata_log,
+		title_order=excluded.title_order,title_ignore=excluded.title_ignore,updated_at=excluded.updated_at`,
+		id, o.Capture, o.MetadataLog, o.TitleOrder, string(ignore), now.UTC().Format(time.RFC3339Nano))
 	return err
 }

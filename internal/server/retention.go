@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -420,6 +421,11 @@ func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
 		failures = append(failures, err)
 	}
 	for _, station := range plan {
+		if station.Enabled && station.Cutoff != nil {
+			if err := s.retainTitleLogs(ctx, station.StationID, *station.Cutoff); err != nil {
+				failures = append(failures, fmt.Errorf("station %d title logs: %w", station.StationID, err))
+			}
+		}
 		if !station.Enabled || station.Candidates == 0 {
 			continue
 		}
@@ -499,4 +505,68 @@ func (s *Server) retentionReport(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"delete_enabled": s.RetentionDelete, "stations": plan,
 		"last_pass": last, "deleted_files": deleted, "freed_bytes": freed})
+}
+
+var titleLogName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\.txt$`)
+
+// retainTitleLogs applies retention to a station's plain-text title logs
+// (<recordings>/<slug>/metadata/YYYY-MM-DD.txt): days that ended before
+// cutoff are deleted only with OASA_RETENTION_DELETE, and otherwise only
+// reported. The titles in the database are kept.
+func (s *Server) retainTitleLogs(ctx context.Context, stationID int64, cutoff time.Time) error {
+	var slug string
+	if err := s.DB.QueryRowContext(ctx, `SELECT slug FROM stations WHERE id=?`, stationID).Scan(&slug); err != nil {
+		return err
+	}
+	if !stationSlug.MatchString(slug) {
+		return nil
+	}
+	root, err := filepath.Abs(s.Recordings)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(root, slug, "metadata")
+	for _, part := range []string{filepath.Join(root, slug), dir} {
+		info, err := os.Lstat(part)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return errors.New("the title log directory is not a plain directory")
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var old []string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !titleLogName.MatchString(entry.Name()) {
+			continue
+		}
+		day, err := time.Parse(dayLayout, strings.TrimSuffix(entry.Name(), ".txt"))
+		if err != nil || day.Add(24*time.Hour).After(cutoff) {
+			continue
+		}
+		old = append(old, entry.Name())
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	if !s.RetentionDelete {
+		log.Printf("retention station %d (report only): would delete %d title log files, ended before %s",
+			stationID, len(old), cutoff.Format(time.RFC3339))
+		return nil
+	}
+	var failures []error
+	for _, name := range old {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failures = append(failures, err)
+		}
+	}
+	log.Printf("retention station %d: deleted %d title log files, ended before %s", stationID, len(old)-len(failures), cutoff.Format(time.RFC3339))
+	return errors.Join(failures...)
 }

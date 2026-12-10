@@ -254,6 +254,14 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 		return "", err
 	}
 	if len(spans) == 0 {
+		// A titles-only station archives the day's title log, never audio.
+		options, err := loadTitleOptions(ctx, s.DB, station)
+		if err != nil {
+			return "", err
+		}
+		if options.Capture == "metadata" {
+			return s.renderTitleDay(ctx, station, day, start, name, slug, description, rule)
+		}
 		return "empty", nil
 	}
 	compact := strings.ReplaceAll(day, "-", "")
@@ -374,8 +382,10 @@ func fileDigest(path string) (string, int64, error) {
 }
 
 func (s *Server) dayTracks(ctx context.Context, station int64, start, end time.Time) ([]dayTrack, error) {
+	// "No title" entries, ignored titles and flapping are left out.
 	rows, err := s.DB.QueryContext(ctx, `SELECT timestamp_epoch,raw_text FROM metadata_logs WHERE station_id=?
-		AND timestamp_epoch>=? AND timestamp_epoch<? ORDER BY timestamp_epoch,id LIMIT 5000`,
+		AND timestamp_epoch>=? AND timestamp_epoch<? AND no_title=0 AND ignored=0 AND flap=0 AND raw_text<>''
+		ORDER BY timestamp_epoch,id LIMIT 5000`,
 		station, float64(start.UnixNano())/1e9, float64(end.UnixNano())/1e9)
 	if err != nil {
 		return nil, err

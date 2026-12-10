@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,25 +21,26 @@ func safeCSV(value string) string {
 	return value
 }
 
+// exportTracks serves a station's observed titles as TXT, CSV or JSON,
+// optionally for one UTC day. Every format has the computed end of each
+// title. TXT leaves out ignored titles and writes "-" for a "no title"
+// entry; CSV and JSON keep every row with its flags.
 func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 	id, err := stationID(r)
 	format := r.URL.Query().Get("format")
-	if err != nil || (format != "txt" && format != "csv") {
+	if err != nil || (format != "txt" && format != "csv" && format != "json") {
 		failure(w, http.StatusBadRequest, "Invalid station or format")
 		return
 	}
-	query := `SELECT timestamp,timestamp_epoch,COALESCE(artist,''),COALESCE(title,''),raw_text FROM metadata_logs WHERE station_id=?`
-	args := []any{id}
+	from, to := time.Unix(0, 0).UTC(), time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 	if date := r.URL.Query().Get("date"); date != "" {
 		start, err := time.Parse("2006-01-02", date)
 		if err != nil {
 			failure(w, http.StatusBadRequest, "Invalid date")
 			return
 		}
-		query += " AND timestamp_epoch>=? AND timestamp_epoch<?"
-		args = append(args, start.Unix(), start.Add(24*time.Hour).Unix())
+		from, to = start, start.Add(24*time.Hour)
 	}
-	query += " ORDER BY timestamp_epoch,id LIMIT 10001"
 	var exists int
 	if err := s.DB.QueryRowContext(r.Context(), "SELECT 1 FROM stations WHERE id=?", id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
 		failure(w, http.StatusNotFound, "Station not found")
@@ -52,60 +55,72 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The station cannot be read")
 		return
 	}
-	rows, err := s.DB.QueryContext(r.Context(), query, args...)
+	rows, more, err := loadTracks(r.Context(), s.DB, id, from, to, 10000)
+	if err == nil && more {
+		failure(w, http.StatusRequestEntityTooLarge, "The track list is too large; choose a single day")
+		return
+	}
+	if err == nil {
+		err = fillTrackEnds(r.Context(), s.DB, id, rows, s.clock())
+	}
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The track list cannot be read")
 		return
 	}
-	defer rows.Close()
 	var content bytes.Buffer
-	writer := csv.NewWriter(&content)
-	if format == "csv" {
-		if err := writer.Write([]string{"timestamp", "artist", "title", "raw_text", "local_time", "time_zone"}); err != nil {
+	switch format {
+	case "json":
+		list := make([]map[string]any, 0, len(rows))
+		for _, row := range rows {
+			item := row.json()
+			item["local_time"] = epochTime(row.Epoch).In(loc).Format(time.RFC3339)
+			list = append(list, item)
+		}
+		if err := json.NewEncoder(&content).Encode(map[string]any{"station_id": id, "time_zone": zone, "tracks": list}); err != nil {
 			failure(w, http.StatusInternalServerError, "The track list cannot be generated")
 			return
 		}
-	}
-	count := 0
-	for rows.Next() {
-		count++
-		if count > 10000 || content.Len() > 16*1024*1024 {
-			failure(w, http.StatusRequestEntityTooLarge, "The track list is too large; choose a single day")
+	case "csv":
+		writer := csv.NewWriter(&content)
+		_ = writer.Write([]string{"timestamp", "artist", "title", "raw_text", "local_time", "time_zone", "end_time", "duration_sec", "flags"})
+		for _, row := range rows {
+			local := epochTime(row.Epoch).In(loc).Format(time.RFC3339)
+			end, duration := "", ""
+			if row.End > row.Epoch {
+				end = epochTime(row.End).UTC().Format(time.RFC3339Nano)
+				duration = strconv.FormatFloat(row.End-row.Epoch, 'f', 3, 64)
+			}
+			_ = writer.Write([]string{safeCSV(row.Stamp), safeCSV(row.Artist), safeCSV(row.Title), safeCSV(row.Raw), safeCSV(local),
+				safeCSV(zone), end, duration, row.flags()})
+		}
+		writer.Flush()
+		if writer.Error() != nil {
+			failure(w, http.StatusInternalServerError, "The track list cannot be generated")
 			return
 		}
-		var stamp, artist, title, raw string
-		var epoch float64
-		if err := rows.Scan(&stamp, &epoch, &artist, &title, &raw); err != nil {
-			failure(w, http.StatusInternalServerError, "The track list cannot be read")
-			return
-		}
-		if format == "csv" {
-			local := epochTime(epoch).In(loc).Format(time.RFC3339)
-			if err := writer.Write([]string{safeCSV(stamp), safeCSV(artist), safeCSV(title), safeCSV(raw), safeCSV(local), safeCSV(zone)}); err != nil {
-				failure(w, http.StatusInternalServerError, "The track list cannot be generated")
-				return
+	default:
+		for _, row := range rows {
+			if row.Ignored {
+				continue
 			}
-			writer.Flush()
-			if writer.Error() != nil {
-				failure(w, http.StatusInternalServerError, "The track list cannot be generated")
-				return
+			text := row.Raw
+			if row.NoTitle || text == "" {
+				text = "-"
 			}
-		} else {
-			line := strings.NewReplacer("\r", " ", "\n", " ").Replace(stationStamp(epochTime(epoch), loc, true) + " " + raw)
+			line := strings.NewReplacer("\r", " ", "\n", " ").Replace(stationStamp(epochTime(row.Epoch), loc, true) + " " + text)
 			content.WriteString(line + "\n")
 		}
-	}
-	if err := rows.Err(); err != nil {
-		failure(w, http.StatusInternalServerError, "The track list cannot be read")
-		return
 	}
 	if content.Len() > 16*1024*1024 {
 		failure(w, http.StatusRequestEntityTooLarge, "The track list is too large; choose a single day")
 		return
 	}
-	if format == "csv" {
+	switch format {
+	case "csv":
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	} else {
+	case "json":
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	default:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	}
 	w.Header().Set("Content-Disposition", `attachment; filename="tracks.`+format+`"`)

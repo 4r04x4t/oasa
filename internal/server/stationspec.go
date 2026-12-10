@@ -34,8 +34,16 @@ type StationSpec struct {
 	// Location is where the station broadcasts from; omitted resets it to
 	// empty at every start.
 	Location *LocationSpec `json:"location,omitempty"`
-	Record   *bool         `json:"record,omitempty"`
-	Archive  *ArchiveSpec  `json:"archive,omitempty"`
+	// Capture is "audio" (the default) or "metadata": titles only, no
+	// audio. MetadataLog ("timestamps" or "tracklist"), TitleOrder and
+	// TitleIgnore are the title options; omitted values reset to the
+	// defaults at every start.
+	Capture     string       `json:"capture,omitempty"`
+	MetadataLog string       `json:"metadata_log,omitempty"`
+	TitleOrder  string       `json:"title_order,omitempty"`
+	TitleIgnore []string     `json:"title_ignore,omitempty"`
+	Record      *bool        `json:"record,omitempty"`
+	Archive     *ArchiveSpec `json:"archive,omitempty"`
 	// EPG declares programme sources. Sources removed from the list are
 	// disabled, never deleted.
 	EPG []EPGSpec `json:"epg,omitempty"`
@@ -100,6 +108,12 @@ type ArchiveSpec struct {
 	DeleteRecordings bool   `json:"delete_recordings,omitempty"`
 }
 
+// titleOptions are the declared title options.
+func (spec StationSpec) titleOptions() titleOptions {
+	return titleOptions{Capture: spec.Capture, MetadataLog: spec.MetadataLog, TitleOrder: spec.TitleOrder,
+		TitleIgnore: append([]string{}, spec.TitleIgnore...)}
+}
+
 // ParseStationSpecs validates OASA_STATIONS.
 func ParseStationSpecs(value string) ([]StationSpec, error) {
 	value = strings.TrimSpace(value)
@@ -142,6 +156,11 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 			}
 			spec.Location = &LocationSpec{Name: location.Name, Country: location.Country, Lat: location.Lat, Lon: location.Lon}
 		}
+		titles := spec.titleOptions()
+		if err := titles.normalize(); err != nil {
+			return nil, fmt.Errorf("%s: capture must be audio or metadata, metadata_log tracklist or timestamps, title_order artist-title, title-artist or auto, and title_ignore at most 20 valid regular expressions", where)
+		}
+		spec.Capture, spec.MetadataLog, spec.TitleOrder, spec.TitleIgnore = titles.Capture, titles.MetadataLog, titles.TitleOrder, titles.TitleIgnore
 		if spec.Profile == "" {
 			spec.Profile = "copy"
 		}
@@ -242,6 +261,9 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		return err
 	}
 	if err := setStationLocation(ctx, tx, id, spec.Location.location(), now); err != nil {
+		return err
+	}
+	if err := setTitleOptions(ctx, tx, id, spec.titleOptions(), now); err != nil {
 		return err
 	}
 	if spec.Record == nil || *spec.Record {

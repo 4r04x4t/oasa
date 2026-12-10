@@ -55,15 +55,15 @@ func TestManagerStartsOneWorkerAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE stations (id INTEGER PRIMARY KEY,slug TEXT,stream_url TEXT,mode TEXT,transcode_codec TEXT,bitrate TEXT,segment_minutes INTEGER,is_recording INTEGER);
+	if _, err := db.Exec(`CREATE TABLE stations (id INTEGER PRIMARY KEY,name TEXT,slug TEXT,stream_url TEXT,mode TEXT,transcode_codec TEXT,bitrate TEXT,segment_minutes INTEGER,is_recording INTEGER);
 		CREATE TABLE station_profiles (station_id INTEGER PRIMARY KEY,profile TEXT);
-		CREATE TABLE go_station_options (station_id INTEGER PRIMARY KEY,user_agent TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL);
+		CREATE TABLE go_station_options (station_id INTEGER PRIMARY KEY,user_agent TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL,capture TEXT NOT NULL DEFAULT 'audio',metadata_log TEXT NOT NULL DEFAULT 'timestamps',title_order TEXT NOT NULL DEFAULT 'artist-title',title_ignore TEXT NOT NULL DEFAULT '[]');
 		CREATE TABLE segments (id INTEGER PRIMARY KEY,station_id INTEGER,filename TEXT,filepath TEXT,start_time TEXT,end_time TEXT,
 			duration_sec REAL,size_bytes INTEGER,codec TEXT,status TEXT,created_at TEXT);
 		CREATE TABLE go_finalized_segments(segment_id INTEGER PRIMARY KEY,size_bytes INTEGER,mtime_ns INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT INTO stations VALUES(1,'local',?,'transcode','opus','96k',1,0)", server.URL); err != nil {
+	if _, err := db.Exec("INSERT INTO stations(id,slug,stream_url,mode,transcode_codec,bitrate,segment_minutes,is_recording) VALUES(1,'local',?,'transcode','opus','96k',1,0)", server.URL); err != nil {
 		t.Fatal(err)
 	}
 	manager := NewManager(context.Background(), db, filepath.Join(dir, "recordings"), "", "")

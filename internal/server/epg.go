@@ -23,6 +23,7 @@ import (
 	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/epg"
 	"onlineaudiostreamarchiver/internal/metadata"
+	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/streamfind"
 )
 
@@ -879,7 +880,7 @@ func (s *Server) superviseHLS(ctx context.Context) {
 		if s.Recorders == nil {
 			continue
 		}
-		if state, _, _ := s.Recorders.Snapshot(src.StationID); state != "recording" {
+		if state, _, _ := s.Recorders.Snapshot(src.StationID); state != "recording" && state != recorder.StateTracking {
 			continue
 		}
 		var streamURL, stationUA string
@@ -925,9 +926,10 @@ func (s *Server) startHLS(ctx context.Context, id int64, want hlsWanted) {
 		return
 	}
 	storeTracks := cfg.TrackTitles == nil || *cfg.TrackTitles
-	// Only one writer of track titles per station: when the ICY reader
-	// delivers titles, the HLS reader does not store them.
-	if state, _, _ := s.Recorders.CurrentTrack(want.src.StationID); state == "connected" {
+	// Only one writer of track titles per station: while the station's own
+	// title reader (ICY, in-stream tags or HLS) is connected or connecting,
+	// the programme guide's HLS reader does not store titles.
+	if state, _, _ := s.Recorders.CurrentTrack(want.src.StationID); state == "connected" || state == "connecting" {
 		storeTracks = false
 	}
 	runCtx, cancel := context.WithCancel(ctx)
