@@ -182,13 +182,14 @@
       <p id="daily-state"></p>
       <form id="daily-form" class="grid">
         <div><label for="daily-station">Station</label><select id="daily-station"></select></div>
-        <div><label for="daily-format">Format</label><select id="daily-format"><option value="flac">FLAC (lossless)</option><option value="original">Recorded codec, unchanged</option></select><small>FLAC of a lossy stream is several times larger than the original and adds no quality.</small></div>
+        <div><label for="daily-format">Format</label><select id="daily-format"><option value="auto">Automatic: unchanged if possible (cheapest)</option><option value="original">Recorded codec, unchanged</option><option value="flac">FLAC (lossless)</option></select><small>FLAC of a lossy stream is several times larger than the original and adds no quality.</small></div>
         <div><label for="daily-first">First day (UTC)</label><input id="daily-first" type="date" required></div>
         <div><input id="daily-enabled" type="checkbox"><label for="daily-enabled">Archive each finished day</label></div>
         <div class="wide"><input id="daily-upload" type="checkbox"><label for="daily-upload">Also upload each day to Archive.org (public)</label></div>
         <div id="daily-upload-fields" class="wide grid" hidden>
           <div><label for="daily-prefix">Archive.org item prefix</label><input id="daily-prefix" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}"><small>Each day becomes the item PREFIX-YYYYMMDD.</small></div>
           <div><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after Archive.org has verified them (recordings are kept)</label></div>
+          <div class="wide"><input id="daily-delete-recordings" type="checkbox"><label for="daily-delete-recordings">Also delete the day's recordings after Archive.org has verified the upload</label><small>For servers without lasting storage. Works only when deleting recordings is allowed in the settings; cannot be undone.</small></div>
           <div class="wide"><input id="daily-rights" type="checkbox"><label for="daily-rights">I confirm that I have the right to publish this station's recordings publicly.</label></div>
         </div>
         <div class="wide"><button>Save daily archive settings</button></div>

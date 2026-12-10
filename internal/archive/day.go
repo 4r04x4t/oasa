@@ -24,6 +24,13 @@ func DayExtension(format string, spans []Span) (string, error) {
 	switch format {
 	case "flac":
 		return ".flac", nil
+	case "auto":
+		// The cheapest choice: the recorded codec unchanged when the day can
+		// be joined that way (no re-encoding, no growth), otherwise FLAC.
+		if ext, err := DayExtension("original", spans); err == nil {
+			return ext, nil
+		}
+		return ".flac", nil
 	case "original":
 		if len(spans) == 0 {
 			return "", errors.New("no audio")
@@ -121,7 +128,7 @@ func RenderDay(ctx context.Context, root, destination, format string, spans []Sp
 	// FFmpeg's concat demuxer ignores in- and outpoints when copying FLAC,
 	// and re-encoding FLAC is lossless, so FLAC is always decoded and
 	// re-encoded: the samples stay identical.
-	decoded := format == "flac" || ext == ".flac"
+	decoded := ext == ".flac"
 	if decoded {
 		args = append(args, "-c:a", "flac", "-compression_level", "8", "-f", "flac")
 		codec = "flac"

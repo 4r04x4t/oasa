@@ -528,11 +528,12 @@ function fillDailyForm() {
   const id = Number($("daily-station").value);
   const rule = dailyRules.find((item) => item.station_id === id);
   $("daily-enabled").checked = rule ? rule.enabled : false;
-  $("daily-format").value = rule ? rule.format : "flac";
+  $("daily-format").value = rule ? rule.format : "auto";
   $("daily-first").value = rule ? rule.first_day : new Date().toISOString().slice(0, 10);
   $("daily-upload").checked = rule ? rule.upload : false;
   $("daily-prefix").value = rule ? rule.item_prefix : "";
   $("daily-delete").checked = rule ? rule.delete_after_verify : false;
+  $("daily-delete-recordings").checked = rule ? rule.delete_recordings : false;
   $("daily-rights").checked = false;
   $("daily-upload-fields").hidden = !$("daily-upload").checked;
 }
@@ -547,7 +548,8 @@ $("daily-form").addEventListener("submit", async (event) => {
     await request("/api/daily-archive/rules", "POST", {
       station_id: Number($("daily-station").value), enabled: $("daily-enabled").checked, upload,
       item_prefix: $("daily-prefix").value, format: $("daily-format").value, first_day: $("daily-first").value,
-      delete_after_verify: upload && $("daily-delete").checked, rights_confirmed: upload && $("daily-rights").checked
+      delete_after_verify: upload && $("daily-delete").checked, delete_recordings: upload && $("daily-delete-recordings").checked,
+      rights_confirmed: upload && $("daily-rights").checked
     });
     notice(t("Daily archive settings saved."));
     await loadDaily();

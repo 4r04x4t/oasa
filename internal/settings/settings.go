@@ -108,6 +108,8 @@ var Definitions = []Definition{
 		Help: "Users who may start and stop recording, make clips and share; must also be allowed users."},
 	{Key: "OASA_TELEGRAM_ALERT_CHATS", Group: "Telegram", Label: "Alert chat IDs", Kind: List,
 		Help: "Chats that receive recording and storage alerts; must also be allowed chats."},
+	{Key: "OASA_STATIONS", Group: "Cloud", Label: "Stations declared in the environment", Kind: Text, Sensitive: true,
+		Help: "JSON list of stations created or updated at every start, with their daily Archive.org archiving; for containers without lasting storage. See the operator guide."},
 	{Key: "OASA_BACKEND_SECRET", Group: "Hybrid frontend", Label: "Frontend-to-worker secret", Kind: Secret, Sensitive: true,
 		Help: "At least 32 characters; enables the stateless frontend (oasa-frontend, also as a serverless container) in front of this worker. Requires secure cookies."},
 }

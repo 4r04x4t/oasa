@@ -48,6 +48,9 @@ type dailyRule struct {
 	FirstDay          string `json:"first_day"`
 	DeleteAfterVerify bool   `json:"delete_after_verify"`
 	RightsConfirmedAt string `json:"rights_confirmed_at,omitempty"`
+	// DeleteRecordings removes the day's recordings once its upload is
+	// verified, if deletion is allowed (OASA_RETENTION_DELETE).
+	DeleteRecordings bool `json:"delete_recordings"`
 }
 
 func (s *Server) dailyGrace() time.Duration {
@@ -105,7 +108,7 @@ func (s *Server) dailyPass(ctx context.Context) error {
 
 func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, error) {
 	rows, err := q.QueryContext(ctx, `SELECT r.station_id,s.name,r.enabled,r.upload,r.item_prefix,r.format,r.first_day,
-		r.delete_after_verify,r.rights_confirmed_at FROM go_daily_archive_rules r JOIN stations s ON s.id=r.station_id ORDER BY s.name,s.id`)
+		r.delete_after_verify,r.rights_confirmed_at,r.delete_recordings FROM go_daily_archive_rules r JOIN stations s ON s.id=r.station_id ORDER BY s.name,s.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +117,7 @@ func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, err
 	for rows.Next() {
 		var r dailyRule
 		if err := rows.Scan(&r.StationID, &r.Station, &r.Enabled, &r.Upload, &r.ItemPrefix, &r.Format, &r.FirstDay,
-			&r.DeleteAfterVerify, &r.RightsConfirmedAt); err != nil {
+			&r.DeleteAfterVerify, &r.RightsConfirmedAt, &r.DeleteRecordings); err != nil {
 			return nil, err
 		}
 		rules = append(rules, r)
@@ -530,7 +533,7 @@ func (d dayInfo) description() string {
 // removes the rendered files if the rule asks for it. Local recordings are
 // never removed here.
 func (s *Server) completeDays(ctx context.Context) error {
-	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,d.day,r.delete_after_verify,
+	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,d.day,r.delete_after_verify,r.delete_recordings,
 		sum(f.status='verified'),sum(f.status='failed'),count(f.id),COALESCE(max(CASE WHEN f.status='failed' THEN f.error END),'')
 		FROM go_daily_archive_days d JOIN go_daily_archive_rules r ON r.station_id=d.station_id
 		JOIN go_daily_archive_files f ON f.station_id=d.station_id AND f.day=d.day
@@ -541,13 +544,13 @@ func (s *Server) completeDays(ctx context.Context) error {
 	type result struct {
 		station                 int64
 		day, failure            string
-		remove                  bool
+		remove, recordings      bool
 		verified, failed, total int
 	}
 	var results []result
 	for rows.Next() {
 		var r result
-		if err := rows.Scan(&r.station, &r.day, &r.remove, &r.verified, &r.failed, &r.total, &r.failure); err != nil {
+		if err := rows.Scan(&r.station, &r.day, &r.remove, &r.recordings, &r.verified, &r.failed, &r.total, &r.failure); err != nil {
 			rows.Close()
 			return err
 		}
@@ -570,6 +573,11 @@ func (s *Server) completeDays(ctx context.Context) error {
 			}
 			if err := s.setDayStatus(ctx, r.station, r.day, "verified", ""); err != nil {
 				return err
+			}
+			if r.recordings {
+				if err := s.deleteArchivedRecordings(ctx, r.station, r.day); err != nil {
+					log.Printf("daily archive: deleting the recordings of station %d day %s: %v", r.station, r.day, err)
+				}
 			}
 		}
 	}
@@ -727,9 +735,10 @@ func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request) {
 		Format            string `json:"format"`
 		FirstDay          string `json:"first_day"`
 		DeleteAfterVerify bool   `json:"delete_after_verify"`
+		DeleteRecordings  bool   `json:"delete_recordings"`
 		RightsConfirmed   bool   `json:"rights_confirmed"`
 	}
-	if decodeJSON(w, r, &request) != nil || request.StationID <= 0 || (request.Format != "flac" && request.Format != "original") {
+	if decodeJSON(w, r, &request) != nil || request.StationID <= 0 || (request.Format != "auto" && request.Format != "flac" && request.Format != "original") {
 		failure(w, http.StatusBadRequest, "Invalid daily archive settings")
 		return
 	}
@@ -750,19 +759,15 @@ func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		request.DeleteAfterVerify = false
+		request.DeleteAfterVerify, request.DeleteRecordings = false, false
 	}
 	confirmed := ""
 	if request.Upload {
 		confirmed = s.clock().Format(time.RFC3339Nano)
 	}
-	result, err := s.DB.ExecContext(r.Context(), `INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,
-		delete_after_verify,rights_confirmed_at,updated_at) SELECT id,?,?,?,?,?,?,?,? FROM stations WHERE id=?
-		ON CONFLICT(station_id) DO UPDATE SET enabled=excluded.enabled,upload=excluded.upload,item_prefix=excluded.item_prefix,
-		format=excluded.format,first_day=excluded.first_day,delete_after_verify=excluded.delete_after_verify,
-		rights_confirmed_at=excluded.rights_confirmed_at,updated_at=excluded.updated_at`,
-		request.Enabled, request.Upload, request.ItemPrefix, request.Format, request.FirstDay, request.DeleteAfterVerify,
-		confirmed, s.clock().Format(time.RFC3339Nano), request.StationID)
+	result, err := saveRule(r.Context(), s.DB, dailyRule{StationID: request.StationID, Enabled: request.Enabled, Upload: request.Upload,
+		ItemPrefix: request.ItemPrefix, Format: request.Format, FirstDay: request.FirstDay, DeleteAfterVerify: request.DeleteAfterVerify,
+		DeleteRecordings: request.DeleteRecordings, RightsConfirmedAt: confirmed}, s.clock())
 	if err != nil {
 		log.Printf("daily archive rule: %v", err)
 		failure(w, http.StatusInternalServerError, "The daily archive settings cannot be saved")
@@ -773,6 +778,17 @@ func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "saved"})
+}
+
+// saveRule inserts or replaces a station's daily archive rule.
+func saveRule(ctx context.Context, exec sqlExecer, rule dailyRule, now time.Time) (sql.Result, error) {
+	return exec.ExecContext(ctx, `INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,
+		delete_after_verify,rights_confirmed_at,updated_at,delete_recordings) SELECT id,?,?,?,?,?,?,?,?,? FROM stations WHERE id=?
+		ON CONFLICT(station_id) DO UPDATE SET enabled=excluded.enabled,upload=excluded.upload,item_prefix=excluded.item_prefix,
+		format=excluded.format,first_day=excluded.first_day,delete_after_verify=excluded.delete_after_verify,
+		rights_confirmed_at=excluded.rights_confirmed_at,updated_at=excluded.updated_at,delete_recordings=excluded.delete_recordings`,
+		rule.Enabled, rule.Upload, rule.ItemPrefix, rule.Format, rule.FirstDay, rule.DeleteAfterVerify,
+		rule.RightsConfirmedAt, now.Format(time.RFC3339Nano), rule.DeleteRecordings, rule.StationID)
 }
 
 func (s *Server) dailyDayAction(w http.ResponseWriter, r *http.Request) {
@@ -844,4 +860,64 @@ func (s *Server) downloadDayFile(w http.ResponseWriter, r *http.Request) {
 func dailyUploadMetadata(title, description, day, station string) internetarchive.Metadata {
 	return internetarchive.Metadata{Title: title, Description: description, Date: day,
 		Subjects: []string{"radio", "radio recording", station}}
+}
+
+// deleteArchivedRecordings deletes the recordings of a day whose upload to
+// Archive.org was verified, for setups without lasting storage. It needs
+// OASA_RETENTION_DELETE and uses retention's crash-safe deletion. A segment
+// that began on the previous day is deleted only if that day was archived
+// too; segments reaching into the next day wait for it.
+func (s *Server) deleteArchivedRecordings(ctx context.Context, station int64, day string) error {
+	if !s.RetentionDelete {
+		return nil
+	}
+	start, err := time.Parse(dayLayout, day)
+	if err != nil {
+		return err
+	}
+	end := start.AddDate(0, 0, 1)
+	previousDone := false
+	var previous string
+	if err := s.DB.QueryRowContext(ctx, `SELECT status FROM go_daily_archive_days WHERE station_id=? AND day=?`,
+		station, start.AddDate(0, 0, -1).Format(dayLayout)).Scan(&previous); err == nil {
+		previousDone = previous == "verified" || previous == "empty"
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT g.id,g.filepath,g.start_time,COALESCE(g.end_time,''),COALESCE(g.size_bytes,0),
+		v.segment_id IS NOT NULL FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
+		WHERE g.station_id=? AND g.status='completed'`, station)
+	if err != nil {
+		return err
+	}
+	var batch []retentionCandidate
+	for rows.Next() {
+		var c retentionCandidate
+		var startText, endText string
+		if err := rows.Scan(&c.id, &c.stored, &startText, &endText, &c.size, &c.salvaged); err != nil {
+			rows.Close()
+			return err
+		}
+		var okStart, okEnd bool
+		c.start, okStart = parseStoredTime(startText)
+		c.end, okEnd = parseStoredTime(endText)
+		if !okStart || !okEnd || c.end.After(end) || !c.end.After(start) || c.start.Before(start) && !previousDone {
+			continue
+		}
+		if c.path, err = archive.SafePath(s.Recordings, c.stored); err != nil {
+			continue
+		}
+		batch = append(batch, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if len(batch) == 0 {
+		return nil
+	}
+	s.retentionMu.Lock()
+	defer s.retentionMu.Unlock()
+	deleted, freed, err := s.deleteBatch(ctx, station, batch)
+	if err == nil {
+		log.Printf("daily archive: station %d day %s verified on Archive.org; %d recordings deleted (%d bytes)", station, day, deleted, freed)
+	}
+	return err
 }

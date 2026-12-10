@@ -46,6 +46,7 @@ type config struct {
 	dailyGrace                                                                               time.Duration
 	limits                                                                                   recorder.Limits
 	telegramMode, telegramWebhookURL                                                         string
+	stations                                                                                 []server.StationSpec
 }
 
 func settings() (config, error) {
@@ -181,6 +182,9 @@ func settingsFrom(get func(string) string) (config, error) {
 	}
 	if c.backendSecret != "" && !c.secureCookies {
 		return c, errors.New("backend proxy mode requires OASA_SECURE_COOKIES=true")
+	}
+	if c.stations, err = server.ParseStationSpecs(get("OASA_STATIONS")); err != nil {
+		return c, err
 	}
 	c.telegramMode = strings.ToLower(strings.TrimSpace(get("OASA_TELEGRAM_MODE")))
 	if c.telegramMode == "" {
@@ -572,6 +576,12 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			}
 			mux.Handle("/internal/telegram/enqueue", worker)
 		}
+	}
+	if len(cfg.stations) > 0 {
+		if err := server.SyncStations(ctx, db, cfg.stations, time.Now()); err != nil {
+			return err
+		}
+		log.Printf("%d stations declared in OASA_STATIONS are in place", len(cfg.stations))
 	}
 	if cfg.autoStart {
 		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id

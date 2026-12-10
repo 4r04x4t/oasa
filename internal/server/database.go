@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -41,7 +42,48 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialize database: %w", err)
 	}
+	if err := migrateDailyRules(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
 	return db, nil
+}
+
+// migrateDailyRules rebuilds the daily archive rule table of databases made
+// before the "auto" format and the delete_recordings column existed; SQLite
+// cannot change a CHECK constraint in place. Rules are kept.
+func migrateDailyRules(ctx context.Context, db *sql.DB) error {
+	var definition string
+	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='table' AND name='go_daily_archive_rules'`).Scan(&definition); err != nil {
+		return err
+	}
+	if strings.Contains(definition, "'auto'") {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		`ALTER TABLE go_daily_archive_rules RENAME TO go_daily_archive_rules_old`,
+		`CREATE TABLE go_daily_archive_rules (
+  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), upload INTEGER NOT NULL CHECK(upload IN (0,1)),
+  item_prefix TEXT NOT NULL DEFAULT '', format TEXT NOT NULL CHECK(format IN ('auto','flac','original')),
+  first_day TEXT NOT NULL, delete_after_verify INTEGER NOT NULL DEFAULT 0 CHECK(delete_after_verify IN (0,1)),
+  rights_confirmed_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL,
+  delete_recordings INTEGER NOT NULL DEFAULT 0 CHECK(delete_recordings IN (0,1))
+)`,
+		`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,delete_after_verify,rights_confirmed_at,updated_at)
+			SELECT station_id,enabled,upload,item_prefix,format,first_day,delete_after_verify,rights_confirmed_at,updated_at FROM go_daily_archive_rules_old`,
+		`DROP TABLE go_daily_archive_rules_old`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 const schema = `
@@ -147,9 +189,10 @@ CREATE INDEX IF NOT EXISTS idx_go_retention_path ON go_retention_deletions(filep
 CREATE TABLE IF NOT EXISTS go_daily_archive_rules (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), upload INTEGER NOT NULL CHECK(upload IN (0,1)),
-  item_prefix TEXT NOT NULL DEFAULT '', format TEXT NOT NULL CHECK(format IN ('flac','original')),
+  item_prefix TEXT NOT NULL DEFAULT '', format TEXT NOT NULL CHECK(format IN ('auto','flac','original')),
   first_day TEXT NOT NULL, delete_after_verify INTEGER NOT NULL DEFAULT 0 CHECK(delete_after_verify IN (0,1)),
-  rights_confirmed_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+  rights_confirmed_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL,
+  delete_recordings INTEGER NOT NULL DEFAULT 0 CHECK(delete_recordings IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS go_daily_archive_days (
   station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE, day TEXT NOT NULL,
