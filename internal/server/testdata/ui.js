@@ -27,8 +27,8 @@ try {
     await page.getByLabel("Password", { exact: true }).fill("test-passphrase-long");
     await page.getByRole("button", { name: "Log in" }).click();
     await page.getByText("Local test", { exact: true }).first().waitFor();
-    await page.getByRole("button", { name: "Edit" }).first().click();
-    await page.getByLabel("Name", { exact: true }).fill("Local edited");
+    await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+    await page.locator("#station-name").fill("Local edited");
     await page.getByRole("button", { name: "Save station" }).click();
     await page.getByText("Local edited", { exact: true }).first().waitFor();
     await page.getByLabel("Day (UTC)", { exact: true }).fill("2026-01-01");
@@ -145,14 +145,14 @@ try {
     if (segmentCells.length !== 8 || segmentCells[2] !== "0:02" || segmentCells[3] !== "WAV") throw new Error(`segment row: ${segmentCells}`);
     // Station time zone: shown and typed in station time, UTC on request.
     const wallOf = async (id) => new Date(await page.locator(id).inputValue() + "Z").toISOString().slice(0, 23);
-    await page.getByRole("button", { name: "Edit" }).first().click();
+    await page.getByRole("button", { name: "Edit", exact: true }).first().click();
     await page.getByLabel("Time zone (IANA name, for display)").fill("Europe/Budapest");
     await page.getByLabel("Place", { exact: true }).fill("Budapest");
     await page.getByLabel("Country (two-letter ISO code)").fill("hu");
     await page.getByRole("button", { name: "Save station" }).click();
     await page.getByText("· Budapest, HU · Europe/Budapest").first().waitFor();
     await page.getByRole("button", { name: "Load timeline" }).click();
-    await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 01:00:00 UTC+01:00").waitFor();
+    await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 01:00:00 – 01:00:02 UTC+01:00").waitFor();
     if (await wallOf("#clip-start") !== "2026-01-01T01:00:00.100") {
       throw new Error(`clip start not converted to station time: ${await page.locator("#clip-start").inputValue()}`);
     }
@@ -163,7 +163,7 @@ try {
     const note = await page.locator("#time-zone-note").textContent();
     if (!note.includes("Europe/Budapest (UTC+01:00)")) throw new Error(`zone note: ${note}`);
     await page.getByLabel("Show and enter times in").selectOption("utc");
-    await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 00:00:00 UTC").waitFor();
+    await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 00:00:00 – 00:00:02 UTC").waitFor();
     if (await wallOf("#clip-start") !== "2026-01-01T00:00:02.100") {
       throw new Error(`UTC mode: ${await page.locator("#clip-start").inputValue()}`);
     }
