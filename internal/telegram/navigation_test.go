@@ -19,7 +19,7 @@ func TestPaginationCallbacksAreBoundedAndSentAsButtons(t *testing.T) {
 			t.Fatalf("accepted invalid callback %q", invalid)
 		}
 	}
-	buttons := navigationButtons(AcceptedUpdate{Command: command, Argument: argument})
+	buttons := navigationButtons("en", AcceptedUpdate{Command: command, Argument: argument})
 	if len(buttons) != 2 || len(buttons[1]) != 2 || buttons[1][0].Data != "history:42:1" || buttons[1][1].Data != "history:42:3" {
 		t.Fatalf("bad navigation: %+v", buttons)
 	}

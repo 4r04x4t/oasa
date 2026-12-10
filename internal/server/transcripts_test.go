@@ -253,7 +253,7 @@ func TestExternalTranscriptIsNotResumedAutomatically(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if status, _, message := jobStatus(t, s, created.ID); status != "interrupted" || !strings.Contains(message, "szolgáltató") {
+	if status, _, message := jobStatus(t, s, created.ID); status != "interrupted" || !strings.Contains(message, "provider") {
 		t.Fatalf("after shutdown: %s %q", status, message)
 	}
 	if cloud.formats[0] != "mp3,16000,1" {
@@ -296,17 +296,17 @@ func TestTelegramTranscriptCommands(t *testing.T) {
 		return reply
 	}
 	argument := "1 " + origin.Format(time.RFC3339) + " " + origin.Add(2*time.Second).Format(time.RFC3339)
-	if reply := handle("transcribe", argument); !strings.Contains(reply, "nincs beállítva") {
+	if reply := handle("transcribe", argument); !strings.Contains(reply, "not configured") {
 		t.Fatalf("without engine: %q", reply)
 	}
 	// Only a cloud engine: the bot still refuses to send audio externally.
 	h.Transcribers = map[string]transcribe.Engine{"cloud": &fakeEngine{name: "cloud", external: true}}
-	if reply := handle("transcribe", argument); !strings.Contains(reply, "nincs beállítva") {
+	if reply := handle("transcribe", argument); !strings.Contains(reply, "not configured") {
 		t.Fatalf("cloud only: %q", reply)
 	}
 	h.Transcribers = map[string]transcribe.Engine{"local": &fakeEngine{name: "local"}}
 	reply := handle("transcribe", argument)
-	id := strings.TrimSpace(strings.TrimPrefix(strings.Split(reply, "\n")[0], "Az átirat sorba került:"))
+	id := strings.TrimSpace(strings.TrimPrefix(strings.Split(reply, "\n")[0], "The transcript has been queued:"))
 	if !transcriptID.MatchString(id) {
 		t.Fatalf("reply=%q", reply)
 	}

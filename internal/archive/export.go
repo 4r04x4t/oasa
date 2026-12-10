@@ -48,6 +48,8 @@ func ExportWithToolsPrepared(ctx context.Context, root, destination, format stri
 		codec, muxer, extension = "libmp3lame", "mp3", ".mp3"
 	case "opus":
 		codec, muxer, extension = "libopus", "opus", ".opus"
+	case "flac":
+		codec, muxer, extension = "flac", "flac", ".flac"
 	default:
 		return errors.New("unsupported export format")
 	}
@@ -72,7 +74,15 @@ func ExportWithToolsPrepared(ctx context.Context, root, destination, format stri
 		return err
 	}
 	defer os.Remove(tempName)
-	args = append(args, "-filter_complex", filter, "-map", "[out]", "-c:a", codec, "-b:a", "192k", "-f", muxer, tempName)
+	encoding := []string{"-c:a", codec, "-b:a", "192k"}
+	if format == "flac" {
+		// Lossless: no bit rate; level 8 is a good size/speed balance for a
+		// one-off export.
+		encoding = []string{"-c:a", codec, "-compression_level", "8"}
+	}
+	args = append(args, "-filter_complex", filter, "-map", "[out]")
+	args = append(args, encoding...)
+	args = append(args, "-f", muxer, tempName)
 	output, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ffmpeg export failed: %w: %s", err, strings.TrimSpace(string(output)))

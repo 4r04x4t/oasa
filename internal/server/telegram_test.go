@@ -60,7 +60,7 @@ func TestTelegramRecordingCommandQueuesOneDurableIntent(t *testing.T) {
 	}
 	select {
 	case message := <-messenger.messages:
-		if !strings.Contains(message, "sorba") {
+		if !strings.Contains(message, "queued") {
 			t.Fatalf("unexpected reply: %s", message)
 		}
 	case <-time.After(5 * time.Second):

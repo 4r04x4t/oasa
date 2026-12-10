@@ -46,6 +46,15 @@ type Worker struct {
 	// OnSource reports the probed source and the chosen encoding before each
 	// capture attempt.
 	OnSource func(info SourceInfo, decision string)
+	// Effort returns the encoder effort for the next capture attempt; nil
+	// means DefaultEffort.
+	Effort func() Effort
+	// OnProcess reports the FFmpeg process ID when a capture starts, and 0
+	// when it has exited.
+	OnProcess func(pid int)
+	// OnProgress reports, about once a second, the audio bytes written so
+	// far in this capture (FFmpeg's own size report is N/A for segments).
+	OnProgress func(outputBytes int64)
 }
 
 func (w *Worker) ffmpeg() string {
@@ -77,16 +86,25 @@ func (station Station) copiesSource() bool {
 // source codec. Fixed Opus profiles probe opportunistically to avoid exceeding
 // the source bit rate; legacy transcoding keeps its explicit settings.
 func (station Station) probeRequired() bool {
-	return station.copiesSource() || station.Profile == Auto || station.Profile == AutoCompact
+	return station.copiesSource() || station.Profile == Auto || station.Profile == AutoCompact ||
+		station.Profile == Efficient || station.Profile == Lossless
 }
 
 func (station Station) probeUseful() bool {
 	return station.probeRequired() || station.Profile != ""
 }
 
-func (station Station) plan(info SourceInfo) (Plan, error) {
+func (station Station) plan(info SourceInfo, effort Effort) (Plan, error) {
 	if station.Profile != "" {
-		return station.Profile.Plan(info)
+		plan, err := station.Profile.PlanWith(info, effort)
+		if err == nil && plan.Decision != "copy" {
+			level := effort.opus()
+			if plan.Ext == ".flac" {
+				level = effort.flac()
+			}
+			plan.Decision += fmt.Sprintf(", level %d", level)
+		}
+		return plan, err
 	}
 	args, ext, err := LegacyEncoding(station.Mode, station.Codec, station.Bitrate, info.Codec)
 	if err != nil {
@@ -163,7 +181,11 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 		}
 		if runErr == nil {
 			var plan Plan
-			plan, runErr = station.plan(info)
+			effort := DefaultEffort()
+			if w.Effort != nil {
+				effort = w.Effort()
+			}
+			plan, runErr = station.plan(info, effort)
 			if runErr == nil {
 				if w.OnSource != nil {
 					w.OnSource(info, plan.Decision)
@@ -297,7 +319,10 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := cmd.Start(); err == nil && w.OnProcess != nil {
+		w.OnProcess(cmd.Process.Pid)
+		defer w.OnProcess(0)
+	} else if err != nil {
 		return err
 	}
 	if w.OnEvent != nil {
@@ -355,13 +380,34 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	var lastSize int64 = -1
 	indexed := make(map[string]bool)
 	anchorReady := false
+	settled, calm := false, 0
+	var firstReport time.Time
 	var checkpoint runAnchor
 	saveResult := func(result anchorResult) error {
 		if result.err != nil {
 			return result.err
 		}
 		first := !anchorReady
-		next, err := advanceCheckpoint(checkpoint, result.at, result.micros)
+		var next runAnchor
+		var err error
+		switch {
+		case first:
+			next, err = advanceCheckpoint(checkpoint, result.at, result.micros)
+			firstReport = result.at
+		case !settled:
+			var drift time.Duration
+			next, drift, err = absorbBurst(checkpoint, result.at, result.micros)
+			if drift <= settleCalm {
+				calm++
+			} else {
+				calm = 0
+			}
+			if calm >= settleReports || result.at.Sub(firstReport) >= settleDeadline {
+				settled = true
+			}
+		default:
+			next, err = advanceCheckpoint(checkpoint, result.at, result.micros)
+		}
 		if err != nil {
 			return err
 		}
@@ -429,8 +475,15 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			}
 			return fmt.Errorf("ffmpeg exited: %w", err)
 		case <-ticker.C:
-			index()
+			// Segments are indexed only with a settled anchor; at the end
+			// of the run the best anchor so far is used.
+			if settled {
+				index()
+			}
 			size, err := totalAudioBytes(dir, ext)
+			if err == nil && w.OnProgress != nil {
+				w.OnProgress(size)
+			}
 			if err != nil {
 				cause = err
 			} else if size != lastSize {

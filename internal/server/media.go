@@ -17,12 +17,13 @@ import (
 func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
 		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
-		src.codec,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL FROM stations s
+		src.codec,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,'') FROM stations s
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
 		LEFT JOIN go_station_sources src ON src.station_id=s.id
-		LEFT JOIN go_retention_policies rp ON rp.station_id=s.id ORDER BY s.name,s.id`)
+		LEFT JOIN go_retention_policies rp ON rp.station_id=s.id LEFT JOIN go_station_streams l ON l.station_id=s.id
+		ORDER BY s.name,s.id`)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
+		failure(w, http.StatusInternalServerError, "The stations cannot be read")
 		return
 	}
 	defer rows.Close()
@@ -33,9 +34,11 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 		var sourceCodec, decision, probedAt sql.NullString
 		var sourceRate, sourceChannels, sourceSampleRate sql.NullInt64
 		var retentionEnabled bool
+		var parentID int64
+		var streamLabel string
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
-			&sourceCodec, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled); err != nil {
-			failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
+			&sourceCodec, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel); err != nil {
+			failure(w, http.StatusInternalServerError, "The stations cannot be read")
 			return
 		}
 		state, stateError, recoveryError := "unavailable", "", ""
@@ -53,10 +56,11 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 			"description": description, "retention_days": retentionDays, "retention_enabled": retentionEnabled,
 			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
 			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack,
-			"source": sourceSummary(sourceCodec, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt)})
+			"source":    sourceSummary(sourceCodec, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt),
+			"parent_id": parentID, "stream_label": streamLabel})
 	}
 	if err := rows.Err(); err != nil {
-		failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
+		failure(w, http.StatusInternalServerError, "The stations cannot be read")
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"stations": stations})
@@ -73,28 +77,28 @@ func stationID(r *http.Request) (int64, error) {
 func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 	id, err := stationID(r)
 	if err != nil {
-		failure(w, http.StatusBadRequest, "Érvénytelen állomás")
+		failure(w, http.StatusBadRequest, "Invalid station")
 		return
 	}
 	var name, slug string
 	err = s.DB.QueryRowContext(r.Context(), "SELECT name,slug FROM stations WHERE id=?", id).Scan(&name, &slug)
 	if errors.Is(err, sql.ErrNoRows) {
-		failure(w, http.StatusNotFound, "Az állomás nem található")
+		failure(w, http.StatusNotFound, "Station not found")
 		return
 	}
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az állomás nem olvasható")
+		failure(w, http.StatusInternalServerError, "The station cannot be read")
 		return
 	}
 	segments, err := archive.Segments(r.Context(), s.DB, id)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az archívum indexe nem olvasható")
+		failure(w, http.StatusInternalServerError, "The archive index cannot be read")
 		return
 	}
 	finalizedRows, err := s.DB.QueryContext(r.Context(), `SELECT f.segment_id FROM go_finalized_segments f
 		JOIN segments s ON s.id=f.segment_id WHERE s.station_id=?`, id)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+		failure(w, http.StatusInternalServerError, "The segment status cannot be read")
 		return
 	}
 	finalized := make(map[int64]bool)
@@ -102,30 +106,30 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		var segmentID int64
 		if err := finalizedRows.Scan(&segmentID); err != nil {
 			finalizedRows.Close()
-			failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+			failure(w, http.StatusInternalServerError, "The segment status cannot be read")
 			return
 		}
 		finalized[segmentID] = true
 	}
 	if err := finalizedRows.Err(); err != nil {
 		finalizedRows.Close()
-		failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+		failure(w, http.StatusInternalServerError, "The segment status cannot be read")
 		return
 	}
 	if err := finalizedRows.Close(); err != nil {
-		failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+		failure(w, http.StatusInternalServerError, "The segment status cannot be read")
 		return
 	}
 	salvaged, err := s.salvagedSegments(r, id)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A szegmensek állapota nem olvasható")
+		failure(w, http.StatusInternalServerError, "The segment status cannot be read")
 		return
 	}
 	var dayStart, dayEnd time.Time
 	if date := r.URL.Query().Get("date"); date != "" {
 		dayStart, err = time.Parse("2006-01-02", date)
 		if err != nil {
-			failure(w, http.StatusBadRequest, "Érvénytelen dátum")
+			failure(w, http.StatusBadRequest, "Invalid date")
 			return
 		}
 		dayEnd = dayStart.Add(24 * time.Hour)
@@ -160,7 +164,7 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 	query += " ORDER BY timestamp_epoch DESC,id DESC LIMIT 1001"
 	rows, err := s.DB.QueryContext(r.Context(), query, args...)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		failure(w, http.StatusInternalServerError, "The track list cannot be read")
 		return
 	}
 	defer rows.Close()
@@ -170,14 +174,14 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		var artist, title, raw, stamp string
 		var epoch, trackDuration float64
 		if err := rows.Scan(&id, &artist, &title, &raw, &stamp, &epoch, &trackDuration); err != nil {
-			failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+			failure(w, http.StatusInternalServerError, "The track list cannot be read")
 			return
 		}
 		tracks = append(tracks, map[string]any{"id": id, "artist": artist, "title": title, "raw_text": raw,
 			"timestamp": stamp, "timestamp_epoch": epoch, "duration_sec": trackDuration})
 	}
 	if err := rows.Err(); err != nil {
-		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		failure(w, http.StatusInternalServerError, "The track list cannot be read")
 		return
 	}
 	truncated := len(tracks) > 1000
@@ -195,22 +199,22 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 	id, err := stationID(r)
 	if err != nil {
-		failure(w, http.StatusBadRequest, "Érvénytelen állomás")
+		failure(w, http.StatusBadRequest, "Invalid station")
 		return
 	}
 	target, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("target_time"))
 	if err != nil {
-		failure(w, http.StatusBadRequest, "Érvénytelen időpont")
+		failure(w, http.StatusBadRequest, "Invalid time")
 		return
 	}
 	segments, err := archive.Segments(r.Context(), s.DB, id)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az archívum indexe nem olvasható")
+		failure(w, http.StatusInternalServerError, "The archive index cannot be read")
 		return
 	}
 	spans, err := archive.Resolve(segments, target, target.Add(time.Nanosecond))
 	if err != nil {
-		failure(w, http.StatusNotFound, "Nincs hanganyag ebben az időpontban")
+		failure(w, http.StatusNotFound, "No audio at this time")
 		return
 	}
 	segment := spans[0].Segment
@@ -231,7 +235,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	track, trackErr := metadata.AtCovered(r.Context(), s.DB, id, target, continuityStart)
 	if trackErr != nil && !errors.Is(trackErr, sql.ErrNoRows) {
-		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		failure(w, http.StatusInternalServerError, "The track list cannot be read")
 		return
 	}
 	var currentTrack any
@@ -250,33 +254,33 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 	raw := strings.TrimPrefix(r.URL.Path, "/api/timeshift/segment/")
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id < 1 {
-		failure(w, http.StatusBadRequest, "Érvénytelen szegmens")
+		failure(w, http.StatusBadRequest, "Invalid segment")
 		return
 	}
 	var path string
 	err = s.DB.QueryRowContext(r.Context(), "SELECT filepath FROM segments WHERE id=? AND status='completed'", id).Scan(&path)
 	if errors.Is(err, sql.ErrNoRows) {
-		failure(w, http.StatusNotFound, "A szegmens nem található")
+		failure(w, http.StatusNotFound, "Segment not found")
 		return
 	}
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A szegmens nem olvasható")
+		failure(w, http.StatusInternalServerError, "The segment cannot be read")
 		return
 	}
 	path, err = archive.SafePath(s.Recordings, path)
 	if err != nil {
-		failure(w, http.StatusNotFound, "A szegmens nem érhető el")
+		failure(w, http.StatusNotFound, "The segment is not available")
 		return
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		failure(w, http.StatusNotFound, "A szegmens nem érhető el")
+		failure(w, http.StatusNotFound, "The segment is not available")
 		return
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		failure(w, http.StatusNotFound, "A szegmens nem érhető el")
+		failure(w, http.StatusNotFound, "The segment is not available")
 		return
 	}
 	switch strings.ToLower(filepath.Ext(path)) {

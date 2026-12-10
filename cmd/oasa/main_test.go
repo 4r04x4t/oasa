@@ -133,6 +133,67 @@ func TestSettingsRejectsAlertChatsWithoutTelegram(t *testing.T) {
 	}
 }
 
+func TestEncoderAndDailyArchiveSettings(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	c, err := settings()
+	if err != nil || c.encoderEffort != "auto" || c.dailyGrace != 2*time.Hour {
+		t.Fatalf("defaults: %q %s %v", c.encoderEffort, c.dailyGrace, err)
+	}
+	for key, values := range map[string][]string{
+		"OASA_ENCODER_EFFORT":      {"11", "-1", "fast"},
+		"OASA_ARCHIVE_DAILY_GRACE": {"49h", "-1h", "two hours"},
+	} {
+		for _, value := range values {
+			t.Setenv(key, value)
+			if _, err := settings(); err == nil {
+				t.Errorf("%s=%q accepted", key, value)
+			}
+		}
+		t.Setenv(key, "")
+	}
+	t.Setenv("OASA_ENCODER_EFFORT", "5")
+	t.Setenv("OASA_ARCHIVE_DAILY_GRACE", "30m")
+	if c, err = settings(); err != nil || c.encoderEffort != "5" || c.dailyGrace != 30*time.Minute {
+		t.Fatalf("explicit: %q %s %v", c.encoderEffort, c.dailyGrace, err)
+	}
+}
+
+func TestRecorderLimitSettings(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	c, err := settings()
+	if err != nil || c.limits.MaxRecorders != 0 || c.limits.MaxCPUPercent != 80 || c.limits.MaxInputKbps != 0 {
+		t.Fatalf("defaults: %+v %v", c.limits, err)
+	}
+	t.Setenv("OASA_MAX_RECORDERS", "6")
+	t.Setenv("OASA_MAX_RECORDER_CPU", "50")
+	t.Setenv("OASA_MAX_INPUT_KBPS", "2000")
+	if c, err = settings(); err != nil || c.limits.MaxRecorders != 6 || c.limits.MaxCPUPercent != 50 || c.limits.MaxInputKbps != 2000 {
+		t.Fatalf("explicit: %+v %v", c.limits, err)
+	}
+	for key, value := range map[string]string{"OASA_MAX_RECORDERS": "-1", "OASA_MAX_RECORDER_CPU": "101", "OASA_MAX_INPUT_KBPS": "lots"} {
+		t.Setenv(key, value)
+		if _, err := settings(); err == nil {
+			t.Errorf("%s=%q accepted", key, value)
+		}
+		t.Setenv(key, "")
+	}
+}
+
+func TestLanguageSetting(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	if c, err := settings(); err != nil || c.language != "en" {
+		t.Fatalf("default language: %q %v", c.language, err)
+	}
+	t.Setenv("OASA_LANGUAGE", "HU")
+	if c, err := settings(); err != nil || c.language != "hu" {
+		t.Fatalf("Hungarian: %q %v", c.language, err)
+	}
+	t.Setenv("OASA_LANGUAGE", "de")
+	if _, err := settings(); err == nil {
+		t.Fatal("unsupported language accepted")
+	}
+}
+
 func TestStreamFinderSettings(t *testing.T) {
 	t.Setenv("OASA_STORAGE", t.TempDir())
 	c, err := settings()

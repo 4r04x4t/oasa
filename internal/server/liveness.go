@@ -3,11 +3,12 @@ package server
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"onlineaudiostreamarchiver/internal/i18n"
 )
 
 // livenessGrace is added to two segment lengths before a station that should
@@ -172,15 +173,15 @@ func shortName(name string) string {
 	return string(runes[:80]) + "…"
 }
 
-func livenessMessage(station StationLiveness, recovered bool) string {
-	last := "nincs ismert lezárt szegmens"
+func livenessMessage(lang string, station StationLiveness, recovered bool) string {
+	last := i18n.T(lang, "no known finalized segment")
 	if station.LastSegmentAt != nil {
-		last = "utolsó lezárt szegmens: " + station.LastSegmentAt.Format("2006-01-02 15:04:05") + " UTC"
+		last = i18n.Tf(lang, "last finalized segment: %s UTC", station.LastSegmentAt.Format("2006-01-02 15:04:05"))
 	}
 	if recovered {
-		return fmt.Sprintf("Rögzítés helyreállt – %d: %s (%s).", station.ID, shortName(station.Name), last)
+		return i18n.Tf(lang, "Recording recovered – %d: %s (%s).", station.ID, shortName(station.Name), last)
 	}
-	return fmt.Sprintf("Rögzítési figyelmeztetés – %d: %s: %d perce nincs új lezárt szegmens (%s, állapot: %s). Ellenőrizze a naplót.",
+	return i18n.Tf(lang, "Recording warning – %d: %s: no new finalized segment for %d minutes (%s, state: %s). Check the log.",
 		station.ID, shortName(station.Name), station.StaleAfterSeconds/60, last, station.RecorderState)
 }
 
@@ -221,11 +222,11 @@ func (s *Server) checkLiveness(ctx context.Context, notifier LivenessNotifier, a
 		case station.State == "stale" && !alerted[station.ID]:
 			alerted[station.ID] = true
 			log.Printf("station %d recording liveness: stale (recorder state %s)", station.ID, station.RecorderState)
-			message = livenessMessage(station, false)
+			message = livenessMessage(s.Language, station, false)
 		case station.State == "ok" && alerted[station.ID]:
 			delete(alerted, station.ID)
 			log.Printf("station %d recording liveness: recovered", station.ID)
-			message = livenessMessage(station, true)
+			message = livenessMessage(s.Language, station, true)
 		case station.State == "idle" && alerted[station.ID]:
 			delete(alerted, station.ID)
 			log.Printf("station %d recording liveness: no longer expected to record", station.ID)

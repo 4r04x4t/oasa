@@ -3,14 +3,20 @@ package server
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"net/http"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/i18n"
 )
 
 //go:embed web/index.html web/app.js web/style.css
 var webFiles embed.FS
 
-func serveWeb(w http.ResponseWriter, r *http.Request) bool {
+// serveWeb serves the embedded interface. The page's lang attribute carries
+// the configured default language; /assets/i18n/<lang>.json serves the
+// translations, which contain no secrets and are needed before login.
+func serveWeb(w http.ResponseWriter, r *http.Request, language string) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false
 	}
@@ -22,6 +28,16 @@ func serveWeb(w http.ResponseWriter, r *http.Request) bool {
 		path, contentType = "web/app.js", "text/javascript; charset=utf-8"
 	case "/assets/style.css":
 		path, contentType = "web/style.css", "text/css; charset=utf-8"
+	case "/assets/i18n/" + i18n.Hungarian + ".json":
+		content, err := json.Marshal(i18n.Dictionary(i18n.Hungarian))
+		if err != nil {
+			http.Error(w, "translations unavailable", http.StatusInternalServerError)
+			return true
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeContent(w, r, "hu.json", time.Time{}, bytes.NewReader(content))
+		return true
 	default:
 		return false
 	}
@@ -29,6 +45,9 @@ func serveWeb(w http.ResponseWriter, r *http.Request) bool {
 	if err != nil {
 		http.Error(w, "application assets unavailable", http.StatusInternalServerError)
 		return true
+	}
+	if path == "web/index.html" && language == i18n.Hungarian {
+		content = bytes.Replace(content, []byte(`<html lang="en">`), []byte(`<html lang="hu">`), 1)
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")

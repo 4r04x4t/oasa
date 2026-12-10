@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
@@ -18,6 +19,8 @@ type TelegramCommands struct {
 	Recorders RecorderManager
 	PublicURL string
 	Exports   string
+	// Language is the reply language ("en" or "hu").
+	Language string
 	// Transcribers enables /transcribe; the bot only queues local jobs.
 	Transcribers map[string]transcribe.Engine
 }
@@ -25,7 +28,7 @@ type TelegramCommands struct {
 func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegram.AcceptedUpdate) (string, error) {
 	switch update.Command {
 	case "help":
-		return "/help - súgó\n/stations - állomások\n/now ID - aktuális cím\n/history ID [OLDAL] - műsorlista\n/archives ID [OLDAL] - archívum\n/jobs - feladatok\n/clip ID KEZDET VÉG - MP3 részlet (UTC, RFC3339, admin)\n/share FELADAT - 24 órás link (admin)\n/start_recording ID és /stop_recording ID - rögzítés (admin)\n/transcribe ID KEZDET VÉG - helyi átirat, legfeljebb 4 óra (admin)\n/transcript FELADAT - átirat", nil
+		return i18n.T(h.Language, "/help - help\n/stations - stations\n/now ID - current title\n/history ID [PAGE] - track history\n/archives ID [PAGE] - archive\n/jobs - jobs\n/clip ID START END - MP3 clip (UTC, RFC3339, admin)\n/share JOB - 24-hour link (admin)\n/start_recording ID and /stop_recording ID - recording (admin)\n/transcribe ID START END - local transcript, at most 4 hours (admin)\n/transcript JOB - transcript"), nil
 	case "clip":
 		return h.queueClip(ctx, tx, update.Argument)
 	case "share":
@@ -56,7 +59,7 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 		if err := rows.Err(); err != nil {
 			return "", err
 		}
-		return telegramText("Állomások", lines), nil
+		return telegramText(h.Language, i18n.T(h.Language, "Stations"), lines), nil
 	case "jobs":
 		rows, err := tx.QueryContext(ctx, `SELECT id,status FROM export_jobs ORDER BY created_at DESC LIMIT 10`)
 		if err != nil {
@@ -96,36 +99,36 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 		if err := rows.Err(); err != nil {
 			return "", err
 		}
-		return telegramText("Feladatok", lines), nil
+		return telegramText(h.Language, i18n.T(h.Language, "Jobs"), lines), nil
 	case "now", "history", "archives", "start", "stop":
 		id, page, ok := telegram.ParseStationPage(update.Argument)
 		if !ok || ((update.Command == "now" || update.Command == "start" || update.Command == "stop") && strings.Contains(update.Argument, ":")) {
-			return "Érvénytelen állomásazonosító.", nil
+			return i18n.T(h.Language, "Invalid station ID."), nil
 		}
 		var name string
 		if err := tx.QueryRowContext(ctx, "SELECT name FROM stations WHERE id=?", id).Scan(&name); errors.Is(err, sql.ErrNoRows) {
-			return "Az állomás nem található.", nil
+			return i18n.T(h.Language, "Station not found."), nil
 		} else if err != nil {
 			return "", err
 		}
 		switch update.Command {
 		case "start", "stop":
 			if h.Recorders == nil {
-				return "A rögzítő nem érhető el.", nil
+				return i18n.T(h.Language, "The recorder is not available."), nil
 			}
 			if err := recordIntent(ctx, tx, id, update.Command == "start"); err != nil {
 				return "", err
 			}
-			return "A rögzítési kérés tartósan bekerült a sorba.", nil
+			return i18n.T(h.Language, "The recording request has been queued durably."), nil
 		case "now":
 			if h.Recorders == nil {
-				return name + ": az aktuális műsor nem érhető el.", nil
+				return i18n.Tf(h.Language, "%s: the current programme is not available.", name), nil
 			}
 			state, track, _ := h.Recorders.CurrentTrack(id)
 			if state != "connected" || track == nil || track.Raw == "" {
-				return name + ": az aktuális műsor ismeretlen.", nil
+				return i18n.Tf(h.Language, "%s: the current programme is unknown.", name), nil
 			}
-			return telegramText(name, []string{track.Raw}), nil
+			return telegramText(h.Language, name, []string{track.Raw}), nil
 		case "history":
 			rows, err := tx.QueryContext(ctx, `SELECT timestamp,raw_text FROM metadata_logs WHERE station_id=?
 				ORDER BY timestamp_epoch DESC,id DESC LIMIT 10 OFFSET ?`, id, (page-1)*10)
@@ -144,7 +147,7 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 			if err := rows.Err(); err != nil {
 				return "", err
 			}
-			return telegramText(fmt.Sprintf("%s - műsorváltozások (%d. oldal)", name, page), lines), nil
+			return telegramText(h.Language, i18n.Tf(h.Language, "%s - track changes (page %d)", name, page), lines), nil
 		case "archives":
 			rows, err := tx.QueryContext(ctx, `SELECT start_time,end_time FROM segments WHERE station_id=? AND status='completed'
 				ORDER BY id DESC LIMIT 10 OFFSET ?`, id, (page-1)*10)
@@ -166,13 +169,13 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 			if h.PublicURL != "" {
 				lines = append(lines, h.PublicURL+"/?station="+strconv.FormatInt(id, 10))
 			}
-			return telegramText(fmt.Sprintf("%s - archívum (%d. oldal)", name, page), lines), nil
+			return telegramText(h.Language, i18n.Tf(h.Language, "%s - archive (page %d)", name, page), lines), nil
 		}
 	}
-	return "Ez a művelet nem támogatott.", nil
+	return i18n.T(h.Language, "This action is not supported."), nil
 }
 
-func telegramText(heading string, lines []string) string {
+func telegramText(lang, heading string, lines []string) string {
 	text := strings.ToValidUTF8(heading, "�")
 	for _, line := range lines {
 		line = strings.ToValidUTF8(line, "�")
@@ -182,7 +185,7 @@ func telegramText(heading string, lines []string) string {
 		text += "\n" + line
 	}
 	if len(lines) == 0 {
-		text += "\nNincs megjeleníthető adat."
+		text += "\n" + i18n.T(lang, "No data to show.")
 	}
 	if len(text) > 4000 {
 		text = text[:4000]
