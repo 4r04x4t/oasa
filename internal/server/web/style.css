@@ -117,3 +117,8 @@ tr.gap-row td { font-style: italic; color: #4a5568; color: light-dark(#4a5568, #
 .tl-programme.observed { fill-opacity: .6; stroke-dasharray: 3 2; }
 .tl-programme.partial { stroke: var(--tl-pending); stroke-width: 1.5; }
 #confirm-dialog { max-width: min(36em, calc(100vw - 2em)); }
+fieldset.station-location { border: 1px solid #c6cedb; border-color: light-dark(#c6cedb, #5b687b); border-radius: .25rem; margin: 0; }
+.finder-variants { padding-left: 1rem; list-style: square; }
+.finder-group > strong { font-size: 1.05em; }
+.finder-titles.ok { color: #1d6b32; color: light-dark(#1d6b32, #8fd6a0); }
+input.finder-filter { margin: .5rem 0 .25rem; }

@@ -996,21 +996,161 @@ $("credentials-form").addEventListener("submit", async (event) => {
   } catch (err) { notice(err.message); }
 });
 
+// ---- Stream finder ----
+// finderState keeps the last request and everything it found, so "Check
+// more" can continue it. finderHint is the page scanned last for the station
+// being edited, sent with name searches for that station only; the server
+// uses it only when the search is about that site.
+const finderState = { body: null, candidates: [], result: null, busy: false };
+let finderHint = null;
+
+// finderStationKey identifies the station in the form ("" for a new one).
+function finderStationKey() {
+  return $("station-form").dataset.edit || "";
+}
+
+// Where a candidate address came from, as the server names it.
+function finderSource(found) {
+  switch (found) {
+    case "audio tag": return t("audio tag");
+    case "source tag": return t("source tag");
+    case "video tag": return t("video tag");
+    case "player setting": return t("player setting");
+    case "player script": return t("player script");
+    case "embedded player": return t("embedded player");
+    case "link": return t("link");
+    case "page text": return t("page text");
+    case "playlist": return t("playlist");
+    case "given address": return t("given address");
+    case "mount in a status address": return t("mount in a status address");
+    case "player page": return t("player page");
+    case "site script": return t("site script");
+    case "status data": return t("status data");
+    default: return found || "";
+  }
+}
+
+// hlsCodecName names the audio codec of an HLS CODECS attribute.
+function hlsCodecName(codecs) {
+  const first = (codecs || "").split(",")[0].trim().toLowerCase();
+  return { "mp4a.40.2": "AAC", "mp4a.40.5": "HE-AAC", "mp4a.40.29": "HE-AACv2", "mp4a.40.34": "MP3", "mp4a.6b": "MP3", "opus": "Opus", "flac": "FLAC", "ac-3": "AC-3", "ec-3": "E-AC-3" }[first] || first.toUpperCase();
+}
+
+function finderCodec(c) {
+  if (c.kind === "hls") return hlsCodecName(c.codec);
+  return c.codec ? codecName(c.codec, c.profile) : "";
+}
+
+function finderKbit(rate) {
+  return `${Math.round(rate / 1000)} kbit/s`;
+}
+
+// describeCandidate lists format, quality and origin of one candidate.
 function describeCandidate(c) {
   const parts = [];
   parts.push(t({ audio: "audio stream", hls: "HLS", playlist: "playlist", page: "web page" }[c.kind] || "unknown"));
-  if (c.codec) parts.push(codecName(c.codec, c.profile));
+  let codec = finderCodec(c);
+  if (codec && c.container === "ogg") codec = t("{codec} in Ogg", { codec });
+  if (codec) parts.push(codec);
+  if (/^flac$/i.test(c.codec || "")) parts.push(t("lossless"));
   const rate = c.bit_rate || c.directory_bit_rate;
-  if (rate) parts.push(`${Math.round(rate / 1000)} kbit/s${c.bit_rate ? "" : " " + t("(per directory)")}`);
+  if (rate) parts.push(finderKbit(rate) + (c.bit_rate ? "" : " " + t("(per directory)")));
+  else if (c.verified) parts.push(t("bit rate unknown"));
+  if (c.kind === "hls" && c.variants && c.variants.length > 1) {
+    parts.push(t("{n} variants: {rates}", { n: c.variants.length, rates: c.variants.map((v) => v.bit_rate ? Math.round(v.bit_rate / 1000) : "?").join(" / ") + " kbit/s" }));
+  }
   if (c.channels) parts.push(c.channels === 1 ? t("mono") : c.channels === 2 ? t("stereo") : t("{n} channels", { n: c.channels }));
   if (c.sample_rate) parts.push(`${c.sample_rate / 1000} kHz`);
+  if (c.directory_codec && c.codec && c.kind !== "hls" && c.directory_codec.toLowerCase() !== c.codec.toLowerCase()) {
+    parts.push(t("the directory says {codec}", { codec: c.directory_codec }));
+  }
   if (c.verified) parts.push(c.live ? t("live, verified") : t("verified"));
-  if (c.country) parts.push(c.country);
-  parts.push(t("found in: {where}", { where: t(c.found) }));
+  parts.push(t("found in: {where}", { where: finderSource(c.found) }));
   return parts.join(" · ");
 }
 
-function showFinderResult(data) {
+// finderTitles says whether track titles can be read from the stream.
+function finderTitles(c) {
+  const sample = c.metadata_sample ? ` “${c.metadata_sample}”` : "";
+  switch (c.metadata) {
+    case "icy": return t("Track titles: yes") + sample;
+    case "icy-empty": return t("Track titles: sent, but empty");
+    case "icy-station": return t("Track titles: only the station name or address") + sample;
+    case "icy-unknown": return t("Track titles: announced, none seen during the check");
+    case "ogg": return t("Track titles in Ogg comments; OASA records ICY titles only") + sample;
+    case "hls-daterange": return t("Track titles in the HLS playlist; OASA records ICY titles only");
+    case "hls-id3": return t("Track titles in HLS ID3 tags; OASA records ICY titles only");
+    case "none": return t("Track titles: none");
+    default: return "";
+  }
+}
+
+function finderStream(c) {
+  return c.verified && (c.kind === "audio" || c.kind === "hls");
+}
+
+function finderHost(raw) {
+  try { return new URL(raw).hostname; } catch { return raw; }
+}
+
+function finderVariant(c, groupName) {
+  const item = document.createElement("li");
+  const head = document.createElement("strong");
+  const rate = c.bit_rate || c.directory_bit_rate;
+  head.textContent = [finderCodec(c), rate ? finderKbit(rate) : ""].filter(Boolean).join(" ") || t("stream");
+  const address = document.createElement("code");
+  address.textContent = c.url;
+  const details = document.createElement("small");
+  details.textContent = describeCandidate(c) + (c.problem ? ` · ${t(c.problem)}` : "");
+  item.append(head, " ", address, details);
+  const titles = finderTitles(c);
+  if (titles) {
+    const line = document.createElement("small");
+    line.className = c.metadata === "icy" ? "finder-titles ok" : "finder-titles";
+    line.textContent = titles;
+    item.appendChild(line);
+  }
+  if (c.alternates && c.alternates.length) {
+    const line = document.createElement("small");
+    line.textContent = t("Also reachable as: {list}", { list: c.alternates.join(", ") });
+    item.appendChild(line);
+  }
+  item.appendChild(button(t("Use"), () => {
+    const form = $("station-form");
+    form.elements.stream_url.value = c.url;
+    // Only a real station name is filled in, never an address fragment.
+    if (!form.elements.name.value && groupName) form.elements.name.value = groupName;
+    notice(t("Stream address filled in; save the station."));
+    form.elements.stream_url.focus();
+  }));
+  if (!$("extra-stream").hidden) {
+    item.appendChild(button(t("Add as extra stream"), () => {
+      $("extra-url").value = c.url;
+      $("extra-label").value = [finderCodec(c), rate ? `${Math.round(rate / 1000)}k` : ""].filter(Boolean).join(" ").slice(0, 40) || "extra";
+      $("extra-label").focus();
+    }));
+  }
+  return item;
+}
+
+function finderOther(c) {
+  const item = document.createElement("li");
+  const title = document.createElement("strong");
+  title.textContent = c.name || c.label || finderHost(c.url);
+  const address = document.createElement("code");
+  address.textContent = c.url;
+  const details = document.createElement("small");
+  details.textContent = c.kind === "metadata"
+    ? t("Now-playing or station data (not audio)") + " · " + t("found in: {where}", { where: finderSource(c.found) })
+    : describeCandidate(c) + (c.problem ? ` · ${t(c.problem)}` : "");
+  item.append(title, " ", address, details);
+  return item;
+}
+
+// renderFinder shows working streams grouped by channel, with the bit rate
+// variants of a channel side by side, and everything else folded away.
+function renderFinder() {
+  const data = finderState.result;
   const box = $("finder-results");
   box.replaceChildren();
   for (const text of data.notes || []) {
@@ -1018,49 +1158,101 @@ function showFinderResult(data) {
     p.textContent = t(text);
     box.appendChild(p);
   }
-  if (!data.candidates.length) {
+  if (data.query) {
+    const p = document.createElement("p");
+    p.textContent = t("Searched the directories for: {name}", { name: data.query });
+    box.appendChild(p);
+  }
+  if (data.hint) {
+    const p = document.createElement("p");
+    p.textContent = t("Hits related to {site} are ranked first.", { site: data.hint });
+    box.appendChild(p);
+  }
+  const streams = finderState.candidates.filter(finderStream);
+  const others = finderState.candidates.filter((c) => !finderStream(c));
+  if (!finderState.candidates.length) {
     const p = document.createElement("p");
     p.textContent = t("No results.");
     box.appendChild(p);
   }
+  // Stations of different countries may share a name: group by both.
+  const groups = new Map();
+  for (const c of streams) {
+    const name = c.group || c.name || c.label || finderHost(c.url);
+    const key = `${name}\u0000${c.country || ""}`;
+    if (!groups.has(key)) groups.set(key, { name, members: [] });
+    groups.get(key).members.push(c);
+  }
   const list = document.createElement("ul");
   list.className = "finder-list";
-  for (const c of data.candidates) {
+  if (groups.size > 4) {
+    const filter = document.createElement("input");
+    filter.type = "search";
+    filter.className = "finder-filter";
+    filter.placeholder = t("Filter the results");
+    filter.setAttribute("aria-label", t("Filter the results"));
+    filter.addEventListener("input", () => {
+      const query = filter.value.trim().toLowerCase();
+      for (const item of list.children) item.hidden = Boolean(query) && !item.dataset.search.includes(query);
+    });
+    const count = document.createElement("small");
+    count.textContent = t("{n} channels or stations found", { n: groups.size });
+    box.append(filter, count);
+  }
+  for (const { name, members } of groups.values()) {
+    members.sort((a, b) => (b.bit_rate || b.directory_bit_rate || 0) - (a.bit_rate || a.directory_bit_rate || 0));
     const item = document.createElement("li");
+    item.className = "finder-group";
+    item.dataset.search = [name, ...members.map((c) => `${c.name || ""} ${c.url} ${c.country || ""}`)].join(" ").toLowerCase();
     const title = document.createElement("strong");
-    title.textContent = c.name || new URL(c.url).hostname;
-    const address = document.createElement("code");
-    address.textContent = c.url;
-    const details = document.createElement("small");
-    details.textContent = describeCandidate(c) + (c.problem ? ` · ${t(c.problem)}` : "");
-    item.append(title, " ", address, details);
-    if (c.verified) {
-      item.appendChild(button(t("Use"), () => {
-        const form = $("station-form");
-        form.elements.stream_url.value = c.url;
-        if (!form.elements.name.value && c.name) form.elements.name.value = c.name;
-        notice(t("Stream address filled in; save the station."));
-        form.elements.stream_url.focus();
-      }));
-      if (!$("extra-stream").hidden) {
-        item.appendChild(button(t("Add as extra stream"), () => {
-          $("extra-url").value = c.url;
-          $("extra-label").value = [c.codec ? c.codec.toUpperCase() : "", c.bit_rate ? `${Math.round(c.bit_rate / 1000)}k` : ""].filter(Boolean).join(" ") || "extra";
-          $("extra-label").focus();
-        }));
-      }
-    }
-    if (c.homepage) {
+    title.textContent = name;
+    item.appendChild(title);
+    const facts = [];
+    const country = members.find((c) => c.country);
+    if (country) facts.push(country.country);
+    if (members.some((c) => c.same_site)) facts.push(t("served from the station's own domain"));
+    if (members.length > 1) facts.push(t("{n} variants", { n: members.length }));
+    if (facts.length) item.append(" ", facts.join(" · "));
+    const homepage = members.find((c) => c.homepage);
+    if (homepage) {
       const link = document.createElement("a");
-      link.href = c.homepage;
+      link.href = homepage.homepage;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       link.textContent = t("Station page");
-      item.appendChild(link);
+      item.append(" ", link);
     }
+    const variants = document.createElement("ul");
+    variants.className = "finder-variants";
+    // The group name fills the station name only when it comes from a
+    // station name, not from an address.
+    const stationName = members.some((c) => c.name) ? name : "";
+    for (const c of members) variants.appendChild(finderVariant(c, stationName));
+    item.appendChild(variants);
     list.appendChild(item);
   }
   box.appendChild(list);
+  if (data.unchecked) {
+    box.appendChild(finderButton(t("Check {n} more addresses", { n: data.unchecked }), () => runFinder("more")));
+  }
+  if (others.length) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = t("{n} other addresses (not audio, or not working)", { n: others.length });
+    const rest = document.createElement("ul");
+    rest.className = "finder-list";
+    for (const c of others) rest.appendChild(finderOther(c));
+    details.append(summary, rest);
+    box.appendChild(details);
+  }
+  if (finderState.body && finderState.body.page_url && !streams.length) {
+    box.appendChild(finderButton(t("Search the directories for this site"), () => {
+      let site = finderState.body.page_url;
+      try { site = new URL(site).origin + "/"; } catch { /* keep the address as typed */ }
+      $("finder-input").value = site;
+      return runFinder("search");
+    }));
+  }
   if (data.links && data.links.length) {
     const p = document.createElement("p");
     p.textContent = t("Manual search in your browser:") + " ";
@@ -1077,6 +1269,40 @@ function showFinderResult(data) {
   }
 }
 
+// finderButton is a button of the finder results; like the search buttons,
+// it is disabled while a finder request runs.
+function finderButton(label, action) {
+  const b = button(label, action);
+  b.classList.add("finder-action");
+  b.disabled = finderState.busy;
+  return b;
+}
+
+function setFinderBusy(busy) {
+  finderState.busy = busy;
+  for (const b of [$("finder-page"), $("finder-search"), ...document.querySelectorAll("#finder-results .finder-action")]) b.disabled = busy;
+}
+
+const finderNoStreamNote = "No working stream address was found on the page or on the player pages it links to. Addresses that the page loads later with JavaScript cannot be seen; try the directories.";
+
+function showFinderResult(data, append) {
+  if (!append) finderState.candidates = [];
+  const seen = new Set(finderState.candidates.map((c) => c.url));
+  for (const c of data.candidates || []) {
+    if (!seen.has(c.url)) { seen.add(c.url); finderState.candidates.push(c); }
+  }
+  // A later batch keeps the notes of the earlier ones; the "nothing found"
+  // note goes once any batch found a working stream.
+  if (append && finderState.result) {
+    const notes = [...(finderState.result.notes || [])];
+    for (const note of data.notes || []) if (!notes.includes(note)) notes.push(note);
+    data = { ...finderState.result, ...data, notes };
+  }
+  if (finderState.candidates.some(finderStream)) data = { ...data, notes: (data.notes || []).filter((note) => note !== finderNoStreamNote) };
+  finderState.result = data;
+  renderFinder();
+}
+
 // A custom User-Agent is at most 256 printable ASCII characters; the server
 // checks it again.
 function validUserAgent(value) {
@@ -1084,26 +1310,42 @@ function validUserAgent(value) {
 }
 
 async function runFinder(mode) {
-  const value = $("finder-input").value.trim();
-  if (!value) throw new Error(t("Enter a web page or station name."));
-  const asPage = mode === "page" || (mode === "auto" && /^https?:\/\//i.test(value));
-  if (!validUserAgent($("station-user-agent").value.trim())) throw new Error(t("The User-Agent may contain only printable ASCII characters, at most 256."));
-  if (asPage && !/^https?:\/\//i.test(value)) throw new Error(t("The web page address must start with http:// or https://."));
-  const buttons = [$("finder-page"), $("finder-search")];
-  buttons.forEach((b) => { b.disabled = true; });
-  $("finder-results").textContent = t("Searching; this can take up to half a minute…");
-  try {
+  if (finderState.busy) return;
+  const more = mode === "more";
+  let body;
+  if (more) {
+    if (!finderState.body || !finderState.result) return;
+    body = { ...finderState.body, offset: finderState.result.next_offset };
+  } else {
+    const value = $("finder-input").value.trim();
+    if (!value) throw new Error(t("Enter a web page or station name."));
+    const asPage = mode === "page" || (mode === "auto" && /^https?:\/\//i.test(value));
+    if (!validUserAgent($("station-user-agent").value.trim())) throw new Error(t("The User-Agent may contain only printable ASCII characters, at most 256."));
+    if (asPage && !/^https?:\/\//i.test(value)) throw new Error(t("The web page address must start with http:// or https://."));
     // The form's User-Agent is used for the page and the candidate streams,
     // never for the directory services.
     const ua = $("station-user-agent").value.trim();
-    const body = asPage ? { page_url: value } : { query: value };
+    body = asPage ? { page_url: value } : { query: value };
+    if (!asPage && finderHint && finderHint.station === finderStationKey()) body.hint_url = finderHint.page;
     if (ua) body.user_agent = ua;
-    showFinderResult(await request("/api/stream-finder", "POST", body));
+  }
+  setFinderBusy(true);
+  const status = document.createElement("p");
+  status.textContent = t("Searching; this can take up to half a minute…");
+  if (more) $("finder-results").appendChild(status);
+  else $("finder-results").replaceChildren(status);
+  try {
+    const data = await request("/api/stream-finder", "POST", body);
+    if (!more) finderState.body = body;
+    // Only a page that was scanned successfully becomes the hint.
+    if (body.page_url && !more) finderHint = { page: body.page_url, station: finderStationKey() };
+    setFinderBusy(false);
+    showFinderResult(data, more);
   } catch (err) {
-    $("finder-results").textContent = "";
+    status.remove();
     throw err;
   } finally {
-    buttons.forEach((b) => { b.disabled = false; });
+    setFinderBusy(false);
   }
 }
 
@@ -1357,6 +1599,7 @@ $("settings-details").addEventListener("toggle", () => {
 function resetStationForm() {
   const form = $("station-form");
   form.reset();
+  finderHint = null;
   delete form.dataset.edit;
   delete form.dataset.retentionWas;
   form.elements.slug.readOnly = false;

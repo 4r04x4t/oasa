@@ -56,8 +56,24 @@ func TestStreamFinderEndpoint(t *testing.T) {
 	if code != http.StatusOK || len(out["links"].([]any)) != 2 || len(out["candidates"].([]any)) != 0 {
 		t.Errorf("no directories: %d %v", code, out)
 	}
+	for _, body := range []string{`{"query":"Test FM","offset":-1}`, `{"query":"Test FM","offset":99999}`} {
+		if code, _ := post("admin", body); code != http.StatusBadRequest {
+			t.Errorf("%s: %d", body, code)
+		}
+	}
+	if code, _ := post("admin", `{"query":"Test FM","offset":16,"hint_url":"https://test.example/"}`); code != http.StatusOK {
+		t.Errorf("offset and hint: %d", code)
+	}
+	// A second search waits for the running one, up to finderWait.
+	defer func(old time.Duration) { finderWait = old }(finderWait)
+	finderWait = 100 * time.Millisecond
 	s.finderBusy.Store(true)
 	if code, _ := post("admin", `{"query":"Test FM"}`); code != http.StatusTooManyRequests {
 		t.Errorf("concurrent search allowed: %d", code)
+	}
+	finderWait = 5 * time.Second
+	time.AfterFunc(300*time.Millisecond, func() { s.finderBusy.Store(false) })
+	if code, _ := post("admin", `{"query":"Test FM"}`); code != http.StatusOK {
+		t.Errorf("waiting search did not run after the first finished: %d", code)
 	}
 }

@@ -77,6 +77,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   length, format, size, status and gaps.
 - Telegram: `/clip_opus`, `/clip_flac` and `/clip_copy` (and `/clip_mp3`,
   the same as `/clip`).
+- Stream finder: each candidate says whether track titles are available
+  (ICY StreamTitle sampled during the check: present, empty, only the station
+  name or address, or none; titles in Ogg comments and in HLS DATERANGE or ID3
+  tags are noted as not recorded by OASA), and streams with titles rank
+  higher. Results are grouped by channel with bit rate variants side by side,
+  each with its own Use and Add as extra stream buttons; a filter box appears
+  for many channels. HLS candidates list their variants and get a name from
+  the playlist or the address. A scan now also finds player data attributes
+  (`data-src-hd`, `data-stream`), mounts named in status URLs
+  (`mount=%2Flive.mp3`) and stream settings in JSON, and when a page has no
+  working stream it follows one level of linked player or "Listen" pages,
+  further same-site scripts and JSON status replies (bounded, same address
+  checks). Directory hits are ranked by name similarity and by the scanned
+  site's domain, country and language; a domain such as `kissfm.ua` can be
+  searched; unrelated hits are dropped when enough related ones exist.
+
 - Per-station time zone (IANA name, default UTC) for display: the timeline,
   track lists, input fields, transcript list, daily notes files, Archive.org
   descriptions and Telegram replies show station time with its UTC offset
@@ -384,6 +400,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   send explicit audio content types; clips in the original format can be
   published to Archive.org with their own file extension. A failed clip
   shows a specific reason when the recordings cannot be kept unchanged.
+- Stream finder: a page scan checks 32 addresses per request (was 12) and a
+  directory search 16; addresses beyond that are no longer dropped silently:
+  the result reports how many were not checked, and "Check N more addresses"
+  checks the next batch (`offset` in `POST /api/stream-finder`; `hint_url`
+  passes the scanned page to a directory search). The same mount reached over
+  http and https or on another port is shown once, preferring a working https
+  address. Now-playing and station APIs are labelled as such instead of as
+  failed audio, and addresses that are not audio are folded into a separate
+  list. FLAC is shown with its container and "bit rate unknown". A second
+  search waits up to 30 seconds for a running one before answering 429 (now
+  with `Retry-After`).
+
 - Track list TXT downloads and Telegram `/history` and `/archives` show
   readable station-time and UTC stamps instead of raw RFC3339; the track list
   CSV gains `local_time` and `time_zone` columns at the end. Labels in the web
@@ -459,6 +487,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segments remain readable.
 
 ### Fixed
+
+- Stream finder: HLS master playlists with `AVERAGE-BANDWIDTH` showed a
+  corrupted bit rate (65945 and 64190 read as 6594564190 bit/s) and could pick
+  the wrong best variant; attributes are now parsed whole. Latin-1 ICY names
+  are no longer shown with missing letters, and a background `<video>` file
+  is no longer offered as a candidate.
+- Stream finder review fixes: Ogg title detection read the wrong bytes after
+  any non-ASCII byte (as in every real Ogg page) and could crash the whole
+  program on a chained Ogg stream; it now searches the original bytes and
+  checks bounds first. A scanned page is used to rank directory hits only for
+  the same station and only when the search is about that site, and the
+  result says so. An https address on another port replaces a working http
+  stream only when it probes as the same format. The finder's buttons are
+  disabled while a request runs, and a later batch no longer replaces the
+  notes of earlier ones or claims that the page has no stream. Directory
+  stations of different countries that share a name are no longer merged
+  into one group; a group set by a directory survives http/https folding.
+  `/listen/`, `/live/`, `/stream/` and `/radio/` links are followed as player
+  pages. A station API whose base address and path appear separately in a
+  script (`RestApiUrl` plus `"/api/..."`) is read, and JSON replies found
+  while following links are read for streams too (tested with local
+  fixtures only). **Use** no longer fills an address fragment or host name
+  as the station name. Names such as `Hit.FM` or `Radio.Record` are searched
+  as names, not as domains.
 
 - Recording no longer fails on servers that send a burst of buffered audio
   when a listener connects (most Icecast servers, e.g. SomaFM). The first

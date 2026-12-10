@@ -495,9 +495,34 @@ separate step.
   elements, links, embedded player settings, at most three embedded players
   (`iframe`) and four player scripts. It expands PLS/M3U playlists and
   recognizes HLS URLs. If the URL itself is a stream or playlist, it checks
-  that.
+  that. Player data attributes such as `data-src-hd` or `data-stream` count
+  as stream addresses, and a mount named in a status or now-playing address
+  (`mount=%2Flive.mp3`) is tried on the stream server the page uses. When the
+  page has no working stream, it also reads, one level deep, at most two
+  linked web player or "Listen" pages (on the same site, or whose address
+  says player/listen; a `/listen/` or `/live/` link that answers with a web
+  page counts too), up to three further scripts of the same site, up to four
+  station API addresses that a script builds from an API base setting (such
+  as `RestApiUrl="https://api.example:5002"`) and an API path written in the
+  same script (`"/api/v1.0/radio/items/get"`), and the JSON status replies it
+  found; JSON replies found this way are read once more. All requests go
+  through the same address checks. An API path assembled from pieces at run
+  time is still not seen, and this was tested with local fixtures only, not
+  against the live broadcaster sites.
 - **Search directories**: it sends the name to the radio-browser.info public
-  API and to the rcast.net search. The FMSTREAM and Streaming Radio
+  API and to the rcast.net search. Hits are ranked by how closely their name
+  matches and, after a page scan for the same station, by the scanned site:
+  hits whose homepage or stream is on that domain come first, then the
+  country of its country-code domain and the page language. The scanned
+  site is used only while the same station is open in the form and only
+  when the search is about that site (the name resembles its domain, or a
+  directory lists a hit on it); the result then says so. Unrelated hits are
+  dropped when enough related ones exist. A web address or domain (for
+  example `kissfm.ua`, `www.hit.fm` or `https://hit.fm/`) as the search text
+  is searched by the name in its page title, or the domain name; "Search the
+  directories for this site" after an empty page scan does this. A name with
+  a dot and capitals, such as `Hit.FM` or `Radio.Record`, is searched as a
+  name; to search such a site, type it in lower case or as an address. The FMSTREAM and Streaming Radio
   Directories lists appear only as links and open in your own browser; the
   program does not read them (FMSTREAM loads the URLs from its own script
   rather than writing them into the page).
@@ -508,7 +533,41 @@ downloaded bytes only, without network access. A URL counts as live if it
 sends an ICY header or has no declared length; a finite file (for example a
 podcast) gets a warning. A stream whose name matches the page title is moved
 to the front, so on a broadcaster page that lists several channels, the
-station's own channel comes first.
+station's own channel comes first; among equal streams, one with track
+titles comes before one without.
+
+The check requests ICY metadata and reads the first StreamTitle within the
+same 256 KiB, so each result says whether track titles are available: yes
+(with a sample), sent but empty, only the station name or a web address, or
+none. Titles in Ogg comments (FLAC, Vorbis, Opus) and in HLS (EXT-X-DATERANGE
+tags, or ID3 tags in a segment, for which one media playlist and 32 KiB of
+one segment are read) are also reported, with the note that OASA records ICY
+titles only. ICY names and titles in Latin-1 are shown correctly. HLS masters
+show the best variant's bit rate (`AVERAGE-BANDWIDTH` is no longer mistaken
+for `BANDWIDTH`) and all variants. FLAC is shown with its container ("FLAC in
+Ogg, lossless") and "bit rate unknown" when the stream does not say.
+
+Results are grouped by channel: streams whose name (or, without a name, the
+address label such as `phonk96` or `KissFM_HD`) differs only in quality, bit
+rate or codec words are shown together with their variants side by side,
+each with its own **Use** and **Add as extra stream** button; **Use** fills
+in the channel name when the stream or directory gives one (not an address
+fragment or host name). Directory stations of different countries that share
+a name ("Kiss FM" in Germany and in Ukraine) are separate groups, each with
+its country. The same mount reached over http and https or on another port
+is shown once, preferring https; for a few working http streams the finder
+also tries https (same port, then 443) with a 16 KiB read. A move from a
+non-default http port to another https port is made only when the https
+reply probes as the same codec, sample rate, channel count and bit rate,
+because a shared server may run another station there.
+Now-playing and station APIs (JSON replies) are labelled as such, and
+addresses that are not audio or do not work are folded into a separate list.
+With more than four channels a filter box appears. A page scan checks 32
+addresses per request and a directory search 16; when more were found, the
+result says how many and **Check N more addresses** checks the next batch;
+the finder's buttons are disabled while a request runs, and notes of earlier
+batches are kept. If another search is running, the request waits up to 30
+seconds for it.
 
 Security: only an admin can start it, one search runs at a time, and it saves
 nothing. Loopback, private, link-local and other non-public addresses are
@@ -523,8 +582,13 @@ filled in, the scan sends that value to the station page, its players and
 scripts and every candidate stream (see [Custom User-Agent](#custom-user-agent)),
 but never to the radio-browser.info or rcast.net APIs.
 
-Limitations: it does not see URLs loaded later by JavaScript (the directories
-may help in that case); it checks at most 12 candidates; "works" is only true
+Limitations: it does not see URLs that a page builds later in JavaScript
+(for example from a REST API base address in an app bundle); the directories
+may help in that case. Channel grouping is a name heuristic and can join or
+split channels wrongly; it does not read a site's own channel catalog. A
+single StreamTitle sample cannot show that a title never changes. These
+behaviours are tested only against simulated servers, not against the real
+stations they were modelled on. "Works" is only true
 at the moment of the check; directory data comes from third parties, and the
 operator must judge whether recording the found stream is lawful.
 A candidate from a server that sends an invalid header (for example a control

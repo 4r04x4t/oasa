@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // found is a possible stream address with the reason it was picked up.
@@ -17,9 +18,12 @@ type found struct {
 }
 
 var (
-	absoluteURL   = regexp.MustCompile(`https?://[^\s"'<>\\` + "`" + `(){}\[\]|^]{3,}`)
-	attributeURL  = regexp.MustCompile(`(?i)\b(src|href|data-[a-z0-9_-]+|content|value|stream|url|file)\s*=\s*["']([^"'<>]+)["']`)
-	jsonURL       = regexp.MustCompile(`(?i)["'](?:src|url|file|stream|streamurl|stream_url|mp3|aac|ogg|hls|m3u8|audio)["']\s*:\s*["']([^"'\s]+)["']`)
+	absoluteURL  = regexp.MustCompile(`https?://[^\s"'<>\\` + "`" + `(){}\[\]|^]{3,}`)
+	attributeURL = regexp.MustCompile(`(?i)\b(src|href|data-[a-z0-9_-]+|content|value|stream|url|file)\s*=\s*["']([^"'<>]+)["']`)
+	jsonURL      = regexp.MustCompile(`(?i)["'](?:src|url|file|stream|streamurl|stream_url|mp3|aac|ogg|hls|m3u8|audio)["']\s*:\s*["']([^"'\s]+)["']`)
+	// jsonStreamKey is a setting whose name mentions a stream, such as
+	// "highQualityStream", "stream_320" or "hlsUrl".
+	jsonStreamKey = regexp.MustCompile(`(?i)["'][a-z0-9_-]*(?:stream|audio|listen|mp3|aac|hls|icecast)[a-z0-9_-]*["']\s*:\s*["'](https?://[^"'\s]+)["']`)
 	tagSource     = regexp.MustCompile(`(?is)<(audio|source|video)\b[^>]*?\bsrc\s*=\s*["']([^"'<>]+)["']`)
 	iframeSource  = regexp.MustCompile(`(?is)<iframe\b[^>]*?\bsrc\s*=\s*["']([^"'<>]+)["']`)
 	scriptSource  = regexp.MustCompile(`(?is)<script\b[^>]*?\bsrc\s*=\s*["']([^"'<>]+)["']`)
@@ -90,16 +94,17 @@ var (
 		"ó", "o", "ò", "o", "ô", "o", "ö", "o", "õ", "o", "ő", "o", "ø", "o", "ú", "u", "ù", "u", "û", "u",
 		"ü", "u", "ű", "u", "ů", "u", "ç", "c", "č", "c", "ć", "c", "ñ", "n", "ń", "n", "ň", "n", "ř", "r",
 		"š", "s", "ś", "s", "ş", "s", "ß", "ss", "ž", "z", "ź", "z", "ż", "z", "ý", "y", "ł", "l", "đ", "d", "ď", "d", "ť", "t")
-	nonWord = regexp.MustCompile(`[^a-z0-9]+`)
 )
 
+// stopWords are too common in station names to identify one.
+var stopWords = map[string]bool{"radio": true, "live": true, "online": true, "the": true, "радио": true, "радіо": true}
+
 // words lowercases, removes common Latin diacritics and splits text into
-// words of at least three characters.
+// words of at least three letters or digits, in any script.
 func words(text string) []string {
-	text = nonWord.ReplaceAllString(folding.Replace(strings.ToLower(text)), " ")
 	var out []string
-	for _, word := range strings.Fields(text) {
-		if len(word) >= 3 && word != "radio" && word != "live" && word != "online" && word != "the" {
+	for _, word := range tokens(text) {
+		if utf8.RuneCountInString(word) >= 3 && !stopWords[word] {
 			out = append(out, word)
 		}
 	}
@@ -166,14 +171,62 @@ func score(u *url.URL) int {
 	return points
 }
 
+var (
+	// strongDataAttribute names data attributes that players use for stream
+	// addresses (data-src-hd, data-stream, data-audio, ...). A plain
+	// data-src is often a lazily loaded image and gets no bonus.
+	strongDataAttribute = regexp.MustCompile(`^data-(src-[a-z0-9_-]+|stream[a-z0-9_-]*|audio[a-z0-9_-]*|mp3|aac|ogg|hls[a-z0-9_-]*|sound[a-z0-9_-]*|radio[a-z0-9_-]*|listen[a-z0-9_-]*|file-[a-z0-9_-]+|url-[a-z0-9_-]+)$`)
+	// mountParameter is a mount point named in a status or now-playing URL,
+	// as Icecast, Centova and MSCP panels use (mount=%2Flive.mp3).
+	mountParameter = regexp.MustCompile(`(?i)[?&](?:mount|mountpoint|mount_point)=([^&#"'\s<>]+)`)
+	anchorTag      = regexp.MustCompile(`(?is)<a\b([^>]*)>(.*?)</a>`)
+	hrefAttribute  = regexp.MustCompile(`(?is)\bhref\s*=\s*["']([^"'<>]+)["']`)
+	// playerWord marks a link to a web player or a "Listen" page, in some
+	// common languages.
+	playerWord     = regexp.MustCompile(`(?i)(listen|player|\bplay\b|hallgat|élő|слуша|слуха|почути|слухати|écout|ecout|hören|anhören|ascolta|escuch|ouvir|počúva|poslech|słuchaj|luister|lyssna|kuuntele)`)
+	playerURL      = regexp.MustCompile(`(?i)(player|listen|(^|[./-])play([./-]|$))`)
+	htmlLang       = regexp.MustCompile(`(?is)<html\b[^>]*?\blang\s*=\s*["']?([a-zA-Z]{2,3})`)
+	pageExtensions = map[string]bool{"": true, ".html": true, ".htm": true, ".php": true, ".asp": true, ".aspx": true, ".jsp": true}
+)
+
+// ignored reports addresses that are never streams: social networks, CDNs
+// of web libraries, images, styles and the like.
+func ignored(u *url.URL) bool {
+	return ignoredHosts.MatchString(strings.ToLower(u.Hostname())) || ignoredExtensions[strings.ToLower(path.Ext(u.Path))]
+}
+
+// pageScan is what one page or script yielded.
+type pageScan struct {
+	candidates []found
+	frames     []string
+	// scripts look like player code; otherScripts are further scripts of
+	// the same site, read only when nothing else worked.
+	scripts, otherScripts []string
+	// players are links to a web player or "Listen" page, followed one
+	// level when the page itself has no working stream.
+	players []string
+	// apis are station API addresses built from an API base address in a
+	// script (RestApiUrl = "https://api.example:5002") and an API path
+	// written in the same script ("/api/v1.0/radio/items/get").
+	apis []string
+	lang string
+}
+
 // extract returns ranked candidate stream URLs from page text, plus frames
 // and player scripts worth reading next.
 func extract(base *url.URL, page string) (candidates []found, frames, scripts []string) {
+	scan := extractPage(base, page)
+	return scan.candidates, scan.frames, scan.scripts
+}
+
+func extractPage(base *url.URL, page string) pageScan {
+	var scan pageScan
 	text := unescapePage(page)
 	seen := map[string]int{}
+	var candidates []found
 	add := func(raw, from string, bonus int) {
 		u, ok := resolve(base, raw)
-		if !ok {
+		if !ok || (from != "audio tag" && ignored(u)) {
 			return
 		}
 		points := score(u)
@@ -201,16 +254,56 @@ func extract(base *url.URL, page string) (candidates []found, frames, scripts []
 	for _, match := range jsonURL.FindAllStringSubmatch(text, -1) {
 		add(match[1], "player setting", 1)
 	}
+	for _, match := range jsonStreamKey.FindAllStringSubmatch(text, -1) {
+		add(match[1], "player setting", 2)
+	}
 	for _, match := range attributeURL.FindAllStringSubmatch(text, -1) {
-		if !plausibleReference(strings.ToLower(match[1]), match[2]) {
+		attribute := strings.ToLower(match[1])
+		if !plausibleReference(attribute, match[2]) {
 			continue
 		}
-		add(match[2], "link", 0)
+		if strongDataAttribute.MatchString(attribute) {
+			add(match[2], "player setting", 3)
+		} else {
+			add(match[2], "link", 0)
+		}
 	}
-	for _, match := range absoluteURL.FindAllString(text, -1) {
+	absolute := absoluteURL.FindAllString(text, -1)
+	for _, match := range absolute {
 		add(strings.TrimRight(match, ".,;:!?"), "page text", 0)
 	}
+	// A mount named in a status URL is tried on the stream servers of the
+	// same host that the page uses (or on the status URL's own server).
+	for _, match := range absolute {
+		param := mountParameter.FindStringSubmatch(match)
+		if param == nil {
+			continue
+		}
+		mount, err := url.QueryUnescape(param[1])
+		if err != nil || strings.ContainsAny(mount, "?#\\") {
+			continue
+		}
+		mount = path.Clean("/" + strings.TrimLeft(mount, "/"))
+		source, ok := resolve(base, strings.TrimRight(match, ".,;:!?"))
+		if !ok || mount == "/" {
+			continue
+		}
+		var origins []string
+		for _, c := range candidates {
+			u, err := url.Parse(c.URL)
+			if err == nil && strings.EqualFold(u.Hostname(), source.Hostname()) && u.Host != source.Host {
+				origins = appendUnique(origins, u.Scheme+"://"+u.Host)
+			}
+		}
+		if len(origins) == 0 {
+			origins = []string{source.Scheme + "://" + source.Host}
+		}
+		for _, origin := range origins {
+			add(origin+mount, "mount in a status address", 2)
+		}
+	}
 	sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].Score > candidates[j].Score })
+	scan.candidates = candidates
 
 	unique := func(list []string, raw string) []string {
 		u, ok := resolve(base, raw)
@@ -226,15 +319,138 @@ func extract(base *url.URL, page string) (candidates []found, frames, scripts []
 	}
 	for _, match := range iframeSource.FindAllStringSubmatch(text, -1) {
 		if u, ok := resolve(base, match[1]); ok && !ignoredHosts.MatchString(u.Hostname()) {
-			frames = unique(frames, match[1])
+			scan.frames = unique(scan.frames, match[1])
 		}
 	}
 	for _, match := range scriptSource.FindAllStringSubmatch(text, -1) {
-		if u, ok := resolve(base, match[1]); ok && !ignoredHosts.MatchString(u.Hostname()) && scriptHint.MatchString(u.Path) {
-			scripts = unique(scripts, match[1])
+		u, ok := resolve(base, match[1])
+		if !ok || ignoredHosts.MatchString(u.Hostname()) {
+			continue
+		}
+		if scriptHint.MatchString(u.Path) {
+			scan.scripts = unique(scan.scripts, match[1])
+		} else if siteOf(u.Hostname()) == siteOf(base.Hostname()) {
+			scan.otherScripts = unique(scan.otherScripts, match[1])
 		}
 	}
-	return candidates, frames, scripts
+	// Links to a web player or a "Listen" page: on the same site, or to a
+	// page whose address itself says player/listen.
+	type link struct {
+		url    string
+		points int
+	}
+	var links []link
+	for _, match := range anchorTag.FindAllStringSubmatch(text, -1) {
+		href := hrefAttribute.FindStringSubmatch(match[1])
+		if href == nil {
+			continue
+		}
+		u, ok := resolve(base, href[1])
+		if !ok || ignoredHosts.MatchString(u.Hostname()) || !pageExtensions[strings.ToLower(path.Ext(u.Path))] || u.String() == base.String() {
+			continue
+		}
+		// A "Listen" link (/listen/, /live/, listen.example) is also a
+		// stream candidate; it is still followed as a player page when it
+		// turns out to be a web page.
+		points := 0
+		if playerURL.MatchString(u.Hostname() + u.Path) {
+			points += 2
+		}
+		if playerWord.MatchString(match[1] + " " + stripTags.ReplaceAllString(match[2], " ")) {
+			points++
+		}
+		sameSite := siteOf(u.Hostname()) == siteOf(base.Hostname())
+		if points == 0 || (!sameSite && points < 2) {
+			continue
+		}
+		duplicate := false
+		for i := range links {
+			if links[i].url == u.String() {
+				links[i].points = max(links[i].points, points)
+				duplicate = true
+			}
+		}
+		if !duplicate {
+			links = append(links, link{u.String(), points})
+		}
+	}
+	sort.SliceStable(links, func(i, j int) bool { return links[i].points > links[j].points })
+	for _, l := range links {
+		scan.players = append(scan.players, l.url)
+	}
+	if match := htmlLang.FindStringSubmatch(page); match != nil {
+		scan.lang = strings.ToLower(match[1])
+	}
+	scan.apis = apiAddresses(text)
+	return scan
+}
+
+var (
+	// apiBase is a setting naming the base address of a station API, as
+	// single-page apps configure it: RestApiUrl="https://api.example:5002",
+	// "apiBase": "https://...".
+	apiBase = regexp.MustCompile(`(?i)["']?[a-z0-9_$]*api[a-z0-9_$]*(?:url|uri|base|host|root|endpoint|server)["']?\s*[:=]\s*["'](https?://[^"'\s<>]+)["']`)
+	// apiPath is an API path written as a string in a script.
+	apiPath = regexp.MustCompile("[\"'`](/(?:api|rest)/[A-Za-z0-9_.~/-]{1,120})[\"'`]")
+	// apiTopic marks API paths that likely list stations or streams.
+	apiTopic = regexp.MustCompile(`(?i)(radio|station|stream|channel|item|live|now|playing|config|mount)`)
+)
+
+// maxAPIs bounds the API addresses built from one script.
+const maxAPIs = 4
+
+// apiAddresses joins API base addresses and API paths found in the same
+// script text. Paths that mention stations or streams are tried first.
+func apiAddresses(text string) []string {
+	var bases []*url.URL
+	for _, match := range apiBase.FindAllStringSubmatch(text, -1) {
+		u, err := checkURL(match[1])
+		if err != nil || len(bases) >= 2 {
+			continue
+		}
+		duplicate := false
+		for _, b := range bases {
+			duplicate = duplicate || b.String() == u.String()
+		}
+		if !duplicate {
+			bases = append(bases, u)
+		}
+	}
+	if len(bases) == 0 {
+		return nil
+	}
+	var topical, other []string
+	for _, match := range apiPath.FindAllStringSubmatch(text, -1) {
+		p := strings.TrimRight(match[1], "/")
+		if ignoredExtensions[strings.ToLower(path.Ext(p))] && !strings.HasSuffix(strings.ToLower(p), ".json") {
+			continue
+		}
+		if apiTopic.MatchString(p) {
+			topical = appendUnique(topical, p)
+		} else {
+			other = appendUnique(other, p)
+		}
+	}
+	var out []string
+	for _, p := range append(topical, other...) {
+		for _, base := range bases {
+			joined := *base
+			basePath := strings.TrimRight(base.Path, "/")
+			if basePath != "" && !strings.HasPrefix(p, basePath+"/") {
+				joined.Path = basePath + p
+			} else {
+				joined.Path = p
+			}
+			joined.RawPath, joined.RawQuery, joined.Fragment = "", "", ""
+			if u, err := checkURL(joined.String()); err == nil {
+				out = appendUnique(out, u.String())
+			}
+			if len(out) >= maxAPIs {
+				return out
+			}
+		}
+	}
+	return out
 }
 
 // parsePlaylist reads PLS and plain M3U playlists. HLS playlists are not
@@ -278,37 +494,4 @@ func looksLikePlaylist(contentType string, body []byte, u *url.URL) bool {
 	}
 	text := strings.TrimSpace(string(body))
 	return strings.HasPrefix(text, "[playlist]") || strings.HasPrefix(text, "#EXTM3U")
-}
-
-// hlsInfo summarizes the best variant of an HLS master playlist.
-func hlsInfo(body []byte) (bandwidth int64, codecs string) {
-	attribute := regexp.MustCompile(`(BANDWIDTH|CODECS)=("[^"]*"|[^,]*)`)
-	for _, line := range strings.Split(string(body), "\n") {
-		if !strings.HasPrefix(line, "#EXT-X-STREAM-INF:") {
-			continue
-		}
-		var rate int64
-		var codec string
-		for _, match := range attribute.FindAllStringSubmatch(line, -1) {
-			value := strings.Trim(match[2], `"`)
-			if match[1] == "BANDWIDTH" {
-				for _, r := range value {
-					if r < '0' || r > '9' {
-						rate = 0
-						break
-					}
-					rate = rate*10 + int64(r-'0')
-					if rate > 1e9 {
-						break
-					}
-				}
-			} else {
-				codec = value
-			}
-		}
-		if rate > bandwidth {
-			bandwidth, codecs = rate, codec
-		}
-	}
-	return bandwidth, codecs
 }

@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/useragent"
@@ -23,6 +25,10 @@ func (s *Server) findStream(w http.ResponseWriter, r *http.Request) {
 		PageURL   string `json:"page_url"`
 		Query     string `json:"query"`
 		UserAgent string `json:"user_agent"`
+		// Offset checks the next batch of an earlier result's addresses.
+		Offset int `json:"offset"`
+		// HintURL is the station's web page, used to rank directory hits.
+		HintURL string `json:"hint_url"`
 	}
 	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, "Invalid request")
@@ -40,8 +46,15 @@ func (s *Server) findStream(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, invalidUserAgent)
 		return
 	}
-	opts := streamfind.Options{UserAgent: ua}
-	if !s.finderBusy.CompareAndSwap(false, true) {
+	if request.Offset < 0 || request.Offset > 5000 || len(request.HintURL) > 2048 {
+		failure(w, http.StatusBadRequest, "Invalid request")
+		return
+	}
+	opts := streamfind.Options{UserAgent: ua, Offset: request.Offset, Hint: strings.TrimSpace(request.HintURL)}
+	// One search runs at a time; a second one waits briefly for its turn
+	// instead of failing at once.
+	if !s.acquireFinder(r.Context()) {
+		w.Header().Set("Retry-After", "10")
 		failure(w, http.StatusTooManyRequests, "A search is already running; wait until it finishes")
 		return
 	}
@@ -71,4 +84,22 @@ func (s *Server) findStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, http.StatusOK, result)
+}
+
+// finderWait is how long a stream finder request waits for a running one.
+var finderWait = 30 * time.Second
+
+func (s *Server) acquireFinder(ctx context.Context) bool {
+	deadline := time.Now().Add(finderWait)
+	for !s.finderBusy.CompareAndSwap(false, true) {
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return true
 }

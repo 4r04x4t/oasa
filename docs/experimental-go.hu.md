@@ -522,9 +522,38 @@ menteni külön kell.
   elemeket, hivatkozásokat, beágyazott lejátszóbeállításokat, legfeljebb három
   beágyazott lejátszót (`iframe`) és négy lejátszó-szkriptet keres. A PLS/M3U
   listákat kibontja, a HLS címet felismeri. Ha a cím maga stream vagy lista,
-  azt ellenőrzi.
+  azt ellenőrzi. A lejátszók adatattribútumait (például `data-src-hd`,
+  `data-stream`) stream-címnek tekinti, és az állapot- vagy „most szól” címben
+  megnevezett csatolási pontot (`mount=%2Flive.mp3`) kipróbálja az oldal által
+  használt stream-szerveren. Ha az oldalon nincs működő stream, egy szint
+  mélységig elolvas legfeljebb két hivatkozott webes lejátszó- vagy
+  „Hallgasson” oldalt (ugyanazon a webhelyen, vagy amelynek címe
+  lejátszóra/hallgatásra utal; a weboldallal válaszoló `/listen/` vagy
+  `/live/` hivatkozás is ide tartozik), legfeljebb három további saját
+  szkriptet, legfeljebb négy állomás-API-címet, amelyet egy szkript API-alapcím
+  beállításából (például `RestApiUrl="https://api.example:5002"`) és ugyanabban
+  a szkriptben leírt API-útvonalból (`"/api/v1.0/radio/items/get"`) állít
+  össze, valamint a talált JSON állapotválaszokat; az így talált JSON
+  válaszokat még egyszer elolvassa. Minden kérésre ugyanazok a
+  címellenőrzések vonatkoznak. A futás közben darabokból összerakott
+  API-útvonalat továbbra sem látja; ezt csak helyi tesztadatokkal
+  ellenőriztük, az élő műsorszolgáltatói oldalakon nem.
 - **Keresés címtárakban**: a nevet elküldi a radio-browser.info nyilvános
-  API-jának és az rcast.net keresőjének. Az FMSTREAM és a Streaming Radio
+  API-jának és az rcast.net keresőjének. A találatok sorrendje a név
+  egyezésétől és – ugyanannak az állomásnak a weboldal-átvizsgálása után – az
+  átvizsgált webhelytől függ: előre kerülnek azok, amelyeknek honlapja vagy
+  streamje ezen a domainen van, majd az országkódos domain országa és az oldal
+  nyelve számít. Az átvizsgált webhelyet csak addig veszi figyelembe, amíg
+  ugyanaz az állomás van nyitva az űrlapon, és csak akkor, ha a keresés erre a
+  webhelyre vonatkozik (a név hasonlít a domainre, vagy egy címtár talált rajta
+  streamet); ezt az eredmény jelzi. A nem kapcsolódó találatokat elhagyja, ha
+  elég kapcsolódó van. Ha keresőszövegként webcímet vagy domaint ad meg
+  (például `kissfm.ua`, `www.hit.fm` vagy `https://hit.fm/`), az oldal címében
+  szereplő névre, ennek hiányában a domain nevére keres; üres eredményű
+  átvizsgálás után a „Keresés a címtárakban ehhez a webhelyhez” gomb ezt
+  teszi. A pontot és nagybetűt tartalmazó nevet, például `Hit.FM` vagy
+  `Radio.Record`, névként keresi; ilyen webhelyhez kisbetűvel vagy webcímként
+  adja meg. Az FMSTREAM és a Streaming Radio
   Directories lista csak hivatkozásként jelenik meg, a saját böngészőben
   nyílik meg; ezeket a program nem olvassa (az FMSTREAM a címeket saját
   szkriptből tölti, nem az oldalba írja).
@@ -535,7 +564,43 @@ meg a kodeket, bitrátát, csatornaszámot és mintavételt. Élőnek számít a
 ha ICY fejlécet küld vagy nincs megadott hossza; a véges fájl (például
 podcast) figyelmeztetést kap. Az oldal címével egyező nevű stream kerül
 előre, így a több csatornát felsoroló műsorszolgáltatói oldalon a saját adó
-áll az első helyen.
+áll az első helyen; egyébként egyenlő streamek közül a számcímeket küldő
+kerül előbbre.
+
+Az ellenőrzés ICY metaadatot kér, és ugyanabból a 256 KiB-ból kiolvassa az
+első StreamTitle értéket, így minden találat jelzi, vannak-e számcímek: igen
+(mintával), küldi, de üresek, csak az állomás neve vagy webcím, vagy nincsenek.
+Az Ogg-megjegyzésekben (FLAC, Vorbis, Opus) és a HLS-ben (EXT-X-DATERANGE
+címkék, illetve egy szegmens ID3-címkéi; ehhez egy médialistát és egy szegmens
+első 32 KiB-ját olvassa) lévő címeket is jelzi, azzal a megjegyzéssel, hogy az
+OASA csak ICY-címeket rögzít. A Latin-1 kódolású ICY-neveket és -címeket
+helyesen jeleníti meg. A HLS mesterlistáknál a legjobb változat bitrátáját
+(az `AVERAGE-BANDWIDTH` értéket már nem keveri össze a `BANDWIDTH` értékkel)
+és az összes változatot mutatja. A FLAC a tárolójával jelenik meg („FLAC
+Ogg-tárolóban, veszteségmentes”), és „bitráta ismeretlen”, ha a stream nem
+közli.
+
+A találatok csatornánként csoportosítva jelennek meg: azok a streamek,
+amelyeknek neve (név híján a cím címkéje, például `phonk96` vagy `KissFM_HD`)
+csak minőség-, bitráta- vagy kodekszavakban tér el, változataikkal egymás
+mellett, mindegyik saját **Használat** és **Hozzáadás kiegészítő streamként**
+gombbal láthatók; a **Használat** a csatorna nevét is kitölti, ha a stream
+vagy a címtár megadja (címrészletet vagy gépnevet nem). A címtárak azonos nevű,
+de különböző országbeli állomásai (például a németországi és az ukrajnai „Kiss
+FM”) külön csoportba kerülnek, mindegyik a saját országával. Az http-n és
+https-en vagy más porton elért azonos csatolási pont egyszer jelenik meg,
+https előnyben; néhány működő http streamnél a kereső a https-t is kipróbálja
+(ugyanazon a porton, majd a 443-ason) 16 KiB olvasással. Nem alapértelmezett
+http-portról más https-portra csak akkor vált, ha a https-válasz ugyanazzal a
+kodekkel, mintavétellel, csatornaszámmal és bitrátával szól, mert egy közös
+szerver azon a porton másik állomást is futtathat. A „most szól” és
+állomás-API-kat (JSON válaszok) ilyenként jelöli, a nem hang- vagy nem működő
+címek külön, összecsukott listába kerülnek. Négynél több csatorna esetén
+szűrőmező jelenik meg. Egy kérés weboldal átvizsgálásakor 32, címtárkeresésnél
+16 címet ellenőriz; ha több volt, az eredmény jelzi, hány maradt, és a
+**További N cím ellenőrzése** gomb a következő adagot ellenőrzi; kérés közben
+a kereső gombjai le vannak tiltva, a korábbi adagok megjegyzései megmaradnak.
+Ha már fut egy keresés, a kérés legfeljebb 30 másodpercig vár rá.
 
 Biztonság: csak admin indíthatja, egyszerre egy keresés fut, és semmit nem
 ment. A loopback, privát, link-local és egyéb nem nyilvános címeket
@@ -551,8 +616,14 @@ a lejátszóknak és szkripteknek és minden jelölt streamnek (lásd
 [Egyedi User-Agent](#egyedi-user-agent)), a radio-browser.info és az rcast.net
 API-jának azonban soha.
 
-Korlátok: JavaScriptből később betöltött címeket nem lát (ilyenkor a
-címtárak segíthetnek); legfeljebb 12 jelöltet ellenőriz; a „működik” csak az
+Korlátok: azokat a címeket, amelyeket az oldal később JavaScriptben állít
+elő (például egy alkalmazáscsomagban lévő REST API alapcímből), nem látja;
+ilyenkor a címtárak segíthetnek. A csatornák csoportosítása névalapú
+közelítés, ezért tévesen összevonhat vagy szétválaszthat csatornákat; a
+webhely saját csatornakatalógusát nem olvassa. Egyetlen StreamTitle-minta nem
+mutatja meg, hogy a cím sosem változik. Ezeket a viselkedéseket csak
+szimulált szervereken teszteltük, a mintául szolgáló valódi állomásokon nem.
+A „működik” csak az
 ellenőrzés pillanatára igaz; a címtárak adatai harmadik féltől származnak, és
 a talált stream rögzítésének jogszerűségét az üzemeltetőnek kell megítélnie.
 Érvénytelen fejlécet (például vezérlőkaraktert) küldő szerver jelöltje

@@ -84,7 +84,9 @@ systems or architectures has not been verified.
   link).
 - Stream URL finder on the station form: searches the station's web page or,
   by name, the radio-browser.info and rcast.net directories, and checks the
-  candidates with a short read (codec, bitrate, whether it is live). It does
+  candidates with a short read (codec, bitrate, whether it is live, whether
+  track titles are sent); results are grouped by channel with bit rate
+  variants side by side. It does
   not reach private networks and saves nothing; details:
   [finding a stream URL](docs/experimental-go.md#finding-a-stream-url).
 - Experimental recording monitoring: the authenticated status indicator and
