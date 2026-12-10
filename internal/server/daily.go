@@ -402,6 +402,24 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if err != nil {
 		return "", err
 	}
+	// Hash the files before the transaction: a whole day's audio can take
+	// longer to read than other writers wait for the write lock.
+	type renderedFile struct {
+		kind, path, id, sum string
+		size                int64
+	}
+	var files []renderedFile
+	for _, file := range []struct{ kind, path string }{{"audio", audioPath}, {"notes", notesPath}} {
+		sum, size, err := fileDigest(file.path)
+		if err != nil {
+			return "", err
+		}
+		random, err := randomID(18)
+		if err != nil {
+			return "", err
+		}
+		files = append(files, renderedFile{kind: file.kind, path: file.path, id: "day-" + random, sum: sum, size: size})
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -420,18 +438,9 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if rule.Upload {
 		itemID = item
 	}
-	for _, file := range []struct{ kind, path string }{{"audio", audioPath}, {"notes", notesPath}} {
-		sum, size, err := fileDigest(file.path)
-		if err != nil {
-			return "", err
-		}
-		random, err := randomID(18)
-		id := "day-" + random
-		if err != nil {
-			return "", err
-		}
-		if err := insertDailyFile(ctx, tx, dailyFileRow{ID: id, StationID: station, Slug: slug, Day: day, Kind: file.kind, ItemID: itemID,
-			Filename: filepath.Base(file.path), Path: file.path, SHA256: sum, Size: size, Title: title, Description: info.description(),
+	for _, file := range files {
+		if err := insertDailyFile(ctx, tx, dailyFileRow{ID: file.id, StationID: station, Slug: slug, Day: day, Kind: file.kind, ItemID: itemID,
+			Filename: filepath.Base(file.path), Path: file.path, SHA256: file.sum, Size: file.size, Title: title, Description: info.description(),
 			Status: fileStatus, Part: "day", NoDerive: file.kind == "audio"}, rule, s.clock()); err != nil {
 			return "", err
 		}

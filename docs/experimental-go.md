@@ -2119,7 +2119,10 @@ remaining hours and finishes it.
 
 #### Deletion with hourly uploads and later additions
 
-"Delete the day files…" removes each hour file once that hour is verified.
+"Delete the day files…" removes each hour file once that hour is verified
+on Archive.org and every private copy of it (S3, FTP) is verified by
+checksum or by reading it back; a failed or size-only copy keeps the file
+and the hour's recordings.
 "Also delete the day's recordings…" deletes only segments contained in
 verified uploaded parts: a segment crossing an hour waits until both hours
 are verified, a recovered segment waits for its supplement, and recordings
@@ -2134,14 +2137,23 @@ All Archive.org calls run on one worker, one at a time, in one queue for day
 files, clips, segments, revisions and later additions:
 
 - `check_limit` is asked before every upload; when Archive.org reports it is
-  over the limit, or the check fails, the upload waits (at most about an
-  hour, then it is tried).
+  over the limit, or the check fails, nothing is sent and the upload waits.
+  After about an hour over the limit the file is deferred (it stays pending
+  with a later attempt, still unsent) and the queue keeps checking.
 - `503 SlowDown` and `429` put the file back to pending with a backoff of
   30 s doubling up to 30 min (plus jitter, at least `Retry-After`); nothing
   is marked uncertain. A `503 … spam` answer fails the file and is never
-  retried automatically (contact info@archive.org). `401`/`403` pause the
-  whole queue until the keys change or an admin resumes it
-  (`POST /api/archiveorg/resume`). Other `4xx` answers fail the file.
+  retried automatically (contact info@archive.org). `401`, or a `403` with a
+  key or signature error (`InvalidAccessKeyId`, `SignatureDoesNotMatch`),
+  pauses the whole queue until the keys change or an admin resumes it
+  (`POST /api/archiveorg/resume`). Any other `403` concerns one item (for
+  example one owned by another account): only that file fails, and it can
+  be retried or skipped by hand. Other `4xx` answers fail the file.
+- New items are put in the collection `OASA_ARCHIVE_COLLECTION` (default
+  `opensource_audio`, the community audio collection general uploaders may
+  use), sent as the primary collection on the item's first upload. Set
+  your own collection once Archive.org has created it for you. Untested
+  against the real Archive.org.
 - `OASA_ARCHIVE_MIN_INTERVAL` (default `30s`) between uploads,
   `OASA_ARCHIVE_ITEM_SPACING` (default `2m`) between writes to one item, and
   `OASA_ARCHIVE_DAILY_FILE_CAP` (default 1000, at most 4500, below
@@ -3002,8 +3014,10 @@ programme guide, database and other files. At 100% the action
   below 99% of the cap. It needs `OASA_RETENTION_DELETE=true`. Everything
   retention keeps is kept, and for a station with a daily archive rule only
   segments of days whose archive is verified at its destinations
-  (`verified`) are deleted. When nothing more may be deleted, it behaves like
-  `stop`.
+  (`verified`) are deleted. When nothing more may be deleted, or deleting
+  every deletable recording could not bring the use below the cap (because
+  the space is used by exports, day files, the database or protected
+  recordings), nothing is deleted and it behaves like `stop`.
 - `offload`: the oldest segments are queued for the offload destination (see
   [Segment offload](#segment-offload)) and their local copies are removed once
   verified there by checksum. Without a configured offload destination it

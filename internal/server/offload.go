@@ -70,8 +70,9 @@ type offloadMemory struct {
 	// atomic.
 	mu   sync.Mutex
 	pins map[int64]int
-	// removing is held from the switch to 'removing' until 'removed'.
-	removing  sync.Mutex
+	// removing is a lock (one token) held from the switch to 'removing'
+	// until 'removed'; waiters give up when their context ends.
+	removing  chan struct{}
 	hydrateMu sync.Mutex
 	hydrating map[int64]chan struct{}
 	slots     chan struct{}
@@ -91,11 +92,25 @@ func (s *Server) offloadMem() *offloadMemory {
 		m.pins = map[int64]int{}
 		m.hydrating = map[int64]chan struct{}{}
 		m.slots = make(chan struct{}, 2)
+		m.removing = make(chan struct{}, 1)
 		m.wake = make(chan struct{}, 1)
 		m.skip = map[int64]bool{}
 	})
 	return m
 }
+
+// lockRemoving takes the removal lock, or returns the context's error
+// when it ends first.
+func (m *offloadMemory) lockRemoving(ctx context.Context) error {
+	select {
+	case m.removing <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (m *offloadMemory) unlockRemoving() { <-m.removing }
 
 // WakeOffload asks the offload worker to look for new segments now.
 func (s *Server) WakeOffload() {
@@ -617,8 +632,10 @@ func (s *Server) removeLocalCopies(ctx context.Context) error {
 // present → removing → removed sequence.
 func (s *Server) removeLocal(ctx context.Context, id int64) error {
 	m := s.offloadMem()
-	m.removing.Lock()
-	defer m.removing.Unlock()
+	if err := m.lockRemoving(ctx); err != nil {
+		return err
+	}
+	defer m.unlockRemoving()
 	m.mu.Lock()
 	if m.pins[id] > 0 {
 		m.mu.Unlock()
@@ -633,10 +650,10 @@ func (s *Server) removeLocal(ctx context.Context, id int64) error {
 	if n, err := result.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	return s.completeRemoval(ctx, id, true)
+	return s.completeRemoval(ctx, id)
 }
 
-func (s *Server) completeRemoval(ctx context.Context, id int64, checkRemote bool) error {
+func (s *Server) completeRemoval(ctx context.Context, id int64) error {
 	var dest, key, stored string
 	var size int64
 	err := s.DB.QueryRowContext(ctx, `SELECT o.destination,o.object_key,o.size_bytes,g.filepath FROM go_segment_offloads o
@@ -647,26 +664,24 @@ func (s *Server) completeRemoval(ctx context.Context, id int64, checkRemote bool
 	if err != nil {
 		return err
 	}
-	if checkRemote {
-		store := s.offloadStore(dest)
-		var object destination.Object
-		err := errors.New("the offload destination is not configured")
-		if store != nil {
-			object, err = store.Stat(ctx, key)
+	store := s.offloadStore(dest)
+	var object destination.Object
+	err = errors.New("the offload destination is not configured")
+	if store != nil {
+		object, err = store.Stat(ctx, key)
+	}
+	if err != nil || object.Size != size {
+		// The remote copy is not confirmed: keep the local one, and
+		// upload again when the copy is gone.
+		set := `local_state='present'`
+		if errors.Is(err, destination.ErrNotFound) || err == nil {
+			set += `,status='pending',attempts=0,next_attempt_at='',error='The remote copy is missing; uploading again'`
 		}
-		if err != nil || object.Size != size {
-			// The remote copy is not confirmed: keep the local one, and
-			// upload again when the copy is gone.
-			set := `local_state='present'`
-			if errors.Is(err, destination.ErrNotFound) || err == nil {
-				set += `,status='pending',attempts=0,next_attempt_at='',error='The remote copy is missing; uploading again'`
-			}
-			_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET `+set+` WHERE segment_id=?`, id)
-			if err == nil || errors.Is(err, destination.ErrNotFound) {
-				return dbErr
-			}
-			return errors.Join(err, dbErr)
+		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET `+set+` WHERE segment_id=?`, id)
+		if err == nil || errors.Is(err, destination.ErrNotFound) {
+			return dbErr
 		}
+		return errors.Join(err, dbErr)
 	}
 	path := filepath.Clean(stored)
 	if !filepath.IsAbs(path) || !withinRoot(s.Recordings, path) {
@@ -692,7 +707,9 @@ func syncDirectory(dir string) error {
 	return d.Sync()
 }
 
-// finishOffloadRemovals completes removals interrupted by a crash.
+// finishOffloadRemovals completes removals interrupted by a crash. The
+// remote copy is checked again first: the crash may have come before that
+// check, and without a confirmed copy the local file stays.
 func (s *Server) finishOffloadRemovals(ctx context.Context) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT segment_id FROM go_segment_offloads WHERE local_state='removing' ORDER BY segment_id`)
 	if err != nil {
@@ -711,11 +728,13 @@ func (s *Server) finishOffloadRemovals(ctx context.Context) error {
 		return err
 	}
 	m := s.offloadMem()
-	m.removing.Lock()
-	defer m.removing.Unlock()
+	if err := m.lockRemoving(ctx); err != nil {
+		return err
+	}
+	defer m.unlockRemoving()
 	var failures []error
 	for _, id := range ids {
-		if err := s.completeRemoval(ctx, id, false); err != nil {
+		if err := s.completeRemoval(ctx, id); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -892,8 +911,10 @@ func (s *Server) hydrate(ctx context.Context, id int64) error {
 			}
 		case "removing":
 			// Wait for the removal in progress, then download.
-			m.removing.Lock()
-			m.removing.Unlock()
+			if err := m.lockRemoving(ctx); err != nil {
+				return err
+			}
+			m.unlockRemoving()
 			continue
 		}
 		m.hydrateMu.Lock()

@@ -331,11 +331,18 @@ func (s *Server) finishHourlyDay(ctx context.Context, station int64, day, item s
 
 // completeParts marks hour parts verified once their file is, removes the
 // local file with delete_after_verify and the recordings of that hour with
-// delete_recordings. A failed hour file makes the part failed, which keeps
-// the day from finishing until it is retried.
+// delete_recordings, but only once every private copy of the hour file was
+// verified by checksum or download. A failed hour file makes the part
+// failed, which keeps the day from finishing until it is retried.
 func (s *Server) completeParts(ctx context.Context) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT p.station_id,p.day,p.part,p.window_start,p.window_end,f.id,f.status,f.error,
-		r.delete_after_verify,r.delete_recordings,f.duplicate_md5 FROM go_daily_archive_parts p
+		r.delete_after_verify,r.delete_recordings,f.duplicate_md5,
+		(SELECT count(*) FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.source_id=f.id AND u.status NOT IN ('superseded','deleted')),
+		(SELECT count(*) FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.source_id=f.id AND u.status='verified'),
+		(SELECT count(*) FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.source_id=f.id AND u.status='verified'
+			AND u.verify_grade NOT IN ('checksum','download')),
+		(SELECT count(*) FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.source_id=f.id AND u.status='failed')
+		FROM go_daily_archive_parts p
 		JOIN go_daily_archive_days d ON d.station_id=p.station_id AND d.day=p.day
 		JOIN go_daily_archive_rules r ON r.station_id=p.station_id
 		JOIN go_daily_archive_files f ON f.station_id=p.station_id AND f.day=p.day AND f.part=p.part AND f.kind='audio'
@@ -345,15 +352,16 @@ func (s *Server) completeParts(ctx context.Context) error {
 		return err
 	}
 	type done struct {
-		station                         int64
-		day, part, start, end, id, stat string
-		message                         string
-		remove, recordings, sameMD5     bool
+		station                                    int64
+		day, part, start, end, id, stat            string
+		message                                    string
+		remove, recordings, sameMD5                bool
+		copies, copiesVerified, weak, copiesFailed int
 	}
 	var list []done
 	for rows.Next() {
 		var d done
-		if err := rows.Scan(&d.station, &d.day, &d.part, &d.start, &d.end, &d.id, &d.stat, &d.message, &d.remove, &d.recordings, &d.sameMD5); err != nil {
+		if err := rows.Scan(&d.station, &d.day, &d.part, &d.start, &d.end, &d.id, &d.stat, &d.message, &d.remove, &d.recordings, &d.sameMD5, &d.copies, &d.copiesVerified, &d.weak, &d.copiesFailed); err != nil {
 			rows.Close()
 			return err
 		}
@@ -371,11 +379,22 @@ func (s *Server) completeParts(ctx context.Context) error {
 				return err
 			}
 		case "verified", "skipped_duplicate":
+			if d.copiesFailed == 0 && d.copiesVerified < d.copies {
+				// The private copies (S3, FTP) still read the local hour
+				// file: wait for them before anything is deleted.
+				continue
+			}
 			if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='verified',updated_at=? WHERE station_id=? AND day=? AND part=?`,
 				now, d.station, d.day, d.part); err != nil {
 				return err
 			}
 			if d.stat == "skipped_duplicate" && !d.sameMD5 {
+				continue
+			}
+			if d.copiesFailed > 0 || d.weak > 0 {
+				// A failed copy still needs the local file for its retry,
+				// and size-only verification never allows deleting
+				// anything; the day's completion decides about the rest.
 				continue
 			}
 			if d.remove {

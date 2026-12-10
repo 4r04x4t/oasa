@@ -136,12 +136,13 @@ func TestSettingsRejectsAlertChatsWithoutTelegram(t *testing.T) {
 func TestEncoderAndDailyArchiveSettings(t *testing.T) {
 	t.Setenv("OASA_STORAGE", t.TempDir())
 	c, err := settings()
-	if err != nil || c.encoderEffort != "auto" || c.dailyGrace != 2*time.Hour {
+	if err != nil || c.encoderEffort != "auto" || c.dailyGrace != 2*time.Hour || c.archiveCollection != "opensource_audio" {
 		t.Fatalf("defaults: %q %s %v", c.encoderEffort, c.dailyGrace, err)
 	}
 	for key, values := range map[string][]string{
 		"OASA_ENCODER_EFFORT":      {"11", "-1", "fast"},
 		"OASA_ARCHIVE_DAILY_GRACE": {"49h", "-1h", "two hours"},
+		"OASA_ARCHIVE_COLLECTION":  {"bad name", "-x", "a/b"},
 	} {
 		for _, value := range values {
 			t.Setenv(key, value)
@@ -153,7 +154,8 @@ func TestEncoderAndDailyArchiveSettings(t *testing.T) {
 	}
 	t.Setenv("OASA_ENCODER_EFFORT", "5")
 	t.Setenv("OASA_ARCHIVE_DAILY_GRACE", "30m")
-	if c, err = settings(); err != nil || c.encoderEffort != "5" || c.dailyGrace != 30*time.Minute {
+	t.Setenv("OASA_ARCHIVE_COLLECTION", "my_station_archive")
+	if c, err = settings(); err != nil || c.encoderEffort != "5" || c.dailyGrace != 30*time.Minute || c.archiveCollection != "my_station_archive" {
 		t.Fatalf("explicit: %q %s %v", c.encoderEffort, c.dailyGrace, err)
 	}
 }

@@ -242,6 +242,11 @@ func TestRestoreFixup(t *testing.T) {
 	}
 	key := backup.Key(time.Now())
 	db.Exec(`INSERT INTO go_backups(destination,object_key,status,created_at,updated_at) VALUES('s3',?,'running','x','x')`, key)
+	// A pending job in the snapshot may have been cancelled since.
+	if _, err := db.Exec(`INSERT INTO go_manage_ops(id,kind,status,actor_kind,actor,created_at,updated_at)
+		VALUES('op1','range-delete','pending','web','admin','x','x'),('op2','range-delete','completed','web','admin','x','x')`); err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
 	if err := RestoreFixup(context.Background(), dir, "s3", key); err != nil {
 		t.Fatal(err)
@@ -254,6 +259,12 @@ func TestRestoreFixup(t *testing.T) {
 	pending, _ := getMeta(context.Background(), db, "reindex_pending")
 	if status != "verified" || from != "s3:"+key || pending != "1" {
 		t.Fatalf("%s %s %s", status, from, pending)
+	}
+	var op1, op2 string
+	db.QueryRow(`SELECT status FROM go_manage_ops WHERE id='op1'`).Scan(&op1)
+	db.QueryRow(`SELECT status FROM go_manage_ops WHERE id='op2'`).Scan(&op2)
+	if op1 != "cancelled" || op2 != "completed" {
+		t.Fatalf("management jobs after the restore: %s %s", op1, op2)
 	}
 	s := New(db, filepath.Join(dir, "recordings"), "", false)
 	if protect, _ := s.protectedBackup(context.Background()); protect != key {

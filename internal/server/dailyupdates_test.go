@@ -928,3 +928,106 @@ func TestMigrateDailyArchiveUpdates(t *testing.T) {
 		db.Close()
 	}
 }
+
+// An hour verified on Archive.org keeps its local file and recordings
+// while a private copy of it is pending, and for good when that copy was
+// verified by size only.
+func TestHourlyDeleteWaitsForPrivateCopies(t *testing.T) {
+	s, _, day := hourlyFixture(t)
+	ctx := context.Background()
+	s.RetentionDelete = true
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET delete_after_verify=1,delete_recordings=1`); err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO go_destination_uploads(id,destination,source_kind,source_id,station_id,day,remote_key,path,status,created_at,updated_at)
+		SELECT 'copy-h00','ftp','daily',id,station_id,day,'daily/h00.mp3',path,'pending','x','x' FROM go_daily_archive_files WHERE part='h00' AND kind='audio'`); err != nil {
+		t.Fatal(err)
+	}
+	h00 := filepath.Join(s.Exports, "daily", "test", "testradio-20260301-h00.mp3")
+	segments := func() int {
+		var n int
+		_ = s.DB.QueryRow(`SELECT count(*) FROM segments`).Scan(&n)
+		return n
+	}
+	all := segments()
+	uploadAll(t, s)
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(h00); err != nil || segments() != all {
+		t.Fatalf("pending copy: file %v, segments %d", err, segments())
+	}
+	// Verified by size only: the part is done, but nothing is deleted.
+	if _, err := s.DB.Exec(`UPDATE go_destination_uploads SET status='verified',verify_grade='size' WHERE id='copy-h00'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var part string
+	_ = s.DB.QueryRow(`SELECT status FROM go_daily_archive_parts WHERE day='2026-03-01' AND part='h00'`).Scan(&part)
+	if _, err := os.Stat(h00); err != nil || segments() != all || part != "verified" {
+		t.Fatalf("weak copy: file %v, segments %d, part %s", err, segments(), part)
+	}
+	// A checksum-verified copy allows the deletion.
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_parts SET status='rendered' WHERE part='h00';
+		UPDATE go_destination_uploads SET verify_grade='checksum' WHERE id='copy-h00'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(h00); !errors.Is(err, os.ErrNotExist) || segments() >= all {
+		t.Fatalf("verified copy: file %v, segments %d", err, segments())
+	}
+}
+
+// Two workers revising the same day file at once get distinct revisions,
+// and each row's SHA-256 matches its file.
+func TestDayFileRevisionsAreSerialised(t *testing.T) {
+	s, _ := dailyFixture(t)
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,updated_at)
+		VALUES(1,1,0,'testradio','original','2026-03-01','x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,'2026-03-01','verified','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func(i int) {
+			_, err := s.writeDayFileRevision(ctx, 1, "2026-03-01", "notes", "day", "notes.txt", []byte("body "+strconv.Itoa(i)), false)
+			errs <- err
+		}(i)
+	}
+	for i := 0; i < 8; i++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.DB.Query(`SELECT path,sha256 FROM go_daily_archive_files WHERE filename='notes.txt'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var path, sum string
+		if err := rows.Scan(&path, &sum); err != nil {
+			t.Fatal(err)
+		}
+		got, _, err := fileDigest(path)
+		if err != nil || got != sum {
+			t.Fatalf("%s: %v, content does not match its row", path, err)
+		}
+		n++
+	}
+	if n != 8 {
+		t.Fatalf("revisions: %d", n)
+	}
+}

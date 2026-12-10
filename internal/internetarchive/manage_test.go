@@ -54,7 +54,8 @@ func TestDeleteFileResponses(t *testing.T) {
 	}{
 		{http.StatusNotFound, "", func(err error) bool { return err == nil }},
 		{http.StatusServiceUnavailable, "", func(err error) bool { var r *RetryError; return errors.As(err, &r) }},
-		{http.StatusForbidden, "", func(err error) bool { return errors.Is(err, ErrAuth) }},
+		{http.StatusForbidden, "", func(err error) bool { return errors.Is(err, ErrForbidden) }},
+		{http.StatusUnauthorized, "", func(err error) bool { return errors.Is(err, ErrAuth) }},
 		{http.StatusTemporaryRedirect, "https://evil.example/item/day.mp3", func(err error) bool {
 			return err != nil && strings.Contains(err.Error(), "untrusted")
 		}},

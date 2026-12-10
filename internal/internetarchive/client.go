@@ -64,6 +64,9 @@ type Client struct {
 	trusted          func(*url.URL) bool
 	// Throttle, when set, wraps each upload body (OASA_UPLOAD_KBPS).
 	Throttle func(context.Context, io.Reader) io.Reader
+	// Collection is the collection a new item is put in (sent as the
+	// first, primary collection); New sets DefaultCollection.
+	Collection string
 }
 
 // UserAgent is sent on every Archive.org request (archive.org/developers/
@@ -79,9 +82,20 @@ func New(access, secret string) (*Client, error) {
 		access: access, secret: secret, endpoint: "https://s3.us.archive.org", metadataEndpoint: "https://archive.org/metadata",
 		http:           &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		searchEndpoint: "https://archive.org/services/search/v1/scrape", advancedEndpoint: "https://archive.org/advancedsearch.php",
-		trusted: trustedArchiveURL,
+		trusted:    trustedArchiveURL,
+		Collection: DefaultCollection,
 	}, nil
 }
+
+// DefaultCollection is the community audio collection general uploaders may
+// use (archive.org/developers/items.html).
+const DefaultCollection = "opensource_audio"
+
+var collectionName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{1,99}$`)
+
+// ValidCollection reports whether name can be an Archive.org collection
+// identifier.
+func ValidCollection(name string) bool { return collectionName.MatchString(name) }
 
 func trustedArchiveURL(u *url.URL) bool {
 	host := strings.ToLower(u.Hostname())
@@ -154,9 +168,31 @@ var (
 	// ErrSpam is a "503 ... spam" rejection. It is never retried
 	// automatically; the operator has to contact info@archive.org.
 	ErrSpam = errors.New("Archive.org rejected the upload as spam; it is not retried automatically (contact info@archive.org)")
-	// ErrAuth means the keys were refused (401/403).
+	// ErrAuth means the keys were refused: 401, or 403 with a key or
+	// signature error code.
 	ErrAuth = errors.New("Archive.org rejected the keys")
+	// ErrForbidden is any other 403: the keys work but may not write to
+	// this item, for example because another account owns it. It concerns
+	// one item, so it never pauses the queue.
+	ErrForbidden = errors.New("Archive.org refused writing to this item")
 )
+
+// keyErrorCodes are the IA-S3 error codes of a 403 that mean the keys
+// themselves were refused.
+var keyErrorCodes = []string{"InvalidAccessKeyId", "SignatureDoesNotMatch", "InvalidSecurity", "AccountProblem", "MissingSecurityHeader"}
+
+// authError classifies a 401 or 403 answer of IA-S3.
+func authError(code int, body []byte) error {
+	if code == http.StatusUnauthorized {
+		return ErrAuth
+	}
+	for _, name := range keyErrorCodes {
+		if strings.Contains(string(body), "<Code>"+name+"</Code>") {
+			return ErrAuth
+		}
+	}
+	return ErrForbidden
+}
 
 // retryAfter reads a Retry-After header in seconds or as an HTTP date,
 // clamped to 6 hours; 0 when it is absent or invalid.
@@ -196,6 +232,9 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 func (c *Client) UploadWith(ctx context.Context, item, name, path string, metadata Metadata, opts UploadOptions) error {
 	if !safeName.MatchString(item) || !safeName.MatchString(name) || name == "." || name == ".." {
 		return errors.New("invalid Archive.org item or filename")
+	}
+	if c.Collection != "" && !ValidCollection(c.Collection) {
+		return errors.New("invalid Archive.org collection")
 	}
 	if err := validMetadata(metadata); err != nil {
 		return err
@@ -251,6 +290,9 @@ func (c *Client) UploadWith(ctx context.Context, item, name, path string, metada
 		}
 		if !opts.NoMeta {
 			req.Header.Set("x-archive-meta-mediatype", "audio")
+			if c.Collection != "" {
+				req.Header.Set("x-archive-meta01-collection", c.Collection)
+			}
 			req.Header.Set("x-archive-meta-title", metaValue(metadata.Title))
 			req.Header.Set("x-archive-meta-description", metaValue(metadata.Description))
 			if metadata.Date != "" {
@@ -299,7 +341,7 @@ func (c *Client) UploadWith(ctx context.Context, item, name, path string, metada
 		case code == http.StatusTooManyRequests:
 			return &RetryError{After: retryAfter(resp.Header, time.Now()), Reason: "rate_limited"}
 		case code == http.StatusUnauthorized || code == http.StatusForbidden:
-			return ErrAuth
+			return authError(code, respBody)
 		case code >= 400 && code < 500:
 			return &RejectedError{Status: code}
 		default:

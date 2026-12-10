@@ -128,7 +128,10 @@ type Server struct {
 	storageState   string
 	storageAlerted bool
 	retentionMu    sync.Mutex
-	retentionLast  atomic.Pointer[retentionPass]
+	// revisionMu serialises day-file revisions: the management and the
+	// daily worker both write them, and each picks the next number.
+	revisionMu    sync.Mutex
+	retentionLast atomic.Pointer[retentionPass]
 	// statfs overrides disk space reporting in tests.
 	statfs        func(string) (uint64, uint64, error)
 	authMu        sync.Mutex

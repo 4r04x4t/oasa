@@ -67,7 +67,7 @@ func (c *Client) DeleteFile(ctx context.Context, item, name string) error {
 		case code == http.StatusTooManyRequests:
 			return &RetryError{After: retryAfter(resp.Header, time.Now()), Reason: "rate_limited"}
 		case code == http.StatusUnauthorized || code == http.StatusForbidden:
-			return ErrAuth
+			return authError(code, body)
 		case code >= 400 && code < 500:
 			return &RejectedError{Status: code}
 		default:

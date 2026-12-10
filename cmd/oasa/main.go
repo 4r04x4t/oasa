@@ -41,7 +41,7 @@ import (
 
 type config struct {
 	storage, listen, ffmpeg, ffprobe, adminID, adminPassword                                 string
-	archiveAccess, archiveSecret                                                             string
+	archiveAccess, archiveSecret, archiveCollection                                          string
 	telegramToken, telegramSecret, telegramBot, telegramUsers, telegramChats, telegramAdmins string
 	telegramWorkerSecret, telegramAlertChats, backendSecret, publicURL                       string
 	secureCookies, autoStart, retentionDelete                                                bool
@@ -218,6 +218,13 @@ func settingsFrom(get func(string) string) (config, error) {
 			return c, errors.New("OASA_MAX_RECORDER_CPU must be a percentage from 0 (no limit) to 100")
 		}
 		c.limits.MaxCPUPercent = percent
+	}
+	c.archiveCollection = internetarchive.DefaultCollection
+	if value := get("OASA_ARCHIVE_COLLECTION"); value != "" {
+		if !internetarchive.ValidCollection(value) {
+			return c, errors.New("OASA_ARCHIVE_COLLECTION must be an Archive.org collection identifier, e.g. opensource_audio")
+		}
+		c.archiveCollection = value
 	}
 	c.dailyGrace = 2 * time.Hour
 	if value := get("OASA_ARCHIVE_DAILY_GRACE"); value != "" {
@@ -822,6 +829,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			return err
 		}
 		client.Throttle = app.Usage.CountUpload(archiveThrottle(app.Limits))
+		client.Collection = cfg.archiveCollection
 		app.Archive = client
 		// Only a fingerprint of the access key is kept, to end an
 		// authentication pause when the keys change.
@@ -1075,6 +1083,11 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			return errors.Join(result, shutdownCtx.Err())
 		}
 	}
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := app.FlushUsage(flushCtx); err != nil {
+		log.Printf("usage caps: %v", err)
+	}
+	flushCancel()
 	// A best-effort backup after the recorders and queues stopped; not on an
 	// in-process settings restart.
 	if app.Backups != nil && (hooks.restarting == nil || !hooks.restarting()) {

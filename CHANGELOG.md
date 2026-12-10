@@ -976,6 +976,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   changed. An older binary ignores the tables and columns, so after a
   downgrade nothing is capped or counted any more; copies a cap held stay
   pending with the "Held" message and are uploaded by the older binary.
+  A database restore (`OASA_RESTORE_FROM`) now cancels the management jobs
+  of the restored snapshot that were still awaiting confirmation, pending or
+  running, with the error "Cancelled by a database restore"; no schema
+  changes. An older binary leaves them as they are and runs them again.
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.
 - Telegram bot ID lists and secrets are validated with the other settings,
@@ -1044,6 +1048,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Review fixes for data safety and Archive.org limits:
+  - Storage cap `delete-oldest` deletes nothing when deleting every
+    deletable recording could not bring the usage under the cap (the space
+    is used by exports, day files, the database or protected recordings);
+    new recordings are refused instead. Before, every check deleted another
+    batch of the oldest recordings while the cap stayed exceeded.
+  - Hourly daily archives keep the local hour file and its recordings until
+    every private copy (S3, FTP) of the hour is verified by checksum or by
+    reading it back; a failed or size-only copy never allows deleting them.
+  - An offload removal interrupted by a crash checks the remote copy again
+    at startup before it deletes the local file; when the object is gone,
+    the local copy stays and is uploaded again.
+  - Playback, clips and exports waiting for an offload removal in progress
+    give up when their request ends, instead of waiting for the removal's
+    remote check.
+  - The daily render hashes the day's audio before it opens its database
+    transaction, so other writers do not wait on the write lock during it.
+  - Archive.org: a `403` for one item (for example an item owned by another
+    account) fails only that file; only `401` or a key or signature error
+    pauses the queue. While `check_limit` stays over the limit nothing is
+    sent: after an hour the file is deferred (pending, tried again later)
+    instead of being sent anyway.
+  - Archive.org: new items are put in a collection,
+    `OASA_ARCHIVE_COLLECTION` (default `opensource_audio`, the community
+    audio collection general uploaders may use), sent as the primary
+    collection on the first upload of an item.
+  - Day-file revisions are serialised, so two workers revising the same
+    file cannot leave a row whose SHA-256 does not match its file.
+  - The usage counters are saved once more at shutdown, after HTTP
+    responses are drained and the recorders stopped, so the last incoming
+    and outgoing bytes are counted.
+  - `TestProcessSample` measures from a baseline, so `go test -race` of the
+    recorder package no longer fails on busy machines.
 - Language model and Telegram review: a language model job cut short by a
   shutdown or a settings restart goes back to the queue instead of being
   marked failed (with a failure notice in Telegram). The Telegram notice of a

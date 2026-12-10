@@ -39,7 +39,13 @@ func TestProcessSample(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("process CPU is measured on Linux only")
 	}
-	sample := processSample{pid: os.Getpid(), started: time.Now()}
+	// Measure from a baseline taken now: the process CPU since its start
+	// includes earlier tests, which run on several cores under -race.
+	base, err := processCPU(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := processSample{pid: os.Getpid(), started: time.Now(), sampledAt: time.Now(), cpu: base}
 	deadline := time.Now().Add(700 * time.Millisecond)
 	for x := 0; time.Now().Before(deadline); x++ {
 		_ = x * x

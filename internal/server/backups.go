@@ -682,9 +682,14 @@ func (s *Server) backupsStatus(w http.ResponseWriter, r *http.Request, user User
 	jsonResponse(w, http.StatusOK, map[string]any{"backup": b, "offload": o, "restore": restore})
 }
 
+// restoreCancelledMessage is the error of a management job that a database
+// restore cancelled.
+const restoreCancelledMessage = "Cancelled by a database restore; start it again if it is still needed"
+
 // RestoreFixup records a restore in the restored database: the backup's own
 // row becomes verified, a restored row is added and a re-index of the
-// offload destination is requested.
+// offload destination is requested. Unfinished management jobs of the
+// snapshot are cancelled.
 func RestoreFixup(ctx context.Context, storage, dest, key string) error {
 	db, err := OpenDatabase(ctx, storage)
 	if err != nil {
@@ -703,6 +708,16 @@ func RestoreFixup(ctx context.Context, storage, dest, key string) error {
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO go_backups(destination,object_key,status,requested_by,created_at,updated_at)
 		VALUES(?,?,'restored','restore',?,?)`, dest, key, text, text); err != nil {
+		return err
+	}
+	// Management jobs in the snapshot may have been cancelled after the
+	// backup was taken: none of them runs again without a new request.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM go_station_maintenance WHERE op_id IN (SELECT id FROM go_manage_ops
+		WHERE status IN ('awaiting_confirmation','pending','running'))`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE go_manage_ops SET status='cancelled',error=?,updated_at=?
+		WHERE status IN ('awaiting_confirmation','pending','running')`, restoreCancelledMessage, text); err != nil {
 		return err
 	}
 	for k, v := range map[string]string{"restored_from": dest + ":" + key, "restored_at": stamp(now), "reindex_pending": "1", "reindex_from_day": ""} {

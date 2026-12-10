@@ -490,7 +490,7 @@ func (s *Server) processArchiveMetadata(ctx context.Context) error {
 	case writeErr == nil && task == "":
 		outcome = "nochange"
 	case writeErr == nil:
-	case errors.Is(writeErr, internetarchive.ErrAuth), errors.Is(writeErr, internetarchive.ErrItemMissing), errors.As(writeErr, &rejected):
+	case errors.Is(writeErr, internetarchive.ErrAuth), errors.Is(writeErr, internetarchive.ErrForbidden), errors.Is(writeErr, internetarchive.ErrItemMissing), errors.As(writeErr, &rejected):
 		outcome = "failed"
 	default:
 		outcome = "retry"
@@ -512,10 +512,12 @@ func (s *Server) processArchiveMetadata(ctx context.Context) error {
 			return err
 		}
 		return s.pauseArchiveQueue(done, "auth")
-	case errors.Is(writeErr, internetarchive.ErrItemMissing), errors.As(writeErr, &rejected):
+	case errors.Is(writeErr, internetarchive.ErrForbidden), errors.Is(writeErr, internetarchive.ErrItemMissing), errors.As(writeErr, &rejected):
 		message := "The Archive.org item does not exist"
 		if rejected != nil {
 			message = fmt.Sprintf("Archive.org rejected the description update (HTTP %d)", rejected.Status)
+		} else if errors.Is(writeErr, internetarchive.ErrForbidden) {
+			message = archiveForbiddenMessage
 		}
 		_, err = s.DB.ExecContext(done, `UPDATE go_daily_archive_metadata SET status='failed',error=?,updated_at=? WHERE station_id=? AND day=?`,
 			message, afterText, station, day)
@@ -551,6 +553,8 @@ func (s *Server) writeTextRevision(ctx context.Context, station int64, day, kind
 // kept locally only (no item, no destination copies, the day's status is
 // unchanged).
 func (s *Server) writeDayFileRevision(ctx context.Context, station int64, day, kind, part, filename string, body []byte, publish bool) (bool, error) {
+	s.revisionMu.Lock()
+	defer s.revisionMu.Unlock()
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
 	var latest int

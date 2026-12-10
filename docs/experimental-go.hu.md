@@ -2229,7 +2229,10 @@ mellett is. A felvétel nélküli órák hézagként szerepelnek; egy óránkén
 
 #### Törlés óránkénti feltöltésnél és utólagos kiegészítéseknél
 
-„A napi fájlok törlése…” minden órafájlt az óra igazolása után töröl. „A
+„A napi fájlok törlése…” minden órafájlt akkor töröl, amikor az órát az
+Archive.org-on igazolták, és minden privát másolatát (S3, FTP) ellenőrző
+összeggel vagy visszaolvasással igazolták; sikertelen vagy csak méret
+szerint igazolt másolat esetén a fájl és az óra felvételei megmaradnak. „A
 nap felvételeinek törlése is…” csak az igazoltan feltöltött részekben
 szereplő szegmenseket törli: az órahatáron átnyúló szegmens mindkét óra
 igazolására vár, az előkerült szegmens a saját kiegészítésére, az
@@ -2245,16 +2248,27 @@ Minden Archive.org-hívás egyetlen feldolgozón, egyenként fut, egy sorban a
 napi fájlok, részletek, szegmensek, változatok és kiegészítések számára:
 
 - Minden feltöltés előtt `check_limit` kérdezés; ha az Archive.org túlterhelt
-  vagy az ellenőrzés hibázik, a feltöltés vár (legfeljebb kb. egy órát, utána
-  megpróbálja).
+  vagy az ellenőrzés hibázik, semmi sem kerül elküldésre, és a feltöltés vár.
+  Kb. egy óra korlát feletti állapot után a fájl későbbre halasztódik
+  (várakozó marad egy későbbi kísérlettel, továbbra is elküldés nélkül), a
+  sor pedig tovább ellenőriz.
 - `503 SlowDown` és `429` esetén a fájl visszakerül várakozóba, 30
   másodpercről 30 percig duplázódó várakozással (szórással, legalább a
   `Retry-After` idejéig); semmi sem lesz bizonytalan. Az `503 … spam` válasz
   sikertelenné teszi a fájlt, automatikusan nem próbálkozik újra (írjon az
-  info@archive.org címre). `401`/`403` az egész sort szünetelteti, amíg a
-  kulcsok nem változnak vagy egy admin nem folytatja
-  (`POST /api/archiveorg/resume`). Más `4xx` válasz sikertelenné teszi a
-  fájlt.
+  info@archive.org címre). A `401`, illetve a kulcs- vagy aláírási hibát
+  (`InvalidAccessKeyId`, `SignatureDoesNotMatch`) jelző `403` az egész sort
+  szünetelteti, amíg a kulcsok nem változnak vagy egy admin nem folytatja
+  (`POST /api/archiveorg/resume`). Minden más `403` egyetlen elemre
+  vonatkozik (például egy másik fiókhoz tartozó elemre): csak az a fájl lesz
+  sikertelen, és kézzel újrapróbálható vagy kihagyható. Más `4xx` válasz
+  sikertelenné teszi a fájlt.
+- Az új elemek az `OASA_ARCHIVE_COLLECTION` gyűjteménybe kerülnek
+  (alapértelmezés `opensource_audio`, az általános feltöltők által
+  használható közösségi hanggyűjtemény), az elem első feltöltésekor
+  elsődleges gyűjteményként elküldve. Saját gyűjteményt akkor adjon meg, ha
+  az Archive.org már létrehozta Önnek. A valódi Archive.org-gal nincs
+  kipróbálva.
 - `OASA_ARCHIVE_MIN_INTERVAL` (alapértelmezés `30s`) két feltöltés között,
   `OASA_ARCHIVE_ITEM_SPACING` (alapértelmezés `2m`) ugyanannak az elemnek két
   írása között, `OASA_ARCHIVE_DAILY_FILE_CAP` (alapértelmezés 1000,
@@ -3155,7 +3169,10 @@ lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállít�
   Amit a megőrzés megtart, azt ez is megtartja, és napi archiválási szabállyal
   rendelkező állomásnál csak azoknak a napoknak a szegmensei törlődnek,
   amelyek archívumát a célhelyeken már ellenőrizték (`verified`). Ha semmi
-  több nem törölhető, `stop`-ként viselkedik.
+  több nem törölhető, vagy az összes törölhető felvétel törlése sem vinné a
+  használatot a korlát alá (mert a helyet exportok, napi fájlok, az
+  adatbázis vagy védett felvételek foglalják), semmi sem törlődik, és
+  `stop`-ként viselkedik.
 - `offload`: a legrégebbi szegmensek a távoli tárolás célhelyére kerülnek a
   sorba (lásd [Szegmensek távoli tárolása](#szegmensek-távoli-tárolása)), és
   helyi példányuk akkor törlődik, amikor ott ellenőrzőösszeggel igazolták őket.

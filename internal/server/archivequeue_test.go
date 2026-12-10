@@ -274,3 +274,58 @@ func TestClipInsideVerifiedDayIsNeverQueued(t *testing.T) {
 		t.Fatal("clip queued")
 	}
 }
+
+// While check_limit stays over the limit nothing is sent, also after the
+// hour's cap: the file is deferred to a later attempt instead.
+func TestArchiveOverLimitNeverSends(t *testing.T) {
+	s, fake, _ := renderedDay(t, "")
+	ctx := context.Background()
+	now := s.clock()
+	s.Now = func() time.Time { return now }
+	fake.over = true
+	for i := 0; i < 12; i++ {
+		if err := s.processArchiveUpload(ctx); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(16 * time.Minute)
+	}
+	if fake.uploadCount() != 0 {
+		t.Fatalf("sent %d files while over the limit", fake.uploadCount())
+	}
+	var deferred int
+	_ = s.DB.QueryRow(`SELECT count(*) FROM go_daily_archive_files WHERE status='pending' AND error=?`, archiveDeferredMessage).Scan(&deferred)
+	if deferred == 0 || s.archiveQueueState(ctx)["reason"] != "over_limit" {
+		t.Fatalf("deferred %d, state %v", deferred, s.archiveQueueState(ctx))
+	}
+	fake.over = false
+	now = now.Add(time.Hour)
+	uploadAll(t, s)
+	if fake.uploadCount() == 0 {
+		t.Fatal("not sent once below the limit")
+	}
+}
+
+// A 403 for one item (for example another account's) fails only that file;
+// the queue is not paused and goes on with the next one.
+func TestArchiveForbiddenItemDoesNotPauseTheQueue(t *testing.T) {
+	s, fake, _ := renderedDay(t, "")
+	ctx := context.Background()
+	fake.uploadErr = internetarchive.ErrForbidden
+	if err := s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if paused, _ := s.archivePaused(ctx); paused {
+		t.Fatal("paused by a 403 for one item")
+	}
+	if !strings.Contains(fileStates(t, s), "audio:failed") {
+		t.Fatalf("states %s", fileStates(t, s))
+	}
+	fake.uploadErr = nil
+	before := fake.uploadCount()
+	if err := s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fake.uploadCount() != before+1 {
+		t.Fatalf("the next file was not sent: %d", fake.uploadCount())
+	}
+}

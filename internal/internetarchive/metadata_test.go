@@ -134,6 +134,10 @@ func TestUpdateMetadataErrors(t *testing.T) {
 	if !errors.Is(err, ErrAuth) || err.Error() != "Archive.org rejected the keys for this item" {
 		t.Fatalf("401: %v", err)
 	}
+	status = http.StatusForbidden
+	if _, err := c.UpdateMetadata(context.Background(), "item1", Metadata{Title: "T"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("403: %v", err)
+	}
 	status = http.StatusFound
 	if _, err := c.UpdateMetadata(context.Background(), "item1", Metadata{Title: "T"}); err == nil ||
 		strings.Contains(err.Error(), "test-secret") || strings.Contains(err.Error(), "body") {
@@ -205,7 +209,7 @@ func TestUploadWithOptionsAndTypedErrors(t *testing.T) {
 	}
 	h := <-headers
 	if h.Get("x-archive-keep-old-version") != "1" || h.Get("x-archive-queue-derive") != "0" || h.Get("x-archive-size-hint") != "1234" ||
-		h.Get("x-archive-meta-title") != "" || h.Get("User-Agent") != UserAgent {
+		h.Get("x-archive-meta-title") != "" || h.Get("User-Agent") != UserAgent || h.Get("x-archive-meta01-collection") != "" {
 		t.Fatalf("headers: %v", h)
 	}
 	if err := c.Upload(context.Background(), "item1", "day.mp3", path, Metadata{Title: "t"}); err != nil {
@@ -213,9 +217,15 @@ func TestUploadWithOptionsAndTypedErrors(t *testing.T) {
 	}
 	h = <-headers
 	if h.Get("x-archive-queue-derive") != "" || h.Get("x-archive-keep-old-version") != "" || h.Get("x-archive-meta-title") == "" ||
-		h.Get("x-archive-ignore-preexisting-bucket") != "" {
+		h.Get("x-archive-ignore-preexisting-bucket") != "" || h.Get("x-archive-meta01-collection") != DefaultCollection {
 		t.Fatalf("default headers: %v", h)
 	}
+	// An invalid collection is refused before anything is sent.
+	c.Collection = "bad collection"
+	if err := c.Upload(context.Background(), "item1", "day.mp3", path, Metadata{Title: "t"}); err == nil {
+		t.Fatal("invalid collection accepted")
+	}
+	c.Collection = DefaultCollection
 	status, body = http.StatusServiceUnavailable, `<Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message></Error>`
 	var retry *RetryError
 	if err := c.Upload(context.Background(), "item1", "day.mp3", path, Metadata{Title: "t"}); !errors.As(err, &retry) || retry.Reason != "slowdown" {
@@ -228,9 +238,29 @@ func TestUploadWithOptionsAndTypedErrors(t *testing.T) {
 	}
 	<-headers
 	status, body = http.StatusForbidden, ""
-	if err := c.Upload(context.Background(), "item1", "day.mp3", path, Metadata{Title: "t"}); !errors.Is(err, ErrAuth) {
+	if err := c.Upload(context.Background(), "item1", "day.mp3", path, Metadata{Title: "t"}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("403: %v", err)
 	}
+	// Only a key or signature error, or a 401, means the keys were refused.
+	for _, test := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusForbidden, "<Error><Code>InvalidAccessKeyId</Code></Error>"},
+		{http.StatusForbidden, "<Error><Code>SignatureDoesNotMatch</Code></Error>"},
+		{http.StatusUnauthorized, ""},
+	} {
+		status, body = test.status, test.body
+		if err := c.Upload(context.Background(), "item1", "day.mp3", path, Metadata{Title: "t"}); !errors.Is(err, ErrAuth) {
+			t.Fatalf("%d %s: %v", test.status, test.body, err)
+		}
+		<-headers
+	}
+	status, body = http.StatusForbidden, "<Error><Code>AccessDenied</Code></Error>"
+	if err := c.Upload(context.Background(), "item1", "day.mp3", path, Metadata{Title: "t"}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("AccessDenied: %v", err)
+	}
+	<-headers
 }
 
 func TestCheckLimitAndSearch(t *testing.T) {

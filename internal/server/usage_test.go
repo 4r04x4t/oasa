@@ -229,7 +229,7 @@ func usageSegment(t *testing.T, f *retentionFixture, name string, start time.Tim
 
 // delete-oldest frees space through retention's deletion path, with
 // tombstones, but never deletes a day the station's daily archive rule has
-// not verified at its destinations; when nothing more can be freed, new
+// not verified at its destinations; when not enough can be freed, new
 // recordings and clips are refused.
 func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 	f := newRetentionFixture(t)
@@ -248,7 +248,7 @@ func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 	_, unverified := usageSegment(t, f, "unverified.mp3", time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC))
 	_, recent := usageSegment(t, f, "recent.mp3", time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC))
 	now := f.now
-	f.s.Usage = usageMeterAt(f.s.DB, usage.Config{StorageCap: 1500, StorageAction: usage.ActionDeleteOldest, ResetDay: 1}, &now)
+	f.s.Usage = usageMeterAt(f.s.DB, usage.Config{StorageCap: 2100, StorageAction: usage.ActionDeleteOldest, ResetDay: 1}, &now)
 	if err := f.s.UsagePass(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,8 @@ func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 	if f.s.Usage.Blocked("storage", 1) {
 		t.Fatal("blocked although space was freed")
 	}
-	// Still over the cap, and nothing more may be deleted: refuse.
+	// A lower cap: still over it, and nothing more may be deleted: refuse.
+	f.s.Usage.SetConfig(usage.Config{StorageCap: 1500, StorageAction: usage.ActionDeleteOldest, ResetDay: 1})
 	if err := f.s.UsagePass(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -542,5 +543,55 @@ func TestUsageAPIAndCapsForm(t *testing.T) {
 	if code, out := f.call(t, "admin", http.MethodGet, "/api/usage", ""); code != http.StatusOK ||
 		out["settings"].(map[string]any)["OASA_STORAGE_CAP"] != "60GiB" {
 		t.Fatalf("form values: %v", out["settings"])
+	}
+}
+
+// When the space is used by files delete-oldest cannot free, such as
+// exports, no recording is deleted: new recordings are refused instead.
+func TestStorageCapDeleteOldestKeepsRecordingsWhenTheyCannotFreeEnough(t *testing.T) {
+	f := newRetentionFixture(t)
+	ctx := context.Background()
+	f.s.RetentionDelete = true
+	_, old := usageSegment(t, f, "old.mp3", time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC))
+	if err := os.MkdirAll(f.s.Exports, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.s.Exports, "clip.mp3"), bytes.Repeat([]byte("e"), 20000), 0600); err != nil {
+		t.Fatal(err)
+	}
+	now := f.now
+	f.s.Usage = usageMeterAt(f.s.DB, usage.Config{StorageCap: 2100, StorageAction: usage.ActionDeleteOldest, ResetDay: 1}, &now)
+	for i := 0; i < 2; i++ {
+		if err := f.s.UsagePass(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !exists(old) || !f.s.Usage.Blocked("storage", 0) {
+		t.Fatalf("recording kept %v, blocked %v", exists(old), f.s.Usage.Blocked("storage", 0))
+	}
+	if n := rows(t, f, `SELECT count(*) FROM go_retention_deletions`); n != 0 {
+		t.Fatalf("tombstones: %d", n)
+	}
+}
+
+// The shutdown flush counts the bytes received since the last check and
+// saves them.
+func TestFlushUsageCountsTheLastInboundBytes(t *testing.T) {
+	f := newRetentionFixture(t)
+	ctx := context.Background()
+	rec := &inboundRecorder{fakeRecorder: fakeRecorder{state: "recording"}, inbound: map[int64]int64{1: 400}}
+	f.s.Recorders = rec
+	now := f.now
+	f.s.Usage = usageMeterAt(f.s.DB, usage.Config{ResetDay: 1}, &now)
+	if err := f.s.UsagePass(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec.inbound = map[int64]int64{1: 700}
+	if err := f.s.FlushUsage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := usageMeterAt(f.s.DB, usage.Config{ResetDay: 1}, &now)
+	if c := reloaded.Get("station", "1"); c.In != 700 {
+		t.Fatalf("saved station bytes: %+v", c)
 	}
 }

@@ -60,6 +60,14 @@ type archiveQueueMemory struct {
 // lasts until an admin resumes, also when the keys change.
 const manualPause = "Paused by an administrator"
 
+// archiveDeferredMessage explains a file deferred because Archive.org
+// stayed over its upload limit (check_limit) for an hour.
+const archiveDeferredMessage = "Archive.org stayed over its upload limit for an hour; nothing was sent, and the upload is tried again later"
+
+// archiveForbiddenMessage explains a 403 for one item: the keys work, but
+// may not write to it.
+const archiveForbiddenMessage = "Archive.org refused writing to this item (HTTP 403); it may belong to another account. It is not retried automatically"
+
 type cachedItem struct {
 	at   time.Time
 	item internetarchive.Item
@@ -436,7 +444,9 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 		return true, s.archiveJobStatus(ctx, table, c.id, "failed", message)
 	}
 	// check_limit before every PUT; a failed check counts as over the
-	// limit (fail closed), but after an hour the PUT is tried anyway.
+	// limit (fail closed). Nothing is sent while it is over: after an hour
+	// over the limit the file is deferred (pending with a later attempt),
+	// still without sending it, and the queue keeps checking.
 	over, limitErr := s.Archive.CheckLimit(ctx, c.item)
 	mem.mu.Lock()
 	mem.lastLimitAt, mem.lastLimitOver, mem.lastLimitFailed = now, over, limitErr != nil
@@ -447,15 +457,18 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 			mem.limitSince = now
 		}
 		since := mem.limitSince
-		if now.Sub(since) < checkLimitCap {
-			n := int(now.Sub(since)/uploadBackoffMin) + 1
-			mem.limitUntil = now.Add(min(uploadBackoff(n, 0), 15*time.Minute))
-			until := mem.limitUntil
-			mem.mu.Unlock()
-			s.setQueueState(until, "over_limit")
+		waited := now.Sub(since)
+		n := int(waited/uploadBackoffMin) + 1
+		mem.limitUntil = now.Add(min(uploadBackoff(n, 0), 15*time.Minute))
+		until := mem.limitUntil
+		mem.mu.Unlock()
+		s.setQueueState(until, "over_limit")
+		if waited < checkLimitCap {
 			return false, nil
 		}
-		mem.mu.Unlock()
+		_, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET next_attempt_at=?,error=?,updated_at=? WHERE id=? AND status='pending'`,
+			copyStamp(now.Add(uploadBackoffMax)), archiveDeferredMessage, now.Format(time.RFC3339Nano), c.id)
+		return true, err
 	} else {
 		mem.mu.Lock()
 		mem.limitSince = time.Time{}
@@ -521,6 +534,11 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	case errors.Is(err, internetarchive.ErrSpam):
 		log.Printf("Archive.org job %s: %v", c.id, err)
 		return true, s.archiveJobStatus(done, table, c.id, "failed", "Archive.org rejected the upload as spam; contact info@archive.org. It is not retried automatically")
+	case errors.Is(err, internetarchive.ErrForbidden):
+		// One item refused (for example another account's): fail only this
+		// file, so the rest of the queue goes on.
+		log.Printf("Archive.org job %s: %v", c.id, err)
+		return true, s.archiveJobStatus(done, table, c.id, "failed", archiveForbiddenMessage)
 	case errors.Is(err, internetarchive.ErrAuth):
 		if _, err := s.DB.ExecContext(done, `UPDATE `+table+` SET status='pending',error=?,updated_at=? WHERE id=?`,
 			"Archive.org rejected the keys; the queue is paused until the keys change or an administrator resumes it", stampNow.Format(time.RFC3339Nano), c.id); err != nil {

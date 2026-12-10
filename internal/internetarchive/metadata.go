@@ -230,8 +230,11 @@ func (c *Client) PatchMetadata(ctx context.Context, item string, ops []PatchOp) 
 		return "", &RetryError{After: after, Reason: "rate_limited"}
 	case code == http.StatusNotFound || strings.Contains(message, "not found") || strings.Contains(message, "does not exist"):
 		return "", ErrItemMissing
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+	case code == http.StatusUnauthorized:
 		return "", fmt.Errorf("%w for this item", ErrAuth)
+	case code == http.StatusForbidden:
+		// The keys work for other items; this one is refused.
+		return "", ErrForbidden
 	case code >= 300 && code < 400:
 		return "", fmt.Errorf("Archive.org metadata update returned HTTP %d", code)
 	case code == http.StatusOK:

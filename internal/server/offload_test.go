@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -253,6 +254,31 @@ func TestOffloadFinishesInterruptedRemoval(t *testing.T) {
 	}
 }
 
+// A removal interrupted before the remote check checks the remote copy at
+// startup: when it vanished meanwhile, the local file is the only copy and
+// stays.
+func TestOffloadInterruptedRemovalChecksTheRemoteCopy(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	var key string
+	f.s.DB.QueryRow(`SELECT object_key FROM go_segment_offloads WHERE segment_id=?`, id).Scan(&key)
+	if err := f.s.Destinations["s3"].Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing' WHERE segment_id=?`, id)
+	if err := f.s.finishOffloadRemovals(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("the only copy was removed")
+	}
+	if status, local, _, _ := offloadRowState(t, f.s.DB, id); local != "present" || status != "pending" {
+		t.Fatal(status, local)
+	}
+}
+
 func TestOffloadHydratesAndEvicts(t *testing.T) {
 	f := offloadServer(t, "s3")
 	f.s.Offload.DeleteLocal = true
@@ -469,5 +495,31 @@ func TestRecordingRateNetOfOffload(t *testing.T) {
 	after, err := f.s.recordingRate(context.Background(), *f.now)
 	if err != nil || after != 0 {
 		t.Fatalf("net rate %v %v (before %v)", after, err, before)
+	}
+}
+
+// A download waiting for a removal in progress gives up when its request
+// ends, instead of waiting for the removal's remote check.
+func TestOffloadHydrateWaitHonoursContext(t *testing.T) {
+	f := offloadServer(t, "s3")
+	id, _ := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing' WHERE segment_id=?`, id)
+	m := f.s.offloadMem()
+	if err := m.lockRemoving(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer m.unlockRemoving()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.s.hydrate(ctx, id) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("hydrate: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("hydrate ignored its context")
 	}
 }

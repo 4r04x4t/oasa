@@ -792,13 +792,26 @@ func (s *Server) capCandidates(ctx context.Context, station int64, verified bool
 // capDeleteOldest deletes the oldest recordings of station (0: of all
 // stations) through the retention path, with tombstones, until need bytes
 // are freed. It never deletes a segment of a station with a daily archive
-// rule unless its days are verified at their destinations.
+// rule unless its days are verified at their destinations, and deletes
+// nothing when deleting every candidate could not free need bytes.
 func (s *Server) capDeleteOldest(ctx context.Context, station, need int64) (int64, error) {
 	s.retentionMu.Lock()
 	defer s.retentionMu.Unlock()
 	candidates, err := s.capCandidates(ctx, station, true)
 	if err != nil {
 		return 0, err
+	}
+	var freeable int64
+	for _, c := range candidates {
+		freeable += c.cand.size
+	}
+	if freeable < need {
+		// The space is used by files this action cannot free (exports,
+		// day files, the database, protected or unverified recordings):
+		// deleting recordings would not bring the usage under the cap, so
+		// nothing is deleted and new recordings are refused instead.
+		log.Printf("usage caps: deleting every deletable recording would free %d of the %d bytes needed; nothing is deleted, new recordings are refused", freeable, need)
+		return 0, nil
 	}
 	byStation := map[int64][]retentionCandidate{}
 	var order []int64
@@ -928,6 +941,19 @@ func (s *Server) UsagePass(ctx context.Context, notifier LivenessNotifier) error
 		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
+}
+
+// FlushUsage counts the recorders' last incoming bytes and saves the
+// counters. run() calls it once HTTP responses are drained and the
+// recorders are stopped, so their final bytes are not lost.
+func (s *Server) FlushUsage(ctx context.Context) error {
+	if s.Usage == nil {
+		return nil
+	}
+	if counter, ok := s.Recorders.(interface{ InboundBytes() map[int64]int64 }); ok {
+		s.Usage.SampleInbound(counter.InboundBytes())
+	}
+	return s.Usage.Flush(ctx)
 }
 
 // RunUsage checks the caps every minute until ctx ends, then saves the
