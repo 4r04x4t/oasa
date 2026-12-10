@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -308,36 +307,10 @@ func TestTrackStatsLongHistoryAndTelegramLimits(t *testing.T) {
 	if _, err := s.DB.Exec(`DELETE FROM go_track_stats_daily; DELETE FROM go_track_stats_days`); err != nil {
 		t.Fatal(err)
 	}
-	// The dispatcher handles commands on the deferred-transaction handle
-	// (OpenCommandDatabase); the server's own handle uses IMMEDIATE
-	// transactions, which would take the write lock at BEGIN.
-	var file string
-	if err := s.DB.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&file); err != nil {
-		t.Fatal(err)
-	}
-	commandDB, err := OpenCommandDatabase(filepath.Dir(file))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer commandDB.Close()
-	tx, err := commandDB.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	reply, err := (&TelegramCommands{}).Handle(context.Background(), tx, telegram.AcceptedUpdate{Command: "plays", Argument: "1 artist - a"})
-	if err != nil || !strings.Contains(reply, "plays of Artist - A (last 3)") {
-		t.Fatalf("/plays: %v %q", err, reply)
-	}
-	// Other writers are not blocked while the dispatcher's transaction is
-	// still open.
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if _, err := s.DB.ExecContext(ctx, `INSERT INTO metadata_logs(station_id,raw_text,timestamp,timestamp_epoch,created_at) VALUES(2,'X','now',1,'now')`); err != nil {
-		t.Fatalf("a writer was blocked by /plays: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
+	// A long history is answered without writing cache rows (the
+	// dispatcher path is covered by TestTelegramTrackStatsDoNotBlockWriters).
+	if reply := telegramReply(t, s, "plays", "1 artist - a"); !strings.Contains(reply, "plays of Artist - A (last 3)") {
+		t.Fatalf("/plays: %q", reply)
 	}
 	if n := cacheRows(t, s); n != 0 {
 		t.Fatalf("Telegram wrote %d cache rows", n)

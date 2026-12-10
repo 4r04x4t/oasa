@@ -517,13 +517,6 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		return err
 	}
 	defer func() { result = errors.Join(result, db.Close()) }()
-	// The Telegram dispatcher handles commands in deferred transactions on
-	// its own handle; everything else uses IMMEDIATE transactions.
-	commandDB, err := server.OpenCommandDatabase(cfg.storage)
-	if err != nil {
-		return err
-	}
-	defer func() { result = errors.Join(result, commandDB.Close()) }()
 	if err := server.Bootstrap(ctx, db, cfg.adminID, cfg.adminPassword); err != nil {
 		return err
 	}
@@ -651,7 +644,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			poller = &telegram.Poller{Inbox: inbox, Client: client}
 			log.Printf("Telegram: polling for updates (no webhook is used)")
 		}
-		dispatcher = &telegram.Dispatcher{Inbox: inbox, DB: commandDB, Language: cfg.language, FileLimit: cfg.telegramFileLimit,
+		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, FileLimit: cfg.telegramFileLimit,
 			Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
 				Transcribers: app.Transcribers, FileLimit: cfg.telegramFileLimit, DailyBudget: cfg.telegramDailyFiles,
 				Downloads: cfg.telegramDownloads}, Sender: client}

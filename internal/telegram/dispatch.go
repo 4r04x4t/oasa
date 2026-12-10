@@ -48,11 +48,7 @@ type botIdentity interface {
 }
 
 type Dispatcher struct {
-	Inbox *Inbox
-	// DB, when set, is the database handle of the transaction each command
-	// is handled in (a handle with deferred transactions, so a command that
-	// only reads holds no write lock); nil uses Inbox.DB.
-	DB      *sql.DB
+	Inbox   *Inbox
 	Handler CommandHandler
 	Sender  Messenger
 	// Language is used for button labels ("en" or "hu").
@@ -158,72 +154,113 @@ func (d *Dispatcher) handle(ctx context.Context, tx *sql.Tx, update AcceptedUpda
 	return Reply{Text: text}, err
 }
 
+// Preparer is implemented by a handler that can answer some commands from
+// committed data before the dispatcher's write transaction begins. Prepare
+// reads through db outside any transaction, so a slow read (the track
+// statistics) holds no lock and cannot make the reply's write fail. It
+// reports ok=false for a command that must run inside the transaction.
+type Preparer interface {
+	Prepare(ctx context.Context, db *sql.DB, update AcceptedUpdate) (reply Reply, ok bool, err error)
+}
+
 func (d *Dispatcher) process(ctx context.Context) error {
-	db := d.Inbox.DB
-	if d.DB != nil {
-		db = d.DB
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
 	var update AcceptedUpdate
-	err = tx.QueryRowContext(ctx, `SELECT update_id,actor_id,chat_id,command,argument,callback_id
+	err := d.Inbox.DB.QueryRowContext(ctx, `SELECT update_id,actor_id,chat_id,command,argument,callback_id
 		FROM go_telegram_inbox WHERE status='pending' ORDER BY update_id LIMIT 1`).
 		Scan(&update.ID, &update.UserID, &update.ChatID, &update.Command, &update.Argument, &update.CallbackID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		tx.Rollback()
 		return err
 	}
 	if err == nil {
-		update.Admin = d.Inbox.Admins[update.UserID]
-		if !d.authorized(update) {
-			_, err = tx.ExecContext(ctx, "UPDATE go_telegram_inbox SET status='failed',error=? WHERE update_id=? AND status='pending'",
-				"Authorization was revoked", update.ID)
-		} else {
-			var reply Reply
-			reply, err = d.handle(ctx, tx, update)
-			if err == nil {
-				err = reply.validate(d.fileLimit())
-			}
-			if err == nil && len(reply.Documents) != 0 {
-				if _, ok := d.Sender.(documentMessenger); !ok {
-					err = errors.New("invalid Telegram reply")
-				}
-			}
-			if err == nil {
-				buttons := ""
-				if len(reply.Buttons) != 0 {
-					data, marshalErr := json.Marshal(reply.Buttons)
-					buttons, err = string(data), marshalErr
-				}
-				if err == nil {
-					_, err = tx.ExecContext(ctx, "UPDATE go_telegram_inbox SET status='ready',reply=?,buttons=? WHERE update_id=? AND status='pending'",
-						reply.Text, buttons, update.ID)
-				}
-			}
-			now := d.now().Format(time.RFC3339Nano)
-			for i, doc := range reply.Documents {
-				if err != nil {
-					break
-				}
-				_, err = tx.ExecContext(ctx, `INSERT INTO go_telegram_documents(update_id,seq,path,name,caption,size_bytes,sha256,status,created_at,updated_at)
-					VALUES(?,?,?,?,?,?,?,'ready',?,?)`, update.ID, i+1, doc.Path, doc.Name, doc.Caption, doc.Size, doc.SHA256, now, now)
-			}
-		}
-		if err != nil {
-			tx.Rollback()
+		if err := d.dispatch(ctx, update); err != nil {
 			return fmt.Errorf("dispatch Telegram update: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return err
 	}
 	sent, err := d.sendNextReply(ctx)
 	if err != nil || sent {
 		return err
 	}
 	return d.sendNextDocument(ctx)
+}
+
+// dispatch handles one pending update. A command the handler can prepare is
+// answered first, without a transaction; every other command is handled
+// inside a transaction of Inbox.DB, which takes the write lock at BEGIN
+// (_txlock=immediate), so its later writes wait for other writers instead
+// of failing.
+func (d *Dispatcher) dispatch(ctx context.Context, update AcceptedUpdate) error {
+	update.Admin = d.Inbox.Admins[update.UserID]
+	authorized := d.authorized(update)
+	var prepared Reply
+	ready := false
+	if preparer, ok := d.Handler.(Preparer); ok && authorized {
+		var err error
+		if prepared, ready, err = preparer.Prepare(ctx, d.Inbox.DB, update); err != nil {
+			return err
+		}
+	}
+	tx, err := d.Inbox.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var status string
+	if err := tx.QueryRowContext(ctx, "SELECT status FROM go_telegram_inbox WHERE update_id=?", update.ID).Scan(&status); err != nil {
+		return err
+	}
+	if status != "pending" {
+		// Already handled elsewhere while it was being prepared.
+		return tx.Commit()
+	}
+	if !authorized {
+		if _, err := tx.ExecContext(ctx, "UPDATE go_telegram_inbox SET status='failed',error=? WHERE update_id=? AND status='pending'",
+			"Authorization was revoked", update.ID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	reply := prepared
+	if !ready {
+		if reply, err = d.handle(ctx, tx, update); err != nil {
+			return err
+		}
+	}
+	if err := d.store(ctx, tx, update, reply); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// store validates reply and queues it, with its documents, for sending.
+func (d *Dispatcher) store(ctx context.Context, tx *sql.Tx, update AcceptedUpdate, reply Reply) error {
+	if err := reply.validate(d.fileLimit()); err != nil {
+		return err
+	}
+	if len(reply.Documents) != 0 {
+		if _, ok := d.Sender.(documentMessenger); !ok {
+			return errors.New("invalid Telegram reply")
+		}
+	}
+	buttons := ""
+	if len(reply.Buttons) != 0 {
+		data, err := json.Marshal(reply.Buttons)
+		if err != nil {
+			return err
+		}
+		buttons = string(data)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE go_telegram_inbox SET status='ready',reply=?,buttons=? WHERE update_id=? AND status='pending'",
+		reply.Text, buttons, update.ID); err != nil {
+		return err
+	}
+	now := d.now().Format(time.RFC3339Nano)
+	for i, doc := range reply.Documents {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO go_telegram_documents(update_id,seq,path,name,caption,size_bytes,sha256,status,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,'ready',?,?)`, update.ID, i+1, doc.Path, doc.Name, doc.Caption, doc.Size, doc.SHA256, now, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sendNextReply sends the oldest ready reply text. It reports whether a

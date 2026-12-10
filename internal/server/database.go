@@ -40,7 +40,8 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 	// write lock at BEGIN, so a concurrent writer makes them wait for the
 	// busy timeout instead of failing with "database is locked" when they
 	// try to upgrade a read snapshot.
-	db, err := sql.Open("sqlite3", databaseDSN(u, "immediate"))
+	dsn := u.String() + "?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL&_synchronous=FULL&_txlock=immediate"
+	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -67,36 +68,6 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialize database: %w", err)
 	}
-	return db, nil
-}
-
-// databaseDSN returns the connection string of the database file u with the
-// given transaction lock mode ("immediate" or "deferred").
-func databaseDSN(u url.URL, txlock string) string {
-	return u.String() + "?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL&_synchronous=FULL&_txlock=" + txlock
-}
-
-// OpenCommandDatabase opens a second handle of the database that
-// OpenDatabase has already prepared, with deferred transactions, for the
-// Telegram dispatcher. A command runs inside the dispatcher's transaction
-// and may read for up to the track statistics' Telegram budget; with
-// IMMEDIATE transactions it would hold the write lock for that time and
-// make the recorder's indexing wait. A deferred transaction takes the write
-// lock only at its first write, after the command has finished reading.
-func OpenCommandDatabase(storage string) (*sql.DB, error) {
-	storage, err := filepath.Abs(storage)
-	if err != nil {
-		return nil, err
-	}
-	path := filepath.Join(storage, "data.db")
-	if _, err := os.Stat(path); err != nil {
-		return nil, err
-	}
-	db, err := sql.Open("sqlite3", databaseDSN(url.URL{Scheme: "file", Path: path}, "deferred"))
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(2)
 	return db, nil
 }
 

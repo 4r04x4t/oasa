@@ -1130,9 +1130,10 @@ recovery) unless the file changes, and the timeline (`unindexable` in
 reason. When a run ends (stop, end of stream, reconnect), its final indexing
 and salvage are retried for about 15 seconds while the database is locked, and
 SQLite transactions start as `IMMEDIATE`, so a lock makes them wait instead of
-failing (except the Telegram commands, which run in deferred transactions on
-a separate database handle, so a command that reads the track statistics for
-up to 2 seconds does not hold the write lock and delay indexing).
+failing. This also holds for the Telegram commands; `/top` and `/plays`, which
+read the track statistics for up to 2 seconds, are answered before the
+command's transaction begins, so they do not hold the write lock and delay
+indexing.
 Startup recovery indexes every segment a previous run left unindexed;
 segments already finalized and unchanged are skipped.
 

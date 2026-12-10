@@ -434,8 +434,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   artist/title split (rows without one follow the station's title order),
   the "no title" and ignored markers and the stored durations; besides
   their own ignore list (`track_stats_ignore`), titles matching the
-  station's title ignore list are not counted either. Cached days are rebuilt once. Metadata-only
-  stations are counted like any other.
+  station's title ignore list are not counted either. Cached days are
+  rebuilt once. Metadata-only stations are counted like any other.
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a
   reconnect while it is still playing (the new connection carries it, so the
@@ -614,10 +614,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   at every start.
 - SQLite transactions start as `IMMEDIATE` (`_txlock=immediate`), so a
   transaction that reads and then writes waits for the busy timeout instead of
-  failing with "database is locked". Telegram commands are the exception:
-  they run in deferred transactions on a separate database handle, so a
-  command that reads the track statistics (up to 2 seconds) holds no write
-  lock and does not delay indexing.
+  failing with "database is locked". This includes the Telegram commands. The
+  read-only `/top` and `/plays` commands, which read the track statistics for
+  up to 2 seconds, are answered before the dispatcher's transaction begins, so
+  they hold no write lock and do not delay indexing.
 
 ### Fixed
 
@@ -697,10 +697,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - The text file, the title log downloads and the TXT track export write
     `Artist - Title` from the stored artist and title when the text was
     split, so the order setting applies to them (before, the raw text was
-    written, e.g. "Perfect Man - Teddy Swims"). A line that another version of the same song may still
-    replace (a version in capitals, or any title under `auto`) is written
-    about 6 seconds late, so the file and the downloads rendered from the
-    database stay equal.
+    written, e.g. "Perfect Man - Teddy Swims"). A line that another version
+    of the same song may still replace (a version in capitals, or any title
+    under `auto`) is written about 6 seconds late, so the file and the
+    downloads rendered from the database stay equal.
   - Ogg and ID3 `TITLE` values such as "DJ Bobo - Freedom" without an
     `ARTIST` are split into artist and title like ICY titles.
   - HLS: of the titles already listed in the first playlist only the one

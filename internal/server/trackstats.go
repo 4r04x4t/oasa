@@ -24,6 +24,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/settings"
+	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/trackstats"
 )
 
@@ -579,30 +580,43 @@ func (s *Server) trackStatsPlays(w http.ResponseWriter, r *http.Request, id int6
 	jsonResponse(w, http.StatusOK, map[string]any{"key": key, "plays": out})
 }
 
+// Prepare answers /top and /plays before the dispatcher's write
+// transaction. They only read, for up to trackStatsTelegramBudget, so they
+// hold no lock that would make the recorder's indexing wait, and a commit
+// by another writer meanwhile cannot make the reply's write fail.
+func (h *TelegramCommands) Prepare(ctx context.Context, db *sql.DB, update telegram.AcceptedUpdate) (telegram.Reply, bool, error) {
+	switch update.Command {
+	case "top", "plays":
+		text, err := h.trackStatsCommand(ctx, db, update.Command, update.Argument)
+		return telegram.Reply{Text: text}, err == nil, err
+	}
+	return telegram.Reply{}, false, nil
+}
+
 // trackStatsCommand answers /top ID [24h|7d|30d] and /plays ID TEXT (in
 // the last year).
-func (h *TelegramCommands) trackStatsCommand(ctx context.Context, tx *sql.Tx, command, argument string) (string, error) {
+func (h *TelegramCommands) trackStatsCommand(ctx context.Context, q trackStatsQuerier, command, argument string) (string, error) {
 	idText, rest, _ := strings.Cut(argument, " ")
 	id, err := strconv.ParseInt(idText, 10, 64)
 	if err != nil || id < 1 {
 		return i18n.T(h.Language, "Invalid station ID."), nil
 	}
 	var name string
-	if err := tx.QueryRowContext(ctx, "SELECT name FROM stations WHERE id=?", id).Scan(&name); errors.Is(err, sql.ErrNoRows) {
+	if err := q.QueryRowContext(ctx, "SELECT name FROM stations WHERE id=?", id).Scan(&name); errors.Is(err, sql.ErrNoRows) {
 		return i18n.T(h.Language, "Station not found."), nil
 	} else if err != nil {
 		return "", err
 	}
 	now := trackStatsNow().UTC()
-	engine, _, ok, err := trackStatsEngine(ctx, tx, id, trackStatsEnv, now)
+	engine, _, ok, err := trackStatsEngine(ctx, q, id, trackStatsEnv, now)
 	if err != nil {
 		return "", err
 	}
 	if !ok {
 		return i18n.Tf(h.Language, "%s: track statistics are off.", name), nil
 	}
-	// The command runs inside the dispatcher's transaction: write nothing
-	// (no write lock is taken) and keep the work short. An error here would
+	// The dispatcher prepares the command before its write transaction (see
+	// Prepare): write nothing and keep the work short. An error here would
 	// leave the update pending and retried, so limits become replies.
 	engine.ReadOnly = true
 	engine.Deadline = time.Now().Add(trackStatsTelegramBudget)
@@ -615,7 +629,7 @@ func (h *TelegramCommands) trackStatsCommand(ctx context.Context, tx *sql.Tx, co
 		}
 		return "", false
 	}
-	_, loc, err := loadStationZone(ctx, tx, id)
+	_, loc, err := loadStationZone(ctx, q, id)
 	if err != nil {
 		return "", err
 	}
@@ -624,7 +638,7 @@ func (h *TelegramCommands) trackStatsCommand(ctx context.Context, tx *sql.Tx, co
 		if period == "" {
 			period = "7d"
 		}
-		_, from, to, err := trackStatsPeriod(ctx, tx, id, url.Values{"period": {period}}, now)
+		_, from, to, err := trackStatsPeriod(ctx, q, id, url.Values{"period": {period}}, now)
 		if err != nil || period == "all" {
 			return i18n.T(h.Language, "This action is not supported."), nil
 		}
@@ -649,7 +663,7 @@ func (h *TelegramCommands) trackStatsCommand(ctx context.Context, tx *sql.Tx, co
 	}
 	// The last year, in whole UTC days, so finished days come from the cache.
 	from, to := now.Add(-trackPlaysWindow).Truncate(24*time.Hour), now
-	if first, ok, err := earliestChange(ctx, tx, id); err != nil {
+	if first, ok, err := earliestChange(ctx, q, id); err != nil {
 		return "", err
 	} else if ok && first.After(from) && first.Before(to) {
 		from = first.UTC().Truncate(24 * time.Hour)

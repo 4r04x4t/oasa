@@ -1190,10 +1190,10 @@ szegmenstáblázatban) pedig mutatja az idejét, a fájlt és az okot. Egy futá
 végén (leállítás, folyam vége, újracsatlakozás) a végső indexelést és mentést
 zárolt adatbázis esetén kb. 15 másodpercig újrapróbálja, és az SQLite
 tranzakciók `IMMEDIATE` módban indulnak, így a zárolás miatt várnak, nem
-hibáznak (kivéve a Telegram-parancsokat, amelyek külön adatbázis-kapcsolaton,
-halasztott tranzakcióban futnak, így a műsorszám-statisztikát akár 2
-másodpercig olvasó parancs nem tartja az írási zárat, és nem késlelteti az
-indexelést).
+hibáznak. Ez a Telegram-parancsokra is érvényes; a `/top` és a `/plays`
+parancsra, amelyek akár 2 másodpercig olvassák a műsorszám-statisztikát, a
+szerver még a parancs tranzakciójának megkezdése előtt válaszol, így ezek nem
+tartják az írási zárat, és nem késleltetik az indexelést.
 Induláskor a helyreállítás minden olyan szegmenst indexel, amelyet
 egy korábbi futás indexeletlenül hagyott; a már véglegesített, változatlan
 szegmenseket kihagyja.
