@@ -109,3 +109,14 @@ func TestTelegramManagementTwoSteps(t *testing.T) {
 		t.Fatalf("ops: %s", reply)
 	}
 }
+
+// /help lists /confirm and /cancel_op, which the management flow accepts.
+func TestTelegramHelpListsConfirmAndCancelOp(t *testing.T) {
+	for language, want := range map[string]string{"en": "/confirm, /cancel_op - confirm or withdraw the pending deletion (admin)",
+		"hu": "/confirm, /cancel_op - a függő törlés megerősítése vagy visszavonása (admin)"} {
+		help := (&TelegramCommands{Language: language}).help()
+		if !strings.Contains(help, "\n"+want+"\n") {
+			t.Errorf("%s help lacks %q:\n%s", language, want, help)
+		}
+	}
+}

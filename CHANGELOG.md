@@ -1075,6 +1075,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     were sent without per-chat or global spacing.
   - `/timeline ID DAY` with a malformed day answers "Invalid date; use
     YYYY-MM-DD." instead of "Invalid station ID.".
+  - `/help` lists `/confirm` and `/cancel_op`, which the management flow
+    already accepted.
 - The recorder's encoding decision in the station list ("Source") and the
   capacity panel is translated in Hungarian. Before, every decision other
   than an unchanged copy stayed in English, for example "flac (lossless

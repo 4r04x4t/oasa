@@ -96,6 +96,7 @@ var helpLines = []string{
 	"/config - configuration export without secrets (admin, private chat)",
 	"/ops - archive management jobs (admin)",
 	"/delete_clip JOB, /delete_day ID DAY [remote], /delete_range ID START END - delete after /confirm (admin, when enabled)",
+	"/confirm, /cancel_op - confirm or withdraw the pending deletion (admin)",
 	"/uploads - where and how often each station uploads",
 	"/stream ID - the station's stream URL",
 	"/ia, /ia_station ID - Archive.org account and queue, a station's upload rule (admin)",

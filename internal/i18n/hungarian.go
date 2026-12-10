@@ -1878,6 +1878,7 @@ var hungarian = map[string]string{
 	"Day title changed":                                                "Nap címe módosítva",
 	"Declared in OASA_STATIONS; change it there":                       "Az OASA_STATIONS adja meg; ott módosítsa",
 	"/delete_clip JOB, /delete_day ID DAY [remote], /delete_range ID START END - delete after /confirm (admin, when enabled)": "/delete_clip FELADAT, /delete_day AZONOSÍTÓ NAP [remote], /delete_range AZONOSÍTÓ KEZDET VÉG - törlés /confirm után (admin, ha engedélyezett)",
+	"/confirm, /cancel_op - confirm or withdraw the pending deletion (admin)":                                                 "/confirm, /cancel_op - a függő törlés megerősítése vagy visszavonása (admin)",
 	"Deleted after daily archiving": "Törölve a napi archiválás után",
 	"Deleted by retention":          "Törölve a megőrzési szabály szerint",
 	"Delete {name} with {segments} recordings ({size}), {clips} clips, {days} daily archive days and {metadata} track history rows? This cannot be undone.": "Törli ezt: {name}, {segments} felvétellel ({size}), {clips} részlettel, {days} napi archívum nappal és {metadata} műsorváltozás-sorral? Ez nem vonható vissza.",
