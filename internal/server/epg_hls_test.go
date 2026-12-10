@@ -35,7 +35,7 @@ func id3Tag(frames [][2]string) []byte {
 
 // An hls_id3 source reads the station's live HLS stream while it records:
 // the configured TXXX frame becomes observations and then programmes, and
-// TIT2/TPE1 become track titles. Only segment heads are requested.
+// TIT2/TPE1 are left to the station's own title reader. Only segment heads are requested.
 func TestEPGHLSID3Source(t *testing.T) {
 	s, _ := epgServer(t)
 	s.Now = nil
@@ -96,10 +96,13 @@ func TestEPGHLSID3Source(t *testing.T) {
 	if !stored["Morning show"].observed || stored["Morning show"].kind != "hls_id3" || stored["News"].title != "News" {
 		t.Fatalf("programmes: %+v", stored)
 	}
-	var tracks int
-	s.DB.QueryRow(`SELECT count(*) FROM metadata_logs WHERE station_id=1 AND raw_text LIKE 'Artist - Song %'`).Scan(&tracks)
-	if tracks < 2 {
-		t.Fatalf("track titles: %d", tracks)
+	// Track titles have one writer, the station's own title reader: this
+	// reader stores none, whatever the station's title state is.
+	var tracks, coverage int
+	s.DB.QueryRow(`SELECT count(*) FROM metadata_logs WHERE station_id=1`).Scan(&tracks)
+	s.DB.QueryRow(`SELECT count(*) FROM go_metadata_coverage WHERE station_id=1`).Scan(&coverage)
+	if tracks != 0 || coverage != 0 {
+		t.Fatalf("track titles %d, coverage rows %d written by the programme guide reader", tracks, coverage)
 	}
 	mu.Lock()
 	for path, list := range ranges {

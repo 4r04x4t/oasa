@@ -1131,6 +1131,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   which worker or station is slow. Before, a slow worker could still run
   alongside its replacement after a restart. A plain shutdown still gives
   up after 30 seconds.
+- The programme guide's `hls_id3` reader no longer stores track titles; the
+  station's own title connection, which also reads HLS tags, is the single
+  writer. Before, the decision depended on the title connection's state at
+  the moment the reader started, so a station could get two title writers
+  (duplicate titles and coverage) or none. The "Also store the stream's
+  artist and title" option of the source form is gone; `track_titles` in
+  stored configurations is accepted and ignored.
 - Title connections (ICY, in-stream tags and HLS) follow the stream finder's
   address rules: the stream address, redirects and HLS variant or segment
   addresses must resolve to public addresses unless

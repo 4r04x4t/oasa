@@ -1,3 +1,9 @@
+// One writer of track titles per station: the station's own title reader
+// (which reads ICY, in-stream tags and HLS tags) runs for every recording
+// or tracking station, the only states this reader runs in. So this reader
+// never stores titles; deciding by the other reader's momentary state
+// gave two writers or none. cfg.TrackTitles is kept for stored
+// configurations and has no effect.
 package server
 
 import (
@@ -931,19 +937,18 @@ func (s *Server) startHLS(ctx context.Context, id int64, want hlsWanted) {
 	if err := json.Unmarshal(want.src.Config, &cfg); err != nil {
 		return
 	}
-	storeTracks := cfg.TrackTitles == nil || *cfg.TrackTitles
-	// Only one writer of track titles per station: while the station's own
-	// title reader (ICY, in-stream tags or HLS) is connected or connecting,
-	// the programme guide's HLS reader does not store titles.
-	if state, _, _ := s.Recorders.CurrentTrack(want.src.StationID); state == "connected" || state == "connecting" {
-		storeTracks = false
-	}
+	// One writer of track titles per station: the station's own title reader
+	// (ICY, in-stream tags and HLS tags) runs for every recording or tracking
+	// station, the only states this reader runs in. So this reader never
+	// stores titles; deciding by the other reader's momentary state gave two
+	// writers or none. cfg.TrackTitles is kept for stored configurations and
+	// has no effect.
 	runCtx, cancel := context.WithCancel(ctx)
 	run := &hlsRun{cancel: cancel, station: want.src.StationID, url: want.streamURL, config: string(want.src.Config),
 		userAgent: hlsAgent(want), state: "starting"}
 	sourceID := want.src.ID
 	tracker := &metadata.HLSTracker{DB: s.DB, Station: want.src.StationID, URL: want.streamURL, Fetch: s.hlsFetch(run.userAgent),
-		StoreTracks: storeTracks, Frame: cfg.Frame, OnStatus: run.set,
+		StoreTracks: false, Frame: cfg.Frame, OnStatus: run.set,
 		OnFrame: func(at time.Time, value string) error {
 			return s.recordObservation(context.Background(), sourceID, at, value)
 		}}

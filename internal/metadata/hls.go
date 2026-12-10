@@ -345,9 +345,14 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 		return err
 	}
 	continuityStart := time.Now().UTC()
-	// A database error does not end the connection (see coverageRow).
-	coverage := &coverageRow{db: t.DB, station: t.Station, start: continuityStart, observer: t.Observer}
-	coverage.begin(ctx)
+	// A database error does not end the connection (see coverageRow). Title
+	// coverage is written only by a title writer: a reader that reports a
+	// frame without storing titles (the programme guide) leaves it alone.
+	var coverage *coverageRow
+	if t.StoreTracks {
+		coverage = &coverageRow{db: t.DB, station: t.Station, start: continuityStart, observer: t.Observer}
+		coverage.begin(ctx)
+	}
 	t.status("connected", nil)
 	// Only the newest segment of the first playlist is read; older ones
 	// were played before the tracker started.
@@ -455,7 +460,9 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 		if t.Observer != nil {
 			t.Observer.Checkpoint(ctx)
 		}
-		coverage.touch(ctx, time.Now().UTC())
+		if coverage != nil {
+			coverage.touch(ctx, time.Now().UTC())
+		}
 		if p.Ended {
 			return errors.New("the playlist ended")
 		}

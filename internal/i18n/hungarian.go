@@ -840,7 +840,6 @@ var hungarian = map[string]string{
 	"Add rule":                       "Szabály hozzáadása",
 	"Look back (hours)":              "Visszatekintés (óra)",
 	"Tag (TIT2 or TXXX:description)": "Címke (TIT2 vagy TXXX:leírás)",
-	"Also store the stream's artist and title as track history":                          "A stream előadója és címe a műsorváltozások közé is kerüljön",
 	"Read only while the station records; only the start of each segment is downloaded.": "Csak az állomás rögzítése alatt olvassuk; minden szegmensnek csak az eleje töltődik le.",
 	"Test source":                  "Forrás tesztelése",
 	"Save source":                  "Forrás mentése",

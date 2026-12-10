@@ -62,9 +62,11 @@ type StreamConfig struct {
 
 // HLSConfig reads timed ID3 tags of an HLS station while it records.
 type HLSConfig struct {
-	Frame       string       `json:"frame"`
-	Rules       []StreamRule `json:"rules,omitempty"`
-	TrackTitles *bool        `json:"track_titles,omitempty"`
+	Frame string       `json:"frame"`
+	Rules []StreamRule `json:"rules,omitempty"`
+	// TrackTitles is accepted for stored configurations and has no effect:
+	// track titles come from the station's own title reader.
+	TrackTitles *bool `json:"track_titles,omitempty"`
 }
 
 // StreamRule matches observed values. Mode "span" lasts while consecutive

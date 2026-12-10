@@ -1595,9 +1595,10 @@ az **Állomások → Műsorújság-források** alatt kezelik; egy állomásnak l
   streamet rögzít, az OASA minden szegmens elején olvassa az időzített
   ID3-címkéket (packed audio vagy MPEG-TS): `TIT2`, `TPE1` és
   `TXXX:<leírás>`. A választott `frame` adásokká válik (`TXXX` esetén szabály
-  nélkül minden új érték egy adás); `track_titles` mellett (alapból be) az
-  előadó és a cím a műsorváltozások közé is kerül, kivéve ha az ICY-kapcsolat
-  már ad címeket: `{"kind":"hls_id3","config":{"frame":"TXXX:programme"}}`.
+  nélkül minden új érték egy adás). Számcímeket ez az olvasó nem tárol: az
+  állomás saját címkapcsolata a HLS-címkéket is olvassa, és egyedül az írja
+  őket (a régebbi beállítások `track_titles` mezője elfogadott, de hatástalan):
+  `{"kind":"hls_id3","config":{"frame":"TXXX:programme"}}`.
 
 **Időzónák:** az eltolás nélküli időket (órák, lebegő iCalendar-idők, eltolás
 nélküli XMLTV és JSON-LD) a forrás időzónájában, ennek híján az állomáséban,

@@ -1505,9 +1505,9 @@ to 20 sources. Nothing is fetched until a source is added.
   records an HLS stream, OASA reads the timed ID3 tags at the start of each
   segment (packed audio or MPEG-TS): `TIT2`, `TPE1` and `TXXX:<description>`.
   The chosen `frame` becomes programmes (with `TXXX` and no rules each
-  distinct value is a programme); with `track_titles` (default on) artist and
-  title are also stored as track history, unless the ICY title connection
-  already delivers titles:
+  distinct value is a programme). Track titles are not stored by this reader:
+  the station's own title connection reads the HLS tags too and is the only
+  writer (`track_titles` in older configurations is accepted and ignored):
   `{"kind":"hls_id3","config":{"frame":"TXXX:programme"}}`.
 
 **Time zones:** times without an offset (clock times, floating iCalendar

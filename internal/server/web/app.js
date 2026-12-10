@@ -2779,7 +2779,7 @@ function epgConfigFromForm() {
       return config;
     }
     case "stream": return { rules, backfill_hours: Number($("epg-backfill").value) || 48 };
-    case "hls_id3": return { frame: $("epg-frame").value.trim(), rules, track_titles: $("epg-track-titles").checked };
+    case "hls_id3": return { frame: $("epg-frame").value.trim(), rules};
   }
   return {};
 }
@@ -2830,7 +2830,6 @@ function fillEPGForm(source) {
   $("epg-time-layout").value = config.time_layout || "";
   $("epg-backfill").value = config.backfill_hours || 48;
   $("epg-frame").value = config.frame || "";
-  $("epg-track-titles").checked = config.track_titles !== false;
   const rules = config.rules || [];
   if (rules.length) fillEPGRule(epgRuleRows()[0], rules[0]);
   for (const rule of rules.slice(1)) addEPGRule(rule);
