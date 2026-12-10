@@ -173,10 +173,7 @@ func parseCommand(text, botName string) (string, string, bool) {
 			return "", "", false
 		}
 		id, err := strconv.ParseInt(fields[1], 10, 64)
-		start, startErr := time.Parse(time.RFC3339Nano, fields[2])
-		end, endErr := time.Parse(time.RFC3339Nano, fields[3])
-		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] ||
-			startErr != nil || endErr != nil || !end.After(start) || end.Sub(start) > 12*time.Hour {
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] || !ValidTimeRange(fields[2], fields[3], 12*time.Hour) {
 			return "", "", false
 		}
 		return name, strings.Join(fields[1:], " "), true
@@ -187,10 +184,7 @@ func parseCommand(text, botName string) (string, string, bool) {
 			return "", "", false
 		}
 		id, err := strconv.ParseInt(fields[1], 10, 64)
-		start, startErr := time.Parse(time.RFC3339Nano, fields[2])
-		end, endErr := time.Parse(time.RFC3339Nano, fields[3])
-		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] ||
-			startErr != nil || endErr != nil || !end.After(start) || end.Sub(start) > 4*time.Hour {
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] || !ValidTimeRange(fields[2], fields[3], 4*time.Hour) {
 			return "", "", false
 		}
 		return name, strings.Join(fields[1:], " "), true
@@ -223,6 +217,49 @@ func parseCommand(text, botName string) (string, string, bool) {
 	default:
 		return "", "", false
 	}
+}
+
+// localTimeLayouts are the offset-less station-time forms accepted by
+// /clip and /transcribe. time.Parse reads them as UTC wall clocks; the
+// worker resolves them in the station's time zone.
+var localTimeLayouts = []string{"2006-01-02T15:04", "2006-01-02T15:04:05", "2006-01-02T15:04:05.999999999"}
+
+// ParseTimeArgument reads a command time. An RFC3339 value with Z or an
+// offset is absolute (local=false). An offset-less 2006-01-02T15:04[:05[.f]]
+// value is a station-local wall time, returned as that wall clock in UTC
+// (local=true). Values longer than 40 bytes are rejected.
+func ParseTimeArgument(value string) (t time.Time, local bool, ok bool) {
+	if len(value) == 0 || len(value) > 40 {
+		return time.Time{}, false, false
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
+		return parsed, false, true
+	}
+	for _, layout := range localTimeLayouts {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed, true, true
+		}
+	}
+	return time.Time{}, false, false
+}
+
+// ValidTimeRange is the syntax check shared by every command that takes a
+// time range. Both times must use the same form. Absolute times must satisfy
+// start < end <= start+max exactly. Local wall times only need a positive
+// wall-clock difference of at most max+2h, because a clock change can make
+// the real length differ from the wall-clock one; the worker re-applies the
+// exact limit after resolving them in the station's zone.
+func ValidTimeRange(a, b string, max time.Duration) bool {
+	start, startLocal, ok1 := ParseTimeArgument(a)
+	end, endLocal, ok2 := ParseTimeArgument(b)
+	if !ok1 || !ok2 || startLocal != endLocal {
+		return false
+	}
+	d := end.Sub(start)
+	if startLocal {
+		return d > 0 && d <= max+2*time.Hour
+	}
+	return end.After(start) && d <= max
 }
 
 var shareIDPattern = regexp.MustCompile(`^go-[A-Za-z0-9_-]{1,97}$`)

@@ -21,9 +21,22 @@ func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument s
 		return i18n.T(h.Language, "Clip requests are unavailable or the request is invalid."), nil
 	}
 	station, err := strconv.ParseInt(fields[0], 10, 64)
-	start, startErr := time.Parse(time.RFC3339Nano, fields[1])
-	end, endErr := time.Parse(time.RFC3339Nano, fields[2])
-	if err != nil || station <= 0 || startErr != nil || endErr != nil || !end.After(start) || end.Sub(start) > 12*time.Hour {
+	if err != nil || station <= 0 {
+		return i18n.T(h.Language, "Invalid station or time range."), nil
+	}
+	zone, loc, err := loadStationZone(ctx, tx, station)
+	if err != nil {
+		return "", err
+	}
+	start, startErr := parseStationTime(fields[1], loc)
+	if startErr != nil {
+		return h.timeError(fields[1], zone, loc, startErr, "Invalid station or time range."), nil
+	}
+	end, endErr := parseStationTime(fields[2], loc)
+	if endErr != nil {
+		return h.timeError(fields[2], zone, loc, endErr, "Invalid station or time range."), nil
+	}
+	if !end.After(start) || end.Sub(start) > 12*time.Hour {
 		return i18n.T(h.Language, "Invalid station or time range."), nil
 	}
 	segments, err := archive.Segments(ctx, tx, station)
@@ -60,7 +73,23 @@ func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument s
 	if count != 1 {
 		return i18n.T(h.Language, "The export queue is full."), nil
 	}
-	return i18n.Tf(h.Language, "The clip has been queued: %s\nStatus: /jobs", id), nil
+	return i18n.Tf(h.Language, "The clip has been queued: %s\nStatus: /jobs", id) + "\n" +
+		i18n.Tf(h.Language, "Time range: %s", stationRange(start, end, loc, true)), nil
+}
+
+// timeError explains why a typed time was refused: it does not exist or
+// occurs twice in the station's zone because of a clock change, or else the
+// caller's generic message.
+func (h *TelegramCommands) timeError(value, zone string, loc *time.Location, err error, generic string) string {
+	var ambiguous *ambiguousTimeError
+	switch {
+	case errors.Is(err, errNonexistentLocalTime):
+		return i18n.Tf(h.Language, "%[1]s does not exist in the station's time zone %[2]s (clock change).", value, zone)
+	case errors.As(err, &ambiguous):
+		return i18n.Tf(h.Language, "%[1]s occurs twice in the station's time zone %[2]s (clock change); use %[3]s or %[4]s.", value, zone,
+			ambiguous.Earlier.In(loc).Format(time.RFC3339), ambiguous.Later.In(loc).Format(time.RFC3339))
+	}
+	return i18n.T(h.Language, generic)
 }
 
 func (h *TelegramCommands) shareClip(ctx context.Context, tx *sql.Tx, id string) (string, error) {

@@ -18,7 +18,7 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
 		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
 		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,''),
-		COALESCE(o.user_agent,'') FROM stations s
+		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(o.location,''),COALESCE(o.country,''),o.latitude,o.longitude FROM stations s
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
 		LEFT JOIN go_station_sources src ON src.station_id=s.id
 		LEFT JOIN go_retention_policies rp ON rp.station_id=s.id LEFT JOIN go_station_streams l ON l.station_id=s.id
@@ -37,9 +37,11 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		var sourceRate, sourceChannels, sourceSampleRate sql.NullInt64
 		var retentionEnabled bool
 		var parentID int64
-		var streamLabel, userAgent string
+		var streamLabel, userAgent, zone, place, country string
+		var latitude, longitude sql.NullFloat64
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
-			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel, &userAgent); err != nil {
+			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel, &userAgent,
+			&zone, &place, &country, &latitude, &longitude); err != nil {
 			failure(w, http.StatusInternalServerError, "The stations cannot be read")
 			return
 		}
@@ -59,7 +61,8 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
 			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack,
 			"source":    sourceSummary(sourceCodec, sourceProfile, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt),
-			"parent_id": parentID, "stream_label": streamLabel, "declared": s.DeclaredSlugs[slug]}
+			"parent_id": parentID, "stream_label": streamLabel, "declared": s.DeclaredSlugs[slug],
+			"timezone": displayZoneName(zone), "location": locationJSON(place, country, latitude, longitude)}
 		// Some providers issue User-Agents that act as access tokens, and
 		// only admins can change the value, so only admins see it.
 		if user.Role == "admin" {
@@ -94,6 +97,11 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusNotFound, "Station not found")
 		return
 	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be read")
+		return
+	}
+	zone, _, err := loadStationZone(r.Context(), s.DB, id)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The station cannot be read")
 		return
@@ -199,7 +207,7 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 	for i, j := 0, len(tracks)-1; i < j; i, j = i+1, j-1 {
 		tracks[i], tracks[j] = tracks[j], tracks[i]
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"station": map[string]any{"id": id, "name": name, "slug": slug},
+	jsonResponse(w, http.StatusOK, map[string]any{"station": map[string]any{"id": id, "name": name, "slug": slug, "timezone": zone},
 		"segments": result, "tracks": tracks, "tracks_truncated": truncated, "earliest_time": earliest, "latest_time": latest,
 		"total_segments": len(result), "total_duration_sec": duration})
 }

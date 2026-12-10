@@ -35,3 +35,6 @@ audio { width: 100%; margin-top: 1rem; }
 header label { margin-top: 0; font-weight: 400; }
 header select#language { width: auto; }
 tr.extra-stream td:first-child { padding-left: 1.5rem; }
+.zone-hint { color: #4a5568; color: light-dark(#4a5568, #b8c2d3); font-size: .85em; }
+.station-zone { font-size: .85em; opacity: .8; }
+fieldset.station-location { border: 1px solid #c6cedb; border-color: light-dark(#c6cedb, #5b687b); border-radius: .25rem; margin: 0; }

@@ -284,6 +284,28 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 			return s.archiveJobStatus(ctx, table, id, "failed", "The local export differs from the original")
 		}
 	}
+	// Where the station broadcasts from (coverage and station-* fields);
+	// nothing is added when no location is set.
+	stationQuery := map[string]string{
+		"daily":   `SELECT station_id FROM go_daily_archive_files WHERE id=?`,
+		"export":  `SELECT COALESCE(station_id,0) FROM export_jobs WHERE id=?`,
+		"segment": `SELECT station_id FROM segments WHERE id=?`,
+	}[kind]
+	stationKey := sourceID
+	if kind == "daily" {
+		stationKey = id
+	}
+	var stationID int64
+	if err := s.DB.QueryRowContext(ctx, stationQuery, stationKey).Scan(&stationID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if stationID > 0 {
+		location, err := loadStationLocation(ctx, s.DB, stationID)
+		if err != nil {
+			return err
+		}
+		metadata.Extra = location.archiveMetadata()
+	}
 	result, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uploading',md5=?,size_bytes=?,error='',updated_at=?
 		WHERE id=? AND status='pending'`, checksum, size, time.Now().UTC().Format(time.RFC3339Nano), id)
 	if err != nil {

@@ -9,6 +9,13 @@ let polling = false;
 let dailyRules = [];
 let stationList = [];
 let dailyConfigured = false;
+// Times are shown and typed in the station's time zone, or in UTC; the
+// choice is remembered per browser.
+let timeMode = "station";
+try { if (localStorage.getItem("oasa-time-mode") === "utc") timeMode = "utc"; } catch { /* storage unavailable */ }
+let lastTimeline = null;
+let inputZone = "UTC";
+const warnedZones = new Set();
 
 // Translations: English is the source text. Other languages are loaded as a
 // dictionary keyed by the English text; keys containing {0}, {1}… also
@@ -120,15 +127,107 @@ function button(text, fn) {
   return el;
 }
 
-function utcInput(date) {
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}.${String(date.getUTCMilliseconds()).padStart(3, "0")}`;
+// ---- Time zones (helpers in time.js) ----
+
+function zoneOf(stationId) {
+  const station = stationList.find((item) => String(item.id) === String(stationId));
+  return (station && station.timezone) || "UTC";
 }
 
-function dateISO(value) {
-  const date = new Date(value + "Z");
-  if (!value || Number.isNaN(date.getTime())) throw new Error(t("Invalid time."));
-  return date.toISOString();
+// displayZone is the zone times are shown and typed in: UTC in UTC mode or
+// when the browser does not know the station's zone.
+function displayZone(stationZone) {
+  if (timeMode === "utc" || !stationZone || stationZone === "UTC") return "UTC";
+  if (OasaTime.supported(stationZone)) return stationZone;
+  if (!warnedZones.has(stationZone)) {
+    warnedZones.add(stationZone);
+    notice(t("This browser does not know the time zone {zone}; times are shown in UTC.", { zone: stationZone }));
+  }
+  return "UTC";
+}
+
+// zoneInput writes an instant as a datetime-local value in zone.
+function zoneInput(date, zone) {
+  return OasaTime.wall(date.getTime(), zone);
+}
+
+// zoneISO reads a datetime-local value typed in zone as a UTC ISO time.
+function zoneISO(value, zone) {
+  const result = OasaTime.toUTC(value, zone);
+  if (result.ok) return result.iso;
+  if (result.reason === "nonexistent") throw new Error(t("This time does not exist in {zone} because of a clock change.", { zone }));
+  if (result.reason === "ambiguous") throw new Error(t("This time occurs twice in {zone} because of a clock change; switch to UTC to choose one.", { zone }));
+  throw new Error(t("Invalid time."));
+}
+
+// setInstantInput and readInstantInput are the only writers and readers of
+// the time inputs, which are typed in inputZone.
+function setInstantInput(input, ms) {
+  input.value = Number.isFinite(ms) ? OasaTime.wall(ms, inputZone) : "";
+}
+
+function readInstantInput(input) {
+  const result = OasaTime.toUTC(input.value, inputZone);
+  return result.ok ? Date.parse(result.iso) : NaN;
+}
+
+function formatStamp(iso, zone) {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? String(iso) : OasaTime.stamp(ms, zone, true);
+}
+
+const timeInputs = ["play-time", "clip-start", "clip-end", "transcript-start", "transcript-end"];
+
+function updateZoneHints() {
+  const zone = inputZone;
+  let at = Date.now();
+  if (lastTimeline && lastTimeline.segments.length && String(lastTimeline.station.id) === $("station-select").value) {
+    at = Date.parse(lastTimeline.segments[0].start_time);
+  }
+  const offset = OasaTime.offsetLabel(OasaTime.offsetMinutes(at, zone));
+  $("time-zone-note").textContent = zone === "UTC" ? t("Times are shown in UTC.")
+    : t("Times are shown in {zone} ({offset}). The day filter and the daily archive use UTC days.", { zone, offset });
+  for (const hint of document.querySelectorAll(".zone-hint")) hint.textContent = zone === "UTC" ? "UTC" : `${zone} (${offset})`;
+}
+
+// rezoneInputs keeps the same instants in the time inputs when the zone
+// they are typed in changes; a value that cannot be converted is cleared.
+function rezoneInputs(oldZone, newZone) {
+  if (oldZone === newZone) return;
+  for (const id of timeInputs) {
+    const input = $(id);
+    if (!input.value) continue;
+    const result = OasaTime.toUTC(input.value, oldZone);
+    input.value = result.ok ? OasaTime.wall(Date.parse(result.iso), newZone) : "";
+  }
+}
+
+// syncInputZone follows the selected station and the display mode.
+function syncInputZone() {
+  const zone = displayZone(zoneOf($("station-select").value));
+  rezoneInputs(inputZone, zone);
+  const changed = zone !== inputZone;
+  inputZone = zone;
+  updateZoneHints();
+  // A station saved with another zone re-renders its loaded timeline.
+  if (changed && lastTimeline && String(lastTimeline.station.id) === $("station-select").value) {
+    lastTimeline.station.timezone = zoneOf(lastTimeline.station.id);
+    renderTimeline(lastTimeline);
+  }
+}
+
+// canonicalZone sends the browser's spelling of a zone name when it knows
+// it; otherwise the server decides.
+function canonicalZone(value) {
+  const zone = String(value || "").trim();
+  if (zone === "") return "UTC";
+  if (!OasaTime.supported(zone)) return zone;
+  try { return new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone; } catch { return zone; }
+}
+
+function placeText(location) {
+  if (!location) return "";
+  return [location.name, location.country].filter(Boolean).join(", ");
 }
 
 function updateOptions(select, items) {
@@ -218,6 +317,7 @@ async function loadStations() {
   stationList = data.stations;
   updateOptions($("extra-profile"), profileOptions());
   updateOptions($("station-select"), data.stations.map((station) => [String(station.id), station.name]));
+  syncInputZone();
   if (rows.contains(document.activeElement)) return;
   rows.replaceChildren();
   for (const station of groupStreams(data.stations)) {
@@ -227,6 +327,14 @@ async function loadStations() {
       cell(row, "↳ " + t("Extra stream: {label}", { label: station.stream_label }));
     } else {
       cell(row, station.name);
+    }
+    const where = [placeText(station.location), station.timezone && station.timezone !== "UTC" ? station.timezone : ""].filter(Boolean);
+    if (where.length) {
+      const zone = document.createElement("small");
+      zone.className = "station-zone";
+      zone.setAttribute("translate", "no");
+      zone.textContent = " · " + where.join(" · ");
+      row.firstChild.appendChild(zone);
     }
     const status = cell(row, t(station.recorder_error || station.recorder_state || "unknown"));
     if (station.source) {
@@ -276,6 +384,12 @@ async function loadStations() {
         form.elements[key].value = station[key];
       }
       form.elements.user_agent.value = station.user_agent || "";
+      form.elements.timezone.value = !station.timezone || station.timezone === "UTC" ? "" : station.timezone;
+      const location = station.location || {};
+      form.elements.location.value = location.name || "";
+      form.elements.country.value = location.country || "";
+      form.elements.latitude.value = location.lat == null ? "" : String(location.lat);
+      form.elements.longitude.value = location.lon == null ? "" : String(location.lon);
       form.elements.auto_start.checked = station.auto_start;
       form.elements.retention_enabled.checked = station.retention_enabled;
       $("station-declared-note").hidden = !station.declared;
@@ -295,8 +409,20 @@ async function loadTimeline() {
   const params = new URLSearchParams({ station_id: station });
   if ($("day").value) params.set("date", $("day").value);
   const data = await request(`/api/timeshift/timeline?${params}`);
+  if ($("station-select").value !== station) return;
+  data.params = params.toString();
+  lastTimeline = data;
+  renderTimeline(data);
+}
+
+// renderTimeline draws a loaded timeline in the current display zone; it is
+// called again without refetching when the zone or mode changes.
+function renderTimeline(data) {
+  if (!data) return;
+  const zone = displayZone(data.station.timezone);
+  const params = new URLSearchParams(data.params);
   updateOptions($("publish-segment"), data.segments.filter((segment) => segment.publishable)
-    .map((segment) => [String(segment.id), `${segment.start_time} – ${segment.end_time}`]));
+    .map((segment) => [String(segment.id), OasaTime.range(Date.parse(segment.start_time), Date.parse(segment.end_time), zone)]));
   const txtParams = new URLSearchParams(params);
   txtParams.set("format", "txt");
   const csvParams = new URLSearchParams(params);
@@ -310,13 +436,13 @@ async function loadTimeline() {
     const start = new Date(segment.start_time);
     const end = new Date(segment.end_time);
     const row = document.createElement("tr");
-    cell(row, segment.start_time);
-    cell(row, segment.end_time);
+    cell(row, formatStamp(segment.start_time, zone)).title = segment.start_time;
+    cell(row, formatStamp(segment.end_time, zone)).title = segment.end_time;
     const actions = cell(row, "");
     if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
-      actions.append(button(t("Play"), () => { $("play-time").value = utcInput(start); }),
-        button(t("Start"), () => { $("clip-start").value = utcInput(start); }),
-        button(t("End"), () => { $("clip-end").value = utcInput(end); }));
+      actions.append(button(t("Play"), () => { setInstantInput($("play-time"), start.getTime()); }),
+        button(t("Start"), () => { setInstantInput($("clip-start"), start.getTime()); }),
+        button(t("End"), () => { setInstantInput($("clip-end"), end.getTime()); }));
     }
     segmentRows.appendChild(row);
   }
@@ -325,17 +451,19 @@ async function loadTimeline() {
   for (const track of data.tracks) {
     const date = new Date(track.timestamp_epoch * 1000);
     const row = document.createElement("tr");
-    cell(row, Number.isNaN(date.getTime()) ? track.timestamp : date.toISOString());
+    const stampCell = cell(row, Number.isNaN(date.getTime()) ? track.timestamp : OasaTime.stamp(date.getTime(), zone, true));
+    if (!Number.isNaN(date.getTime())) stampCell.title = date.toISOString();
     cell(row, track.raw_text || t("Unknown"));
     const actions = cell(row, "");
     if (!Number.isNaN(date.getTime())) {
-      actions.append(button(t("Start"), () => { $("clip-start").value = utcInput(date); }),
-        button(t("End"), () => { $("clip-end").value = utcInput(date); }),
-        button(t("Play"), () => { $("play-time").value = utcInput(date); }));
+      actions.append(button(t("Start"), () => { setInstantInput($("clip-start"), date.getTime()); }),
+        button(t("End"), () => { setInstantInput($("clip-end"), date.getTime()); }),
+        button(t("Play"), () => { setInstantInput($("play-time"), date.getTime()); }));
     }
     rows.appendChild(row);
   }
   if (data.tracks_truncated) notice(t("The track list is limited to the first 1000 entries shown."));
+  updateZoneHints();
 }
 
 async function playAt(target) {
@@ -423,7 +551,10 @@ async function loadTranscripts() {
   rows.replaceChildren();
   for (const job of data.jobs) {
     const row = document.createElement("tr");
-    cell(row, `${job.start_time.replace("T", " ").slice(0, 19)} – ${job.end_time.replace("T", " ").slice(11, 19)}`);
+    const start = Date.parse(job.start_time);
+    const end = Date.parse(job.end_time);
+    cell(row, Number.isNaN(start) || Number.isNaN(end) ? `${job.start_time} – ${job.end_time}`
+      : OasaTime.range(start, end, displayZone(zoneOf(job.station_id))));
     cell(row, job.engine === "local" ? t("Local") : t("External"));
     const progress = job.status === "completed" ? t("done") : `${t(job.status)} (${job.chunks_done}/${job.chunks_total})`;
     cell(row, job.error ? `${progress}: ${t(job.error)}` : progress);
@@ -754,11 +885,19 @@ $("station-form").addEventListener("submit", async (event) => {
     const retention = data.has("retention_enabled");
     if (retention && !form.dataset.retentionWas &&
         !confirm(t("Recordings older than {days} days can be deleted if the operator has enabled deletion. Deletion cannot be undone. Continue?", { days: data.get("retention_days") }))) return;
+    const lat = String(data.get("latitude") || "").trim();
+    const lon = String(data.get("longitude") || "").trim();
+    if ((lat === "") !== (lon === "")) throw new Error(t("Enter both coordinates or neither."));
+    const country = String(data.get("country") || "").trim().toUpperCase();
+    if (country && !/^[A-Z]{2}$/.test(country)) throw new Error(t("The country must be a two-letter ISO code, such as HU."));
+    const location = { name: String(data.get("location") || "").trim(), country,
+      lat: lat === "" ? null : Number(lat), lon: lon === "" ? null : Number(lon) };
     await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
       segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
-      auto_start: data.has("auto_start"), retention_enabled: retention, user_agent: userAgent
+      auto_start: data.has("auto_start"), retention_enabled: retention, user_agent: userAgent,
+      timezone: canonicalZone(data.get("timezone")), location
     });
     resetStationForm();
     notice(editing ? t("Station saved; the change takes effect at the next start.") : t("Station saved; recording can be started separately."));
@@ -1027,6 +1166,8 @@ $("retention-details").addEventListener("toggle", () => {
 
 $("load-timeline").addEventListener("click", () => { loadTimeline().catch((err) => notice(err.message)); });
 $("station-select").addEventListener("change", () => {
+  lastTimeline = null;
+  syncInputZone();
   playGeneration++;
   playback = null;
   updateOptions($("publish-segment"), []);
@@ -1039,7 +1180,7 @@ $("station-select").addEventListener("change", () => {
   $("timeline-summary").textContent = "";
 });
 $("play").addEventListener("click", () => {
-  try { playAt(dateISO($("play-time").value)).catch((err) => notice(err.message)); }
+  try { playAt(zoneISO($("play-time").value, inputZone)).catch((err) => notice(err.message)); }
   catch (err) { notice(err.message); }
 });
 $("audio").addEventListener("timeupdate", updatePlayingTrack);
@@ -1051,8 +1192,8 @@ $("audio").addEventListener("ended", () => {
 $("clip-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    const start = dateISO($("clip-start").value);
-    const end = dateISO($("clip-end").value);
+    const start = zoneISO($("clip-start").value, inputZone);
+    const end = zoneISO($("clip-end").value, inputZone);
     if (Date.parse(end) <= Date.parse(start)) throw new Error(t("The end must be later than the start."));
     await request("/api/exports/slice", "POST", { station_id: Number($("station-select").value), start_time: start,
       end_time: end, title: $("clip-title").value, format: $("clip-format").value });
@@ -1066,8 +1207,8 @@ $("transcript-engine").addEventListener("change", () => loadTranscripts().catch(
 $("transcript-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    const start = dateISO($("transcript-start").value);
-    const end = dateISO($("transcript-end").value);
+    const start = zoneISO($("transcript-start").value, inputZone);
+    const end = zoneISO($("transcript-end").value, inputZone);
     if (Date.parse(end) <= Date.parse(start)) throw new Error(t("The end must be later than the start."));
     const engine = $("transcript-engine").value;
     const external = !$("transcript-warning").hidden;
@@ -1102,6 +1243,27 @@ $("publish-form").addEventListener("submit", async (event) => {
   } catch (err) { notice(err.message); }
 });
 
+$("time-mode").value = timeMode;
+$("time-mode").addEventListener("change", () => {
+  timeMode = $("time-mode").value === "utc" ? "utc" : "station";
+  try { localStorage.setItem("oasa-time-mode", timeMode); } catch { /* storage unavailable */ }
+  syncInputZone();
+  renderTimeline(lastTimeline);
+  if (authenticated) loadTranscripts().catch((err) => notice(err.message));
+});
+$("station-timezone-browser").addEventListener("click", () => {
+  try { $("station-timezone").value = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { $("station-timezone").value = "UTC"; }
+});
+$("station-details").addEventListener("toggle", () => {
+  const list = $("timezone-list");
+  if (!$("station-details").open || list.childElementCount) return;
+  for (const zone of OasaTime.zones()) {
+    const option = document.createElement("option");
+    option.value = zone;
+    list.appendChild(option);
+  }
+});
+updateZoneHints();
 $("day").value = new Date().toISOString().slice(0, 10);
 loadLanguage().then(() => request("/api/auth/me")).then((data) => {
   authenticated = true;

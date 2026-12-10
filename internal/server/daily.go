@@ -277,11 +277,20 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if err != nil {
 		return "", err
 	}
+	zone, loc, err := loadStationZone(ctx, s.DB, station)
+	if err != nil {
+		return "", err
+	}
+	location, err := loadStationLocation(ctx, s.DB, station)
+	if err != nil {
+		return "", err
+	}
 	var source string
 	_ = s.DB.QueryRowContext(ctx, `SELECT codec||CASE WHEN bit_rate>0 THEN ' '||(bit_rate/1000)||' kbit/s' ELSE '' END||', '||decision
 		FROM go_station_sources WHERE station_id=?`, station).Scan(&source)
 	info := dayInfo{station: name, about: description, day: day, start: start, spans: spans, gaps: gaps, tracks: tracks,
-		recorded: recorded, missing: missing, format: rule.Format, ext: ext, source: source, notesName: filepath.Base(notesPath)}
+		recorded: recorded, missing: missing, format: rule.Format, ext: ext, source: source, notesName: filepath.Base(notesPath),
+		zone: zone, loc: loc, location: location}
 	if err := writeSynced(notesPath, []byte(info.notes())); err != nil {
 		return "", err
 	}
@@ -382,6 +391,26 @@ type dayInfo struct {
 	gaps                                                []archive.Gap
 	tracks                                              []dayTrack
 	recorded, missing                                   time.Duration
+	// zone and loc are the station's display time zone. For UTC the notes
+	// and description are exactly as before the zone existed.
+	zone     string
+	loc      *time.Location
+	location stationLocation
+}
+
+// local reports whether times are also shown in a station time zone.
+func (d dayInfo) local() bool {
+	return d.zone != "" && d.zone != "UTC" && !isUTC(d.loc)
+}
+
+// localSpan is the UTC day in station time, e.g.
+// "2026-03-01 01:00 UTC+01:00 – 2026-03-02 01:00 UTC+01:00".
+func (d dayInfo) localSpan() string {
+	stamp := func(at time.Time) string {
+		local := at.In(d.loc)
+		return local.Format("2006-01-02 15:04") + " " + offsetLabel(local)
+	}
+	return stamp(d.start) + " – " + stamp(d.start.AddDate(0, 0, 1))
 }
 
 // offset maps a moment of the day to the position in the rendered file, or
@@ -423,7 +452,14 @@ func (d dayInfo) coverage() string {
 // observed title with its position in the file.
 func (d dayInfo) notes() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s – %s (UTC)\n\n", d.station, d.day)
+	fmt.Fprintf(&b, "%s – %s (UTC)\n", d.station, d.day)
+	if d.local() {
+		fmt.Fprintf(&b, "Station time zone: %s. This UTC day is %s station time.\n", d.zone, d.localSpan())
+	}
+	if line := d.location.notesLine(); line != "" {
+		fmt.Fprintf(&b, "%s\n", line)
+	}
+	b.WriteString("\n")
 	if d.about != "" {
 		fmt.Fprintf(&b, "%s\n\n", d.about)
 	}
@@ -431,18 +467,36 @@ func (d dayInfo) notes() string {
 	if d.source != "" {
 		fmt.Fprintf(&b, "Source and recording: %s.\n", d.source)
 	}
-	b.WriteString("Times are estimated recording times in UTC, not the broadcaster's exact times.\n" +
-		"Gaps are not filled with silence: the audio of the next recorded part follows directly.\n\n")
-	b.WriteString("GAPS (UTC start – end, length, position in the file where the gap falls)\n")
+	if d.local() {
+		b.WriteString("Times are estimated recording times, shown in station time and in UTC, not the broadcaster's exact times.\n" +
+			"+1d/-1d marks a station time on the next/previous calendar day.\n")
+	} else {
+		b.WriteString("Times are estimated recording times in UTC, not the broadcaster's exact times.\n")
+	}
+	b.WriteString("Gaps are not filled with silence: the audio of the next recorded part follows directly.\n\n")
+	if d.local() {
+		b.WriteString("GAPS (station time, UTC start – end, length, position in the file where the gap falls)\n")
+	} else {
+		b.WriteString("GAPS (UTC start – end, length, position in the file where the gap falls)\n")
+	}
 	if len(d.gaps) == 0 {
 		b.WriteString("none\n")
 	}
 	for _, gap := range d.gaps {
 		position := d.positionBefore(gap.Start)
+		if d.local() {
+			fmt.Fprintf(&b, "%-22s  %s – %s  %s  at %s\n", dayClock(gap.Start, d.loc, d.start), gap.Start.Format("15:04:05"),
+				clockOrEnd(gap.End, d.start), clock(gap.End.Sub(gap.Start)), clock(position))
+			continue
+		}
 		fmt.Fprintf(&b, "%s – %s  %s  at %s\n", gap.Start.Format("15:04:05"), clockOrEnd(gap.End, d.start),
 			clock(gap.End.Sub(gap.Start)), clock(position))
 	}
-	b.WriteString("\nTRACKS (UTC, position in the file, title as sent by the station)\n")
+	if d.local() {
+		b.WriteString("\nTRACKS (station time, UTC, position in the file, title as sent by the station)\n")
+	} else {
+		b.WriteString("\nTRACKS (UTC, position in the file, title as sent by the station)\n")
+	}
 	if len(d.tracks) == 0 {
 		b.WriteString("no titles were observed\n")
 	}
@@ -450,6 +504,10 @@ func (d dayInfo) notes() string {
 		where := "not recorded"
 		if offset := d.offset(track.at); offset >= 0 {
 			where = clock(offset)
+		}
+		if d.local() {
+			fmt.Fprintf(&b, "%-22s  %s  %-12s  %s\n", dayClock(track.at, d.loc, d.start), track.at.Format("15:04:05"), where, track.title)
+			continue
 		}
 		fmt.Fprintf(&b, "%s  %-12s  %s\n", track.at.Format("15:04:05"), where, track.title)
 	}
@@ -480,7 +538,15 @@ func clockOrEnd(at, dayStart time.Time) string {
 // descriptionLimit bytes; the full track list is in the notes file.
 func (d dayInfo) description() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "<p>Recording of <b>%s</b> on %s (UTC).</p>", html.EscapeString(d.station), d.day)
+	if d.local() {
+		fmt.Fprintf(&b, "<p>Recording of <b>%s</b> on %s (UTC), that is %s station time (%s).</p>",
+			html.EscapeString(d.station), d.day, html.EscapeString(d.localSpan()), html.EscapeString(d.zone))
+	} else {
+		fmt.Fprintf(&b, "<p>Recording of <b>%s</b> on %s (UTC).</p>", html.EscapeString(d.station), d.day)
+	}
+	if line := d.location.notesLine(); line != "" {
+		fmt.Fprintf(&b, "<p>%s</p>", html.EscapeString(line))
+	}
 	if d.about != "" {
 		fmt.Fprintf(&b, "<p>%s</p>", html.EscapeString(d.about))
 	}
@@ -488,13 +554,26 @@ func (d dayInfo) description() string {
 	if d.source != "" {
 		fmt.Fprintf(&b, "<br>Source and recording: %s.", html.EscapeString(d.source))
 	}
-	b.WriteString("<br>Times are estimated recording times in UTC. Gaps are not filled with silence.</p>")
+	if d.local() {
+		b.WriteString("<br>Times are estimated recording times in station time and UTC. Gaps are not filled with silence.</p>")
+	} else {
+		b.WriteString("<br>Times are estimated recording times in UTC. Gaps are not filled with silence.</p>")
+	}
 	if len(d.gaps) > 0 {
-		b.WriteString("<p>Gaps (UTC):</p><ul>")
+		if d.local() {
+			b.WriteString("<p>Gaps (station time / UTC):</p><ul>")
+		} else {
+			b.WriteString("<p>Gaps (UTC):</p><ul>")
+		}
 		for i, gap := range d.gaps {
 			if i == 20 {
 				fmt.Fprintf(&b, "<li>… %d more in %s</li>", len(d.gaps)-20, html.EscapeString(d.notesName))
 				break
+			}
+			if d.local() {
+				fmt.Fprintf(&b, "<li>%s / %s – %s UTC (%s), at %s in the file</li>", dayClock(gap.Start, d.loc, d.start),
+					gap.Start.Format("15:04:05"), clockOrEnd(gap.End, d.start), clock(gap.End.Sub(gap.Start)), clock(d.positionBefore(gap.Start)))
+				continue
 			}
 			fmt.Fprintf(&b, "<li>%s – %s (%s), at %s in the file</li>", gap.Start.Format("15:04:05"), clockOrEnd(gap.End, d.start),
 				clock(gap.End.Sub(gap.Start)), clock(d.positionBefore(gap.Start)))
@@ -503,13 +582,21 @@ func (d dayInfo) description() string {
 	}
 	tail := fmt.Sprintf("<p>Complete list with positions in the file: %s. Archived by OASA.</p>", html.EscapeString(d.notesName))
 	if len(d.tracks) > 0 {
-		b.WriteString("<p>Tracks (UTC, position in the file):</p><ul>")
+		if d.local() {
+			b.WriteString("<p>Tracks (station time / UTC, position in the file):</p><ul>")
+		} else {
+			b.WriteString("<p>Tracks (UTC, position in the file):</p><ul>")
+		}
 		for i, track := range d.tracks {
 			where := "not recorded"
 			if offset := d.offset(track.at); offset >= 0 {
 				where = clock(offset)
 			}
 			line := fmt.Sprintf("<li>%s [%s] %s</li>", track.at.Format("15:04"), where, html.EscapeString(track.title))
+			if d.local() {
+				line = fmt.Sprintf("<li>%s / %s UTC [%s] %s</li>", dayClockShort(track.at, d.loc, d.start), track.at.Format("15:04"),
+					where, html.EscapeString(track.title))
+			}
 			if b.Len()+len(line)+len(tail)+40 > descriptionLimit {
 				fmt.Fprintf(&b, "<li>… %d more</li>", len(d.tracks)-i)
 				break

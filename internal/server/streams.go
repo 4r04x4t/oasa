@@ -129,6 +129,10 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 		}
 	}
 	if err == nil {
+		// An extra stream is the same station: same time zone and location.
+		err = copyStationPlace(r.Context(), tx, id, parent, s.clock())
+	}
+	if err == nil {
 		// A new stream of a station that is recording starts with it.
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO go_station_intents(station_id,desired,last_attempt,error)
 			SELECT ?,1,0,'' FROM go_station_intents WHERE station_id=? AND desired=1`, id, parent)

@@ -34,6 +34,11 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
 - Opcionális egyedi User-Agent állomásonként vagy kiegészítő streamenként az
   ismeretlen klienseket elutasító szerverekhez; üresen az alapértelmezés marad.
   Részletek: [egyedi User-Agent](docs/experimental-go.hu.md#egyedi-user-agent).
+- Állomásonkénti időzóna és hely: az idővonal, a műsorlisták, az időmezők, a
+  napi jegyzetek, az Archive.org-leírások és a Telegram-válaszok állomásidőt
+  mutatnak az UTC-eltolással, a napi archívum napjai pedig UTC szerintiek
+  maradnak; a hely a jegyzetekbe és az Archive.org metaadatai közé kerül.
+  Részletek: [az állomás időzónája és helye](docs/experimental-go.hu.md#az-állomás-időzónája-és-helye).
 - Megszakításálló rögzítés: önálló szegmensek, azonnali kiírás, `fsync`, és a
   leállított vagy megszakadt felvétel végének mentése az eredeti módosítása
   nélkül.

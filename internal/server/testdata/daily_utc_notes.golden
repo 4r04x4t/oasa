@@ -1,0 +1,20 @@
+Test <Radio> – 2026-03-01 (UTC)
+
+A test station
+
+Coverage: 00:00:10 of 24:00:00 recorded (0.0%), 2 gap(s) totalling 23:59:50.
+File format: the recorded codec, unchanged (mp3).
+Source and recording: mp3 128 kbit/s, copy.
+Times are estimated recording times in UTC, not the broadcaster's exact times.
+Gaps are not filled with silence: the audio of the next recorded part follows directly.
+
+GAPS (UTC start – end, length, position in the file where the gap falls)
+00:00:06 – 00:00:10  00:00:04  at 00:00:06
+00:00:14 – 24:00:00  23:59:46  at 00:00:10
+
+TRACKS (UTC, position in the file, title as sent by the station)
+00:00:01  00:00:01      Artist - First <song>
+00:00:08  not recorded  During the gap
+00:00:11  00:00:07      Artist - Second
+
+Archived by OASA (online audio stream archiver).

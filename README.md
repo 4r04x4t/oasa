@@ -33,6 +33,11 @@ systems or architectures has not been verified.
 - An optional custom User-Agent per station or extra stream, for servers that
   refuse unknown clients; empty keeps the defaults. Details:
   [custom User-Agent](docs/experimental-go.md#custom-user-agent).
+- A time zone and location per station: the timeline, track lists, input
+  fields, daily notes, Archive.org descriptions and Telegram replies show
+  station time with its UTC offset, while daily archive days stay UTC; the
+  location goes into notes and Archive.org metadata. Details:
+  [station time zone and location](docs/experimental-go.md#station-time-zone-and-location).
 - Interruption-resistant recording: independent segments, immediate writes,
   `fsync`, and salvaging the end of a stopped or interrupted recording without
   modifying the original.

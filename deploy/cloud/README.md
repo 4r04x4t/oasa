@@ -40,7 +40,12 @@ Cloudflare Workers, free storage) see [../FREE-HOSTING.md](../FREE-HOSTING.md).
    `profile` (default `copy`), `segment_minutes` (default 5), `record`
    (default true), `user_agent` (optional custom User-Agent for the stream
    server, at most 256 printable ASCII characters; empty means the defaults;
-   replaced at every start like the other fields). Archive fields: `format` (`auto` default, `original`,
+   replaced at every start like the other fields), `timezone` (IANA name
+   such as `Europe/Budapest`, default `UTC`; display only, daily archive days
+   stay UTC; omitted resets it to UTC at every start), `location`
+   (`{"name": "Budapest", "country": "HU", "lat": 47.5, "lon": 19.04}`, all
+   parts optional, coordinates both or neither; omitted resets it to none).
+   Archive fields: `format` (`auto` default, `original`,
    `flac`), `first_day` (default: the first start), `upload`,
    `item_prefix` and `rights_confirmed: true` (uploads are **public**),
    `keep_day_files` (default false: day files are removed after Archive.org

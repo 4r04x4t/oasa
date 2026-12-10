@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -27,9 +28,18 @@ func TestWebInterfaceIsFullyTranslated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script, err := webFiles.ReadFile("web/app.js")
-	if err != nil {
-		t.Fatal(err)
+	// Every embedded script is scanned; time.js has no t() calls by design.
+	scripts, err := fs.Glob(webFiles, "web/*.js")
+	if err != nil || len(scripts) < 2 {
+		t.Fatalf("embedded scripts: %v %v", scripts, err)
+	}
+	var script []byte
+	for _, name := range scripts {
+		content, err := webFiles.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script = append(append(script, content...), '\n')
 	}
 	var texts []string
 	body := string(page)

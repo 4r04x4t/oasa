@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OASA - Audio archive</title>
   <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/time.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
@@ -80,6 +81,15 @@
             <small class="wide">An extra stream (e.g. another format or a backup server of this station) is recorded in parallel as its own track with its own timeline, and starts and stops with this station.</small>
           </div>
           <div class="wide"><label for="station-description">Description</label><input id="station-description" name="description" maxlength="2000"></div>
+          <div class="wide"><label for="station-timezone">Time zone (IANA name, for display)</label><input id="station-timezone" name="timezone" maxlength="64" list="timezone-list" autocomplete="off" spellcheck="false" placeholder="UTC" translate="no"><datalist id="timezone-list"></datalist> <button id="station-timezone-browser" type="button">Use this browser's time zone</button><small>Times are shown in this zone with the UTC offset. Daily archive days stay UTC midnight to midnight.</small></div>
+          <fieldset class="wide grid station-location">
+            <legend>Location</legend>
+            <div><label for="station-place">Place</label><input id="station-place" name="location" maxlength="200" autocomplete="off"></div>
+            <div><label for="station-country">Country (two-letter ISO code)</label><input id="station-country" name="country" maxlength="2" pattern="[A-Za-z]{2}" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="station-latitude">Latitude (−90 to 90)</label><input id="station-latitude" name="latitude" type="number" min="-90" max="90" step="any"></div>
+            <div><label for="station-longitude">Longitude (−180 to 180)</label><input id="station-longitude" name="longitude" type="number" min="-180" max="180" step="any"></div>
+            <small class="wide">Optional, for example Budapest and HU. Shown in the station list and in Telegram, and written into the daily notes and the Archive.org metadata (coverage). Coordinates need both values.</small>
+          </fieldset>
           <div><label for="station-mode">Recording</label><select id="station-mode" name="mode"><option value="bypass">Copy original (bit-identical)</option><option value="transcode">Transcode</option></select></div>
           <div><label for="station-codec">Transcode format</label><select id="station-codec" name="transcode_codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="aac">AAC</option></select></div>
           <div><label for="station-bitrate">Bit rate</label><input id="station-bitrate" name="bitrate" value="96k" required pattern="[0-9]{2,3}k"></div>
@@ -87,7 +97,7 @@
           <div><label for="retention-days">Retention (days)</label><input id="retention-days" name="retention_days" type="number" min="1" max="365" value="30" required><small>On its own this deletes nothing.</small></div>
           <div><input id="retention-enabled" name="retention_enabled" type="checkbox"><label for="retention-enabled">Automatically delete recordings older than the retention period</label><small>Deletes only if the operator has also set <code>OASA_RETENTION_DELETE=true</code>; until then only a preview is made.</small></div>
           <div><input id="auto-start" name="auto_start" type="checkbox"><label for="auto-start">Start when the server starts</label></div>
-          <p id="station-declared-note" class="wide" hidden>This station is declared in OASA_STATIONS: its name, stream URL, description, segment length, profile and User-Agent are reset from there at every start.</p>
+          <p id="station-declared-note" class="wide" hidden>This station is declared in OASA_STATIONS: its name, stream URL, description, segment length, profile, User-Agent, time zone and location are reset from there at every start.</p>
           <div class="wide"><button>Save station</button> <button id="station-cancel" type="button">New station</button></div>
         </form>
         <p>Changes take effect the next time recording starts; the profile can override the custom codec settings.</p>
@@ -119,19 +129,21 @@
       <div class="grid">
         <div><label for="station-select">Station</label><select id="station-select"></select></div>
         <div><label for="day">Day (UTC)</label><input id="day" type="date"></div>
+        <div><label for="time-mode">Show and enter times in</label><select id="time-mode"><option value="station">Station time zone</option><option value="utc">UTC</option></select></div>
         <div><button id="load-timeline" type="button">Load timeline</button></div>
       </div>
       <p>Times are estimated recording times, not the broadcaster's exact times. Missing parts are not joined together.</p>
       <p id="timeline-summary"></p>
+      <p id="time-zone-note" aria-live="polite"></p>
       <p><a id="tracks-txt">Download track list (TXT)</a> · <a id="tracks-csv">Download track list (CSV)</a></p>
       <div class="table-wrap">
-        <table><caption>Available segments (UTC)</caption>
+        <table><caption>Available segments</caption>
           <thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col">Select</th></tr></thead>
           <tbody id="segment-rows"></tbody>
         </table>
       </div>
       <div class="grid">
-        <div><label for="play-time">Playback start (UTC)</label><input id="play-time" type="datetime-local" step="0.001"></div>
+        <div><label for="play-time">Playback start</label><input id="play-time" type="datetime-local" step="0.001" aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
         <div><button id="play" type="button">Play back</button></div>
       </div>
       <audio id="audio" controls preload="none" aria-label="Archived audio playback"></audio>
@@ -146,8 +158,8 @@
     <section aria-labelledby="clips-heading">
       <h2 id="clips-heading">Create an audio clip</h2>
       <form id="clip-form" class="grid">
-        <div><label for="clip-start">Start (UTC)</label><input id="clip-start" name="start" type="datetime-local" step="0.001" required></div>
-        <div><label for="clip-end">End (UTC)</label><input id="clip-end" name="end" type="datetime-local" step="0.001" required></div>
+        <div><label for="clip-start">Start</label><input id="clip-start" name="start" type="datetime-local" step="0.001" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
+        <div><label for="clip-end">End</label><input id="clip-end" name="end" type="datetime-local" step="0.001" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
         <div><label for="clip-title">Title</label><input id="clip-title" name="title" maxlength="256"></div>
         <div><label for="clip-format">Format</label><select id="clip-format" name="format"><option value="mp3">MP3</option><option value="opus">Opus</option><option value="flac">FLAC (lossless)</option></select></div>
         <div class="wide"><button>Create clip</button></div>
@@ -164,8 +176,8 @@
       <h2 id="transcripts-heading">Transcript (speech recognition)</h2>
       <p id="transcript-engines">Transcription is not configured.</p>
       <form id="transcript-form" class="grid">
-        <div><label for="transcript-start">Start (UTC)</label><input id="transcript-start" type="datetime-local" step="1" required></div>
-        <div><label for="transcript-end">End (UTC, at most 4 hours)</label><input id="transcript-end" type="datetime-local" step="1" required></div>
+        <div><label for="transcript-start">Start</label><input id="transcript-start" type="datetime-local" step="1" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
+        <div><label for="transcript-end">End (at most 4 hours)</label><input id="transcript-end" type="datetime-local" step="1" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
         <div><label for="transcript-language">Language</label><select id="transcript-language"><option value="auto">Automatic</option><option value="hu">Hungarian</option><option value="en">English</option><option value="de">German</option></select></div>
         <div><label for="transcript-engine">Engine</label><select id="transcript-engine"></select></div>
         <p id="transcript-warning" class="wide" hidden>Note: the external provider receives the selected audio.</p>
@@ -173,7 +185,7 @@
       </form>
       <div class="table-wrap">
         <table><caption>Transcripts</caption>
-          <thead><tr><th scope="col">Range (UTC)</th><th scope="col">Engine</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+          <thead><tr><th scope="col">Range</th><th scope="col">Engine</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
           <tbody id="transcript-rows"></tbody>
         </table>
       </div>

@@ -42,6 +42,45 @@ type stationSettings struct {
 	// UserAgent is the custom User-Agent sent to the stream server. Omitted
 	// keeps the current value (none on create); "" returns to the defaults.
 	UserAgent *string `json:"user_agent,omitempty"`
+	// TimeZone is the IANA zone times are shown in. Omitted keeps the
+	// current zone (UTC on create); "" or "UTC" clears it.
+	TimeZone *string `json:"timezone,omitempty"`
+	// Location is where the station broadcasts from. Omitted keeps the
+	// current one; an empty object clears it.
+	Location *stationLocation `json:"location,omitempty"`
+}
+
+// normalizePlace checks the optional time zone and location in place and
+// returns the API error message, or "".
+func (request *stationSettings) normalizePlace() string {
+	if request.TimeZone != nil {
+		name, _, err := parseTimeZone(*request.TimeZone)
+		if err != nil {
+			return invalidTimeZone
+		}
+		request.TimeZone = &name
+	}
+	if request.Location != nil {
+		location, err := request.Location.normalize()
+		if err != nil {
+			return invalidLocation
+		}
+		request.Location = &location
+	}
+	return ""
+}
+
+// savePlace stores the time zone and location fields that were sent.
+func (request *stationSettings) savePlace(ctx context.Context, exec sqlExecer, id int64, now time.Time) error {
+	if request.TimeZone != nil {
+		if err := setStationTimeZone(ctx, exec, id, *request.TimeZone, now); err != nil {
+			return err
+		}
+	}
+	if request.Location != nil {
+		return setStationLocation(ctx, exec, id, *request.Location, now)
+	}
+	return nil
 }
 
 // normalizeUserAgent trims and checks the optional User-Agent in place.
@@ -135,6 +174,10 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, invalidUserAgent)
 		return
 	}
+	if message := request.normalizePlace(); message != "" {
+		failure(w, http.StatusBadRequest, message)
+		return
+	}
 	if !request.valid() {
 		failure(w, http.StatusBadRequest, "Invalid station details")
 		return
@@ -177,6 +220,10 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := request.savePlace(r.Context(), tx, id, s.clock()); err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be saved")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
@@ -207,6 +254,10 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if !request.normalizeUserAgent() {
 			failure(w, http.StatusBadRequest, invalidUserAgent)
+			return
+		}
+		if message := request.normalizePlace(); message != "" {
+			failure(w, http.StatusBadRequest, message)
 			return
 		}
 		if !request.valid() {
@@ -242,6 +293,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if updateErr == nil && request.UserAgent != nil {
 			updateErr = setStationUserAgent(r.Context(), tx, id, *request.UserAgent, s.clock())
+		}
+		if updateErr == nil {
+			updateErr = request.savePlace(r.Context(), tx, id, s.clock())
 		}
 		if updateErr != nil || tx.Commit() != nil {
 			failure(w, http.StatusInternalServerError, "The station cannot be changed")

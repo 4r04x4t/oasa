@@ -30,11 +30,11 @@ try {
     await page.getByLabel("Name", { exact: true }).fill("Local edited");
     await page.getByRole("button", { name: "Save station" }).click();
     await page.getByText("Local edited", { exact: true }).first().waitFor();
-    await page.getByLabel("Day (UTC)").fill("2026-01-01");
+    await page.getByLabel("Day (UTC)", { exact: true }).fill("2026-01-01");
     await page.getByRole("button", { name: "Load timeline" }).click();
     await page.getByText("First", { exact: true }).waitFor();
     await page.getByText("Second", { exact: true }).waitFor();
-    await page.getByLabel("Playback start (UTC)").fill("2026-01-01T00:00:00.500");
+    await page.getByLabel("Playback start", { exact: true }).fill("2026-01-01T00:00:00.500");
     await page.getByRole("button", { name: "Play back" }).click();
     await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("First"), null, { timeout: 5000 });
     await page.waitForFunction(() => document.getElementById("audio").currentSrc.endsWith("/api/timeshift/segment/2"), null, { timeout: 8000 });
@@ -54,6 +54,34 @@ try {
     await page.locator("#share-result a").waitFor();
     const shared = await page.locator("#share-result a").getAttribute("href");
     if (!shared.includes("/share/")) throw new Error("Missing share link");
+    // Station time zone: shown and typed in station time, UTC on request.
+    const wallOf = async (id) => new Date(await page.locator(id).inputValue() + "Z").toISOString().slice(0, 23);
+    await page.getByRole("button", { name: "Edit" }).first().click();
+    await page.getByLabel("Time zone (IANA name, for display)").fill("Europe/Budapest");
+    await page.getByLabel("Place", { exact: true }).fill("Budapest");
+    await page.getByLabel("Country (two-letter ISO code)").fill("hu");
+    await page.getByRole("button", { name: "Save station" }).click();
+    await page.getByText("· Budapest, HU · Europe/Budapest").first().waitFor();
+    await page.getByRole("button", { name: "Load timeline" }).click();
+    await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 01:00:00 UTC+01:00").waitFor();
+    if (await wallOf("#clip-start") !== "2026-01-01T01:00:00.100") {
+      throw new Error(`clip start not converted to station time: ${await page.locator("#clip-start").inputValue()}`);
+    }
+    await page.locator("#track-rows tr").nth(1).getByRole("button", { name: "Start" }).click();
+    if (await wallOf("#clip-start") !== "2026-01-01T01:00:02.100") {
+      throw new Error(`station-time fill: ${await page.locator("#clip-start").inputValue()}`);
+    }
+    const note = await page.locator("#time-zone-note").textContent();
+    if (!note.includes("Europe/Budapest (UTC+01:00)")) throw new Error(`zone note: ${note}`);
+    await page.getByLabel("Show and enter times in").selectOption("utc");
+    await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 00:00:00 UTC").waitFor();
+    if (await wallOf("#clip-start") !== "2026-01-01T00:00:02.100") {
+      throw new Error(`UTC mode: ${await page.locator("#clip-start").inputValue()}`);
+    }
+    await page.getByLabel("Show and enter times in").selectOption("station");
+    await page.getByLabel("Playback start", { exact: true }).fill("2026-01-01T01:00:00.500");
+    await page.getByRole("button", { name: "Play back" }).click();
+    await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("First"), null, { timeout: 5000 });
     if (errors.length) throw new Error(errors.join("\n"));
   } finally {
     await browser.close();

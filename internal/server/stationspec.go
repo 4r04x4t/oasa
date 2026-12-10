@@ -27,9 +27,31 @@ type StationSpec struct {
 	SegmentMinutes int    `json:"segment_minutes,omitempty"`
 	// UserAgent is declarative like the other fields: omitted or "" resets
 	// the station to the default User-Agents at every start.
-	UserAgent string       `json:"user_agent,omitempty"`
-	Record    *bool        `json:"record,omitempty"`
-	Archive   *ArchiveSpec `json:"archive,omitempty"`
+	UserAgent string `json:"user_agent,omitempty"`
+	// TimeZone is the IANA display time zone; omitted or "" resets the
+	// station to UTC at every start.
+	TimeZone string `json:"timezone,omitempty"`
+	// Location is where the station broadcasts from; omitted resets it to
+	// empty at every start.
+	Location *LocationSpec `json:"location,omitempty"`
+	Record   *bool         `json:"record,omitempty"`
+	Archive  *ArchiveSpec  `json:"archive,omitempty"`
+}
+
+// LocationSpec is a declared station location: a free-text place, an ISO
+// 3166-1 alpha-2 country and optional coordinates (both or neither).
+type LocationSpec struct {
+	Name    string   `json:"name,omitempty"`
+	Country string   `json:"country,omitempty"`
+	Lat     *float64 `json:"lat,omitempty"`
+	Lon     *float64 `json:"lon,omitempty"`
+}
+
+func (l *LocationSpec) location() stationLocation {
+	if l == nil {
+		return stationLocation{}
+	}
+	return stationLocation{Name: l.Name, Country: l.Country, Lat: l.Lat, Lon: l.Lon}
 }
 
 // ArchiveSpec is a station's daily archive rule. Defaults favour low cost:
@@ -74,6 +96,18 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 		seen[spec.Slug] = true
 		if spec.UserAgent, err = useragent.Normalize(spec.UserAgent); err != nil {
 			return nil, fmt.Errorf("%s: user_agent must be at most 256 printable ASCII characters without line breaks", where)
+		}
+		zone, _, err := parseTimeZone(spec.TimeZone)
+		if err != nil {
+			return nil, fmt.Errorf("%s: timezone must be an IANA time zone name such as Europe/Budapest", where)
+		}
+		spec.TimeZone = zone
+		if spec.Location != nil {
+			location, err := spec.Location.location().normalize()
+			if err != nil {
+				return nil, fmt.Errorf("%s: location needs a place of at most 200 characters, a two-letter ISO country code and both or neither of lat (-90..90) and lon (-180..180)", where)
+			}
+			spec.Location = &LocationSpec{Name: location.Name, Country: location.Country, Lat: location.Lat, Lon: location.Lon}
 		}
 		if spec.Profile == "" {
 			spec.Profile = "copy"
@@ -159,6 +193,12 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		return err
 	}
 	if err := setStationUserAgent(ctx, tx, id, spec.UserAgent, now); err != nil {
+		return err
+	}
+	if err := setStationTimeZone(ctx, tx, id, spec.TimeZone, now); err != nil {
+		return err
+	}
+	if err := setStationLocation(ctx, tx, id, spec.Location.location(), now); err != nil {
 		return err
 	}
 	if spec.Record == nil || *spec.Record {

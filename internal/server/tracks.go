@@ -26,7 +26,7 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid station or format")
 		return
 	}
-	query := `SELECT timestamp,COALESCE(artist,''),COALESCE(title,''),raw_text FROM metadata_logs WHERE station_id=?`
+	query := `SELECT timestamp,timestamp_epoch,COALESCE(artist,''),COALESCE(title,''),raw_text FROM metadata_logs WHERE station_id=?`
 	args := []any{id}
 	if date := r.URL.Query().Get("date"); date != "" {
 		start, err := time.Parse("2006-01-02", date)
@@ -46,6 +46,12 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The station cannot be read")
 		return
 	}
+	// Loaded once per request, not per row.
+	zone, loc, err := loadStationZone(r.Context(), s.DB, id)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be read")
+		return
+	}
 	rows, err := s.DB.QueryContext(r.Context(), query, args...)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The track list cannot be read")
@@ -55,7 +61,7 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 	var content bytes.Buffer
 	writer := csv.NewWriter(&content)
 	if format == "csv" {
-		if err := writer.Write([]string{"timestamp", "artist", "title", "raw_text"}); err != nil {
+		if err := writer.Write([]string{"timestamp", "artist", "title", "raw_text", "local_time", "time_zone"}); err != nil {
 			failure(w, http.StatusInternalServerError, "The track list cannot be generated")
 			return
 		}
@@ -68,12 +74,14 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var stamp, artist, title, raw string
-		if err := rows.Scan(&stamp, &artist, &title, &raw); err != nil {
+		var epoch float64
+		if err := rows.Scan(&stamp, &epoch, &artist, &title, &raw); err != nil {
 			failure(w, http.StatusInternalServerError, "The track list cannot be read")
 			return
 		}
 		if format == "csv" {
-			if err := writer.Write([]string{safeCSV(stamp), safeCSV(artist), safeCSV(title), safeCSV(raw)}); err != nil {
+			local := epochTime(epoch).In(loc).Format(time.RFC3339)
+			if err := writer.Write([]string{safeCSV(stamp), safeCSV(artist), safeCSV(title), safeCSV(raw), safeCSV(local), safeCSV(zone)}); err != nil {
 				failure(w, http.StatusInternalServerError, "The track list cannot be generated")
 				return
 			}
@@ -83,7 +91,7 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			line := strings.NewReplacer("\r", " ", "\n", " ").Replace(stamp + " " + raw)
+			line := strings.NewReplacer("\r", " ", "\n", " ").Replace(stationStamp(epochTime(epoch), loc, true) + " " + raw)
 			content.WriteString(line + "\n")
 		}
 	}

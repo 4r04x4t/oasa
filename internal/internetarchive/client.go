@@ -29,9 +29,18 @@ type Metadata struct {
 	Date string
 	// Subjects are optional keywords (at most 10).
 	Subjects []string
+	// Extra are optional further metadata fields such as coverage or
+	// station-location (at most 10; lowercase names of letters, digits and
+	// single hyphens; values of 1 to 1024 bytes).
+	Extra map[string]string
 }
 
 var metadataDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+
+var extraName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+// reservedNames are set by Upload itself and cannot be overridden.
+var reservedNames = map[string]bool{"title": true, "description": true, "date": true, "subject": true, "mediatype": true, "collection": true}
 
 func metaValue(value string) string {
 	return "uri(" + strings.ReplaceAll(url.QueryEscape(value), "+", "%20") + ")"
@@ -81,6 +90,14 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 			return errors.New("invalid Archive.org metadata")
 		}
 	}
+	if len(metadata.Extra) > 10 {
+		return errors.New("invalid Archive.org metadata")
+	}
+	for name, value := range metadata.Extra {
+		if len(name) > 64 || !extraName.MatchString(name) || reservedNames[name] || strings.TrimSpace(value) == "" || len(value) > 1024 {
+			return errors.New("invalid Archive.org metadata")
+		}
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return fmt.Errorf("upload file: %w", err)
@@ -125,6 +142,9 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 		}
 		for i, subject := range metadata.Subjects {
 			req.Header.Set(fmt.Sprintf("x-archive-meta%02d-subject", i+1), metaValue(subject))
+		}
+		for name, value := range metadata.Extra {
+			req.Header.Set("x-archive-meta-"+name, metaValue(value))
 		}
 		resp, err := c.http.Do(req)
 		after, statErr := os.Stat(path)

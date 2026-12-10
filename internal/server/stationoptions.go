@@ -66,3 +66,40 @@ func copyStationUserAgent(ctx context.Context, exec sqlExecer, child, parent int
 		child, now.UTC().Format(time.RFC3339Nano), parent)
 	return err
 }
+
+// setStationTimeZone stores a station's display time zone (a name accepted
+// by parseTimeZone; "UTC" or "" clears it) and applies it to the station's
+// extra streams too, which are the same station. Only the timezone column is
+// written.
+func setStationTimeZone(ctx context.Context, exec sqlExecer, id int64, zone string, now time.Time) error {
+	name, _, err := parseTimeZone(zone)
+	if err != nil {
+		return err
+	}
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	if name == "UTC" {
+		_, err := exec.ExecContext(ctx, `UPDATE go_station_options SET timezone='',updated_at=?
+			WHERE timezone<>'' AND (station_id=? OR station_id IN (SELECT station_id FROM go_station_streams WHERE parent_id=?))`, stamp, id, id)
+		return err
+	}
+	if _, err := exec.ExecContext(ctx, `INSERT INTO go_station_options(station_id,timezone,updated_at) VALUES(?,?,?)
+		ON CONFLICT(station_id) DO UPDATE SET timezone=excluded.timezone,updated_at=excluded.updated_at`, id, name, stamp); err != nil {
+		return err
+	}
+	_, err = exec.ExecContext(ctx, `INSERT INTO go_station_options(station_id,timezone,updated_at)
+		SELECT station_id,?,? FROM go_station_streams WHERE parent_id=?
+		ON CONFLICT(station_id) DO UPDATE SET timezone=excluded.timezone,updated_at=excluded.updated_at`, name, stamp, id)
+	return err
+}
+
+// copyStationPlace gives a new extra stream its parent's time zone and
+// location.
+func copyStationPlace(ctx context.Context, exec sqlExecer, child, parent int64, now time.Time) error {
+	_, err := exec.ExecContext(ctx, `INSERT INTO go_station_options(station_id,timezone,location,country,latitude,longitude,updated_at)
+		SELECT ?,timezone,location,country,latitude,longitude,? FROM go_station_options
+		WHERE station_id=? AND (timezone<>'' OR location<>'' OR country<>'' OR latitude IS NOT NULL)
+		ON CONFLICT(station_id) DO UPDATE SET timezone=excluded.timezone,location=excluded.location,country=excluded.country,
+			latitude=excluded.latitude,longitude=excluded.longitude,updated_at=excluded.updated_at`,
+		child, now.UTC().Format(time.RFC3339Nano), parent)
+	return err
+}

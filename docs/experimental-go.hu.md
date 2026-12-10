@@ -196,6 +196,79 @@ részletet exportálni; egy export legfeljebb 12 óra és 256 szegmens lehet.
 A korábban nem indexelt, lezárásukat nem igazoló régi fájlokat a Go
 helyreállítás nem indexeli találgatással; a meglévő régi indexet megőrzi.
 
+### Az állomás időzónája és helye
+
+Minden állomásnak van IANA-időzónája (alapértelmezés: `UTC`), amelyet az
+állomás űrlapján („Időzóna (IANA-név, a megjelenítéshez)”, a böngésző saját
+időzónáját beíró gombbal), az állomás API-ban (`"timezone"`) vagy az
+`OASA_STATIONS` `timezone` mezőjével lehet megadni. Csak azt változtatja meg,
+hogyan **jelennek meg és hogyan adhatók meg** az idők:
+
+- az idővonalon (szegmensek és megfigyelt címek; a cella súgója a pontos UTC
+  időt mutatja), a közzéteendő szegmensek listájában, az átiratlistában és az
+  állomáslistában (a név után „ · Europe/Budapest”);
+- a lejátszás, a részlet és az átirat időmezőiben: ezekbe az állomás idejében
+  kell írni, a mező alatti jelzés mutatja az időzónát és az UTC-eltolást, és a
+  böngésző küldés előtt UTC-re váltja át;
+- a műsorlista letöltésében: a TXT sorai így néznek ki: `2026-03-01 14:00:05
+  UTC+01:00 (13:00:05 UTC) Előadó - Cím`; a CSV megtartja az oszlopait, és a
+  végére `local_time` (RFC3339 eltolással) és `time_zone` oszlop kerül;
+- a napi jegyzetfájlokban és az Archive.org-leírásokban (állomásidő az
+  UTC-eltolással, `+1d`/`-1d` jelöléssel, ha másik naptári napra esik, és UTC);
+- a Telegram `/now` („Ekkor óta: …”), `/history` és `/archives` válaszában,
+  valamint a sorba állított `/clip` „Időtartomány” sorában.
+
+UTC marad: az adatbázis, minden API-időbélyeg, az idővonal napszűrője („Nap
+(UTC)”), a napi archívum napjai (UTC éjféltől éjfélig, így egy budapesti
+állomás napja télen helyi idő szerint 01:00-tól 01:00-ig tart), az elemnevek
+(`PREFIX-YYYYMMDD`) és a napok címe (`… (UTC)`). Az UTC-s állomások
+jegyzetei és leírásai bájtra azonosak maradnak.
+
+Az Archívum rész „Idők megjelenítése és megadása” választója böngészőnként
+vált az állomásidő és az UTC között; a választást csak az adott böngésző
+jegyzi meg. A nyári/téli óraátállítás miatt nem létező (az óra előreáll) vagy
+kétszer előforduló (az óra visszaáll) helyi időt a program nem találgatja,
+hanem magyarázattal elutasítja: váltson UTC-re, vagy a Telegramon adjon meg
+eltolással ellátott RFC3339 időt (a válasz mindkét lehetőséget felsorolja). A
+kiegészítő streamek az állomásuk időzónáját kapják, és követik annak későbbi
+változását is. Az időzónák számmal írt eltolásként jelennek meg
+(`UTC+01:00`), sosem rövidítésként.
+
+Az időzóna-adatbázis be van építve a programba (Go `time/tzdata`, kb. 450 KB),
+így a `/usr/share/zoneinfo` nélküli konténerekben is működik; ha van
+rendszeradatbázis, az élvez elsőbbséget. A böngésző a saját adatbázisát
+használja (`Intl`); egy nemrég módosított szabályú időzónánál a kettő egy
+órával eltérhet, ilyenkor a kiszolgáló által írt szövegek a mérvadók. Ha a
+böngésző nem ismer egy időzónát, értesítéssel UTC-t mutat. A tárolt, de már
+be nem tölthető időzóna helyett naplóbejegyzéssel UTC érvényes. A már
+elkészült napok megtartják a jegyzetüket és leírásukat; egy helyi nap
+újrapróbálásával az új időzónában készül el újra, a már feltöltött
+Archive.org-elemek nem változnak.
+
+**Hely.** Az állomás űrlapjának „Hely” mezői rögzítik, honnan sugároz az
+állomás: szabad szöveges helynév (legfeljebb 200 karakter, pl. „Budapest”),
+ISO 3166-1 alpha-2 országkód (`HU`, nagybetűvel tárolva) és opcionális
+koordináták (szélesség −90…90, hosszúság −180…180; mindkettő vagy egyik sem).
+Az API mezője `"location": {"name", "country", "lat", "lon"}`; elhagyva a
+jelenlegi érték marad, `{}` törli. A hely nem titkos: minden bejelentkezett
+felhasználó látja az állomáslistában és a `GET /api/stations` válaszában, a
+Telegram `/stations` pedig a név után mutatja. Ha meg van adva, a napi jegyzet
+és a nap Archive.org-leírása `Location:` sort kap, az Archive.org napi elemei,
+a közzétett részletek és szegmensek pedig `coverage` („Budapest, HU”),
+`station-location`, `station-country` és koordinátákkal `station-latitude` és
+`station-longitude` metaadatot. A részletekhez nem készül jegyzetfájl, így
+náluk más nem változik. Hely nélkül a jegyzet, a leírás és a metaadat
+változatlan. Az új kiegészítő stream hozzáadáskor átveszi az állomása helyét.
+A helyet a feltöltés indulásakor olvassa be a program, így a módosítás a
+későbbi feltöltésekre vonatkozik, a már feltöltött elemekre nem. Ezeket a
+metaadatmezőket csak helyi utánzattal teszteltük, a valódi Archive.org-gal
+nem.
+
+Az `OASA_STATIONS`-ben a `timezone` és a `location` a többi mezőhöz hasonlóan
+deklaratív: minden indításkor érvényesül, elhagyásuk pedig UTC-re és hely
+nélkülire állítja vissza az állomást. A régebbi programverziók elutasítják az
+ilyen mezőket tartalmazó `OASA_STATIONS` értéket.
+
 ### Stream-cím keresése
 
 Az állomásűrlap „Stream keresése” mezője két módon segít megtalálni a
@@ -516,7 +589,12 @@ feltöltés állomásonként választható többlet.
   címek „not recorded” jelölést kapnak). Az Archive.org elem HTML leírást kap
   ugyanazzal az összefoglalóval, az első 20 hézaggal és annyi címmel, amennyi
   8000 bájtba fér, valamint a dátumot és a „radio”, „radio recording” és az
-  állomásnév tárgyszavakat.
+  állomásnév tárgyszavakat. Nem UTC időzónájú állomásnál minden hézag és cím
+  állomásidőben is szerepel (az UTC-eltolással, és `+1d`/`-1d` jelöléssel, ha
+  másik naptári napra esik), a leírás pedig megadja az UTC-nap kezdetét és
+  végét állomásidőben. Ha a hely meg van adva, mindkettő `Location:` sort, az
+  elem pedig `coverage` és `station-*` metaadatot kap. A hely nélküli
+  UTC-s állomásoknál semmi sem változik.
 - **Feltöltés:** a „Minden nap feltöltése az Archive.org-ra is (nyilvános)”
   beállítással minden nap a **nyilvános** `ELŐTAG-ÉÉÉÉHHNN` elembe kerül, és
   mindkét fájl ugyanazon a soron és ellenőrzésen (méret és MD5 a nyilvános
@@ -573,8 +651,13 @@ eltérő `OASA_TELEGRAM_WORKER_SECRET` is szükséges. A webhook regisztrálása
 nem kezdte el. A kérések tartós elfogadás után kapnak választ, a
 felvételi parancsok adminhoz kötöttek. A jelenlegi parancsok: `/help`,
 `/start`, `/stations`, `/now ID`, `/history ID`, `/archives ID`, `/jobs`,
-`/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG`
-(RFC3339 időpontokkal), valamint `/share FELADAT` a kész részlethez.
+`/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG`,
+valamint `/share FELADAT` a kész részlethez. A `/clip` és a `/transcribe`
+KEZDET és VÉG értéke lehet eltolás nélküli állomásidő (`2026-03-01T14:00`, a
+másodperc elhagyható) vagy `Z`-vel, illetve eltolással megadott RFC3339 idő;
+a két időnek azonos formájúnak kell lennie. A `/history` és az `/archives`
+állomásidőt és UTC-t mutat, a `/now` azt is, mióta szól az aktuális cím, a
+`/stations` pedig az állomások helyét.
 Az utóbbi négy parancs adminjogot igényel. A műsorlista és archívum
 parancs opcionális oldalszámot és navigációs gombokat is támogat. Közvetlen
 hangküldés, a rögzítésfigyelésen kívüli értesítések és Archive.org-közzététel

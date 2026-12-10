@@ -10,7 +10,7 @@ import (
 	"onlineaudiostreamarchiver/internal/i18n"
 )
 
-//go:embed web/index.html web/app.js web/style.css
+//go:embed web/index.html web/*.js web/style.css
 var webFiles embed.FS
 
 // serveWeb serves the embedded interface. The page's lang attribute carries
@@ -26,6 +26,8 @@ func serveWeb(w http.ResponseWriter, r *http.Request, language string) bool {
 		path, contentType = "web/index.html", "text/html; charset=utf-8"
 	case "/assets/app.js":
 		path, contentType = "web/app.js", "text/javascript; charset=utf-8"
+	case "/assets/time.js":
+		path, contentType = "web/time.js", "text/javascript; charset=utf-8"
 	case "/assets/style.css":
 		path, contentType = "web/style.css", "text/css; charset=utf-8"
 	case "/assets/i18n/" + i18n.Hungarian + ".json":

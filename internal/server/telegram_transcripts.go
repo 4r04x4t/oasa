@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/i18n"
@@ -24,10 +23,20 @@ func (h *TelegramCommands) queueTranscript(ctx context.Context, tx *sql.Tx, argu
 		return i18n.T(h.Language, "Usage: /transcribe ID START END"), nil
 	}
 	id, err := strconv.ParseInt(fields[0], 10, 64)
-	start, err1 := time.Parse(time.RFC3339Nano, fields[1])
-	end, err2 := time.Parse(time.RFC3339Nano, fields[2])
-	if err != nil || err1 != nil || err2 != nil {
+	if err != nil || id <= 0 {
 		return i18n.T(h.Language, "Invalid station or time."), nil
+	}
+	zone, loc, err := loadStationZone(ctx, tx, id)
+	if err != nil {
+		return "", err
+	}
+	start, err := parseStationTime(fields[1], loc)
+	if err != nil {
+		return h.timeError(fields[1], zone, loc, err, "Invalid station or time."), nil
+	}
+	end, err := parseStationTime(fields[2], loc)
+	if err != nil {
+		return h.timeError(fields[2], zone, loc, err, "Invalid station or time."), nil
 	}
 	job, err := queueTranscript(ctx, tx, h.Transcribers, id, start, end, "auto", "local", 0)
 	switch {

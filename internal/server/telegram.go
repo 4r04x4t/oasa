@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/i18n"
@@ -25,10 +26,34 @@ type TelegramCommands struct {
 	Transcribers map[string]transcribe.Engine
 }
 
+// helpLines are the /help lines, each translated on its own so features can
+// add or change their own line.
+var helpLines = []string{
+	"/help - help",
+	"/stations - stations",
+	"/now ID - current title",
+	"/history ID [PAGE] - track history",
+	"/archives ID [PAGE] - archive",
+	"/jobs - jobs",
+	"/clip ID START END - MP3 clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset",
+	"/share JOB - 24-hour link (admin)",
+	"/start_recording ID and /stop_recording ID - recording (admin)",
+	"/transcribe ID START END - local transcript, at most 4 hours (admin)",
+	"/transcript JOB - transcript",
+}
+
+func (h *TelegramCommands) help() string {
+	lines := make([]string, len(helpLines))
+	for i, line := range helpLines {
+		lines[i] = i18n.T(h.Language, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegram.AcceptedUpdate) (string, error) {
 	switch update.Command {
 	case "help":
-		return i18n.T(h.Language, "/help - help\n/stations - stations\n/now ID - current title\n/history ID [PAGE] - track history\n/archives ID [PAGE] - archive\n/jobs - jobs\n/clip ID START END - MP3 clip (UTC, RFC3339, admin)\n/share JOB - 24-hour link (admin)\n/start_recording ID and /stop_recording ID - recording (admin)\n/transcribe ID START END - local transcript, at most 4 hours (admin)\n/transcript JOB - transcript"), nil
+		return h.help(), nil
 	case "clip":
 		return h.queueClip(ctx, tx, update.Argument)
 	case "share":
@@ -38,7 +63,8 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 	case "transcript":
 		return h.showTranscript(ctx, tx, update.Argument)
 	case "stations":
-		rows, err := tx.QueryContext(ctx, "SELECT id,name FROM stations ORDER BY name,id LIMIT 50")
+		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
+			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)
 		if err != nil {
 			return "", err
 		}
@@ -46,13 +72,16 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 		var lines []string
 		for rows.Next() {
 			var id int64
-			var name string
-			if err := rows.Scan(&id, &name); err != nil {
+			var name, place, country string
+			if err := rows.Scan(&id, &name, &place, &country); err != nil {
 				return "", err
 			}
 			state := "unavailable"
 			if h.Recorders != nil {
 				state, _, _ = h.Recorders.Snapshot(id)
+			}
+			if where := (stationLocation{Name: place, Country: country}).coverage(); where != "" {
+				name += " – " + where
 			}
 			lines = append(lines, fmt.Sprintf("%d: %s (%s)", id, name, state))
 		}
@@ -111,6 +140,10 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 		} else if err != nil {
 			return "", err
 		}
+		_, loc, err := loadStationZone(ctx, tx, id)
+		if err != nil {
+			return "", err
+		}
 		switch update.Command {
 		case "start", "stop":
 			if h.Recorders == nil {
@@ -128,9 +161,20 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 			if state != "connected" || track == nil || track.Raw == "" {
 				return i18n.Tf(h.Language, "%s: the current programme is unknown.", name), nil
 			}
-			return telegramText(h.Language, name, []string{track.Raw}), nil
+			lines := []string{track.Raw}
+			var epoch float64
+			var latest string
+			err := tx.QueryRowContext(ctx, `SELECT timestamp_epoch,raw_text FROM metadata_logs WHERE station_id=?
+				ORDER BY timestamp_epoch DESC,id DESC LIMIT 1`, id).Scan(&epoch, &latest)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+			if err == nil && latest == track.Raw {
+				lines = append(lines, i18n.Tf(h.Language, "Since %s", stationStamp(epochTime(epoch), loc, false)))
+			}
+			return telegramText(h.Language, name, lines), nil
 		case "history":
-			rows, err := tx.QueryContext(ctx, `SELECT timestamp,raw_text FROM metadata_logs WHERE station_id=?
+			rows, err := tx.QueryContext(ctx, `SELECT timestamp_epoch,raw_text FROM metadata_logs WHERE station_id=?
 				ORDER BY timestamp_epoch DESC,id DESC LIMIT 10 OFFSET ?`, id, (page-1)*10)
 			if err != nil {
 				return "", err
@@ -138,11 +182,12 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 			defer rows.Close()
 			var lines []string
 			for rows.Next() {
-				var stamp, raw string
-				if err := rows.Scan(&stamp, &raw); err != nil {
+				var epoch float64
+				var raw string
+				if err := rows.Scan(&epoch, &raw); err != nil {
 					return "", err
 				}
-				lines = append(lines, stamp+" "+raw)
+				lines = append(lines, stationStamp(epochTime(epoch), loc, true)+" "+raw)
 			}
 			if err := rows.Err(); err != nil {
 				return "", err
@@ -161,7 +206,13 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 				if err := rows.Scan(&start, &end); err != nil {
 					return "", err
 				}
-				lines = append(lines, start+" – "+end)
+				from, fromErr := time.Parse(time.RFC3339Nano, start)
+				to, toErr := time.Parse(time.RFC3339Nano, end)
+				if fromErr != nil || toErr != nil {
+					lines = append(lines, start+" – "+end)
+					continue
+				}
+				lines = append(lines, stationRange(from, to, loc, true))
 			}
 			if err := rows.Err(); err != nil {
 				return "", err

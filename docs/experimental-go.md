@@ -186,6 +186,75 @@ Go recovery does not index, by guessing, old files that were not indexed
 before and whose finalization is not verified; it keeps the existing old
 index.
 
+### Station time zone and location
+
+Each station has an IANA time zone (default `UTC`), set in the station form
+("Time zone (IANA name, for display)", with a button for the browser's own
+zone), in the station API (`"timezone"`) or with `timezone` in
+`OASA_STATIONS`. It changes only how times are **shown and typed**:
+
+- the timeline (segments and observed titles, with the exact UTC time in the
+  cell's tooltip), the publish-segment list, the transcript list and the
+  station list (" · Europe/Budapest" after the name);
+- the playback, clip and transcript time fields: they are typed in station
+  time, the hint under each field names the zone and its UTC offset, and the
+  browser converts them to UTC before sending;
+- track list downloads: TXT lines read `2026-03-01 14:00:05 UTC+01:00
+  (13:00:05 UTC) Artist - Title`; CSV keeps its columns and adds
+  `local_time` (RFC3339 with offset) and `time_zone` at the end;
+- daily notes files and Archive.org descriptions (station time with its UTC
+  offset, `+1d`/`-1d` for another calendar day, and UTC);
+- Telegram `/now` ("Since …"), `/history` and `/archives`, and the
+  "Time range" line of a queued `/clip`.
+
+What stays UTC: the database, every API timestamp, the timeline day filter
+("Day (UTC)"), daily archive days (UTC midnight to midnight, so a
+Budapest station's day runs from 01:00 to 01:00 local time in winter), item
+names (`PREFIX-YYYYMMDD`) and day titles (`… (UTC)`). Notes and descriptions
+of UTC stations are byte-for-byte unchanged.
+
+"Show and enter times in" (Archive section) switches between station time
+and UTC per browser; the choice is remembered in that browser only. A local
+time that does not exist (the clocks go forward) or occurs twice (they go
+back) is refused with an explanation instead of guessed: switch to UTC, or in
+Telegram give an RFC3339 time with an offset (the reply lists both choices).
+Extra streams take their station's zone and follow later changes of it. Zones
+are shown as numeric offsets (`UTC+01:00`), never as abbreviations.
+
+The time zone database is built into the program (Go `time/tzdata`, about
+450 KB), so containers without `/usr/share/zoneinfo` work; a system database
+is preferred when present. The browser uses its own database (`Intl`); for a
+zone whose rules changed very recently the two can disagree by an hour, and
+the server-side texts are then authoritative. A browser that does not know a
+zone shows UTC with a notice. A stored zone that stops loading falls back to
+UTC with a log line. Days already rendered keep the notes and description they
+were made with; retry a local day to render it again in the new zone, and
+already uploaded Archive.org items are not changed.
+
+**Location.** The station form's "Location" fields record where the station
+broadcasts from: a free-text place (at most 200 characters, e.g. "Budapest"),
+an ISO 3166-1 alpha-2 country code (`HU`, stored uppercase) and optional
+coordinates (latitude −90…90 and longitude −180…180, both or neither). The API
+field is `"location": {"name", "country", "lat", "lon"}`; omitted keeps the
+current value and `{}` clears it. The location is not secret: every logged-in
+user sees it in the station list and `GET /api/stations`, and Telegram
+`/stations` shows it after the name. When it is set, the daily notes and the
+day's Archive.org description get a `Location:` line, and Archive.org day
+items, published clips and published segments get the metadata `coverage`
+("Budapest, HU"), `station-location`, `station-country` and, with
+coordinates, `station-latitude` and `station-longitude`. Clips have no notes
+files, so nothing else changes for them. With no location, notes,
+descriptions and metadata are unchanged. A new extra stream copies its
+station's location when it is added. The location is read when an upload
+starts, so a changed location applies to later uploads, not to items already
+uploaded. These metadata fields were tested against a local fake only, not
+against the real Archive.org.
+
+In `OASA_STATIONS`, `timezone` and `location` are declarative like the other
+fields: they are applied at every start, and omitting them resets the station
+to UTC and no location. Older binaries refuse an `OASA_STATIONS` value that
+contains these fields.
+
 ### Finding a stream URL
 
 The station form's "Find stream" field helps find a recordable URL in two
@@ -509,7 +578,13 @@ uploading is an extra, per-station choice.
   its UTC time and position in the file (titles during a gap are marked "not
   recorded"). The Archive.org item gets an HTML description with the same
   summary, the first 20 gaps and as many titles as fit in 8000 bytes, the date
-  and the subjects "radio", "radio recording" and the station name.
+  and the subjects "radio", "radio recording" and the station name. For a
+  station with a non-UTC time zone each gap and title is also listed in
+  station time (with its UTC offset, and `+1d`/`-1d` when it falls on another
+  calendar day), and the description states the UTC day's span in station
+  time. With a location set, both get a `Location:` line and the item gets
+  `coverage` and `station-*` metadata. UTC stations without a location are
+  unchanged.
 - **Upload:** with "Also upload each day to Archive.org (public)", each day
   becomes the **public** item `PREFIX-YYYYMMDD` and both files are uploaded
   through the same queue and verification (size and MD5 in the public
@@ -564,8 +639,12 @@ conversation until the user has started it. Requests receive a reply after
 persistent acceptance; the recording commands are restricted to admins. The
 current commands: `/help`, `/start`, `/stations`, `/now ID`, `/history ID`,
 `/archives ID`, `/jobs`, `/start_recording ID`, `/stop_recording ID`,
-`/clip ID START END` (with RFC3339 timestamps), and `/share JOB` for a
-completed clip. The last four commands require admin rights. The playlist and
+`/clip ID START END`, and `/share JOB` for a
+completed clip. `/clip` and `/transcribe` take START and END either in station
+time without an offset (`2026-03-01T14:00`, seconds optional) or as RFC3339
+with `Z` or an offset; both times must use the same form. `/history` and
+`/archives` show station time and UTC, `/now` adds since when the current
+title has been playing, and `/stations` shows each station's location. The last four commands require admin rights. The playlist and
 archive commands also support an optional page number and navigation buttons.
 Direct audio sending, notifications other than recording monitoring, and
 Archive.org publishing are not yet available in the bot; `/share` gives a

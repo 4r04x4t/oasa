@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Per-station time zone (IANA name, default UTC) for display: the timeline,
+  track lists, input fields, transcript list, daily notes files, Archive.org
+  descriptions and Telegram replies show station time with its UTC offset
+  (and UTC where it matters); set in the station form, the station API or
+  `timezone` in `OASA_STATIONS`. A per-browser switch shows and takes times in
+  UTC instead. Daily archive days, the timeline day filter, item names and
+  all stored and API times stay UTC. Local times that do not exist or occur
+  twice because of a clock change are refused, never guessed. Telegram
+  `/clip` and `/transcribe` accept station time without an offset. Extra
+  streams follow their station's zone. The time zone database is embedded.
+- Station location (place, ISO country code, optional coordinates) in the
+  station form, the API and `location` in `OASA_STATIONS`; shown in the
+  station list and Telegram `/stations`, written as a `Location:` line into
+  daily notes and descriptions and as `coverage` and `station-*` metadata of
+  Archive.org day items, clips and segments. Nothing changes for stations
+  without a location.
+
 - Custom User-Agent per station and extra stream (station form, API,
   `user_agent` in `OASA_STATIONS`): used by FFmpeg recording, the ffprobe
   source check, the ICY metadata tracker and the stream finder's page and
@@ -203,6 +220,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   describe migration, backup, access boundaries and current limitations.
 
 ### Changed
+
+- Track list TXT downloads and Telegram `/history` and `/archives` show
+  readable station-time and UTC stamps instead of raw RFC3339; the track list
+  CSV gains `local_time` and `time_zone` columns at the end. Labels in the web
+  interface no longer say "(UTC)" for time fields; a note and a hint under
+  each field name the zone instead. The Telegram `/help` text is now built
+  from one translated line per command.
+- Database changes in this release: `go_station_options` gains the columns
+  `timezone`, `location`, `country`, `latitude` and `longitude`, added at
+  startup to existing databases (no data is changed). Older binaries ignore
+  them, so a downgrade keeps working but loses the zones and locations, and
+  older binaries refuse an `OASA_STATIONS` value with `timezone` or
+  `location`.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

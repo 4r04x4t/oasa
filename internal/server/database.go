@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -46,34 +47,67 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
-	if err := ensureColumn(ctx, db, "go_station_sources", "profile", "TEXT NOT NULL DEFAULT ''"); err != nil {
+	if err := migrateAddedColumns(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
 	return db, nil
 }
 
-// ensureColumn adds a column to a table of an older database; existing rows
-// get the column's default.
-func ensureColumn(ctx context.Context, db *sql.DB, table, column, definition string) error {
-	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+// addedColumns are columns added to existing tables after their CREATE
+// TABLE statement was first released. They are not in the schema's CREATE
+// statements, so new and old databases take the same path. Features append
+// entries in release order.
+var addedColumns = []struct{ table, column, ddl string }{
+	{"go_station_sources", "profile", "TEXT NOT NULL DEFAULT ''"},
+	// station-timezone: display time zone and location of a station.
+	{"go_station_options", "timezone", "TEXT NOT NULL DEFAULT '' CHECK(length(timezone)<=64)"},
+	{"go_station_options", "location", "TEXT NOT NULL DEFAULT '' CHECK(length(location)<=200)"},
+	{"go_station_options", "country", "TEXT NOT NULL DEFAULT '' CHECK(country='' OR (length(country)=2 AND country=upper(country)))"},
+	{"go_station_options", "latitude", "REAL NULL CHECK(latitude IS NULL OR latitude BETWEEN -90 AND 90)"},
+	{"go_station_options", "longitude", "REAL NULL CHECK((latitude IS NULL)=(longitude IS NULL) AND (longitude IS NULL OR longitude BETWEEN -180 AND 180))"},
+}
+
+// migrateAddedColumns adds the missing addedColumns in one transaction.
+func migrateAddedColumns(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+	for _, c := range addedColumns {
+		if err := addColumnIfMissing(ctx, tx, c.table, c.column, c.ddl); err != nil {
+			return fmt.Errorf("add %s.%s: %w", c.table, c.column, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// addColumnIfMissing adds a column to a table of an older database; existing
+// rows get the column's default. table and column are trusted constants.
+func addColumnIfMissing(ctx context.Context, tx *sql.Tx, table, column, ddl string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return err
+	}
+	found := false
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
+			rows.Close()
 			return err
 		}
 		if name == column {
-			return nil
+			found = true
 		}
 	}
-	if err := rows.Err(); err != nil {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	_, err = db.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+column+" "+definition)
+	if found {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, "ALTER TABLE "+table+" ADD COLUMN "+column+" "+ddl)
 	return err
 }
 

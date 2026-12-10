@@ -104,3 +104,38 @@ func TestTrustedArchiveURL(t *testing.T) {
 		}
 	}
 }
+
+func TestUploadSendsExtraMetadata(t *testing.T) {
+	headers := make(chan http.Header, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		headers <- r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "day.mp3")
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New("test-access", "test-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.endpoint, c.http = server.URL, server.Client()
+	c.trusted = func(u *url.URL) bool { return u.Host == strings.TrimPrefix(server.URL, "https://") }
+	for _, bad := range []map[string]string{{"title": "x"}, {"Coverage": "x"}, {"coverage": " "}, {"station--x": "x"},
+		{"coverage": strings.Repeat("a", 1025)}} {
+		if err := c.Upload(context.Background(), "item", "day.mp3", path, Metadata{Title: "t", Extra: bad}); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+	extra := map[string]string{"coverage": "Budapest, HU", "station-location": "Budapest", "station-latitude": "47.5"}
+	if err := c.Upload(context.Background(), "item", "day.mp3", path, Metadata{Title: "t", Extra: extra}); err != nil {
+		t.Fatal(err)
+	}
+	h := <-headers
+	if h.Get("x-archive-meta-coverage") != "uri(Budapest%2C%20HU)" || h.Get("x-archive-meta-station-location") != "uri(Budapest)" ||
+		h.Get("x-archive-meta-station-latitude") != "uri(47.5)" {
+		t.Fatalf("headers: %v", h)
+	}
+}
