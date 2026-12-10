@@ -302,6 +302,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the wrong best variant; attributes are now parsed whole. Latin-1 ICY names
   are no longer shown with missing letters, and a background `<video>` file
   is no longer offered as a candidate.
+- Stream finder review fixes: Ogg title detection read the wrong bytes after
+  any non-ASCII byte (as in every real Ogg page) and could crash the whole
+  program on a chained Ogg stream; it now searches the original bytes and
+  checks bounds first. A scanned page is used to rank directory hits only for
+  the same station and only when the search is about that site, and the
+  result says so. An https address on another port replaces a working http
+  stream only when it probes as the same format. The finder's buttons are
+  disabled while a request runs, and a later batch no longer replaces the
+  notes of earlier ones or claims that the page has no stream. Directory
+  stations of different countries that share a name are no longer merged
+  into one group; a group set by a directory survives http/https folding.
+  `/listen/`, `/live/`, `/stream/` and `/radio/` links are followed as player
+  pages. A station API whose base address and path appear separately in a
+  script (`RestApiUrl` plus `"/api/..."`) is read, and JSON replies found
+  while following links are read for streams too (tested with local
+  fixtures only). **Use** no longer fills an address fragment or host name
+  as the station name. Names such as `Hit.FM` or `Radio.Record` are searched
+  as names, not as domains.
 
 - Recording no longer fails on servers that send a burst of buffered audio
   when a listener connects (most Icecast servers, e.g. SomaFM). The first

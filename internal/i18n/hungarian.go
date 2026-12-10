@@ -661,6 +661,7 @@ var hungarian = map[string]string{
 	"Also reachable as: {list}": "Ezeken a címeken is elérhető: {list}",
 	"Now-playing or station data (not audio)":         "Éppen szóló szám vagy állomásadatok (nem hang)",
 	"Searched the directories for: {name}":            "A címtárakban keresett név: {name}",
+	"Hits related to {site} are ranked first.":        "A(z) {site} webhelyhez kapcsolódó találatok állnak elöl.",
 	"Filter the results":                              "Találatok szűrése",
 	"{n} channels or stations found":                  "{n} csatorna vagy állomás található",
 	"served from the station's own domain":            "az állomás saját domainjéről érhető el",

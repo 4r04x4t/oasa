@@ -285,17 +285,32 @@ menteni külön kell.
   használt stream-szerveren. Ha az oldalon nincs működő stream, egy szint
   mélységig elolvas legfeljebb két hivatkozott webes lejátszó- vagy
   „Hallgasson” oldalt (ugyanazon a webhelyen, vagy amelynek címe
-  lejátszóra/hallgatásra utal), legfeljebb három további saját szkriptet és a
-  talált JSON állapotválaszokat, mindegyiket ugyanazokkal a címellenőrzésekkel.
+  lejátszóra/hallgatásra utal; a weboldallal válaszoló `/listen/` vagy
+  `/live/` hivatkozás is ide tartozik), legfeljebb három további saját
+  szkriptet, legfeljebb négy állomás-API-címet, amelyet egy szkript API-alapcím
+  beállításából (például `RestApiUrl="https://api.example:5002"`) és ugyanabban
+  a szkriptben leírt API-útvonalból (`"/api/v1.0/radio/items/get"`) állít
+  össze, valamint a talált JSON állapotválaszokat; az így talált JSON
+  válaszokat még egyszer elolvassa. Minden kérésre ugyanazok a
+  címellenőrzések vonatkoznak. A futás közben darabokból összerakott
+  API-útvonalat továbbra sem látja; ezt csak helyi tesztadatokkal
+  ellenőriztük, az élő műsorszolgáltatói oldalakon nem.
 - **Keresés címtárakban**: a nevet elküldi a radio-browser.info nyilvános
   API-jának és az rcast.net keresőjének. A találatok sorrendje a név
-  egyezésétől és – weboldal átvizsgálása után – az átvizsgált webhelytől függ:
-  előre kerülnek azok, amelyeknek honlapja vagy streamje ezen a domainen van,
-  majd az országkódos domain országa és az oldal nyelve számít. A nem
-  kapcsolódó találatokat elhagyja, ha elég kapcsolódó van. Ha keresőszövegként
-  webcímet vagy domaint ad meg (például `kissfm.ua`), az oldal címében szereplő
-  névre, ennek hiányában a domain nevére keres; üres eredményű átvizsgálás után
-  a „Keresés a címtárakban ehhez a webhelyhez” gomb ezt teszi. Az FMSTREAM és a Streaming Radio
+  egyezésétől és – ugyanannak az állomásnak a weboldal-átvizsgálása után – az
+  átvizsgált webhelytől függ: előre kerülnek azok, amelyeknek honlapja vagy
+  streamje ezen a domainen van, majd az országkódos domain országa és az oldal
+  nyelve számít. Az átvizsgált webhelyet csak addig veszi figyelembe, amíg
+  ugyanaz az állomás van nyitva az űrlapon, és csak akkor, ha a keresés erre a
+  webhelyre vonatkozik (a név hasonlít a domainre, vagy egy címtár talált rajta
+  streamet); ezt az eredmény jelzi. A nem kapcsolódó találatokat elhagyja, ha
+  elég kapcsolódó van. Ha keresőszövegként webcímet vagy domaint ad meg
+  (például `kissfm.ua`, `www.hit.fm` vagy `https://hit.fm/`), az oldal címében
+  szereplő névre, ennek hiányában a domain nevére keres; üres eredményű
+  átvizsgálás után a „Keresés a címtárakban ehhez a webhelyhez” gomb ezt
+  teszi. A pontot és nagybetűt tartalmazó nevet, például `Hit.FM` vagy
+  `Radio.Record`, névként keresi; ilyen webhelyhez kisbetűvel vagy webcímként
+  adja meg. Az FMSTREAM és a Streaming Radio
   Directories lista csak hivatkozásként jelenik meg, a saját böngészőben
   nyílik meg; ezeket a program nem olvassa (az FMSTREAM a címeket saját
   szkriptből tölti, nem az oldalba írja).
@@ -326,16 +341,23 @@ A találatok csatornánként csoportosítva jelennek meg: azok a streamek,
 amelyeknek neve (név híján a cím címkéje, például `phonk96` vagy `KissFM_HD`)
 csak minőség-, bitráta- vagy kodekszavakban tér el, változataikkal egymás
 mellett, mindegyik saját **Használat** és **Hozzáadás kiegészítő streamként**
-gombbal láthatók; a **Használat** a csatorna nevét is kitölti. Az http-n és
+gombbal láthatók; a **Használat** a csatorna nevét is kitölti, ha a stream
+vagy a címtár megadja (címrészletet vagy gépnevet nem). A címtárak azonos nevű,
+de különböző országbeli állomásai (például a németországi és az ukrajnai „Kiss
+FM”) külön csoportba kerülnek, mindegyik a saját országával. Az http-n és
 https-en vagy más porton elért azonos csatolási pont egyszer jelenik meg,
 https előnyben; néhány működő http streamnél a kereső a https-t is kipróbálja
-(ugyanazon a porton, majd a 443-ason) 16 KiB olvasással. A „most szól” és
+(ugyanazon a porton, majd a 443-ason) 16 KiB olvasással. Nem alapértelmezett
+http-portról más https-portra csak akkor vált, ha a https-válasz ugyanazzal a
+kodekkel, mintavétellel, csatornaszámmal és bitrátával szól, mert egy közös
+szerver azon a porton másik állomást is futtathat. A „most szól” és
 állomás-API-kat (JSON válaszok) ilyenként jelöli, a nem hang- vagy nem működő
 címek külön, összecsukott listába kerülnek. Négynél több csatorna esetén
 szűrőmező jelenik meg. Egy kérés weboldal átvizsgálásakor 32, címtárkeresésnél
 16 címet ellenőriz; ha több volt, az eredmény jelzi, hány maradt, és a
-**További N cím ellenőrzése** gomb a következő adagot ellenőrzi. Ha már fut egy
-keresés, a kérés legfeljebb 30 másodpercig vár rá.
+**További N cím ellenőrzése** gomb a következő adagot ellenőrzi; kérés közben
+a kereső gombjai le vannak tiltva, a korábbi adagok megjegyzései megmaradnak.
+Ha már fut egy keresés, a kérés legfeljebb 30 másodpercig vár rá.
 
 Biztonság: csak admin indíthatja, egyszerre egy keresés fut, és semmit nem
 ment. A loopback, privát, link-local és egyéb nem nyilvános címeket

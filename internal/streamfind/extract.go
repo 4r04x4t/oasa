@@ -205,7 +205,11 @@ type pageScan struct {
 	// players are links to a web player or "Listen" page, followed one
 	// level when the page itself has no working stream.
 	players []string
-	lang    string
+	// apis are station API addresses built from an API base address in a
+	// script (RestApiUrl = "https://api.example:5002") and an API path
+	// written in the same script ("/api/v1.0/radio/items/get").
+	apis []string
+	lang string
 }
 
 // extract returns ranked candidate stream URLs from page text, plus frames
@@ -345,9 +349,9 @@ func extractPage(base *url.URL, page string) pageScan {
 		if !ok || ignoredHosts.MatchString(u.Hostname()) || !pageExtensions[strings.ToLower(path.Ext(u.Path))] || u.String() == base.String() {
 			continue
 		}
-		if _, isCandidate := seen[u.String()]; isCandidate {
-			continue
-		}
+		// A "Listen" link (/listen/, /live/, listen.example) is also a
+		// stream candidate; it is still followed as a player page when it
+		// turns out to be a web page.
 		points := 0
 		if playerURL.MatchString(u.Hostname() + u.Path) {
 			points += 2
@@ -377,7 +381,76 @@ func extractPage(base *url.URL, page string) pageScan {
 	if match := htmlLang.FindStringSubmatch(page); match != nil {
 		scan.lang = strings.ToLower(match[1])
 	}
+	scan.apis = apiAddresses(text)
 	return scan
+}
+
+var (
+	// apiBase is a setting naming the base address of a station API, as
+	// single-page apps configure it: RestApiUrl="https://api.example:5002",
+	// "apiBase": "https://...".
+	apiBase = regexp.MustCompile(`(?i)["']?[a-z0-9_$]*api[a-z0-9_$]*(?:url|uri|base|host|root|endpoint|server)["']?\s*[:=]\s*["'](https?://[^"'\s<>]+)["']`)
+	// apiPath is an API path written as a string in a script.
+	apiPath = regexp.MustCompile("[\"'`](/(?:api|rest)/[A-Za-z0-9_.~/-]{1,120})[\"'`]")
+	// apiTopic marks API paths that likely list stations or streams.
+	apiTopic = regexp.MustCompile(`(?i)(radio|station|stream|channel|item|live|now|playing|config|mount)`)
+)
+
+// maxAPIs bounds the API addresses built from one script.
+const maxAPIs = 4
+
+// apiAddresses joins API base addresses and API paths found in the same
+// script text. Paths that mention stations or streams are tried first.
+func apiAddresses(text string) []string {
+	var bases []*url.URL
+	for _, match := range apiBase.FindAllStringSubmatch(text, -1) {
+		u, err := checkURL(match[1])
+		if err != nil || len(bases) >= 2 {
+			continue
+		}
+		duplicate := false
+		for _, b := range bases {
+			duplicate = duplicate || b.String() == u.String()
+		}
+		if !duplicate {
+			bases = append(bases, u)
+		}
+	}
+	if len(bases) == 0 {
+		return nil
+	}
+	var topical, other []string
+	for _, match := range apiPath.FindAllStringSubmatch(text, -1) {
+		p := strings.TrimRight(match[1], "/")
+		if ignoredExtensions[strings.ToLower(path.Ext(p))] && !strings.HasSuffix(strings.ToLower(p), ".json") {
+			continue
+		}
+		if apiTopic.MatchString(p) {
+			topical = appendUnique(topical, p)
+		} else {
+			other = appendUnique(other, p)
+		}
+	}
+	var out []string
+	for _, p := range append(topical, other...) {
+		for _, base := range bases {
+			joined := *base
+			basePath := strings.TrimRight(base.Path, "/")
+			if basePath != "" && !strings.HasPrefix(p, basePath+"/") {
+				joined.Path = basePath + p
+			} else {
+				joined.Path = p
+			}
+			joined.RawPath, joined.RawQuery, joined.Fragment = "", "", ""
+			if u, err := checkURL(joined.String()); err == nil {
+				out = appendUnique(out, u.String())
+			}
+			if len(out) >= maxAPIs {
+				return out
+			}
+		}
+	}
+	return out
 }
 
 // parsePlaylist reads PLS and plain M3U playlists. HLS playlists are not

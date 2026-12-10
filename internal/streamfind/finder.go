@@ -112,6 +112,9 @@ type Result struct {
 	// Query is the name searched for when it differs from the input, for
 	// example when a web address was given.
 	Query string `json:"query,omitempty"`
+	// Hint is the station site whose hits were ranked first in a directory
+	// search, when a site hint applied.
+	Hint string `json:"hint,omitempty"`
 }
 
 // Finder scans station pages and queries directories.
@@ -182,6 +185,7 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string, opts Options) (Re
 	title := titleOf(page)
 	hint := hintFromURL(resp.URL, scan.lang)
 	scripts := scan.scripts
+	apis := scan.apis
 	for i, frame := range scan.frames {
 		if i >= maxFrames {
 			break
@@ -193,6 +197,7 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string, opts Options) (Re
 		more := extractPage(frameResp.URL, string(frameResp.Body))
 		candidates = mergeFound(candidates, more.candidates, "embedded player")
 		scripts = append(scripts, more.scripts...)
+		apis = appendAll(apis, more.apis)
 	}
 	for i, script := range scripts {
 		if i >= maxScripts {
@@ -202,20 +207,24 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string, opts Options) (Re
 		if err != nil {
 			continue
 		}
-		more, _, _ := extract(scriptResp.URL, string(scriptResp.Body))
-		candidates = mergeFound(candidates, more, "player script")
+		more := extractPage(scriptResp.URL, string(scriptResp.Body))
+		candidates = mergeFound(candidates, more.candidates, "player script")
+		apis = appendAll(apis, more.apis)
 	}
 	offset := max(opts.Offset, 0)
 	batch, unchecked := window(candidates, offset, pageBatch)
 	verified := f.verifyAll(ctx, batch, title, ua)
 	if offset == 0 && !working(verified) {
+		scan.apis = apis
 		verified = append(verified, f.fallback(ctx, scan, verified, title, ua)...)
 	}
 	result := Result{Candidates: f.finish(ctx, verified, hint, ua), Unchecked: unchecked}
 	if unchecked > 0 {
 		result.NextOffset = offset + len(batch)
 	}
-	if !working(result.Candidates) {
+	// A later batch (offset > 0) says nothing about the page as a whole:
+	// earlier batches may have found working streams.
+	if offset == 0 && !working(result.Candidates) {
 		result.Notes = append(result.Notes, "No working stream address was found on the page or on the player pages it links to. Addresses that the page loads later with JavaScript cannot be seen; try the directories.")
 	}
 	return result, nil
@@ -241,28 +250,43 @@ func working(list []Candidate) bool {
 }
 
 // fallback checks what the page points to when it has no working stream
-// itself: linked player pages, further same-site scripts and JSON status
-// replies already read. It is bounded by maxPlayerPages, maxOtherScripts
-// and pageBatch.
+// itself: linked player pages, further same-site scripts, station API
+// addresses built from script settings, and the JSON status replies read
+// so far. JSON replies found by this pass are read once more. It is bounded
+// by maxPlayerPages, maxOtherScripts, maxAPIs and pageBatch per pass.
 func (f *Finder) fallback(ctx context.Context, scan pageScan, checked []Candidate, title, ua string) []Candidate {
 	var more []found
-	for i, link := range scan.players {
-		if i >= maxPlayerPages {
+	apis := scan.apis
+	kinds := map[string]string{}
+	for _, c := range checked {
+		kinds[c.URL] = c.Kind
+	}
+	followed := 0
+	for _, link := range scan.players {
+		// A link that was checked as a stream candidate is followed only
+		// when it answered with a web page.
+		if kind, ok := kinds[link]; ok && kind != "page" {
+			continue
+		}
+		if followed >= maxPlayerPages {
 			break
 		}
+		followed++
 		resp, err := f.Fetcher.get(ctx, link, ua, pageLimit, 10*time.Second, "text/html,*/*;q=0.5")
 		if err != nil || !strings.Contains(resp.ContentType, "html") {
 			continue
 		}
 		player := extractPage(resp.URL, string(resp.Body))
 		more = mergeFound(more, player.candidates, "player page")
+		apis = appendAll(apis, player.apis)
 		for j, script := range player.scripts {
 			if j >= 2 {
 				break
 			}
 			if scriptResp, err := f.Fetcher.get(ctx, script, ua, scriptLimit, 10*time.Second, "*/*"); err == nil {
-				found, _, _ := extract(scriptResp.URL, string(scriptResp.Body))
-				more = mergeFound(more, found, "player script")
+				found := extractPage(scriptResp.URL, string(scriptResp.Body))
+				more = mergeFound(more, found.candidates, "player script")
+				apis = appendAll(apis, found.apis)
 			}
 		}
 	}
@@ -271,10 +295,39 @@ func (f *Finder) fallback(ctx context.Context, scan pageScan, checked []Candidat
 			break
 		}
 		if resp, err := f.Fetcher.get(ctx, script, ua, scriptLimit, 10*time.Second, "*/*"); err == nil {
-			found, _, _ := extract(resp.URL, string(resp.Body))
-			more = mergeFound(more, found, "site script")
+			found := extractPage(resp.URL, string(resp.Body))
+			more = mergeFound(more, found.candidates, "site script")
+			apis = appendAll(apis, found.apis)
 		}
 	}
+	var api []found
+	for i, address := range apis {
+		if i >= maxAPIs {
+			break
+		}
+		api = append(api, found{URL: address, Score: 2})
+	}
+	more = mergeFound(more, api, "site script")
+	more = mergeFound(more, statusData(checked), "status data")
+	done := map[string]bool{}
+	for _, c := range checked {
+		done[c.URL] = true
+	}
+	out := f.verifyAll(ctx, fresh(more, done, pageBatch), title, ua)
+	if working(out) {
+		return out
+	}
+	// The API replies just read may list the streams.
+	for _, c := range out {
+		done[c.URL] = true
+	}
+	return append(out, f.verifyAll(ctx, fresh(statusData(out), done, pageBatch), title, ua)...)
+}
+
+// statusData returns the addresses named in the JSON replies of checked
+// candidates.
+func statusData(checked []Candidate) []found {
+	var more []found
 	for _, c := range checked {
 		if c.Kind == "metadata" && len(c.body) > 0 {
 			if u, err := url.Parse(c.URL); err == nil {
@@ -283,18 +336,25 @@ func (f *Finder) fallback(ctx context.Context, scan pageScan, checked []Candidat
 			}
 		}
 	}
-	done := map[string]bool{}
-	for _, c := range checked {
-		done[c.URL] = true
-	}
-	var fresh []found
-	for _, item := range more {
-		if !done[item.URL] {
-			fresh = append(fresh, item)
+	return more
+}
+
+// fresh returns at most limit items that are not done yet.
+func fresh(list []found, done map[string]bool, limit int) []found {
+	var out []found
+	for _, item := range list {
+		if !done[item.URL] && len(out) < limit {
+			out = append(out, item)
 		}
 	}
-	batch, _ := window(fresh, 0, pageBatch)
-	return f.verifyAll(ctx, batch, title, ua)
+	return out
+}
+
+func appendAll(list, more []string) []string {
+	for _, value := range more {
+		list = appendUnique(list, value)
+	}
+	return list
 }
 
 func mergeFound(list, more []found, from string) []found {
@@ -370,7 +430,10 @@ func (f *Finder) finish(ctx context.Context, list []Candidate, hint siteHint, ua
 // upgradeHTTPS checks whether working http streams are also served over
 // https, on the same port or the default one, and then offers the https
 // address with the http one as an alternate. Only a few are checked, with a
-// short read.
+// short read. A different port may serve a different channel, so a move
+// from a non-default http port to another https port is accepted only when
+// the https reply probes as the same audio format, as sameMount requires;
+// HLS is not moved to another port.
 func (f *Finder) upgradeHTTPS(ctx context.Context, list []Candidate, ua string) {
 	var wg sync.WaitGroup
 	checked := 0
@@ -412,6 +475,17 @@ func (f *Finder) upgradeHTTPS(ctx context.Context, list []Candidate, ua string) 
 				}
 				if c.Kind == "hls" && !isHLS(resp.Body) {
 					continue
+				}
+				httpPort := effectivePort(u)
+				if port != httpPort && !(httpPort == "80" && (port == "" || port == "443")) {
+					if c.Kind != "audio" {
+						continue
+					}
+					info, err := f.probeBytes(ctx, resp.Body)
+					if err != nil || info.Codec != c.Codec || info.SampleRate != c.SampleRate || info.Channels != c.Channels ||
+						!closeRate(info.BitRate, c.BitRate) {
+						continue
+					}
 				}
 				c.Alternates = appendUnique(c.Alternates, c.URL)
 				c.URL = secure.String()
@@ -633,8 +707,10 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 		}
 	}
 	searched := query
+	fromDomain := false
 	if site, ok := looksLikeDomain(address); ok {
 		searched, hint = f.nameOfSite(ctx, site, opts.UserAgent)
+		fromDomain = true
 	}
 	var (
 		mu    sync.Mutex
@@ -662,20 +738,35 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 		}()
 	}
 	wg.Wait()
+	// A hint passed by the client (the page scanned last) applies only when
+	// the search is about that site: the name resembles its domain, or a
+	// directory lists a hit on it. A search for another station is not
+	// ranked by an unrelated site's country and language.
+	if hint.site != "" && !fromDomain && !hintApplies(hint, searched, hits) {
+		hint = siteHint{}
+	}
 	// Interleave directories, so equally relevant hits alternate, then rank
 	// by relevance to the name and the site hint.
 	var merged []Candidate
-	seen := map[string]bool{}
+	seen := map[string]int{}
 	for i := 0; ; i++ {
 		added := false
 		for _, name := range f.Directories {
 			if i < len(hits[name]) {
 				added = true
-				if c := hits[name][i]; !seen[c.URL] {
-					seen[c.URL] = true
-					c.relevance = relevance(searched, hint, c)
-					merged = append(merged, c)
+				c := hits[name][i]
+				if index, ok := seen[c.URL]; ok {
+					// Keep what a later directory knows about the same address,
+					// such as the channel group.
+					kept := &merged[index]
+					kept.Group = firstNonEmpty(kept.Group, c.Group)
+					kept.Homepage = firstNonEmpty(kept.Homepage, c.Homepage)
+					kept.Country = firstNonEmpty(kept.Country, c.Country)
+					continue
 				}
+				seen[c.URL] = len(merged)
+				c.relevance = relevance(searched, hint, c)
+				merged = append(merged, c)
 			}
 		}
 		if !added {
@@ -700,7 +791,26 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 	if searched != query {
 		result.Query = searched
 	}
+	result.Hint = hint.site
 	return result, nil
+}
+
+// hintApplies reports whether a site hint is about the searched station:
+// the searched name and the site's domain name contain one another, or a
+// directory hit is on that site.
+func hintApplies(hint siteHint, searched string, hits map[string][]Candidate) bool {
+	domain, name := groupKey(strings.Split(hint.site, ".")[0]), groupKey(searched)
+	if len(domain) >= 3 && len(name) >= 3 && (strings.Contains(domain, name) || strings.Contains(name, domain)) {
+		return true
+	}
+	for _, list := range hits {
+		for _, c := range list {
+			if siteOf(hostOf(c.URL)) == hint.site || (c.Homepage != "" && siteOf(strings.TrimPrefix(hostOf(c.Homepage), "www.")) == hint.site) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // dropUnrelated removes hits that share no distinctive word with the

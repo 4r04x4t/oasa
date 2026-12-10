@@ -105,16 +105,29 @@ func displayGroup(name string) string {
 // assignGroups gives every stream candidate a channel group, so variants of
 // one channel (bit rates, codecs, http/https) can be shown together. A
 // Group set earlier (for example by a directory that knows the channel) is
-// kept. Candidates without a name are grouped by their URL label.
+// kept. Candidates without a name are grouped by their URL label. Stations
+// of different countries that share a name ("Kiss FM" in Germany and in
+// Ukraine) are different groups; clients group by Group and Country.
 func assignGroups(list []Candidate) {
 	names := map[string]string{}
+	keyOf := func(name, country string) string {
+		key := groupKey(name)
+		if key == "" {
+			return ""
+		}
+		return key + "\x00" + strings.ToLower(strings.TrimSpace(country))
+	}
 	for i := range list {
 		c := &list[i]
 		if c.Name == "" && c.Label == "" && c.Kind != "page" && c.Kind != "metadata" {
 			c.Label = pathLabel(c.URL)
 		}
 		if c.Group != "" {
-			names[groupKey(c.Group)] = c.Group
+			if key := keyOf(c.Group, c.Country); key != "" {
+				if _, ok := names[key]; !ok {
+					names[key] = c.Group
+				}
+			}
 		}
 	}
 	for i := range list {
@@ -126,7 +139,7 @@ func assignGroups(list []Candidate) {
 		if base == "" {
 			base = c.Label
 		}
-		key := groupKey(base)
+		key := keyOf(base, c.Country)
 		if key == "" {
 			continue
 		}
@@ -213,6 +226,7 @@ func foldDuplicates(list []Candidate) []Candidate {
 			keep.Name = firstNonEmpty(keep.Name, drop.Name)
 			keep.Homepage = firstNonEmpty(keep.Homepage, drop.Homepage)
 			keep.Country = firstNonEmpty(keep.Country, drop.Country)
+			keep.Group = firstNonEmpty(keep.Group, drop.Group)
 			keep.Metadata = firstNonEmpty(keep.Metadata, drop.Metadata)
 			keep.MetadataSample = firstNonEmpty(keep.MetadataSample, drop.MetadataSample)
 			keep.score, keep.match, keep.relevance = max(keep.score, drop.score), max(keep.match, drop.match), max(keep.relevance, drop.relevance)

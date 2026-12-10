@@ -757,10 +757,16 @@ $("credentials-form").addEventListener("submit", async (event) => {
 
 // ---- Stream finder ----
 // finderState keeps the last request and everything it found, so "Check
-// more" can continue it; finderLastPage is the page scanned last, sent as a
-// hint that ranks directory hits from that site, country and language first.
-const finderState = { body: null, candidates: [], result: null };
-let finderLastPage = "";
+// more" can continue it. finderHint is the page scanned last for the station
+// being edited, sent with name searches for that station only; the server
+// uses it only when the search is about that site.
+const finderState = { body: null, candidates: [], result: null, busy: false };
+let finderHint = null;
+
+// finderStationKey identifies the station in the form ("" for a new one).
+function finderStationKey() {
+  return $("station-form").dataset.edit || "";
+}
 
 // Where a candidate address came from, as the server names it.
 function finderSource(found) {
@@ -871,6 +877,7 @@ function finderVariant(c, groupName) {
   item.appendChild(button(t("Use"), () => {
     const form = $("station-form");
     form.elements.stream_url.value = c.url;
+    // Only a real station name is filled in, never an address fragment.
     if (!form.elements.name.value && groupName) form.elements.name.value = groupName;
     notice(t("Stream address filled in; save the station."));
     form.elements.stream_url.focus();
@@ -915,6 +922,11 @@ function renderFinder() {
     p.textContent = t("Searched the directories for: {name}", { name: data.query });
     box.appendChild(p);
   }
+  if (data.hint) {
+    const p = document.createElement("p");
+    p.textContent = t("Hits related to {site} are ranked first.", { site: data.hint });
+    box.appendChild(p);
+  }
   const streams = finderState.candidates.filter(finderStream);
   const others = finderState.candidates.filter((c) => !finderStream(c));
   if (!finderState.candidates.length) {
@@ -922,11 +934,13 @@ function renderFinder() {
     p.textContent = t("No results.");
     box.appendChild(p);
   }
+  // Stations of different countries may share a name: group by both.
   const groups = new Map();
   for (const c of streams) {
     const name = c.group || c.name || c.label || finderHost(c.url);
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(c);
+    const key = `${name}\u0000${c.country || ""}`;
+    if (!groups.has(key)) groups.set(key, { name, members: [] });
+    groups.get(key).members.push(c);
   }
   const list = document.createElement("ul");
   list.className = "finder-list";
@@ -944,7 +958,7 @@ function renderFinder() {
     count.textContent = t("{n} channels or stations found", { n: groups.size });
     box.append(filter, count);
   }
-  for (const [name, members] of groups) {
+  for (const { name, members } of groups.values()) {
     members.sort((a, b) => (b.bit_rate || b.directory_bit_rate || 0) - (a.bit_rate || a.directory_bit_rate || 0));
     const item = document.createElement("li");
     item.className = "finder-group";
@@ -969,13 +983,16 @@ function renderFinder() {
     }
     const variants = document.createElement("ul");
     variants.className = "finder-variants";
-    for (const c of members) variants.appendChild(finderVariant(c, name));
+    // The group name fills the station name only when it comes from a
+    // station name, not from an address.
+    const stationName = members.some((c) => c.name) ? name : "";
+    for (const c of members) variants.appendChild(finderVariant(c, stationName));
     item.appendChild(variants);
     list.appendChild(item);
   }
   box.appendChild(list);
   if (data.unchecked) {
-    box.appendChild(button(t("Check {n} more addresses", { n: data.unchecked }), () => runFinder("more")));
+    box.appendChild(finderButton(t("Check {n} more addresses", { n: data.unchecked }), () => runFinder("more")));
   }
   if (others.length) {
     const details = document.createElement("details");
@@ -988,7 +1005,7 @@ function renderFinder() {
     box.appendChild(details);
   }
   if (finderState.body && finderState.body.page_url && !streams.length) {
-    box.appendChild(button(t("Search the directories for this site"), () => {
+    box.appendChild(finderButton(t("Search the directories for this site"), () => {
       let site = finderState.body.page_url;
       try { site = new URL(site).origin + "/"; } catch { /* keep the address as typed */ }
       $("finder-input").value = site;
@@ -1011,12 +1028,36 @@ function renderFinder() {
   }
 }
 
+// finderButton is a button of the finder results; like the search buttons,
+// it is disabled while a finder request runs.
+function finderButton(label, action) {
+  const b = button(label, action);
+  b.classList.add("finder-action");
+  b.disabled = finderState.busy;
+  return b;
+}
+
+function setFinderBusy(busy) {
+  finderState.busy = busy;
+  for (const b of [$("finder-page"), $("finder-search"), ...document.querySelectorAll("#finder-results .finder-action")]) b.disabled = busy;
+}
+
+const finderNoStreamNote = "No working stream address was found on the page or on the player pages it links to. Addresses that the page loads later with JavaScript cannot be seen; try the directories.";
+
 function showFinderResult(data, append) {
   if (!append) finderState.candidates = [];
   const seen = new Set(finderState.candidates.map((c) => c.url));
   for (const c of data.candidates || []) {
     if (!seen.has(c.url)) { seen.add(c.url); finderState.candidates.push(c); }
   }
+  // A later batch keeps the notes of the earlier ones; the "nothing found"
+  // note goes once any batch found a working stream.
+  if (append && finderState.result) {
+    const notes = [...(finderState.result.notes || [])];
+    for (const note of data.notes || []) if (!notes.includes(note)) notes.push(note);
+    data = { ...finderState.result, ...data, notes };
+  }
+  if (finderState.candidates.some(finderStream)) data = { ...data, notes: (data.notes || []).filter((note) => note !== finderNoStreamNote) };
   finderState.result = data;
   renderFinder();
 }
@@ -1028,6 +1069,7 @@ function validUserAgent(value) {
 }
 
 async function runFinder(mode) {
+  if (finderState.busy) return;
   const more = mode === "more";
   let body;
   if (more) {
@@ -1043,12 +1085,10 @@ async function runFinder(mode) {
     // never for the directory services.
     const ua = $("station-user-agent").value.trim();
     body = asPage ? { page_url: value } : { query: value };
-    if (asPage) finderLastPage = value;
-    else if (finderLastPage) body.hint_url = finderLastPage;
+    if (!asPage && finderHint && finderHint.station === finderStationKey()) body.hint_url = finderHint.page;
     if (ua) body.user_agent = ua;
   }
-  const buttons = [$("finder-page"), $("finder-search")];
-  buttons.forEach((b) => { b.disabled = true; });
+  setFinderBusy(true);
   const status = document.createElement("p");
   status.textContent = t("Searching; this can take up to half a minute…");
   if (more) $("finder-results").appendChild(status);
@@ -1056,12 +1096,15 @@ async function runFinder(mode) {
   try {
     const data = await request("/api/stream-finder", "POST", body);
     if (!more) finderState.body = body;
+    // Only a page that was scanned successfully becomes the hint.
+    if (body.page_url && !more) finderHint = { page: body.page_url, station: finderStationKey() };
+    setFinderBusy(false);
     showFinderResult(data, more);
   } catch (err) {
     status.remove();
     throw err;
   } finally {
-    buttons.forEach((b) => { b.disabled = false; });
+    setFinderBusy(false);
   }
 }
 
@@ -1307,6 +1350,7 @@ $("settings-details").addEventListener("toggle", () => {
 function resetStationForm() {
   const form = $("station-form");
   form.reset();
+  finderHint = null;
   delete form.dataset.edit;
   delete form.dataset.retentionWas;
   form.elements.slug.readOnly = false;

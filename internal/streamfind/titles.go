@@ -137,20 +137,19 @@ func icyInterval(value string) int {
 // streams. ok is false when no TITLE field was found.
 func oggComment(data []byte) (sample string, ok bool) {
 	field := func(name string) string {
-		upper := bytes.ToUpper(data)
 		key := []byte(name + "=")
-		for offset := 0; offset < len(upper); {
-			i := bytes.Index(upper[offset:], key)
+		for offset := 0; offset+len(key) <= len(data); {
+			i := indexFoldASCII(data[offset:], key)
 			if i < 0 {
 				return ""
 			}
 			i += offset
-			offset = i + len(key)
+			offset = i + 1
 			if i < 4 {
 				continue
 			}
 			length := int(binary.LittleEndian.Uint32(data[i-4 : i]))
-			if length < len(key) || length > 4096 || i+length > len(data) {
+			if length < len(key) || length > 4096 || length > len(data)-i {
 				continue
 			}
 			return cleanText(latin1(string(data[i+len(key):i+length])), 200)
@@ -165,4 +164,30 @@ func oggComment(data []byte) (sample string, ok bool) {
 		return artist + " - " + title, true
 	}
 	return title, true
+}
+
+// indexFoldASCII is bytes.Index ignoring ASCII letter case. Unlike
+// bytes.ToUpper it never changes the length of binary data, so the index is
+// valid in data itself. key must be upper case ASCII.
+func indexFoldASCII(data, key []byte) int {
+	if len(key) == 0 {
+		return 0
+	}
+	for i := 0; i+len(key) <= len(data); i++ {
+		match := true
+		for j, want := range key {
+			b := data[i+j]
+			if 'a' <= b && b <= 'z' {
+				b -= 'a' - 'A'
+			}
+			if b != want {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }

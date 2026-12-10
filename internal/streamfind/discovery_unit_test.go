@@ -172,6 +172,26 @@ func TestOggComment(t *testing.T) {
 	if _, ok := oggComment([]byte("OggS no comments here")); ok {
 		t.Fatal("title found in nothing")
 	}
+	// Real Ogg pages put binary bytes (serial, CRC, sample rate) before
+	// the comments; offsets must stay valid in the original bytes.
+	raw := append([]byte("OggS\x00\x02\x9a\xff\x81\xc3\x10\x44\xac\x80\xbb\x03vorbis"), field("Lavf")...)
+	raw = append(raw, 1, 0, 0, 0)
+	raw = append(raw, field("TITLE=Danubius Hi-Fi")...)
+	if sample, ok := oggComment(raw); !ok || sample != "Danubius Hi-Fi" {
+		t.Fatalf("ogg comment after binary bytes: %q %v", sample, ok)
+	}
+	// A chained stream starts a new comment late in the probe, after many
+	// high bytes; a truncated field must not panic or be read.
+	late := append(bytes.Repeat([]byte{0xff}, 1000), field("TITLE=Next")...)
+	if sample, ok := oggComment(late); !ok || sample != "Next" {
+		t.Fatalf("late ogg comment: %q %v", sample, ok)
+	}
+	if _, ok := oggComment(append(bytes.Repeat([]byte{0xff}, 1000), "\x40\x00\x00\x00TITLE=cut"...)); ok {
+		t.Fatal("truncated comment read")
+	}
+	for i := range 64 {
+		oggComment(append(bytes.Repeat([]byte{0xc3}, i), "TITLE=x"...))
+	}
 }
 
 func TestExtractPlayerAttributesAndMounts(t *testing.T) {

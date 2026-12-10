@@ -270,17 +270,29 @@ separate step.
   (`mount=%2Flive.mp3`) is tried on the stream server the page uses. When the
   page has no working stream, it also reads, one level deep, at most two
   linked web player or "Listen" pages (on the same site, or whose address
-  says player/listen), up to three further scripts of the same site and the
-  JSON status replies it found, all under the same address checks.
+  says player/listen; a `/listen/` or `/live/` link that answers with a web
+  page counts too), up to three further scripts of the same site, up to four
+  station API addresses that a script builds from an API base setting (such
+  as `RestApiUrl="https://api.example:5002"`) and an API path written in the
+  same script (`"/api/v1.0/radio/items/get"`), and the JSON status replies it
+  found; JSON replies found this way are read once more. All requests go
+  through the same address checks. An API path assembled from pieces at run
+  time is still not seen, and this was tested with local fixtures only, not
+  against the live broadcaster sites.
 - **Search directories**: it sends the name to the radio-browser.info public
   API and to the rcast.net search. Hits are ranked by how closely their name
-  matches and, after a page scan, by the scanned site: hits whose homepage or
-  stream is on that domain come first, then the country of its country-code
-  domain and the page language. Unrelated hits are dropped when enough
-  related ones exist. A web address or domain (for example `kissfm.ua`) as
-  the search text is searched by the name in its page title, or the domain
-  name; "Search the directories for this site" after an empty page scan does
-  this. The FMSTREAM and Streaming Radio
+  matches and, after a page scan for the same station, by the scanned site:
+  hits whose homepage or stream is on that domain come first, then the
+  country of its country-code domain and the page language. The scanned
+  site is used only while the same station is open in the form and only
+  when the search is about that site (the name resembles its domain, or a
+  directory lists a hit on it); the result then says so. Unrelated hits are
+  dropped when enough related ones exist. A web address or domain (for
+  example `kissfm.ua`, `www.hit.fm` or `https://hit.fm/`) as the search text
+  is searched by the name in its page title, or the domain name; "Search the
+  directories for this site" after an empty page scan does this. A name with
+  a dot and capitals, such as `Hit.FM` or `Radio.Record`, is searched as a
+  name; to search such a site, type it in lower case or as an address. The FMSTREAM and Streaming Radio
   Directories lists appear only as links and open in your own browser; the
   program does not read them (FMSTREAM loads the URLs from its own script
   rather than writing them into the page).
@@ -309,15 +321,23 @@ Results are grouped by channel: streams whose name (or, without a name, the
 address label such as `phonk96` or `KissFM_HD`) differs only in quality, bit
 rate or codec words are shown together with their variants side by side,
 each with its own **Use** and **Add as extra stream** button; **Use** fills
-in the channel name. The same mount reached over http and https or on
-another port is shown once, preferring https; for a few working http streams
-the finder also tries https (same port, then 443) with a 16 KiB read.
+in the channel name when the stream or directory gives one (not an address
+fragment or host name). Directory stations of different countries that share
+a name ("Kiss FM" in Germany and in Ukraine) are separate groups, each with
+its country. The same mount reached over http and https or on another port
+is shown once, preferring https; for a few working http streams the finder
+also tries https (same port, then 443) with a 16 KiB read. A move from a
+non-default http port to another https port is made only when the https
+reply probes as the same codec, sample rate, channel count and bit rate,
+because a shared server may run another station there.
 Now-playing and station APIs (JSON replies) are labelled as such, and
 addresses that are not audio or do not work are folded into a separate list.
 With more than four channels a filter box appears. A page scan checks 32
 addresses per request and a directory search 16; when more were found, the
-result says how many and **Check N more addresses** checks the next batch.
-If another search is running, the request waits up to 30 seconds for it.
+result says how many and **Check N more addresses** checks the next batch;
+the finder's buttons are disabled while a request runs, and notes of earlier
+batches are kept. If another search is running, the request waits up to 30
+seconds for it.
 
 Security: only an admin can start it, one search runs at a time, and it saves
 nothing. Loopback, private, link-local and other non-public addresses are

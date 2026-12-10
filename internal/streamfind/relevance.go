@@ -39,10 +39,18 @@ func hintFromURL(u *url.URL, lang string) siteHint {
 	return hint
 }
 
-// looksLikeDomain reports a query such as "kissfm.ua" or a URL.
+// looksLikeDomain reports a query such as "kissfm.ua", "www.kissfm.ua" or
+// a URL. A bare word with a dot and capitals ("Hit.FM", "Radio.Record",
+// "1.FM") is a station name, and so is a domain whose name label is too
+// short or only digits to search for.
 func looksLikeDomain(query string) (*url.URL, bool) {
 	query = strings.TrimSpace(query)
 	if strings.ContainsAny(query, " \t") || !strings.Contains(query, ".") {
+		return nil, false
+	}
+	lower := strings.ToLower(query)
+	explicit := strings.Contains(query, "://") || strings.HasPrefix(lower, "www.") || strings.Contains(query, "/")
+	if !explicit && query != lower {
 		return nil, false
 	}
 	raw := query
@@ -55,6 +63,9 @@ func looksLikeDomain(query string) (*url.URL, bool) {
 	}
 	labels := strings.Split(u.Hostname(), ".")
 	if len(labels[len(labels)-1]) < 2 && net.ParseIP(u.Hostname()) == nil {
+		return nil, false
+	}
+	if label := nameFromDomain(u); !explicit && (len(label) < 3 || strings.Trim(label, "0123456789") == "") {
 		return nil, false
 	}
 	return u, true
