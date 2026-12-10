@@ -57,6 +57,8 @@ var helpLines = []string{
 	"/start_recording ID and /stop_recording ID - recording (admin)",
 	"/transcribe ID START END - local transcript, at most 4 hours (admin)",
 	"/transcript JOB - transcript",
+	"/programmes ID [DATE] [PAGE] - programme guide (UTC)",
+	"/programme_clip PROGRAMME - MP3 clip of a programme (admin)",
 }
 
 func (h *TelegramCommands) help() string {
@@ -106,6 +108,10 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.showTranscript(ctx, tx, update.Argument)
 	case "timeline":
 		return h.timelineReport(ctx, tx, update.Argument)
+	case "programmes":
+		return h.listProgrammes(ctx, tx, update.Argument)
+	case "programme_clip":
+		return h.queueProgrammeClip(ctx, tx, update.Argument)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)
@@ -198,23 +204,36 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 			}
 			return i18n.T(h.Language, "The recording request has been queued durably."), nil
 		case "now":
+			programmeLine, err := h.currentProgrammeLine(ctx, tx, id)
+			if err != nil {
+				return "", err
+			}
+			withProgramme := func(text string) string {
+				if programmeLine == "" {
+					return text
+				}
+				return text + "\n" + programmeLine
+			}
 			if h.Recorders == nil {
-				return i18n.Tf(h.Language, "%s: the current programme is not available.", name), nil
+				return withProgramme(i18n.Tf(h.Language, "%s: the current programme is not available.", name)), nil
 			}
 			state, track, _ := h.Recorders.CurrentTrack(id)
 			if state != "connected" || track == nil || track.Raw == "" {
-				return i18n.Tf(h.Language, "%s: the current programme is unknown.", name), nil
+				return withProgramme(i18n.Tf(h.Language, "%s: the current programme is unknown.", name)), nil
 			}
 			lines := []string{track.Raw}
 			var epoch float64
 			var latest string
-			err := tx.QueryRowContext(ctx, `SELECT timestamp_epoch,raw_text FROM metadata_logs WHERE station_id=?
+			err = tx.QueryRowContext(ctx, `SELECT timestamp_epoch,raw_text FROM metadata_logs WHERE station_id=?
 				ORDER BY timestamp_epoch DESC,id DESC LIMIT 1`, id).Scan(&epoch, &latest)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return "", err
 			}
 			if err == nil && latest == track.Raw {
 				lines = append(lines, i18n.Tf(h.Language, "Since %s", stationStamp(epochTime(epoch), loc, false)))
+			}
+			if programmeLine != "" {
+				lines = append(lines, programmeLine)
 			}
 			return telegramText(h.Language, name, lines), nil
 		case "history":

@@ -305,4 +305,43 @@ CREATE TABLE IF NOT EXISTS go_station_options (
   user_agent TEXT NOT NULL DEFAULT '' CHECK(length(user_agent)<=256),
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS go_epg_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('jsonld','ics','html','xmltv','stream','hls_id3')),
+  label TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', config TEXT NOT NULL DEFAULT '{}',
+  user_agent TEXT NOT NULL DEFAULT '' CHECK(length(user_agent)<=256),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+  priority INTEGER NOT NULL DEFAULT 100 CHECK(priority BETWEEN 1 AND 1000),
+  refresh_seconds INTEGER NOT NULL DEFAULT 0,
+  declared INTEGER NOT NULL DEFAULT 0 CHECK(declared IN (0,1)),
+  etag TEXT NOT NULL DEFAULT '', last_modified TEXT NOT NULL DEFAULT '', content_sha256 TEXT NOT NULL DEFAULT '',
+  last_attempt TEXT NOT NULL DEFAULT '', last_success TEXT NOT NULL DEFAULT '', next_due TEXT NOT NULL DEFAULT '',
+  failures INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', last_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_epg_sources_due ON go_epg_sources(enabled,next_due);
+CREATE INDEX IF NOT EXISTS idx_go_epg_sources_station ON go_epg_sources(station_id);
+CREATE TABLE IF NOT EXISTS go_epg_programmes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  source_id INTEGER REFERENCES go_epg_sources(id) ON DELETE SET NULL,
+  source_kind TEXT NOT NULL, source_label TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 100,
+  external_id TEXT NOT NULL,
+  title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
+  start_epoch REAL NOT NULL, end_epoch REAL NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL,
+  end_estimated INTEGER NOT NULL DEFAULT 0 CHECK(end_estimated IN (0,1)),
+  observed INTEGER NOT NULL DEFAULT 0 CHECK(observed IN (0,1)),
+  first_seen TEXT NOT NULL, updated_at TEXT NOT NULL,
+  CHECK(end_epoch > start_epoch), UNIQUE(source_id,external_id)
+);
+CREATE INDEX IF NOT EXISTS idx_go_epg_programmes_station ON go_epg_programmes(station_id,start_epoch);
+CREATE INDEX IF NOT EXISTS idx_go_epg_programmes_source ON go_epg_programmes(source_id,start_epoch);
+CREATE TABLE IF NOT EXISTS go_epg_observations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL REFERENCES go_epg_sources(id) ON DELETE CASCADE,
+  at_epoch REAL NOT NULL, value TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_epg_observations ON go_epg_observations(source_id,at_epoch);
 `

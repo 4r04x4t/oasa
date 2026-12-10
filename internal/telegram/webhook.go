@@ -297,6 +297,21 @@ func parseCommand(text, botName string) (string, string, bool) {
 		}
 		_, _, ok := ParseStationDay(argument)
 		return name, argument, ok
+	case "programmes":
+		// /programmes ID [YYYY-MM-DD] [PAGE]; the argument is
+		// "ID[:DATE[:PAGE]]".
+		if len(fields) < 2 {
+			return "", "", false
+		}
+		argument = strings.Join(fields[1:], ":")
+		_, _, _, ok := ParseProgrammeArgs(argument)
+		return name, argument, ok
+	case "programme_clip":
+		if len(fields) != 2 {
+			return "", "", false
+		}
+		id, err := strconv.ParseInt(argument, 10, 64)
+		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument
 	case "now", "start_recording", "stop_recording":
 		if len(fields) != 2 {
 			return "", "", false
@@ -371,7 +386,8 @@ var safeExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 var callbackExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,56}$`)
 
 // adminCommands are the commands only admins may use.
-var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true}
+var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true,
+	"programme_clip": true}
 
 // adminOnly reports whether command needs an admin. /get is admin-only
 // unless the downloads policy is "users"; /day is open to every allowed
@@ -451,6 +467,34 @@ func ParseStationDay(value string) (int64, string, bool) {
 	return id, day, true
 }
 
+// ParseProgrammeArgs reads "ID", "ID:YYYY-MM-DD" or "ID:YYYY-MM-DD:PAGE"
+// (PAGE 1–100); day is "" and page 1 when they are not given.
+func ParseProgrammeArgs(value string) (station int64, day string, page int, ok bool) {
+	parts := strings.Split(value, ":")
+	if len(parts) > 3 {
+		return 0, "", 0, false
+	}
+	id, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != parts[0] {
+		return 0, "", 0, false
+	}
+	page = 1
+	if len(parts) >= 2 {
+		parsed, err := time.Parse("2006-01-02", parts[1])
+		if err != nil || parsed.Format("2006-01-02") != parts[1] {
+			return 0, "", 0, false
+		}
+		day = parts[1]
+	}
+	if len(parts) == 3 {
+		page, err = strconv.Atoi(parts[2])
+		if err != nil || page < 1 || page > 100 || strconv.Itoa(page) != parts[2] {
+			return 0, "", 0, false
+		}
+	}
+	return id, day, page, true
+}
+
 func parseCallback(data string) (string, string, bool) {
 	if len(data) > 64 {
 		return "", "", false
@@ -470,6 +514,9 @@ func parseCallback(data string) (string, string, bool) {
 	case "day":
 		_, day, ok := ParseStationDay(argument)
 		return name, argument, ok && day != ""
+	case "programmes":
+		_, _, _, ok := ParseProgrammeArgs(argument)
+		return name, argument, ok
 	case "now", "start", "stop":
 		id, err := strconv.ParseInt(argument, 10, 64)
 		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument

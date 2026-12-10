@@ -120,6 +120,12 @@ environment alone and the page shows why.
   write-only: the page shows whether they are set, never their value.
   Saved values, including secrets, are stored in the database in the data
   directory; protect it and its backups accordingly.
+- The "Programme guide" group holds `OASA_EPG` (on by default; nothing is
+  fetched until a source is added), `OASA_EPG_REFRESH` (default `6h`,
+  `15m`–`168h`), `OASA_EPG_DAYS_AHEAD` (default 2, 0–14) and
+  `OASA_EPG_ALLOW_PRIVATE` (🔒). `OASA_SCRAPER_USER_AGENT` (in "Stream
+  finder") is the User-Agent for web pages OASA reads; see
+  [Custom User-Agent](#custom-user-agent).
 - `OASA_STORAGE`, the first administrator and `OASA_LOCKED_SETTINGS` come
   from the environment only. `OASA_LOCKED_SETTINGS` (comma-separated keys)
   pins settings to the environment, e.g. in managed deployments.
@@ -212,6 +218,15 @@ Cloud Run or DigitalOcean App Platform with `Dockerfile.cloud`: one
 always-on instance, Telegram-first configuration through environment
 attributes, stations declared in `OASA_STATIONS`, and cost-effective,
 Archive.org-first archiving for containers without lasting storage.
+
+A declared station can also declare its programme guide sources (see
+[Programme guide](#programme-guide-epg)), e.g.
+`"epg":[{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu"}}]`.
+Each entry takes `kind`, `label`, `url`, `config`, `priority`, `refresh`
+(e.g. `12h`), `enabled` and `user_agent`, at most 10 per station. Sources
+are matched on kind, address and label; one removed from the list is only
+disabled, and its programmes are kept. `<OASA_STORAGE>/epg` (XMLTV files) is
+not part of any backup.
 
 ### Free hosting
 
@@ -545,9 +560,21 @@ existing station), nothing changes:
 
 A custom value is used for the recording (FFmpeg passes it on redirects and,
 for HLS, on the playlist and every segment request), the format check, the ICY
-track titles and the stream finder's page and stream checks. It is never sent
-to the radio-browser.info or rcast.net directory APIs, which always get the
-finder's own descriptive name.
+track titles, the HLS ID3 reader of the programme guide and the stream
+finder's page and stream checks. It is never sent to the radio-browser.info
+or rcast.net directory APIs.
+
+**User-Agent for web scraping:** the setting `OASA_SCRAPER_USER_AGENT`
+(printable ASCII, at most 256 bytes; checked when saved) is sent whenever
+OASA reads web pages: the stream finder's page, frame, script and playlist
+reads, programme guide pages and iCalendar/XMLTV feeds, and the
+radio-browser.info and rcast.net directory APIs (radio-browser asks
+applications for a descriptive name, such as `MyArchive/1.0
+(+https://example.org)`). The most specific value wins: the station form's
+User-Agent for the stream finder (and the station's for HLS ID3 reading),
+then a programme source's own `user_agent`, then this setting, then the
+built-in `oasa-stream-finder/1.0` or `oasa-epg/1.0`. A station's stream
+User-Agent is never sent to the directories.
 
 Rules: at most 256 printable ASCII characters, no line breaks or other control
 characters; surrounding spaces are removed; empty means the defaults. The
@@ -689,6 +716,122 @@ link is an expiring bearer secret: anyone who obtains it can download the
 clip. Do not share it for confidential content with people who are not
 authorized.
 
+## Programme guide (EPG)
+
+The programme guide tells OASA which programme (show) was on air when. It is
+used to play a programme from its start, to clip it with a title taken from
+the guide, in Telegram (`/programmes`, `/programme_clip`, and `/now`) and in
+the daily archive notes and Archive.org description. Admins manage the
+sources under **Stations → Programme guide sources**; a station can have up
+to 20 sources. Nothing is fetched until a source is added.
+
+**Source types** (one example each; `config` is the JSON the API and
+`OASA_STATIONS` take):
+
+- **Station web page (schema.org)** – `jsonld`: reads `BroadcastEvent`,
+  `Event`, `PublicationEvent`, `Episode`, `RadioEpisode` and `TVEpisode` data
+  (also inside `@graph`) from the page's `application/ld+json` blocks:
+  `{"kind":"jsonld","url":"https://radio.example/schedule"}`.
+- **Calendar feed (iCalendar)** – `ics`: VEVENTs with `DTSTART`, `DTEND` or
+  `DURATION`, `TZID` zones, and `RRULE` with `FREQ=DAILY` or `WEEKLY`
+  (`INTERVAL`, `BYDAY`, `COUNT`, `UNTIL`) plus `EXDATE`; all-day events are
+  skipped and other recurrences keep only their first occurrence (the test
+  shows a warning): `{"kind":"ics","url":"https://radio.example/shows.ics"}`.
+- **Web page with extraction rules** – `html`: regular expressions (RE2,
+  linear time) select each programme block and, inside it, the start, end,
+  title, description and link; each rule uses its first capture group or the
+  group named `v`, and tags are removed from the result. Clock times that go
+  backwards roll over to the next day; a missing end is taken from the next
+  start. `{date}` (or `{date:20060102}`, a Go layout) in the address is
+  replaced by each day from today to `OASA_EPG_DAYS_AHEAD`, at most 15 pages:
+  `{"kind":"html","url":"https://radio.example/schedule/{date}","config":{"item":"(?s)<li class=\"show\">(.*?)</li>","start":"<time>(\\d\\d:\\d\\d)</time>","title":"<h3>(.*?)</h3>","time_layout":"15:04","timezone":"Europe/Budapest"}}`.
+- **XMLTV guide** – `xmltv`: an address or a file in `<OASA_STORAGE>/epg/`
+  (plain or `.gz`; symbolic links are refused), with the `channel` ID and an
+  optional preferred `language`. The **Test source** button lists the
+  channels of the guide so you can pick one. Large guides are parsed as a
+  stream (at most 128 MiB):
+  `{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu","language":"hu"}}`.
+- **Stream titles with rules** – `stream`: derives programmes from the ICY
+  titles already stored. In `span` mode a programme lasts while consecutive
+  titles match; in `marker` mode it lasts until the next marker with another
+  title. Both end where title coverage ends (a gap or reconnect) and after
+  `max_minutes` (default 240). The title is the rule's template (`$1` etc.)
+  or the matched text:
+  `{"kind":"stream","config":{"rules":[{"pattern":"^NOW: (.+)$","title":"$1","mode":"marker"}]}}`.
+  The last 48 hours (`backfill_hours`, up to 168) are recomputed every
+  minute, so a rule change applies to them too.
+- **Timed tags of an HLS stream (ID3)** – `hls_id3`: while the station
+  records an HLS stream, OASA reads the timed ID3 tags at the start of each
+  segment (packed audio or MPEG-TS): `TIT2`, `TPE1` and `TXXX:<description>`.
+  The chosen `frame` becomes programmes (with `TXXX` and no rules each
+  distinct value is a programme); with `track_titles` (default on) artist and
+  title are also stored as track history, unless the ICY title connection
+  already delivers titles:
+  `{"kind":"hls_id3","config":{"frame":"TXXX:programme"}}`.
+
+**Time zones:** times without an offset (clock times, floating iCalendar
+times, XMLTV without offset, JSON-LD without offset) are read in the source's
+time zone, then the station's time zone, then UTC. Days in the API, the
+timeline and Telegram are UTC days.
+
+**Announced and observed times:** announced programmes are stored as the
+broadcaster published them; observed ones are marked as observed (and the
+interface shows them in italics). Recording times are arrival estimates, often
+10–60 seconds behind the broadcast; nothing is corrected automatically. Use
+the clip API's `pad_before`/`pad_after` (0–600 s) or adjust the clip form.
+
+**Merging:** each source has a priority (1–1000, lower wins; default 50 for
+observed and 100 for announced sources). Where sources overlap, a programme
+is left out of the merged view when more than half of it overlaps
+programmes of better sources. `GET /api/epg/programmes?all=1` lists every row.
+
+**Refresh rules:** web, iCalendar and XMLTV sources are fetched every
+`OASA_EPG_REFRESH` (default 6 hours, 15m–168h) or at the source's own
+interval, at most 4 sources a minute, one request at a time. Requests are
+conditional (ETag, Last-Modified) and an unchanged body is skipped by its
+SHA-256 hash; two sources with the same XMLTV address share one download.
+A refresh replaces only announced programmes that have not started yet and
+lie within the new data's time range; past and started programmes are never
+deleted, and an empty or failed result changes nothing (it shows as the
+source's error). Failures back off from 15 minutes, doubling up to 24 hours.
+
+**Deleting a source** keeps its programmes (they stay listed with the
+source's name) and removes only its observations. To delete the stored
+programmes too, tick the option in the confirmation and enter your current
+password. Sources declared in `OASA_STATIONS` cannot be edited or deleted in
+the interface, only enabled, disabled or reprioritised; removing one from
+`OASA_STATIONS` disables it.
+
+**In the interface:** the Archive section lists the programmes of the loaded
+day with **Play from start** (from the first recorded audio of the
+programme), **Clip** (fills the clip form) and, for admins, **Create clip**.
+A programme that is not completely recorded cannot be clipped as a whole: the
+form is filled with its recorded part instead. The visual timeline shows the
+programmes in their own lane.
+
+**Privacy and safety:** sources are read only from public internet addresses
+unless `OASA_EPG_ALLOW_PRIVATE` is set (a 🔒 setting); every connection,
+redirects included, is checked. Pages are only read; nothing is sent except
+the request. Source addresses may contain provider tokens, so only admins see
+them, and errors never include them. Programme titles and times (not
+descriptions) appear in public Archive.org descriptions of daily items; the
+accuracy and the right to republish a schedule are the operator's
+responsibility, and some providers' terms forbid automated fetching. OASA
+ships no sources.
+
+**Cost:** a 6-hour refresh with conditional requests costs a few small
+requests per source and day. HLS ID3 adds one ranged request (64 KiB) per
+segment while the station records; a server that ignores ranges sends more
+before the connection is closed.
+
+**Limitations:** HTML rules are brittle and break when a site changes (the
+source shows its last error and count, and the test button helps); only the
+iCalendar recurrence subset above is supported; `EXT-X-PROGRAM-DATE-TIME` is
+not used, so HLS times stay on the recording clock; encrypted HLS is not
+supported; an HLS station on a local network needs `OASA_EPG_ALLOW_PRIVATE`
+for ID3 reading. All parsers are tested with fixtures and local test
+servers only; no real station guide was used during development.
+
 ## Transcripts (speech recognition)
 
 An administrator can request a transcript of a gap-free archived range of up
@@ -800,7 +943,11 @@ uploading is an extra, per-station choice.
   calendar day), and the description states the UTC day's span in station
   time. With a location set, both get a `Location:` line and the item gets
   `coverage` and `station-*` metadata. UTC stations without a location are
-  unchanged.
+  unchanged. When the [programme guide](#programme-guide-epg) has programmes
+  for the day, the notes get a PROGRAMMES section (UTC start and end,
+  position in the file, title, and whether it was announced or observed) and
+  the description lists up to 60 programmes (times and titles only) before
+  the tracks; days without programmes are unchanged.
 - **Upload:** with "Also upload each day to Archive.org (public)", each day
   becomes the **public** item `PREFIX-YYYYMMDD` and both files are uploaded
   through the same queue and verification (size and MD5 in the public
@@ -856,6 +1003,10 @@ persistent acceptance; the recording commands are restricted to admins. The
 current commands: `/help`, `/start`, `/stations`, `/now ID`, `/history ID`,
 `/archives ID`, `/timeline ID [YYYY-MM-DD]`, `/jobs`, `/clips [PAGE]`, `/get JOB`,
 `/days ID [PAGE]`, `/day ID YYYY-MM-DD` (see "Downloads through the bot"),
+`/programmes ID [DATE] [PAGE]` (the programme guide of a UTC day, 15 per
+page with each programme's ID and recorded share; observed programmes are
+marked `~`), `/programme_clip PROGRAMME` (admin; an MP3 clip of a completely
+recorded programme of at most 12 hours, titled after it),
 `/start_recording ID`, `/stop_recording ID`,
 `/clip ID START END` (MP3 192k), `/clip_opus`, `/clip_flac` and `/clip_copy`
 with the same arguments (Opus 96k, FLAC, or the original format without

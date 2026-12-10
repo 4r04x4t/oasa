@@ -293,9 +293,13 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	var source string
 	_ = s.DB.QueryRowContext(ctx, `SELECT codec||CASE WHEN bit_rate>0 THEN ' '||(bit_rate/1000)||' kbit/s' ELSE '' END||', '||decision
 		FROM go_station_sources WHERE station_id=?`, station).Scan(&source)
+	programmes, err := s.dayProgrammes(ctx, station, start, end)
+	if err != nil {
+		return "", err
+	}
 	info := dayInfo{station: name, about: description, day: day, start: start, spans: spans, gaps: gaps, tracks: tracks,
 		recorded: recorded, missing: missing, format: rule.Format, ext: ext, source: source, notesName: filepath.Base(notesPath),
-		zone: zone, loc: loc, location: location}
+		zone: zone, loc: loc, location: location, programmes: programmes}
 	if err := writeSynced(notesPath, []byte(info.notes())); err != nil {
 		return "", err
 	}
@@ -401,6 +405,70 @@ type dayInfo struct {
 	zone     string
 	loc      *time.Location
 	location stationLocation
+	// programmes are the merged programme guide entries overlapping the
+	// day; without any, the notes and description are unchanged.
+	programmes []dayProgramme
+}
+
+// dayProgramme is a programme guide entry of a daily archive day.
+type dayProgramme struct {
+	start, end          time.Time
+	title, source       string
+	observed, estimated bool
+}
+
+// dayProgrammes loads the merged programmes overlapping [start, end), at
+// most 500.
+func (s *Server) dayProgrammes(ctx context.Context, station int64, start, end time.Time) ([]dayProgramme, error) {
+	list, _, err := loadProgrammes(ctx, s.DB, station, start, end, true, 500)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]dayProgramme, 0, len(list))
+	for _, p := range list {
+		source := "announced: " + p.SourceLabel
+		switch {
+		case p.SourceKind == "stream":
+			source = "observed: stream titles"
+		case p.SourceKind == "hls_id3":
+			source = "observed: HLS ID3 tags"
+		case p.SourceLabel == "":
+			source = "announced: " + p.SourceKind
+		}
+		out = append(out, dayProgramme{start: p.Start, end: p.End, title: strings.Join(strings.Fields(p.Title), " "), source: source,
+			observed: p.Observed, estimated: p.EndEstimated})
+	}
+	return out, nil
+}
+
+// programmeClock is a programme time within the day as HH:MM:SS (24:00:00
+// at the day's end), or with the date when it lies outside the day.
+func (d dayInfo) programmeClock(at time.Time) string {
+	if at.Before(d.start) || at.Sub(d.start) > 24*time.Hour {
+		return at.UTC().Format("2006-01-02 15:04:05")
+	}
+	return clockOrEnd(at, d.start)
+}
+
+// programmePosition is where a programme starts in the file: at its start
+// if that was recorded, else where its first recorded part begins, else
+// "not recorded".
+func (d dayInfo) programmePosition(p dayProgramme) string {
+	from := p.start
+	if from.Before(d.start) {
+		from = d.start
+	}
+	if offset := d.offset(from); offset >= 0 {
+		return clock(offset)
+	}
+	for _, span := range d.spans {
+		spanStart := span.Segment.Start.Add(span.Offset)
+		spanEnd := spanStart.Add(span.Length)
+		if spanEnd.After(from) && spanStart.Before(p.end) {
+			return "from " + clock(d.offset(spanStart))
+		}
+	}
+	return "not recorded"
 }
 
 // local reports whether times are also shown in a station time zone.
@@ -497,6 +565,24 @@ func (d dayInfo) notes() string {
 		fmt.Fprintf(&b, "%s – %s  %s  at %s\n", gap.Start.Format("15:04:05"), clockOrEnd(gap.End, d.start),
 			clock(gap.End.Sub(gap.Start)), clock(position))
 	}
+	if len(d.programmes) > 0 {
+		if d.local() {
+			b.WriteString("\nPROGRAMMES (station time, UTC start – end, position in the file, title, source)\n")
+		} else {
+			b.WriteString("\nPROGRAMMES (UTC start – end, position in the file, title, source)\n")
+		}
+		for _, p := range d.programmes {
+			end := d.programmeClock(p.end)
+			if p.estimated {
+				end = "~" + end
+			}
+			line := fmt.Sprintf("%s – %s  %-14s  %s  [%s]\n", d.programmeClock(p.start), end, d.programmePosition(p), p.title, p.source)
+			if d.local() {
+				line = fmt.Sprintf("%-22s  %s", dayClock(p.start, d.loc, d.start), line)
+			}
+			b.WriteString(line)
+		}
+	}
 	if d.local() {
 		b.WriteString("\nTRACKS (station time, UTC, position in the file, title as sent by the station)\n")
 	} else {
@@ -586,6 +672,25 @@ func (d dayInfo) description() string {
 		b.WriteString("</ul>")
 	}
 	tail := fmt.Sprintf("<p>Complete list with positions in the file: %s. Archived by OASA.</p>", html.EscapeString(d.notesName))
+	// Programmes come before tracks, so they have priority in the size
+	// budget; only times and titles are published, never descriptions.
+	if len(d.programmes) > 0 {
+		b.WriteString("<p>Programmes (UTC, position in the file):</p><ul>")
+		for i, p := range d.programmes {
+			if i == 60 {
+				fmt.Fprintf(&b, "<li>… %d more in %s</li>", len(d.programmes)-60, html.EscapeString(d.notesName))
+				break
+			}
+			line := fmt.Sprintf("<li>%s–%s [%s] %s</li>", p.start.UTC().Format("15:04"), p.end.UTC().Format("15:04"),
+				html.EscapeString(d.programmePosition(p)), html.EscapeString(p.title))
+			if b.Len()+len(line)+len(tail)+40 > descriptionLimit {
+				fmt.Fprintf(&b, "<li>… %d more</li>", len(d.programmes)-i)
+				break
+			}
+			b.WriteString(line)
+		}
+		b.WriteString("</ul>")
+	}
 	if len(d.tracks) > 0 {
 		if d.local() {
 			b.WriteString("<p>Tracks (station time / UTC, position in the file):</p><ul>")

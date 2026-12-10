@@ -106,3 +106,11 @@ tr.gap-row td { font-style: italic; color: #4a5568; color: light-dark(#4a5568, #
   .tl-playhead, .tl-viewport { stroke: Highlight; }
   .tl-swatch { forced-color-adjust: none; border-color: CanvasText; }
 }
+.programme-observed { font-style: italic; }
+.programme-partial { color: var(--warning, #9a5b00); }
+.epg-kind-fields[hidden], #epg-url-field[hidden] { display: none; }
+.epg-address { overflow-wrap: anywhere; max-width: 24em; }
+.epg-rule { border-top: 1px solid currentColor; padding-top: .3em; }
+.tl-programme.observed { fill-opacity: .6; stroke-dasharray: 3 2; }
+.tl-programme.partial { stroke: var(--tl-pending); stroke-width: 1.5; }
+#confirm-dialog { max-width: min(36em, calc(100vw - 2em)); }

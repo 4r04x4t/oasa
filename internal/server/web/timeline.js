@@ -189,7 +189,13 @@
       tracks: (data.tracks || []).map((track) => ({ ms: Math.round(Number(track.timestamp_epoch) * 1000), title: String(track.raw_text || "") }))
         .filter((track) => Number.isFinite(track.ms)),
       trackBefore: data.track_before && data.track_before.raw_text ? String(data.track_before.raw_text) : "",
-      programmes: (data.programmes || []).map((p) => ({ ...interval(p), title: String(p.title || "") })).filter(valid),
+      // Programme guide entries (start_time/end_time from the EPG feature).
+      programmes: (data.programmes || []).map((p) => {
+        const span = { start: ms(p.start_time || p.start), end: ms(p.end_time || p.end) };
+        const recorded = Number(p.recorded_seconds);
+        const partial = Number.isFinite(recorded) && recorded * 1000 < span.end - span.start - 1000;
+        return { ...span, title: String(p.title || ""), observed: Boolean(p.observed), partial };
+      }).filter(valid),
       recordedMs: Number(data.recorded_sec) * 1000 || 0,
     };
   }
@@ -361,7 +367,8 @@
       if (lane.programmes) {
         const programmeLane = node("g", {}, svg, "tl-lane");
         for (const programme of data.programmes) {
-          const shape = rect(programmeLane, scale, programme.start, programme.end, lane.programmes.y, LANE.programmes, "tl-programme");
+          const kind = "tl-programme" + (programme.observed ? " observed" : "") + (programme.partial ? " partial" : "");
+          const shape = rect(programmeLane, scale, programme.start, programme.end, lane.programmes.y, LANE.programmes, kind);
           if (shape) {
             const x = Math.max(0, scale.x(programme.start));
             label(programmeLane, programme.title, x, lane.programmes.y + 15, Math.min(w, scale.x(programme.end)) - x, "tl-programme-label");

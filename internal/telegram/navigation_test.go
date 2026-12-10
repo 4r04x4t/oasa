@@ -20,8 +20,10 @@ func TestPaginationCallbacksAreBoundedAndSentAsButtons(t *testing.T) {
 		}
 	}
 	buttons := navigationButtons("en", AcceptedUpdate{Command: command, Argument: argument})
-	// Row 1: now, history, archives; row 2: daily archive; row 3: pages.
-	if len(buttons) != 3 || len(buttons[0]) != 3 || len(buttons[1]) != 1 || buttons[1][0].Data != "days:42" ||
+	// Row 1: now, history, archives; row 2: daily archive and programmes;
+	// row 3: pages.
+	if len(buttons) != 3 || len(buttons[0]) != 3 || len(buttons[1]) != 2 || buttons[1][0].Data != "days:42" ||
+		buttons[1][1].Data != "programmes:42" ||
 		len(buttons[2]) != 2 || buttons[2][0].Data != "history:42:1" || buttons[2][1].Data != "history:42:3" {
 		t.Fatalf("bad navigation: %+v", buttons)
 	}

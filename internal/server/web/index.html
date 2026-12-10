@@ -124,6 +124,61 @@
           </table>
         </div>
       </details>
+      <details id="epg-details" hidden>
+        <summary>Programme guide sources</summary>
+        <p id="epg-state"></p>
+        <p><small>Programmes are announced by the broadcaster or observed from stream titles and ID3 tags; recording times are arrival estimates, so add a few minutes of padding to clips. Only public addresses are read unless OASA_EPG_ALLOW_PRIVATE is set.</small></p>
+        <div class="table-wrap">
+          <table><caption>Programme guide sources</caption>
+            <thead><tr><th scope="col">Station</th><th scope="col">Type</th><th scope="col">Address</th><th scope="col">Last refresh</th><th scope="col" class="num">Programmes</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="epg-source-rows"></tbody>
+          </table>
+        </div>
+        <form id="epg-source-form" class="grid">
+          <div><label for="epg-station">Station</label><select id="epg-station" required></select></div>
+          <div><label for="epg-kind">Type</label><select id="epg-kind"><option value="jsonld">Station web page (schema.org)</option><option value="ics">Calendar feed (iCalendar)</option><option value="html">Web page with extraction rules</option><option value="xmltv">XMLTV guide</option><option value="stream">Stream titles with rules</option><option value="hls_id3">Timed tags of an HLS stream (ID3)</option></select></div>
+          <div><label for="epg-label">Label</label><input id="epg-label" maxlength="100" autocomplete="off"></div>
+          <div class="wide" id="epg-url-field"><label for="epg-url">Address</label><input id="epg-url" maxlength="2048" autocomplete="off" spellcheck="false"><small>{date} is replaced by each day's date, for example {date:20060102}.</small></div>
+          <div><label for="epg-timezone">Time zone of times without an offset</label><input id="epg-timezone" maxlength="64" list="timezone-list" autocomplete="off" spellcheck="false" placeholder="UTC" translate="no"><small>Empty: the station's time zone.</small></div>
+          <div><label for="epg-priority">Priority (1–1000, lower wins)</label><input id="epg-priority" type="number" min="1" max="1000"></div>
+          <div><label for="epg-refresh">Refresh interval in hours (empty: default)</label><input id="epg-refresh" type="number" min="0.25" max="168" step="0.25"></div>
+          <div class="wide"><label for="epg-user-agent">User-Agent for this source</label><input id="epg-user-agent" maxlength="256" autocomplete="off" spellcheck="false" pattern="[ -~]*"><small>Empty: the scraping User-Agent from the settings.</small></div>
+          <div><input id="epg-enabled" type="checkbox" checked><label for="epg-enabled">Enabled</label></div>
+          <div id="epg-xmltv-fields" class="wide grid epg-kind-fields" hidden>
+            <div><label for="epg-channel">Channel ID</label><input id="epg-channel" maxlength="200" autocomplete="off" spellcheck="false"></div>
+            <div><label for="epg-file">File name instead of an address</label><input id="epg-file" maxlength="128" autocomplete="off" spellcheck="false"><small>A file in the epg folder of the data directory.</small></div>
+            <div><label for="epg-language">Preferred language</label><input id="epg-language" maxlength="20" autocomplete="off"></div>
+          </div>
+          <div id="epg-html-fields" class="wide grid epg-kind-fields" hidden>
+            <div class="wide"><label for="epg-item">Rule for one programme block (regular expression)</label><input id="epg-item" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-start">Start time rule</label><input id="epg-start" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-end">End time rule (optional)</label><input id="epg-end" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-title-rule">Title rule</label><input id="epg-title-rule" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-description-rule">Description rule (optional)</label><input id="epg-description-rule" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-time-layout">Time layout (Go)</label><input id="epg-time-layout" maxlength="64" autocomplete="off" spellcheck="false" placeholder="15:04" translate="no"></div>
+            <small class="wide">Each rule uses its first capture group or the group named v; tags are removed from the captured text.</small>
+          </div>
+          <div id="epg-rule-fields" class="wide grid epg-kind-fields" hidden>
+            <div id="epg-rules" class="wide">
+              <div class="epg-rule grid">
+                <div><label for="epg-pattern">Title pattern (regular expression)</label><input id="epg-pattern" class="epg-rule-pattern" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+                <div><label for="epg-title-template">Programme title (e.g. $1; empty: the matched text)</label><input id="epg-title-template" class="epg-rule-title" maxlength="300" autocomplete="off" translate="no"></div>
+                <div><label for="epg-mode">Mode</label><select id="epg-mode" class="epg-rule-mode"><option value="span">While titles match</option><option value="marker">Until the next marker</option></select></div>
+                <div><label for="epg-max-minutes">At most (minutes)</label><input id="epg-max-minutes" class="epg-rule-max" type="number" min="1" max="720" value="240"></div>
+              </div>
+            </div>
+            <div><button id="epg-add-rule" type="button">Add rule</button></div>
+            <div><label for="epg-backfill">Look back (hours)</label><input id="epg-backfill" type="number" min="1" max="168" value="48"></div>
+          </div>
+          <div id="epg-hls-fields" class="wide grid epg-kind-fields" hidden>
+            <div><label for="epg-frame">Tag (TIT2 or TXXX:description)</label><input id="epg-frame" maxlength="69" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><input id="epg-track-titles" type="checkbox" checked><label for="epg-track-titles">Also store the stream's artist and title as track history</label></div>
+            <small class="wide">Read only while the station records; only the start of each segment is downloaded.</small>
+          </div>
+          <div class="wide"><button id="epg-test" type="button">Test source</button> <button>Save source</button> <button id="epg-cancel" type="button">New source</button></div>
+        </form>
+        <div id="epg-test-result" aria-live="polite"></div>
+      </details>
     </section>
     <section aria-labelledby="archive-heading">
       <h2 id="archive-heading">Archive</h2>
@@ -177,9 +232,17 @@
       </div>
       <audio id="audio" controls preload="none" aria-label="Archived audio playback"></audio>
       <p id="playing-track" aria-live="polite">The title of the programme being played is unknown.</p>
+      <p id="playing-programme" aria-live="polite" hidden></p>
+      <div class="table-wrap">
+        <table><caption>Programmes</caption>
+          <thead><tr><th scope="col">Time</th><th scope="col">Programme</th><th scope="col">Recorded</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="programme-rows"></tbody>
+        </table>
+      </div>
+      <p id="programme-empty" hidden>No programme guide data for this day.</p>
       <div class="table-wrap">
         <table><caption>Observed track changes</caption>
-          <thead><tr><th scope="col">Time</th><th scope="col">Programme</th><th scope="col">Select</th></tr></thead>
+          <thead><tr><th scope="col">Time</th><th scope="col">Title</th><th scope="col">Select</th></tr></thead>
           <tbody id="track-rows"></tbody>
         </table>
       </div>
@@ -270,6 +333,15 @@
         </table>
       </div>
     </section>
+    <dialog id="confirm-dialog" aria-labelledby="confirm-message">
+      <form id="confirm-form" method="dialog">
+        <p id="confirm-message"></p>
+        <div id="confirm-typed-field" hidden><label for="confirm-typed" id="confirm-typed-label">Type the name to confirm</label><input id="confirm-typed" autocomplete="off" spellcheck="false"></div>
+        <div id="confirm-extra-field" hidden><input id="confirm-extra" type="checkbox"><label for="confirm-extra" id="confirm-extra-label"></label></div>
+        <div id="confirm-password-field" hidden><label for="confirm-password">Current password</label><input id="confirm-password" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <p><button id="confirm-ok" value="ok">Confirm</button> <button id="confirm-cancel" value="cancel" formnovalidate>Cancel</button></p>
+      </form>
+    </dialog>
   </div>
 </main>
 </body>

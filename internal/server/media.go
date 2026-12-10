@@ -331,6 +331,18 @@ func (s *Server) addTimelineWindow(ctx context.Context, response map[string]any,
 	response["track_before"] = trackBefore
 	response["now"] = stamp(now)
 	response["recording"] = recording
+	// Programme guide: merged programmes overlapping the window, with how
+	// much of each is recorded.
+	programmes, programmesTruncated, err := loadProgrammes(ctx, s.DB, id, start, end, true, epgTimelineLimit)
+	if err != nil {
+		return err
+	}
+	programmeList := make([]map[string]any, 0, len(programmes))
+	for _, p := range programmes {
+		programmeList = append(programmeList, programmeJSON(p, segments))
+	}
+	response["programmes"] = programmeList
+	response["programmes_truncated"] = programmesTruncated
 	return nil
 }
 
@@ -418,10 +430,20 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 		currentTrack = map[string]string{"raw_text": track.Raw, "artist": track.Artist, "title": track.Title}
 		trackStatus = "observed"
 	}
+	current, err := programmeAt(r.Context(), s.DB, id, target)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The programmes cannot be read")
+		return
+	}
+	var programme any
+	if current != nil {
+		programme = map[string]any{"id": current.ID, "title": current.Title, "start_time": current.Start.UTC().Format(time.RFC3339Nano),
+			"end_time": current.End.UTC().Format(time.RFC3339Nano), "observed": current.Observed}
+	}
 	jsonResponse(w, http.StatusOK, map[string]any{"segment_id": segment.ID,
 		"start_time": segment.Start.UTC().Format(time.RFC3339Nano), "end_time": segment.End.UTC().Format(time.RFC3339Nano),
 		"offset_seconds": spans[0].Offset.Seconds(), "stream_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10),
-		"track": currentTrack, "track_status": trackStatus})
+		"track": currentTrack, "track_status": trackStatus, "programme": programme})
 }
 
 func (s *Server) segment(w http.ResponseWriter, r *http.Request) {

@@ -36,6 +36,39 @@ type StationSpec struct {
 	Location *LocationSpec `json:"location,omitempty"`
 	Record   *bool         `json:"record,omitempty"`
 	Archive  *ArchiveSpec  `json:"archive,omitempty"`
+	// EPG declares programme sources. Sources removed from the list are
+	// disabled, never deleted.
+	EPG []EPGSpec `json:"epg,omitempty"`
+}
+
+// EPGSpec is a declared programme source (see the programme guide API).
+type EPGSpec struct {
+	Kind      string          `json:"kind"`
+	Label     string          `json:"label,omitempty"`
+	URL       string          `json:"url,omitempty"`
+	Config    json.RawMessage `json:"config,omitempty"`
+	Priority  int             `json:"priority,omitempty"`
+	Refresh   string          `json:"refresh,omitempty"`
+	Enabled   *bool           `json:"enabled,omitempty"`
+	UserAgent string          `json:"user_agent,omitempty"`
+}
+
+// source validates a declared source.
+func (e EPGSpec) source() (epgSource, error) {
+	refresh := 0
+	if e.Refresh != "" {
+		d, err := time.ParseDuration(e.Refresh)
+		if err != nil || d < 15*time.Minute || d > 168*time.Hour {
+			return epgSource{}, errors.New(msgBadRefresh)
+		}
+		refresh = int(d.Seconds())
+	}
+	src, message := epgSourceRequest{Kind: e.Kind, Label: e.Label, URL: e.URL, Config: e.Config, Enabled: e.Enabled,
+		Priority: e.Priority, RefreshSeconds: refresh, UserAgent: e.UserAgent}.toSource()
+	if message != "" {
+		return src, errors.New(message)
+	}
+	return src, nil
 }
 
 // LocationSpec is a declared station location: a free-text place, an ISO
@@ -140,6 +173,16 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 				return nil, fmt.Errorf("%s: delete_recordings needs upload, so recordings are deleted only after Archive.org has them", where)
 			}
 		}
+		if len(spec.EPG) > 10 {
+			return nil, fmt.Errorf("%s: at most 10 epg sources", where)
+		}
+		for j, e := range spec.EPG {
+			src, err := e.source()
+			if err != nil {
+				return nil, fmt.Errorf("%s: epg source %d: %v", where, j+1, err)
+			}
+			spec.EPG[j].Config = src.Config
+		}
 	}
 	return specs, nil
 }
@@ -227,5 +270,80 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 			return err
 		}
 	}
+	if err := syncEPGSources(ctx, tx, id, spec.EPG, now); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// syncEPGSources creates or updates the declared programme sources of a
+// station, matched on kind, address and label, and disables declared
+// sources that are no longer listed. Nothing is deleted.
+func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGSpec, now time.Time) error {
+	stamp := now.UTC().Format(time.RFC3339Nano)
+	keep := map[int64]bool{}
+	for _, e := range specs {
+		src, err := e.source()
+		if err != nil {
+			return err
+		}
+		var id int64
+		var config, ua string
+		err = tx.QueryRowContext(ctx, `SELECT id,config,user_agent FROM go_epg_sources WHERE station_id=? AND kind=? AND url=? AND label=?
+			ORDER BY declared DESC,id LIMIT 1`, station, src.Kind, src.URL, src.Label).Scan(&id, &config, &ua)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			result, err := tx.ExecContext(ctx, `INSERT INTO go_epg_sources(station_id,kind,label,url,config,user_agent,enabled,priority,
+				refresh_seconds,declared,next_due,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)`,
+				station, src.Kind, src.Label, src.URL, string(src.Config), src.UserAgent, src.Enabled, src.Priority, src.RefreshSeconds,
+				epgStamp(now), stamp, stamp)
+			if err != nil {
+				return err
+			}
+			if id, err = result.LastInsertId(); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		default:
+			reset := ""
+			if config != string(src.Config) || ua != src.UserAgent {
+				reset = `,etag='',last_modified='',content_sha256='',next_due='` + epgStamp(now) + `'`
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE go_epg_sources SET config=?,user_agent=?,enabled=?,priority=?,refresh_seconds=?,
+				declared=1,updated_at=?`+reset+` WHERE id=?`, string(src.Config), src.UserAgent, src.Enabled, src.Priority, src.RefreshSeconds,
+				stamp, id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE go_epg_programmes SET source_label=?,priority=? WHERE source_id=?`,
+				src.Label, src.Priority, id); err != nil {
+				return err
+			}
+		}
+		keep[id] = true
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM go_epg_sources WHERE station_id=? AND declared=1`, station)
+	if err != nil {
+		return err
+	}
+	var stale []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		if !keep[id] {
+			stale = append(stale, id)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, id := range stale {
+		if _, err := tx.ExecContext(ctx, `UPDATE go_epg_sources SET enabled=0,updated_at=? WHERE id=?`, stamp, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

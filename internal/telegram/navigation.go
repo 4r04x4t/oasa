@@ -2,11 +2,15 @@ package telegram
 
 import (
 	"strconv"
+	"time"
 
 	"onlineaudiostreamarchiver/internal/i18n"
 )
 
 func navigationButtons(lang string, update AcceptedUpdate) [][]InlineButton {
+	if update.Command == "programmes" {
+		return programmeButtons(lang, update.Argument, time.Now().UTC())
+	}
 	if update.Command == "days" {
 		id, page, ok := ParseStationPage(update.Argument)
 		if !ok {
@@ -30,6 +34,7 @@ func navigationButtons(lang string, update AcceptedUpdate) [][]InlineButton {
 		// The first row keeps its three buttons; other views of the
 		// station go on the second row.
 		{Text: i18n.T(lang, "Daily archive"), Data: "days:" + station},
+		{Text: i18n.T(lang, "Programmes"), Data: "programmes:" + station},
 	}}
 	if update.Command == "history" || update.Command == "archives" {
 		buttons = append(buttons, pageRow(lang, update.Command+":"+station, page)...)
@@ -50,4 +55,33 @@ func pageRow(lang, prefix string, page int) [][]InlineButton {
 		return nil
 	}
 	return [][]InlineButton{row}
+}
+
+// programmeButtons are the day and page rows of /programmes; today is used
+// when no day was given.
+func programmeButtons(lang, argument string, now time.Time) [][]InlineButton {
+	id, day, page, ok := ParseProgrammeArgs(argument)
+	if !ok {
+		return nil
+	}
+	if day == "" {
+		day = now.Format("2006-01-02")
+	}
+	date, err := time.Parse("2006-01-02", day)
+	if err != nil {
+		return nil
+	}
+	station := "programmes:" + strconv.FormatInt(id, 10) + ":"
+	buttons := [][]InlineButton{{
+		{Text: i18n.T(lang, "Previous day"), Data: station + date.AddDate(0, 0, -1).Format("2006-01-02")},
+		{Text: i18n.T(lang, "Next day"), Data: station + date.AddDate(0, 0, 1).Format("2006-01-02")},
+	}}
+	var row []InlineButton
+	if page > 1 {
+		row = append(row, InlineButton{Text: i18n.T(lang, "Previous"), Data: station + day + ":" + strconv.Itoa(page-1)})
+	}
+	if page < 100 {
+		row = append(row, InlineButton{Text: i18n.T(lang, "Next"), Data: station + day + ":" + strconv.Itoa(page+1)})
+	}
+	return append(buttons, row)
 }

@@ -50,6 +50,11 @@ systems or architectures has not been verified.
   and sample rate per clip; original segments downloadable from the
   timeline. Details:
   [clip formats and original segments](docs/experimental-go.md#clip-formats-and-original-segments).
+- Programme guide (EPG) from station web pages (schema.org data or simple
+  extraction rules), iCalendar feeds, XMLTV guides and observed stream titles
+  or HLS ID3 tags: see the day's programmes, play one from its start or clip
+  it titled after the programme, and list them in Telegram with
+  `/programmes`. Details: [programme guide](docs/experimental-go.md#programme-guide-epg).
 - ICY title changes and a historical playlist; because the separate metadata
   connection is buffered, title timing is approximate. Many stations provide
   no titles.

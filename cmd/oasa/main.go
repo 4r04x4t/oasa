@@ -28,6 +28,7 @@ import (
 	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 type config struct {
@@ -49,6 +50,12 @@ type config struct {
 	telegramDownloads                                                                        string
 	telegramFileLimit, telegramDailyFiles                                                    int64
 	stations                                                                                 []server.StationSpec
+	// scraperUserAgent is OASA_SCRAPER_USER_AGENT; "" means the built-in
+	// names.
+	scraperUserAgent string
+	epg, epgPrivate  bool
+	epgRefresh       time.Duration
+	epgDaysAhead     int
 }
 
 func settings() (config, error) {
@@ -170,6 +177,27 @@ func settingsFrom(get func(string) string) (config, error) {
 	}
 	if c.streamDirectories, err = directories(get("OASA_STREAM_DIRECTORIES")); err != nil {
 		return c, err
+	}
+	if c.scraperUserAgent, err = useragent.Normalize(get("OASA_SCRAPER_USER_AGENT")); err != nil {
+		return c, errors.New("OASA_SCRAPER_USER_AGENT must be at most 256 printable ASCII characters without line breaks")
+	}
+	if c.epg, err = envBool(get, "OASA_EPG", true); err != nil {
+		return c, err
+	}
+	if c.epgPrivate, err = envBool(get, "OASA_EPG_ALLOW_PRIVATE", false); err != nil {
+		return c, err
+	}
+	c.epgRefresh = 6 * time.Hour
+	if value := strings.TrimSpace(get("OASA_EPG_REFRESH")); value != "" {
+		if c.epgRefresh, err = time.ParseDuration(value); err != nil || c.epgRefresh < 15*time.Minute || c.epgRefresh > 168*time.Hour {
+			return c, errors.New("OASA_EPG_REFRESH must be a duration between 15m and 168h, e.g. 6h")
+		}
+	}
+	c.epgDaysAhead = 2
+	if value := strings.TrimSpace(get("OASA_EPG_DAYS_AHEAD")); value != "" {
+		if c.epgDaysAhead, err = strconv.Atoi(value); err != nil || c.epgDaysAhead < 0 || c.epgDaysAhead > 14 {
+			return c, errors.New("OASA_EPG_DAYS_AHEAD must be a whole number from 0 to 14")
+		}
 	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
 		return c, errors.New("both Archive.org keys must be configured together")
@@ -508,7 +536,25 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	app.DailyGrace = cfg.dailyGrace
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
 	if cfg.streamFinder {
-		app.StreamFinder = streamfind.NewFinder(streamfind.NewFetcher(cfg.streamFinderPrivate), cfg.ffprobe, cfg.streamDirectories)
+		fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
+		// The scraping User-Agent is the finder's default for station pages
+		// and directory APIs; a station form's User-Agent still wins.
+		fetcher.UserAgent = cfg.scraperUserAgent
+		app.StreamFinder = streamfind.NewFinder(fetcher, cfg.ffprobe, cfg.streamDirectories)
+	}
+	if cfg.epg {
+		filesDir := filepath.Join(cfg.storage, "epg")
+		if err := os.MkdirAll(filesDir, 0700); err != nil {
+			return err
+		}
+		// A separate fetcher, so the stream finder's private-network
+		// setting does not apply to programme sources.
+		fetcher := streamfind.NewFetcher(cfg.epgPrivate)
+		fetcher.UserAgent = cfg.scraperUserAgent
+		if fetcher.UserAgent == "" {
+			fetcher.UserAgent = "oasa-epg/1.0"
+		}
+		app.EPG = &server.EPGConfig{Fetcher: fetcher, Refresh: cfg.epgRefresh, DaysAhead: cfg.epgDaysAhead, FilesDir: filesDir}
 	}
 	if cfg.archiveAccess != "" {
 		app.Archive, err = internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
@@ -642,28 +688,34 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			}
 		}
 	}
-	queueErrors := make(chan error, 9)
-	workers := 5
-	go func() { queueErrors <- app.RunDailyArchive(workerCtx, 30*time.Second) }()
-	go func() { queueErrors <- app.RunExports(workerCtx) }()
-	go func() { queueErrors <- app.RunRecorderIntents(workerCtx) }()
-	go func() { queueErrors <- app.RunLiveness(workerCtx, 30*time.Second, alerts) }()
-	go func() { queueErrors <- app.RunRetention(workerCtx, 2*time.Minute, time.Hour) }()
+	// The error channel is sized from the list of workers, so a worker
+	// added later can never block shutdown.
+	workersToRun := []func() error{
+		func() error { return app.RunDailyArchive(workerCtx, 30*time.Second) },
+		func() error { return app.RunExports(workerCtx) },
+		func() error { return app.RunRecorderIntents(workerCtx) },
+		func() error { return app.RunLiveness(workerCtx, 30*time.Second, alerts) },
+		func() error { return app.RunRetention(workerCtx, 2*time.Minute, time.Hour) },
+	}
 	if app.Archive != nil {
-		workers++
-		go func() { queueErrors <- app.RunArchiveUploads(workerCtx) }()
+		workersToRun = append(workersToRun, func() error { return app.RunArchiveUploads(workerCtx) })
 	}
 	if len(app.Transcribers) > 0 {
-		workers++
-		go func() { queueErrors <- app.RunTranscripts(workerCtx) }()
+		workersToRun = append(workersToRun, func() error { return app.RunTranscripts(workerCtx) })
 	}
 	if poller != nil {
-		workers++
-		go func() { queueErrors <- poller.Run(workerCtx) }()
+		workersToRun = append(workersToRun, func() error { return poller.Run(workerCtx) })
 	}
 	if dispatcher != nil {
-		workers++
-		go func() { queueErrors <- dispatcher.Run(workerCtx) }()
+		workersToRun = append(workersToRun, func() error { return dispatcher.Run(workerCtx) })
+	}
+	if app.EPG != nil {
+		workersToRun = append(workersToRun, func() error { return app.RunEPG(workerCtx, time.Minute) })
+	}
+	queueErrors := make(chan error, len(workersToRun))
+	workers := len(workersToRun)
+	for _, worker := range workersToRun {
+		go func() { queueErrors <- worker() }()
 	}
 	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	serveErrors := make(chan error, 1)

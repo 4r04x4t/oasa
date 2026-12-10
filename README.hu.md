@@ -52,6 +52,12 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   választható bitrátával, csatornaszámmal és mintavétellel; az eredeti
   szegmensek letölthetők az idővonalról. Részletek:
   [részletformátumok és eredeti szegmensek](docs/experimental-go.hu.md#részletformátumok-és-eredeti-szegmensek).
+- Műsorújság (EPG) az állomások weboldalaiból (schema.org-adatok vagy
+  egyszerű kinyerési szabályok), iCalendar-csatornákból, XMLTV-műsorújságokból
+  és a stream megfigyelt címeiből vagy HLS ID3-címkéiből: a nap adásai
+  megtekinthetők, egy adás az elejétől lejátszható vagy az adás címével
+  részletként kivágható, a Telegramon pedig a `/programmes` listázza őket.
+  Részletek: [műsorújság](docs/experimental-go.hu.md#műsorújság-epg).
 - ICY címváltozások és történeti műsorlista; a külön metadata-kapcsolat
   pufferelése miatt a címek időzítése hozzávetőleges. Sok adó nem ad címet.
 - Kísérleti, kérésre készülő átirat (legfeljebb 4 órás tartomány) helyi

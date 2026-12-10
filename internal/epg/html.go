@@ -1,0 +1,107 @@
+package epg
+
+import (
+	"errors"
+	"regexp"
+	"strconv"
+	"time"
+)
+
+const maxHTMLItems = 2000
+
+// capture returns group v, else group 1, else the whole match.
+func capture(re *regexp.Regexp, match [][]byte) []byte {
+	if i := re.SubexpIndex("v"); i > 0 && i < len(match) && match[i] != nil {
+		return match[i]
+	}
+	if len(match) > 1 && match[1] != nil {
+		return match[1]
+	}
+	return match[0]
+}
+
+func field(re *regexp.Regexp, block []byte, limit int) string {
+	if re == nil {
+		return ""
+	}
+	match := re.FindSubmatch(block)
+	if match == nil {
+		return ""
+	}
+	return htmlText(string(capture(re, match)), limit)
+}
+
+// ParseHTML applies extraction rules to a schedule page for day (a calendar
+// date in loc). Clock-only times are placed on that date; a start earlier
+// than the previous one rolls over to the next day, and an end not after
+// its start is on the following day. A missing end is taken from the next
+// start and marked as estimated.
+func ParseHTML(page []byte, cfg HTMLConfig, day time.Time, loc *time.Location) ([]Programme, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	layout := cfg.TimeLayout
+	if layout == "" {
+		layout = "15:04"
+	}
+	compile := func(pattern string) (*regexp.Regexp, error) {
+		if pattern == "" {
+			return nil, nil
+		}
+		return compileField(pattern)
+	}
+	item, err := compile(cfg.Item)
+	if err != nil || item == nil {
+		return nil, errors.New("invalid item rule")
+	}
+	var rules [5]*regexp.Regexp
+	for i, pattern := range []string{cfg.Start, cfg.End, cfg.Title, cfg.Description, cfg.URL} {
+		if rules[i], err = compile(pattern); err != nil {
+			return nil, err
+		}
+	}
+	if rules[0] == nil || rules[2] == nil {
+		return nil, errors.New("the start and title rules are required")
+	}
+	date := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, loc)
+	var out []Programme
+	rollover := 0
+	var previous time.Time
+	for _, match := range item.FindAllSubmatch(page, maxHTMLItems) {
+		block := capture(item, match)
+		title := field(rules[2], block, maxTitle)
+		startText := field(rules[0], block, 64)
+		if title == "" || startText == "" {
+			continue
+		}
+		start, clockOnly, err := parseLocal(startText, layout, date.AddDate(0, 0, rollover), loc)
+		if err != nil {
+			continue
+		}
+		if clockOnly && !previous.IsZero() && start.Before(previous) {
+			rollover++
+			start, _, _ = parseLocal(startText, layout, date.AddDate(0, 0, rollover), loc)
+		}
+		previous = start
+		p := Programme{Title: title, Start: start, Description: field(rules[3], block, maxDescription),
+			URL: field(rules[4], block, maxURL), ExternalID: "s:" + strconv.FormatInt(start.Unix(), 10)}
+		if endText := field(rules[1], block, 64); endText != "" {
+			if end, endClockOnly, err := parseLocal(endText, layout, start, loc); err == nil {
+				if endClockOnly && !end.After(start) {
+					end, _, _ = parseLocal(endText, layout, start.In(loc).AddDate(0, 0, 1), loc)
+				}
+				p.End = end
+			}
+		}
+		out = append(out, p)
+	}
+	for i := range out {
+		if out[i].End.IsZero() && i+1 < len(out) && out[i+1].Start.After(out[i].Start) {
+			out[i].End, out[i].EndEstimated = out[i+1].Start, true
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrNoProgrammes
+	}
+	return out, nil
+}

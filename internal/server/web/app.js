@@ -574,6 +574,7 @@ function renderTimeline(data) {
     rows.appendChild(row);
   }
   if (data.tracks_truncated) notice(t("The track list is limited to the first 1000 entries shown."));
+  renderProgrammes(data, zone);
   updateZoneHints();
   if (timeline) {
     timeline.setTimeZone(zone);
@@ -607,6 +608,7 @@ function showTrack(result) {
   const raw = result.track && result.track.raw_text;
   const text = raw ? t("Playing: {title}", { title: raw }) : t("The title of the programme being played is unknown.");
   if ($("playing-track").textContent !== text) $("playing-track").textContent = text;
+  showProgramme(result);
 }
 
 async function updatePlayingTrack() {
@@ -896,7 +898,7 @@ $("daily-form").addEventListener("submit", async (event) => {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -1114,6 +1116,7 @@ $("station-form").addEventListener("submit", async (event) => {
 function showSettingsFor(user) {
   const admin = user && user.role === "admin";
   $("settings-section").hidden = !admin;
+  $("epg-details").hidden = !admin;
   if (admin) loadSettings().catch(() => {});
 }
 
@@ -1380,6 +1383,10 @@ $("station-select").addEventListener("change", () => {
   updateOptions($("publish-segment"), []);
   $("audio").pause();
   $("playing-track").textContent = t("The title of the programme being played is unknown.");
+  $("playing-programme").textContent = "";
+  $("playing-programme").hidden = true;
+  $("programme-rows").replaceChildren();
+  $("programme-empty").hidden = true;
   $("track-rows").replaceChildren();
   $("segment-rows").replaceChildren();
   $("tracks-txt").removeAttribute("href");
@@ -1459,6 +1466,415 @@ $("publish-form").addEventListener("submit", async (event) => {
     await loadPublishing();
   } catch (err) { notice(err.message); }
 });
+
+// ---- Programme guide (EPG) ----
+
+// confirmDestructive asks for confirmation in #confirm-dialog. opts:
+// message, extra (label of an optional checkbox), password ("never",
+// "always" or "extra": only when the checkbox is ticked) and typed (text the
+// user must type). It resolves to {extra, password} or null when cancelled.
+function confirmDestructive(opts) {
+  const dialog = $("confirm-dialog");
+  const passwordMode = opts.password || "never";
+  if (!dialog || typeof dialog.showModal !== "function") {
+    if (!confirm(opts.message)) return Promise.resolve(null);
+    const extra = Boolean(opts.extra) && confirm(opts.extra);
+    const needsPassword = passwordMode === "always" || (passwordMode === "extra" && extra);
+    const password = needsPassword ? prompt(t("Current password")) || "" : "";
+    return Promise.resolve({ extra, password });
+  }
+  $("confirm-message").textContent = opts.message;
+  $("confirm-extra-field").hidden = !opts.extra;
+  $("confirm-extra").checked = false;
+  $("confirm-extra-label").textContent = opts.extra || "";
+  $("confirm-typed-field").hidden = !opts.typed;
+  $("confirm-typed").value = "";
+  $("confirm-password").value = "";
+  const updatePassword = () => {
+    $("confirm-password-field").hidden = !(passwordMode === "always" || (passwordMode === "extra" && $("confirm-extra").checked));
+  };
+  updatePassword();
+  $("confirm-extra").onchange = updatePassword;
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      const ok = dialog.returnValue === "ok" && (!opts.typed || $("confirm-typed").value === opts.typed);
+      const result = ok ? { extra: $("confirm-extra").checked, password: $("confirm-password").value } : null;
+      $("confirm-password").value = "";
+      resolve(result);
+    };
+    dialog.returnValue = "";
+    dialog.showModal();
+  });
+}
+
+// programmeLane is the visual timeline's view of the programme guide.
+function programmeLane(data) {
+  return ((data && data.programmes) || []).map((p) => {
+    const start = new Date(p.start_time);
+    const end = new Date(p.end_time);
+    const total = (end.getTime() - start.getTime()) / 1000;
+    return { id: p.id, title: p.title, start, end, observed: Boolean(p.observed), estimated: Boolean(p.end_estimated),
+      recordedFraction: total > 0 ? Math.min(1, (Number(p.recorded_seconds) || 0) / total) : 0 };
+  });
+}
+
+function programmeClock(ms, zone) {
+  return OasaTime.wall(ms, zone).slice(11, 16);
+}
+
+function programmeRecorded(p) {
+  const total = (Date.parse(p.end_time) - Date.parse(p.start_time)) / 1000;
+  const recorded = Number(p.recorded_seconds) || 0;
+  if (!(total > 0) || recorded <= 0) return { text: t("Not recorded"), partial: true };
+  if (recorded >= total - 1) return { text: t("Fully recorded"), partial: false };
+  return { text: t("Partly recorded ({percent}%)", { percent: Math.floor((100 * recorded) / total) }), partial: true };
+}
+
+function programmeClipTitle(p) {
+  return `${p.title} – ${p.start_time.slice(0, 16).replace("T", " ")} UTC`;
+}
+
+function fillClipFromProgramme(p, startMs, endMs) {
+  setInstantInput($("clip-start"), startMs);
+  setInstantInput($("clip-end"), endMs);
+  $("clip-title").value = programmeClipTitle(p);
+  showClipOnTimeline();
+  $("clip-form").scrollIntoView({ block: "start" });
+}
+
+// clipProgramme queues a clip of a whole programme; when it is not
+// completely recorded, the clip form gets the recorded part instead.
+async function clipProgramme(p) {
+  const format = ["mp3", "opus", "flac"].includes($("clip-format").value) ? $("clip-format").value : "mp3";
+  const response = await fetch(`/api/epg/programmes/${encodeURIComponent(p.id)}/clip`, {
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ format, pad_before: 0, pad_after: 0 }) });
+  let data;
+  try { data = await response.json(); } catch { data = {}; }
+  if (response.ok) {
+    notice(t("The clip has been queued for processing."));
+    await loadClips();
+    return;
+  }
+  if (response.status === 401) showLogin();
+  if (response.status === 400 && data.detail === "The programme is not completely recorded" && data.first_audio_time) {
+    const start = Date.parse(data.first_audio_time);
+    fillClipFromProgramme(p, start, Math.min(Date.parse(p.end_time), start + (Number(data.recorded_seconds) || 0) * 1000));
+    notice(t("The programme is not completely recorded; the clip form has the first recorded part. Check the times and create the clip."));
+    return;
+  }
+  throw new Error(data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status }));
+}
+
+function renderProgrammes(data, zone) {
+  const rows = $("programme-rows");
+  rows.replaceChildren();
+  const list = (data && data.programmes) || [];
+  $("programme-empty").hidden = !data || !data.window || list.length > 0;
+  const admin = currentUser && currentUser.role === "admin";
+  for (const p of list) {
+    const start = Date.parse(p.start_time);
+    const end = Date.parse(p.end_time);
+    if (Number.isNaN(start) || Number.isNaN(end)) continue;
+    const row = document.createElement("tr");
+    const zoneLabel = zone === "UTC" ? "UTC" : OasaTime.offsetLabel(OasaTime.offsetMinutes(start, zone));
+    const time = cell(row, `${programmeClock(start, zone)}–${p.end_estimated ? "≈" : ""}${programmeClock(end, zone)} ${zoneLabel}`);
+    time.title = `${p.start_time} – ${p.end_time}`;
+    time.setAttribute("translate", "no");
+    const title = cell(row, p.title);
+    if (p.observed) title.classList.add("programme-observed");
+    title.title = p.observed ? t("Observed from stream titles") : t("Announced by {source}", { source: p.source_label || p.source_kind });
+    const extra = [p.subtitle, p.source_label].filter(Boolean).join(" · ");
+    if (extra) {
+      const small = document.createElement("small");
+      small.textContent = " " + extra;
+      title.appendChild(small);
+    }
+    const recorded = programmeRecorded(p);
+    const recordedCell = cell(row, recorded.text);
+    if (recorded.partial) recordedCell.classList.add("programme-partial");
+    const actions = cell(row, "");
+    const play = button(t("Play from start"), () => {
+      const target = p.first_audio_time || p.start_time;
+      setInstantInput($("play-time"), Date.parse(target));
+      if (timeline) timeline.setCursor(Date.parse(target));
+      return playAt(target);
+    });
+    play.disabled = !p.first_audio_time;
+    actions.append(play, button(t("Clip"), () => fillClipFromProgramme(p, start, end)));
+    if (admin) actions.append(button(t("Create clip"), () => clipProgramme(p)));
+    rows.appendChild(row);
+  }
+  if (data && data.programmes_truncated) notice(t("Only the first {n} programmes are shown.", { n: list.length }));
+}
+
+function showProgramme(result) {
+  const element = $("playing-programme");
+  const p = result && result.programme;
+  const text = p && p.title ? t("Programme: {title}", { title: p.title }) : "";
+  element.hidden = !text;
+  if (element.textContent !== text) element.textContent = text;
+}
+
+const epgKindGroups = { xmltv: "epg-xmltv-fields", html: "epg-html-fields", stream: "epg-rule-fields", hls_id3: "epg-hls-fields" };
+let epgSources = [];
+
+function showEPGKindFields(kind) {
+  for (const group of document.querySelectorAll(".epg-kind-fields")) group.hidden = true;
+  if (epgKindGroups[kind]) $(epgKindGroups[kind]).hidden = false;
+  if (kind === "hls_id3") $("epg-rule-fields").hidden = false;
+  $("epg-url-field").hidden = kind === "stream" || kind === "hls_id3";
+}
+
+function epgKindLabel(kind) {
+  const option = [...$("epg-kind").options].find((item) => item.value === kind);
+  return option ? option.textContent : kind;
+}
+
+function epgRuleRows() {
+  return [...document.querySelectorAll("#epg-rules .epg-rule")];
+}
+
+function addEPGRule(rule) {
+  const rows = epgRuleRows();
+  if (rows.length >= 20) throw new Error(t("At most 20 rules."));
+  const copy = rows[0].cloneNode(true);
+  for (const element of copy.querySelectorAll("[id]")) element.removeAttribute("id");
+  for (const label of copy.querySelectorAll("label")) label.removeAttribute("for");
+  for (const input of copy.querySelectorAll("input, select")) {
+    input.setAttribute("aria-label", t("Rule {n}", { n: rows.length + 1 }) + ": " + input.parentElement.querySelector("label").textContent);
+  }
+  fillEPGRule(copy, rule || {});
+  $("epg-rules").appendChild(copy);
+}
+
+function fillEPGRule(row, rule) {
+  row.querySelector(".epg-rule-pattern").value = rule.pattern || "";
+  row.querySelector(".epg-rule-title").value = rule.title || "";
+  row.querySelector(".epg-rule-mode").value = rule.mode === "marker" ? "marker" : "span";
+  row.querySelector(".epg-rule-max").value = rule.max_minutes || 240;
+}
+
+function epgConfigFromForm() {
+  const kind = $("epg-kind").value;
+  const zone = $("epg-timezone").value.trim();
+  const rules = epgRuleRows().map((row) => ({
+    pattern: row.querySelector(".epg-rule-pattern").value,
+    title: row.querySelector(".epg-rule-title").value,
+    mode: row.querySelector(".epg-rule-mode").value,
+    max_minutes: Number(row.querySelector(".epg-rule-max").value) || 240,
+  })).filter((rule) => rule.pattern);
+  switch (kind) {
+    case "jsonld": case "ics": return zone ? { timezone: zone } : {};
+    case "html": {
+      const config = { item: $("epg-item").value, start: $("epg-start").value, title: $("epg-title-rule").value,
+        time_layout: $("epg-time-layout").value || "15:04" };
+      if ($("epg-end").value) config.end = $("epg-end").value;
+      if ($("epg-description-rule").value) config.description = $("epg-description-rule").value;
+      if (zone) config.timezone = zone;
+      return config;
+    }
+    case "xmltv": {
+      const config = {};
+      if ($("epg-channel").value.trim()) config.channel = $("epg-channel").value.trim();
+      if ($("epg-file").value.trim()) config.file = $("epg-file").value.trim();
+      if ($("epg-language").value.trim()) config.language = $("epg-language").value.trim();
+      if (zone) config.timezone = zone;
+      return config;
+    }
+    case "stream": return { rules, backfill_hours: Number($("epg-backfill").value) || 48 };
+    case "hls_id3": return { frame: $("epg-frame").value.trim(), rules, track_titles: $("epg-track-titles").checked };
+  }
+  return {};
+}
+
+function epgBodyFromForm() {
+  const kind = $("epg-kind").value;
+  const hours = Number($("epg-refresh").value);
+  return { station_id: Number($("epg-station").value), kind, label: $("epg-label").value,
+    url: kind === "stream" || kind === "hls_id3" ? "" : $("epg-url").value.trim(), config: epgConfigFromForm(),
+    enabled: $("epg-enabled").checked, priority: Number($("epg-priority").value) || 0,
+    refresh_seconds: hours > 0 ? Math.round(hours * 3600) : 0, user_agent: $("epg-user-agent").value };
+}
+
+function resetEPGForm() {
+  const form = $("epg-source-form");
+  form.reset();
+  delete form.dataset.edit;
+  $("epg-station").disabled = false;
+  for (const row of epgRuleRows().slice(1)) row.remove();
+  fillEPGRule(epgRuleRows()[0], {});
+  showEPGKindFields($("epg-kind").value);
+  $("epg-test-result").replaceChildren();
+}
+
+function fillEPGForm(source) {
+  resetEPGForm();
+  const form = $("epg-source-form");
+  form.dataset.edit = String(source.id);
+  const config = source.config || {};
+  $("epg-station").value = String(source.station_id);
+  $("epg-station").disabled = true;
+  $("epg-kind").value = source.kind;
+  $("epg-label").value = source.label || "";
+  $("epg-url").value = source.url || "";
+  $("epg-timezone").value = config.timezone || "";
+  $("epg-priority").value = source.priority;
+  $("epg-refresh").value = source.refresh_seconds ? String(source.refresh_seconds / 3600) : "";
+  $("epg-user-agent").value = source.user_agent || "";
+  $("epg-enabled").checked = source.enabled;
+  $("epg-channel").value = config.channel || "";
+  $("epg-file").value = config.file || "";
+  $("epg-language").value = config.language || "";
+  $("epg-item").value = config.item || "";
+  $("epg-start").value = config.start || "";
+  $("epg-end").value = config.end || "";
+  $("epg-title-rule").value = config.title || "";
+  $("epg-description-rule").value = config.description || "";
+  $("epg-time-layout").value = config.time_layout || "";
+  $("epg-backfill").value = config.backfill_hours || 48;
+  $("epg-frame").value = config.frame || "";
+  $("epg-track-titles").checked = config.track_titles !== false;
+  const rules = config.rules || [];
+  if (rules.length) fillEPGRule(epgRuleRows()[0], rules[0]);
+  for (const rule of rules.slice(1)) addEPGRule(rule);
+  showEPGKindFields(source.kind);
+  $("epg-details").open = true;
+  $("epg-label").focus();
+}
+
+function showEPGTestResult(data) {
+  const box = $("epg-test-result");
+  box.replaceChildren();
+  const summary = document.createElement("p");
+  summary.textContent = t("{n} programmes found.", { n: data.count });
+  box.appendChild(summary);
+  if (data.programmes && data.programmes.length) {
+    const list = document.createElement("ul");
+    for (const p of data.programmes) {
+      const item = document.createElement("li");
+      item.textContent = `${OasaTime.range(Date.parse(p.start_time), Date.parse(p.end_time), "UTC")} ${p.title}`;
+      list.appendChild(item);
+    }
+    box.appendChild(list);
+  }
+  for (const warning of data.warnings || []) {
+    const p = document.createElement("p");
+    p.className = "warning";
+    p.textContent = t("Warning: {text}", { text: warning });
+    box.appendChild(p);
+  }
+  if (data.channels && data.channels.length) {
+    const p = document.createElement("p");
+    p.textContent = t("Channels in the guide (choose one):") + " ";
+    for (const channel of data.channels) {
+      p.appendChild(button(channel.name ? `${channel.name} (${channel.id})` : channel.id, () => { $("epg-channel").value = channel.id; }));
+      p.appendChild(document.createTextNode(" "));
+    }
+    box.appendChild(p);
+  }
+}
+
+async function testEPGSource(id) {
+  $("epg-test-result").textContent = t("Testing…");
+  try {
+    const data = id ? await request(`/api/epg/sources/${id}/test`, "POST", {}) : await request("/api/epg/test", "POST", epgBodyFromForm());
+    showEPGTestResult(data);
+  } catch (err) {
+    $("epg-test-result").textContent = err.message;
+  }
+}
+
+async function deleteEPGSource(source) {
+  const n = source.programmes || 0;
+  const answer = await confirmDestructive({
+    message: t("Delete this programme source? Its {n} stored programmes are kept unless you choose otherwise.", { n }),
+    extra: n > 0 ? t("Also delete its {n} stored programmes? This cannot be undone.", { n }) : "",
+    password: "extra" });
+  if (!answer) return;
+  if (answer.extra && !answer.password) throw new Error(t("Enter your current password to delete stored programmes."));
+  await request(`/api/epg/sources/${source.id}`, "DELETE", { delete_programmes: answer.extra, current_password: answer.password });
+  notice(t("The programme source has been deleted."));
+  if ($("epg-source-form").dataset.edit === String(source.id)) resetEPGForm();
+  await loadEPGSources();
+}
+
+async function loadEPGSources() {
+  if (!currentUser || currentUser.role !== "admin") return;
+  const data = await request("/api/epg/sources");
+  epgSources = data.sources || [];
+  $("epg-state").textContent = data.enabled
+    ? t("Web sources are refreshed every {hours} hours by default, {days} days ahead.", { hours: Math.round(data.default_refresh_seconds / 360) / 10, days: data.days_ahead })
+    : t("The programme guide is off (OASA_EPG).");
+  const editing = $("epg-source-form").dataset.edit;
+  updateOptions($("epg-station"), stationList.map((station) => [String(station.id), station.name]));
+  if (editing) $("epg-station").value = String((epgSources.find((s) => String(s.id) === editing) || {}).station_id || "");
+  const rows = $("epg-source-rows");
+  if (rows.contains(document.activeElement)) return;
+  rows.replaceChildren();
+  for (const source of epgSources) {
+    const row = document.createElement("tr");
+    cell(row, source.station);
+    const kind = cell(row, epgKindLabel(source.kind));
+    if (source.label) {
+      const small = document.createElement("small");
+      small.textContent = " " + source.label;
+      kind.appendChild(small);
+    }
+    if (source.declared) {
+      const small = document.createElement("small");
+      small.textContent = " · " + t("Declared in OASA_STATIONS");
+      kind.appendChild(small);
+    }
+    const address = cell(row, source.url || (source.config && source.config.file) || "");
+    address.setAttribute("translate", "no");
+    address.className = "epg-address";
+    cell(row, source.last_success ? formatStamp(source.last_success, displayZone("UTC")) : t("Never"));
+    cell(row, source.programmes).className = "num";
+    let status = source.enabled ? t("Enabled") : t("Disabled");
+    if (source.last_error) status += " · " + t("Error: {error}", { error: source.last_error });
+    if (source.tracker_state) status += " · " + t("Tag reader: {state}", { state: t(source.tracker_state) });
+    cell(row, status);
+    const actions = cell(row, "");
+    actions.append(
+      button(t("Refresh"), async () => { await request(`/api/epg/sources/${source.id}/refresh`, "POST", {}); notice(t("The source will be refreshed within a minute.")); await loadEPGSources(); }),
+      button(t("Test"), () => testEPGSource(source.id)));
+    const edit = button(t("Edit"), () => fillEPGForm(source));
+    edit.disabled = source.declared;
+    const toggle = button(source.enabled ? t("Disable") : t("Enable"), async () => {
+      await request(`/api/epg/sources/${source.id}`, "POST", { kind: source.kind, label: source.label, url: source.url, config: source.config,
+        enabled: !source.enabled, priority: source.priority, refresh_seconds: source.refresh_seconds, user_agent: source.user_agent });
+      await loadEPGSources();
+    });
+    const remove = button(t("Delete"), () => deleteEPGSource(source));
+    remove.disabled = source.declared;
+    actions.append(edit, toggle, remove);
+    rows.appendChild(row);
+  }
+}
+
+$("epg-kind").addEventListener("change", () => showEPGKindFields($("epg-kind").value));
+$("epg-add-rule").addEventListener("click", () => { try { addEPGRule(); } catch (err) { notice(err.message); } });
+$("epg-test").addEventListener("click", () => testEPGSource(0));
+$("epg-cancel").addEventListener("click", resetEPGForm);
+$("epg-details").addEventListener("toggle", () => { if ($("epg-details").open) loadEPGSources().catch((err) => notice(err.message)); });
+$("epg-source-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const body = epgBodyFromForm();
+    const editing = $("epg-source-form").dataset.edit;
+    if (editing) {
+      delete body.station_id;
+      await request(`/api/epg/sources/${editing}`, "POST", body);
+    } else {
+      await request("/api/epg/sources", "POST", body);
+    }
+    notice(t("The programme source has been saved; it is read within a minute."));
+    resetEPGForm();
+    await loadEPGSources();
+  } catch (err) { notice(err.message); }
+});
+showEPGKindFields($("epg-kind").value);
 
 $("time-mode").value = timeMode;
 $("time-mode").addEventListener("change", () => {

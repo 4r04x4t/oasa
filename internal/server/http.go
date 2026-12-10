@@ -103,6 +103,12 @@ type Server struct {
 	authMu        sync.Mutex
 	loginFailures map[string]loginFailure
 	sessions      map[string]session
+	// EPG enables the programme guide; nil turns it off.
+	EPG         *EPGConfig
+	epgBusy     atomic.Bool
+	epgMu       sync.Mutex
+	epgTrackers map[int64]*hlsRun
+	epgWG       sync.WaitGroup
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
@@ -222,6 +228,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.downloadDayFile(w, r)
 	case r.URL.Path == "/api/timeshift/timeline" && r.Method == http.MethodGet:
 		s.timeline(w, r)
+	case r.URL.Path == "/api/epg/sources" && r.Method == http.MethodGet:
+		s.listEPGSources(w, r, user)
+	case r.URL.Path == "/api/epg/sources" && r.Method == http.MethodPost:
+		s.createEPGSource(w, r)
+	case r.URL.Path == "/api/epg/test" && r.Method == http.MethodPost:
+		s.testEPGSource(w, r, 0)
+	case strings.HasPrefix(r.URL.Path, "/api/epg/sources/") && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
+		s.epgSourceAction(w, r, user)
+	case r.URL.Path == "/api/epg/programmes" && r.Method == http.MethodGet:
+		s.listProgrammes(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/epg/programmes/") && strings.HasSuffix(r.URL.Path, "/clip") && r.Method == http.MethodPost:
+		s.clipProgramme(w, r)
 	case r.URL.Path == "/api/timeshift/resolve" && r.Method == http.MethodGet:
 		s.resolve(w, r)
 	case r.URL.Path == "/api/timeshift/tracks/export" && r.Method == http.MethodGet:

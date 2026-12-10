@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Programme guide (EPG): per-station sources from station web pages
+  (schema.org JSON-LD, simple regular-expression extraction rules with a
+  `{date}` address template), iCalendar feeds (with DAILY/WEEKLY recurrence
+  and EXDATE), XMLTV files and URLs with channel mapping (also `.gz`), stream
+  titles (ICY title rules in span or marker mode) and HLS timed ID3 tags
+  (only the start of each segment is downloaded, while the station records).
+  Web sources are fetched every 6 hours by default without reaching private
+  networks, with conditional requests, a content hash skip, shared XMLTV
+  downloads and failure backoff. A refresh only replaces announced
+  programmes that have not started; an empty result changes nothing. New
+  settings `OASA_EPG`, `OASA_EPG_REFRESH`, `OASA_EPG_DAYS_AHEAD` and
+  `OASA_EPG_ALLOW_PRIVATE`; sources are managed under Stations → Programme
+  guide sources (admins), with a test button that lists XMLTV channels.
+- Timeshift shows the day's programmes (merged by source priority) in a
+  table and in the visual timeline's programme lane, with how much of each is
+  recorded. A programme can be played from its start or turned into a clip
+  titled after it (`POST /api/epg/programmes/{id}/clip`, optional padding).
+  `GET /api/epg/programmes` lists programmes for every logged-in user; the
+  timeline gains `programmes` and the playback lookup the current
+  `programme`. The daily archive notes and the Archive.org description list
+  the day's programmes (titles and times only) when there are any. Telegram
+  gets `/programmes ID [DATE] [PAGE]` and `/programme_clip PROGRAMME`
+  (admin), and `/now` shows the current programme.
+- `OASA_STATIONS` can declare programme sources (`epg`); a source removed
+  from the list is disabled, never deleted.
+- `OASA_SCRAPER_USER_AGENT`: one User-Agent for every web page OASA reads
+  (stream finder page scans, programme guide pages and feeds, and the
+  radio-browser and rcast directory APIs). A station form's User-Agent and a
+  programme source's own `user_agent` take precedence; empty keeps the
+  built-in names.
+- Deleting a programme source keeps its programmes unless the admin also
+  confirms deleting them with the current password (a generic confirmation
+  dialog; password checks are rate-limited and do not change the last
+  login).
+
 - Telegram downloads: `/clips`, `/get JOB`, `/days ID` and `/day ID DATE`
   list and fetch finished clips and daily archive days (notes and audio)
   with navigation buttons. Files up to 50 MB (`OASA_TELEGRAM_FILE_LIMIT_MB`)
@@ -257,6 +292,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The observed-tracks table column "Programme" is now called "Title"; in the
+  programme guide an item is a programme ("adás" in Hungarian).
+- The second Telegram navigation row of `/now`, `/history` and `/archives`
+  also has a Programmes button.
+- The worker's background error channel is sized from the list of workers,
+  so adding a worker can no longer block shutdown.
 - The Telegram navigation row of `/now`, `/history` and `/archives` gains a
   second row with a Daily archive button; inline keyboards may have up to 10
   rows. Daily archive downloads send `Cache-Control: private, no-store`.
@@ -293,6 +334,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   changed. An older binary ignores them; replies it finds still sending files
   (status `attaching`) stay unfinished, and daily share links stop working
   there until the newer version runs again.
+  The programme guide adds the tables `go_epg_sources`, `go_epg_programmes`
+  and `go_epg_observations` (created at startup; no existing table or row is
+  changed) and the folder `<OASA_STORAGE>/epg` for XMLTV files. An older
+  binary ignores them, so a downgrade keeps working without the guide; the
+  stored programmes come back with the newer version. Deleting a station
+  deletes its sources, programmes and observations too.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

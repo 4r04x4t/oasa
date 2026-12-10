@@ -129,6 +129,12 @@ az okát.
   írhatók: az oldal csak azt mutatja, be vannak-e állítva. A mentett értékek,
   a titkokat is beleértve, az adatkönyvtár adatbázisában vannak; ennek
   megfelelően védje azt és a mentéseit.
+- A „Műsorújság” csoportban van az `OASA_EPG` (alapból be; amíg nincs forrás,
+  semmi sem töltődik le), az `OASA_EPG_REFRESH` (alapból `6h`, `15m`–`168h`),
+  az `OASA_EPG_DAYS_AHEAD` (alapból 2, 0–14) és az `OASA_EPG_ALLOW_PRIVATE`
+  (🔒). Az `OASA_SCRAPER_USER_AGENT` (a „Stream-kereső” csoportban) a
+  weboldalak olvasásához használt User-Agent; lásd
+  [Egyedi User-Agent](#egyedi-user-agent).
 - Az `OASA_STORAGE`, az első adminisztrátor és az `OASA_LOCKED_SETTINGS` csak
   a környezetből jön. Az `OASA_LOCKED_SETTINGS` (vesszővel elválasztott
   kulcsok) a környezethez köti a megadott beállításokat, pl. felügyelt
@@ -229,6 +235,15 @@ Cloud Runon vagy DigitalOcean App Platformon a `Dockerfile.cloud` képpel: egy
 mindig futó példány, Telegram-központú beállítás környezeti attribútumokkal,
 `OASA_STATIONS`-ben megadott állomások, valamint költséghatékony, Archive.org
 alapú archiválás tartós tárhely nélküli konténerekhez.
+
+A megadott állomás a műsorújság-forrásait is megadhatja (lásd
+[Műsorújság](#műsorújság-epg)), pl.
+`"epg":[{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu"}}]`.
+Minden elem a `kind`, `label`, `url`, `config`, `priority`, `refresh` (pl.
+`12h`), `enabled` és `user_agent` mezőt fogadja, állomásonként legfeljebb 10.
+A forrásokat típus, cím és felirat alapján párosítja; a listából kivett forrás
+csak kikapcsolódik, az adásai megmaradnak. Az `<OASA_STORAGE>/epg` mappa
+(XMLTV-fájlok) egyik mentésnek sem része.
 
 ### Ingyenes üzemeltetés
 
@@ -575,8 +590,20 @@ User-Agent” mezője egy állomáshoz vagy kiegészítő streamhez egyedi ért�
 Az egyedi értéket a rögzítés (az FFmpeg átirányításkor és HLS esetén a
 lejátszási listánál és minden szegmenskérésnél is továbbadja), a
 formátum-ellenőrzés, az ICY számcímek és a stream-kereső oldal- és
-stream-ellenőrzése használja. A radio-browser.info és az rcast.net címtár-API
-soha nem kapja meg; ezek mindig a kereső saját, leíró nevét kapják.
+stream-ellenőrzése, valamint a műsorújság HLS ID3-olvasója használja. A
+radio-browser.info és az rcast.net címtár-API soha nem kapja meg.
+
+**User-Agent weboldalak olvasásához:** az `OASA_SCRAPER_USER_AGENT` beállítás
+(nyomtatható ASCII, legfeljebb 256 bájt; mentéskor ellenőrizzük) megy minden
+weboldal-olvasáskor: a stream-kereső lap-, keret-, szkript- és
+lejátszásilista-olvasásainál, a műsorújság-oldalaknál és iCalendar/XMLTV
+csatornáknál, valamint a radio-browser.info és rcast.net címtár-API-nál (a
+radio-browser beszédes alkalmazásnevet kér, pl. `MyArchive/1.0
+(+https://example.org)`). A legspecifikusabb érték nyer: a stream-keresőnél
+az állomásűrlap User-Agentje (HLS ID3-olvasásnál az állomásé), utána a
+műsorújság-forrás saját `user_agent` értéke, majd ez a beállítás, végül a
+beépített `oasa-stream-finder/1.0` vagy `oasa-epg/1.0`. Az állomás
+stream-User-Agentje sosem megy a címtáraknak.
 
 Szabályok: legfeljebb 256 nyomtatható ASCII-karakter, sortörés és más
 vezérlőkarakter nélkül; a szélső szóközöket eltávolítjuk; üresen az
@@ -718,6 +745,124 @@ nincs megvalósítva; sok adó egyáltalán nem szolgáltat címet. A nyers cím
 lejáró bearer titok: bárki letöltheti, aki megszerzi. Ne ossza meg
 bizalmas tartalomhoz jogosulatlanokkal.
 
+## Műsorújság (EPG)
+
+A műsorújságból tudja az OASA, melyik adás mikor ment. Ezzel egy adás az
+elejétől lejátszható, a műsorújságból vett címmel részletként kivágható,
+megjelenik a Telegramon (`/programmes`, `/programme_clip` és `/now`), valamint
+a napi archívum jegyzetében és Archive.org-leírásában. A forrásokat az adminok
+az **Állomások → Műsorújság-források** alatt kezelik; egy állomásnak legfeljebb
+20 forrása lehet. Amíg nincs forrás, semmi sem töltődik le.
+
+**Forrástípusok** (mindegyikhez egy példa; a `config` az API és az
+`OASA_STATIONS` JSON-ja):
+
+- **Az állomás weboldala (schema.org)** – `jsonld`: a lap
+  `application/ld+json` blokkjaiból olvassa a `BroadcastEvent`, `Event`,
+  `PublicationEvent`, `Episode`, `RadioEpisode` és `TVEpisode` adatokat (a
+  `@graph`-on belül is):
+  `{"kind":"jsonld","url":"https://radio.example/schedule"}`.
+- **Naptárcsatorna (iCalendar)** – `ics`: VEVENT-ek `DTSTART`, `DTEND` vagy
+  `DURATION` mezővel, `TZID` időzónákkal, valamint `FREQ=DAILY` vagy `WEEKLY`
+  `RRULE` (`INTERVAL`, `BYDAY`, `COUNT`, `UNTIL`) és `EXDATE`; az egész napos
+  események kimaradnak, más ismétlődésből csak az első alkalom marad (a teszt
+  figyelmeztet): `{"kind":"ics","url":"https://radio.example/shows.ics"}`.
+- **Weboldal kinyerési szabályokkal** – `html`: reguláris kifejezések (RE2,
+  lineáris idő) választják ki az adásblokkokat, azon belül a kezdést, a
+  végét, a címet, a leírást és a linket; minden szabály az első rögzítő
+  csoportját vagy a `v` nevű csoportot használja, és az eredményből a
+  HTML-címkék törlődnek. A visszafelé lépő órák a következő napra kerülnek; a
+  hiányzó vég a következő kezdés. A címben a `{date}` (vagy `{date:20060102}`,
+  Go-formátum) helyére a mai naptól `OASA_EPG_DAYS_AHEAD` napig minden nap
+  dátuma kerül, legfeljebb 15 lap:
+  `{"kind":"html","url":"https://radio.example/schedule/{date}","config":{"item":"(?s)<li class=\"show\">(.*?)</li>","start":"<time>(\\d\\d:\\d\\d)</time>","title":"<h3>(.*?)</h3>","time_layout":"15:04","timezone":"Europe/Budapest"}}`.
+- **XMLTV-műsorújság** – `xmltv`: cím vagy fájl az `<OASA_STORAGE>/epg/`
+  mappában (sima vagy `.gz`; szimbolikus link nem fogadható el), a `channel`
+  azonosítóval és opcionálisan az előnyben részesített nyelvvel (`language`).
+  A **Forrás tesztelése** gomb kilistázza a műsorújság csatornáit, így
+  választani lehet. A nagy fájlokat folyamként dolgozza fel (legfeljebb
+  128 MiB):
+  `{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu","language":"hu"}}`.
+- **Stream-címek szabályokkal** – `stream`: a már tárolt ICY-címekből
+  származtat adásokat. `span` módban az adás addig tart, amíg az egymást
+  követő címek illeszkednek; `marker` módban a következő, más címet adó
+  jelölőig. Mindkettő véget ér, ahol a címfigyelés megszakad (hézag vagy
+  újrakapcsolódás), és `max_minutes` (alapból 240) után. A cím a szabály
+  sablonja (`$1` stb.) vagy az illeszkedő szöveg:
+  `{"kind":"stream","config":{"rules":[{"pattern":"^MOST: (.+)$","title":"$1","mode":"marker"}]}}`.
+  Az utolsó 48 órát (`backfill_hours`, legfeljebb 168) percenként újraszámolja,
+  így a szabályváltozás erre is érvényes.
+- **HLS stream időzített címkéi (ID3)** – `hls_id3`: amíg az állomás HLS
+  streamet rögzít, az OASA minden szegmens elején olvassa az időzített
+  ID3-címkéket (packed audio vagy MPEG-TS): `TIT2`, `TPE1` és
+  `TXXX:<leírás>`. A választott `frame` adásokká válik (`TXXX` esetén szabály
+  nélkül minden új érték egy adás); `track_titles` mellett (alapból be) az
+  előadó és a cím a műsorváltozások közé is kerül, kivéve ha az ICY-kapcsolat
+  már ad címeket: `{"kind":"hls_id3","config":{"frame":"TXXX:programme"}}`.
+
+**Időzónák:** az eltolás nélküli időket (órák, lebegő iCalendar-idők, eltolás
+nélküli XMLTV és JSON-LD) a forrás időzónájában, ennek híján az állomáséban,
+végül UTC-ben értelmezi. Az API, az idővonal és a Telegram napjai UTC-napok.
+
+**Meghirdetett és megfigyelt idők:** a meghirdetett adások úgy kerülnek
+tárolásra, ahogy a műsorszolgáltató közzétette őket; a megfigyelteket
+megfigyeltként jelöli (a felület dőlt betűvel mutatja). A felvételi idők
+érkezési becslések, gyakran 10–60 másodperccel az adás mögött; automatikus
+javítás nincs. Használja a részlet-API `pad_before`/`pad_after` mezőjét
+(0–600 s), vagy igazítsa a részletűrlapot.
+
+**Összefésülés:** minden forrásnak prioritása van (1–1000, a kisebb nyer;
+alapból 50 a megfigyelt és 100 a meghirdetett forrásoké). Átfedésnél egy adás
+kimarad az összefésült nézetből, ha több mint fele jobb források adásaival
+fedi egymást. A `GET /api/epg/programmes?all=1` minden sort visszaad.
+
+**Frissítés:** a weboldal-, iCalendar- és XMLTV-források `OASA_EPG_REFRESH`
+szerint (alapból 6 óra, 15m–168h) vagy a forrás saját időközével töltődnek le,
+percenként legfeljebb 4 forrás, egyszerre egy kérés. A kérések feltételesek
+(ETag, Last-Modified), a változatlan tartalmat a SHA-256 hash alapján
+átugorja; két, azonos XMLTV-című forrás egy letöltésen osztozik. A frissítés
+csak a még el nem kezdődött, az új adatok időtartományába eső meghirdetett
+adásokat cseréli; a múltbeli és elkezdődött adások sosem törlődnek, az üres
+vagy hibás eredmény pedig semmit sem változtat (a forrás hibájaként látszik).
+Hiba után 15 perctől duplázódó, legfeljebb 24 órás várakozás következik.
+
+**Forrás törlése:** az adásai megmaradnak (a forrás nevével listázva), csak a
+megfigyelései törlődnek. A tárolt adások törléséhez jelölje be a lehetőséget a
+megerősítésben, és adja meg a jelenlegi jelszavát. Az `OASA_STATIONS`-ban
+megadott források a felületen nem szerkeszthetők és nem törölhetők, csak be-
+és kikapcsolhatók, illetve a prioritásuk módosítható; ha egyet kivesz az
+`OASA_STATIONS`-ból, kikapcsolódik.
+
+**A felületen:** az Archívum rész a betöltött nap adásait mutatja a
+**Lejátszás az elejétől** (az adás első rögzített hangjától), a **Részlet**
+(kitölti a részletűrlapot) és adminoknak a **Részlet létrehozása** gombbal.
+A nem teljesen rögzített adás egészben nem vágható ki: ilyenkor az űrlapba a
+rögzített része kerül. A vizuális idővonal saját sávban mutatja az adásokat.
+
+**Adatvédelem és biztonság:** a források csak nyilvános internetcímekről
+olvashatók, hacsak nincs beállítva az `OASA_EPG_ALLOW_PRIVATE` (🔒 beállítás);
+minden kapcsolatot ellenőriz, az átirányításokat is. A lapokat csak olvassa,
+a kérésen kívül semmit sem küld. A forráscímek szolgáltatói tokent
+tartalmazhatnak, ezért csak az adminok látják őket, és a hibaüzenetekben sem
+szerepelnek. Az adások címe és ideje (a leírásuk nem) megjelenik a napi
+elemek nyilvános Archive.org-leírásában; a pontosságért és a műsorrend
+újraközléséért az üzemeltető felel, és egyes szolgáltatók feltételei tiltják
+az automatikus letöltést. Az OASA nem tartalmaz forrásokat.
+
+**Költség:** a 6 órás, feltételes kérésekkel végzett frissítés forrásonként
+naponta néhány kis kérés. A HLS ID3 rögzítés közben szegmensenként egy
+tartománykérést (64 KiB) jelent; a tartományt figyelmen kívül hagyó szerver
+többet küld, mielőtt a kapcsolat bezárul.
+
+**Korlátok:** a HTML-szabályok törékenyek, a webhely változásakor elromlanak
+(a forrás mutatja az utolsó hibát és darabszámot, a tesztgomb segít); az
+iCalendar-ismétlődésekből csak a fenti részhalmaz támogatott; az
+`EXT-X-PROGRAM-DATE-TIME` nincs használva, így a HLS-idők a felvétel óráját
+követik; titkosított HLS nem támogatott; helyi hálózaton lévő HLS-állomás
+ID3-olvasásához `OASA_EPG_ALLOW_PRIVATE` kell. Minden feldolgozó csak
+mintafájlokkal és helyi tesztszerverekkel van tesztelve; valódi állomás
+műsorújságát a fejlesztés során nem használtuk.
+
 ## Átirat (beszédfelismerés)
 
 Adminisztrátor kérhet átiratot egy legfeljebb 4 órás, hézagmentes archív
@@ -824,7 +969,11 @@ feltöltés állomásonként választható többlet.
   másik naptári napra esik), a leírás pedig megadja az UTC-nap kezdetét és
   végét állomásidőben. Ha a hely meg van adva, mindkettő `Location:` sort, az
   elem pedig `coverage` és `station-*` metaadatot kap. A hely nélküli
-  UTC-s állomásoknál semmi sem változik.
+  UTC-s állomásoknál semmi sem változik. Ha a [műsorújságban](#műsorújság-epg)
+  vannak adások a napra, a jegyzet PROGRAMMES szakaszt kap (UTC kezdés és
+  vég, fájlbeli hely, cím, és hogy meghirdetett vagy megfigyelt), a leírás
+  pedig a műsorváltozások előtt legfeljebb 60 adást sorol fel (csak időt és
+  címet); adás nélküli napoknál semmi sem változik.
 - **Feltöltés:** a „Minden nap feltöltése az Archive.org-ra is (nyilvános)”
   beállítással minden nap a **nyilvános** `ELŐTAG-ÉÉÉÉHHNN` elembe kerül, és
   mindkét fájl ugyanazon a soron és ellenőrzésen (méret és MD5 a nyilvános
@@ -883,7 +1032,10 @@ felvételi parancsok adminhoz kötöttek. A jelenlegi parancsok: `/help`,
 `/start`, `/stations`, `/now ID`, `/history ID`, `/archives ID`,
 `/timeline ID [ÉÉÉÉ-HH-NN]`, `/jobs`, `/clips [OLDAL]`, `/get FELADAT`,
 `/days ID [OLDAL]`, `/day ID ÉÉÉÉ-HH-NN` (lásd „Letöltés a boton
-keresztül”),
+keresztül”), `/programmes ID [DÁTUM] [OLDAL]` (egy UTC-nap műsorújsága,
+oldalanként 15 adás az azonosítóval és a rögzített hányaddal; a megfigyelt
+adások `~` jelet kapnak), `/programme_clip ADÁS` (admin; MP3 részlet egy
+teljesen rögzített, legfeljebb 12 órás adásból, az adás címével),
 `/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG` (MP3
 192k), azonos argumentumokkal a `/clip_opus`, `/clip_flac` és `/clip_copy`
 (Opus 96k, FLAC, illetve az eredeti formátum újrakódolás nélkül; a
