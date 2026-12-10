@@ -329,3 +329,24 @@ func TestArchiveForbiddenItemDoesNotPauseTheQueue(t *testing.T) {
 		t.Fatalf("the next file was not sent: %d", fake.uploadCount())
 	}
 }
+
+func TestUploadDeadlineGrowsWithTheFile(t *testing.T) {
+	if got := uploadDeadline(0, 0); got != 6*time.Hour {
+		t.Fatalf("empty: %v", got)
+	}
+	// 100 MB at 200 kbit/s needs about 67 minutes: the floor applies.
+	if got := uploadDeadline(100_000_000, 0); got != 6*time.Hour {
+		t.Fatalf("small file: %v", got)
+	}
+	// 2 GB at 200 kbit/s needs 80,000 s (about 22 hours).
+	if got := uploadDeadline(2_000_000_000, 200); got != 80000*time.Second {
+		t.Fatalf("2 GB at 200 kbit/s: %v", got)
+	}
+	// A slower minimum rate lengthens it; a fast one never goes below 6 hours.
+	if got := uploadDeadline(2_000_000_000, 100); got != 160000*time.Second {
+		t.Fatalf("2 GB at 100 kbit/s: %v", got)
+	}
+	if got := uploadDeadline(2_000_000_000, 100_000); got != 6*time.Hour {
+		t.Fatalf("fast link: %v", got)
+	}
+}

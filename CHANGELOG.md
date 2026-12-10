@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `OASA_ARCHIVE_MIN_KBPS` (default 200 kbit/s, 8 to 1,000,000; Settings →
+  Archive.org): the slowest upload speed the Archive.org upload deadline
+  assumes. One upload may take 6 hours, or longer when the file would need
+  more at that speed (`size × 8 / (kbit/s × 1000)`), so a large daily file
+  is no longer cut off at moderate speeds; before, every upload had a fixed
+  6-hour deadline.
 - Data and storage caps (usage-caps), so a free tier or a metered plan is
   never exceeded by accident: a local storage cap (`OASA_STORAGE_CAP`, and
   per station) measured by a periodic walk of the data directory, per kind,

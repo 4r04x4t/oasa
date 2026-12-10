@@ -34,6 +34,9 @@ type ArchivePacing struct {
 	ItemSpacing time.Duration
 	// DailyFileCap is the number of PUTs per UTC day; 0 means no cap.
 	DailyFileCap int
+	// MinRateKbps is the slowest upload speed the upload deadline assumes,
+	// in kbit/s (OASA_ARCHIVE_MIN_KBPS); 0 means 200.
+	MinRateKbps int
 }
 
 // archiveQueueMemory is the worker's in-memory pacing state.
@@ -128,6 +131,28 @@ func (s *Server) archiveQueueState(ctx context.Context) map[string]any {
 func utcMidnight(t time.Time) time.Time {
 	t = t.UTC()
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+}
+
+// defaultMinUploadKbps is the upload speed the deadline assumes when
+// ArchivePacing.MinRateKbps is 0 (OASA_ARCHIVE_MIN_KBPS default).
+const defaultMinUploadKbps = 200
+
+// uploadDeadline bounds one upload: 6 hours, or longer when a file of size
+// bytes would need more at minKbps kbit/s, so large daily files are not cut
+// off at moderate speeds.
+func uploadDeadline(size int64, minKbps int) time.Duration {
+	if minKbps <= 0 {
+		minKbps = defaultMinUploadKbps
+	}
+	const floor = 6 * time.Hour
+	if size <= 0 {
+		return floor
+	}
+	seconds := float64(size) * 8 / (float64(minKbps) * 1000)
+	if need := time.Duration(seconds * float64(time.Second)); need > floor {
+		return need
+	}
+	return floor
 }
 
 // uploadBackoff is the wait after the n-th refused attempt (n >= 1): from
@@ -506,7 +531,7 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	s.archiveState.mu.Lock()
 	delete(s.archiveState.items, c.item)
 	s.archiveState.mu.Unlock()
-	uploadCtx, cancel := context.WithTimeout(ctx, 6*time.Hour)
+	uploadCtx, cancel := context.WithTimeout(ctx, uploadDeadline(src.Size, s.ArchivePacing.MinRateKbps))
 	defer cancel()
 	opts := internetarchive.UploadOptions{KeepOldVersion: plan.keepOld, SkipDerive: !c.derive, SizeHint: plan.sizeHint, NoMeta: plan.itemExists}
 	// The queue sends one file at a time; the slot only shows the upload

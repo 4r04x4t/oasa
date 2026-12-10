@@ -55,13 +55,13 @@ type config struct {
 	encoderEffort                                                                            string
 	dailyGrace                                                                               time.Duration
 	// Archive.org updates of uploaded days and upload pacing.
-	archiveUpdateDays, archiveMetadataLimit, archiveDailyFileCap int
-	hourGrace, archiveMinInterval, archiveItemSpacing            time.Duration
-	limits                                                       recorder.Limits
-	telegramMode, telegramWebhookURL                             string
-	telegramDownloads                                            string
-	telegramFileLimit, telegramDailyFiles                        int64
-	stations                                                     []server.StationSpec
+	archiveUpdateDays, archiveMetadataLimit, archiveDailyFileCap, archiveMinKbps int
+	hourGrace, archiveMinInterval, archiveItemSpacing                            time.Duration
+	limits                                                                       recorder.Limits
+	telegramMode, telegramWebhookURL                                             string
+	telegramDownloads                                                            string
+	telegramFileLimit, telegramDailyFiles                                        int64
+	stations                                                                     []server.StationSpec
 	// scraperUserAgent is OASA_SCRAPER_USER_AGENT; "" means the built-in
 	// names.
 	scraperUserAgent string
@@ -232,21 +232,17 @@ func settingsFrom(get func(string) string) (config, error) {
 			return c, errors.New("OASA_ARCHIVE_DAILY_GRACE must be a duration between 0s and 48h, e.g. 2h")
 		}
 	}
-	c.archiveUpdateDays, c.archiveMetadataLimit, c.archiveDailyFileCap = 14, 50, 1000
+	c.archiveUpdateDays, c.archiveMetadataLimit, c.archiveDailyFileCap, c.archiveMinKbps = 14, 50, 1000, 200
 	for _, n := range []struct {
-		key     string
-		target  *int
-		maximum int
-	}{{"OASA_ARCHIVE_UPDATE_DAYS", &c.archiveUpdateDays, 365}, {"OASA_ARCHIVE_METADATA_LIMIT", &c.archiveMetadataLimit, 1000},
-		{"OASA_ARCHIVE_DAILY_FILE_CAP", &c.archiveDailyFileCap, 4500}} {
+		key              string
+		target           *int
+		minimum, maximum int
+	}{{"OASA_ARCHIVE_UPDATE_DAYS", &c.archiveUpdateDays, 0, 365}, {"OASA_ARCHIVE_METADATA_LIMIT", &c.archiveMetadataLimit, 0, 1000},
+		{"OASA_ARCHIVE_DAILY_FILE_CAP", &c.archiveDailyFileCap, 1, 4500}, {"OASA_ARCHIVE_MIN_KBPS", &c.archiveMinKbps, 8, 1000000}} {
 		if value := get(n.key); value != "" {
 			number, err := strconv.Atoi(value)
-			if err != nil || number < 0 || number > n.maximum || n.key == "OASA_ARCHIVE_DAILY_FILE_CAP" && number < 1 {
-				minimum := 0
-				if n.key == "OASA_ARCHIVE_DAILY_FILE_CAP" {
-					minimum = 1
-				}
-				return c, fmt.Errorf("%s must be a whole number from %d to %d", n.key, minimum, n.maximum)
+			if err != nil || number < n.minimum || number > n.maximum {
+				return c, fmt.Errorf("%s must be a whole number from %d to %d", n.key, n.minimum, n.maximum)
 			}
 			*n.target = number
 		}
@@ -791,7 +787,8 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	}
 	app.DailyGrace = cfg.dailyGrace
 	app.ArchiveUpdates = server.ArchiveUpdatePolicy{Days: cfg.archiveUpdateDays, MetadataPerDay: cfg.archiveMetadataLimit, HourGrace: cfg.hourGrace}
-	app.ArchivePacing = server.ArchivePacing{MinInterval: cfg.archiveMinInterval, ItemSpacing: cfg.archiveItemSpacing, DailyFileCap: cfg.archiveDailyFileCap}
+	app.ArchivePacing = server.ArchivePacing{MinInterval: cfg.archiveMinInterval, ItemSpacing: cfg.archiveItemSpacing, DailyFileCap: cfg.archiveDailyFileCap,
+		MinRateKbps: cfg.archiveMinKbps}
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
 	app.ArchiveIndexes = cfg.archiveIndexes
 	app.ArchiveRemoteDelete, app.TelegramManage = cfg.archiveRemoteDelete, cfg.telegramManage

@@ -2280,6 +2280,14 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   belőle képzett napi és részlet-elemek 100 alatt maradjanak). Az Archive.org
   5–80 karaktert ajánl. A webes űrlap, az API és a bot `/ia_set … prefix`
   parancsa minden mást a szabályt ismertető üzenettel utasít el.
+- Egy feltöltés 6 órát kaphat, vagy többet, ha a fájlnak az
+  `OASA_ARCHIVE_MIN_KBPS` sebességgel (alapértelmezés `200` kbit/s, 8 és
+  1 000 000 között) többre lenne szüksége: a határidő a 6 óra és a
+  `méret × 8 / (kbit/s × 1000)` közül a nagyobb, így egy 2 GB-os napi FLAC
+  alapértelmezés szerint körülbelül 22 órát kap. A határidőn túl még futó
+  feltöltés megszakad, és „bizonytalan” állapotba kerül, ahol a szokásos
+  ellenőrzés dönt. Lassú feltöltési kapcsolatnál csökkentse a sebességet;
+  az emelés csak a nagyon nagy fájlok határidejét rövidíti.
 - Egy köteg elemenként csak az utolsó fájlnál kér derive-ot (a többin
   `x-archive-queue-derive: 0`); az elem első feltöltése viszi az
   `x-archive-size-hint` fejlécet és az elem metaadatait, a már létező elembe

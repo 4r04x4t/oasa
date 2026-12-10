@@ -107,6 +107,8 @@ var Definitions = []Definition{
 		Help: "A duration from 0s to 6h, e.g. 2m. Archive.org processes the tasks of one item one after another."},
 	{Key: "OASA_ARCHIVE_DAILY_FILE_CAP", Group: "Archive.org", Label: "Archive.org uploads per UTC day", Kind: Number, Default: "1000",
 		Help: "Files per UTC day, 1 to 4500; Archive.org allows at most 5,000 per uploader and day. Further files wait for the next day."},
+	{Key: "OASA_ARCHIVE_MIN_KBPS", Group: "Archive.org", Label: "Slowest Archive.org upload speed assumed (kbit/s)", Kind: Number, Default: "200",
+		Help: "8 to 1000000. An upload may take 6 hours, or longer when the file would need more at this speed; lower it for a slow uplink."},
 	{Key: "OASA_ARCHIVE_COLLECTION", Group: "Archive.org", Label: "Archive.org collection for new items", Kind: Text, Default: "opensource_audio",
 		Help: "The collection new items are put in. General uploaders may only use community collections such as opensource_audio; use your own once Archive.org has created it for you."},
 	{Key: "OASA_ARCHIVE_REMOTE_DELETE", Group: "Archive.org", Label: "Allow deleting files on Archive.org", Kind: Bool, Default: "false", Sensitive: true,

@@ -2164,6 +2164,13 @@ files, clips, segments, revisions and later additions:
   clip items built from it stay within 100). Archive.org recommends 5 to 80
   characters. The web form, the API and the bot's `/ia_set … prefix` refuse
   anything else with a message that states the rule.
+- One upload may take 6 hours, or longer when the file would need more at
+  `OASA_ARCHIVE_MIN_KBPS` (default `200` kbit/s, 8 to 1,000,000): the
+  deadline is the larger of 6 hours and `size × 8 / (kbit/s × 1000)`, so a
+  2 GB daily FLAC gets about 22 hours at the default. An upload still
+  running at the deadline is cut off and lands in "uncertain", where the
+  usual verification decides. Lower the rate for a slow uplink; raising it
+  only shortens the deadline of very large files.
 - Only the last file of an item in a batch queues derive
   (`x-archive-queue-derive: 0` on the others); the first upload of an item
   carries `x-archive-size-hint` and the item metadata, later uploads to an
