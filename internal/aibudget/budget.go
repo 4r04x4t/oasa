@@ -66,12 +66,20 @@ func (b *Budget) Status(ctx context.Context) (Status, error) {
 	return Status{Day: day, Used: used, Limit: b.Daily, Left: math.Max(0, b.Daily-used), ResetAt: NextReset(now)}, nil
 }
 
+// Reservation is a booking of Neurons on the UTC day it was made. Refunds
+// and settlements go back to that day, never to the day they happen on, so a
+// request that finishes after 00:00 UTC cannot free up the new day's budget.
+type Reservation struct {
+	Day     string
+	Neurons float64
+}
+
 // Reserve books n Neurons for today. It returns false and the time of the
 // next reset when the reservation would exceed the daily budget; nothing is
 // booked then.
-func (b *Budget) Reserve(ctx context.Context, n float64) (bool, time.Time, error) {
+func (b *Budget) Reserve(ctx context.Context, n float64) (Reservation, bool, time.Time, error) {
 	if n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
-		return false, time.Time{}, errors.New("invalid Neuron amount")
+		return Reservation{}, false, time.Time{}, errors.New("invalid Neuron amount")
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -79,40 +87,46 @@ func (b *Budget) Reserve(ctx context.Context, n float64) (bool, time.Time, error
 	day := now.Format("2006-01-02")
 	tx, err := b.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return false, time.Time{}, err
+		return Reservation{}, false, time.Time{}, err
 	}
 	defer tx.Rollback()
 	// Writing first takes the database write lock before reading, so two
 	// reservations never both pass the check.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO go_ai_neuron_usage(day,neurons,updated_at) VALUES(?,0,?) ON CONFLICT(day) DO NOTHING`,
 		day, now.Format(time.RFC3339Nano)); err != nil {
-		return false, time.Time{}, err
+		return Reservation{}, false, time.Time{}, err
 	}
 	var used float64
 	if err := tx.QueryRowContext(ctx, `SELECT neurons FROM go_ai_neuron_usage WHERE day=?`, day).Scan(&used); err != nil {
-		return false, time.Time{}, err
+		return Reservation{}, false, time.Time{}, err
 	}
 	if used+n > b.Daily {
-		return false, NextReset(now), nil
+		return Reservation{}, false, NextReset(now), nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE go_ai_neuron_usage SET neurons=neurons+?,updated_at=? WHERE day=?`,
 		n, now.Format(time.RFC3339Nano), day); err != nil {
-		return false, time.Time{}, err
+		return Reservation{}, false, time.Time{}, err
 	}
-	return true, time.Time{}, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return Reservation{}, false, time.Time{}, err
+	}
+	return Reservation{Day: day, Neurons: n}, true, time.Time{}, nil
 }
 
-// Refund returns n Neurons reserved today, for a request the provider
-// refused without processing.
-func (b *Budget) Refund(ctx context.Context, n float64) error {
-	if n <= 0 {
+// Refund returns a whole reservation, for a request the provider refused
+// without processing. The Neurons go back to the day they were booked on.
+func (b *Budget) Refund(ctx context.Context, r Reservation) error {
+	return b.refund(ctx, r.Day, r.Neurons)
+}
+
+func (b *Budget) refund(ctx context.Context, day string, n float64) error {
+	if n <= 0 || day == "" {
 		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := b.now()
 	_, err := b.DB.ExecContext(ctx, `UPDATE go_ai_neuron_usage SET neurons=max(0,neurons-?),updated_at=? WHERE day=?`,
-		n, now.Format(time.RFC3339Nano), now.Format("2006-01-02"))
+		n, b.now().Format(time.RFC3339Nano), day)
 	return err
 }
 
@@ -130,19 +144,19 @@ func (b *Budget) Exhaust(ctx context.Context) error {
 
 // Settle corrects a reservation once the provider reports the real use:
 // the difference is refunded or, when the use was higher than estimated,
-// booked even past the budget (the work was already done).
-func (b *Budget) Settle(ctx context.Context, reserved, used float64) error {
-	if math.IsNaN(used) || math.IsInf(used, 0) || used < 0 {
+// booked even past the budget (the work was already done). Both go to the
+// day of the reservation.
+func (b *Budget) Settle(ctx context.Context, r Reservation, used float64) error {
+	if math.IsNaN(used) || math.IsInf(used, 0) || used < 0 || r.Day == "" {
 		return nil
 	}
-	if used <= reserved {
-		return b.Refund(ctx, reserved-used)
+	if used <= r.Neurons {
+		return b.refund(ctx, r.Day, r.Neurons-used)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := b.now()
 	_, err := b.DB.ExecContext(ctx, `INSERT INTO go_ai_neuron_usage(day,neurons,updated_at) VALUES(?,?,?)
 		ON CONFLICT(day) DO UPDATE SET neurons=neurons+excluded.neurons,updated_at=excluded.updated_at`,
-		now.Format("2006-01-02"), used-reserved, now.Format(time.RFC3339Nano))
+		r.Day, used-r.Neurons, b.now().Format(time.RFC3339Nano))
 	return err
 }

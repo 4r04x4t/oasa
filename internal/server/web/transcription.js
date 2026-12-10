@@ -207,7 +207,7 @@ async function runSearch() {
     const actions = cell(row, "");
     actions.append(button(t("Open in the timeline"), () => openSearchHit(hit, false).catch((err) => notice(err.message))),
       button(t("Play"), () => openSearchHit(hit, true).catch((err) => notice(err.message))));
-    if (admin) {
+    if (admin && hit.clip.start_time) {
       actions.append(button(t("Clip with padding"), async () => {
         try {
           await request("/api/exports/slice", "POST", { station_id: hit.clip.station_id, start_time: hit.clip.start_time,

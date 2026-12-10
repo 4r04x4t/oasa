@@ -12,6 +12,9 @@ func TestSearchCommandParsing(t *testing.T) {
 		"/search@bot   időjárás  ":     "0 időjárás",
 		"/search 2026":                 "0 2026",
 		"/search one two three four 5": "5 one two three four",
+		"/search \"Apollo 11\"":        "0 Apollo 11",
+		"/search \"Apollo 11\" 3":      "3 Apollo 11",
+		"/search „hírek 2024”":         "0 hírek 2024",
 	} {
 		command, argument, ok := parseCommand(text, "bot")
 		if !ok || command != "search" || argument != want {
@@ -22,7 +25,7 @@ func TestSearchCommandParsing(t *testing.T) {
 			t.Errorf("%q: stored argument %q invalid", text, argument)
 		}
 	}
-	for _, text := range []string{"/search", "/search@other hírek", "/search " + strings.Repeat("a", 201)} {
+	for _, text := range []string{"/search", "/search@other hírek", "/search " + strings.Repeat("a", 201), `/search "Apollo 11" x`, `/search ""`} {
 		if _, _, ok := parseCommand(text, "bot"); ok {
 			t.Errorf("accepted %q", text)
 		}

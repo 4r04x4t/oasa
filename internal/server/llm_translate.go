@@ -190,10 +190,12 @@ func (s *Server) answer(ctx context.Context, p llm.Provider, ref llmRef, lang, q
 	if err != nil {
 		return 0, err
 	}
-	text, found, usage, err := llm.Ask(ctx, p, material, question, lang)
+	parts := s.newPartCache(p.Name(), p.Model())
+	text, found, usage, err := llm.AskResumable(ctx, p, material, question, lang, parts)
 	if err != nil {
 		return 0, err
 	}
+	defer parts.done(ctx)
 	if !found {
 		text = i18n.T(lang, "Not in the archive.")
 	} else {

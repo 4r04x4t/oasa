@@ -28,6 +28,21 @@ func parseSearchCommand(text, botName string) (name, argument string, ok, handle
 	}
 	words := fields[1:]
 	station := int64(0)
+	// A quoted text keeps a trailing number: /search "Apollo 11" [ID].
+	if quoted, rest, isQuoted := cutQuoted(strings.Join(words, " ")); isQuoted {
+		if rest != "" {
+			id, err := strconv.ParseInt(rest, 10, 64)
+			if err != nil || id <= 0 || strconv.FormatInt(id, 10) != rest {
+				return "", "", false, true
+			}
+			station = id
+		}
+		query := strings.Join(strings.Fields(quoted), " ")
+		if !validSearchText(query) {
+			return "", "", false, true
+		}
+		return "search", strconv.FormatInt(station, 10) + " " + query, true, true
+	}
 	if len(words) > 1 {
 		last := words[len(words)-1]
 		if id, err := strconv.ParseInt(last, 10, 64); err == nil && id > 0 && strconv.FormatInt(id, 10) == last {
@@ -88,4 +103,21 @@ func ParseSearchCallback(command, argument string) (station int64, times []int64
 		return 0, nil, false
 	}
 	return station, times, true
+}
+
+// searchQuotes are the opening and closing quotation marks /search accepts.
+var searchQuotes = map[rune]rune{'"': '"', '„': '”', '“': '”'}
+
+// cutQuoted splits `"TEXT" REST` into TEXT and the trimmed REST.
+func cutQuoted(text string) (quoted, rest string, ok bool) {
+	open, size := utf8.DecodeRuneInString(text)
+	closing, found := searchQuotes[open]
+	if !found {
+		return "", "", false
+	}
+	end := strings.IndexRune(text[size:], closing)
+	if end < 0 {
+		return "", "", false
+	}
+	return text[size : size+end], strings.TrimSpace(text[size+end+utf8.RuneLen(closing):]), true
 }

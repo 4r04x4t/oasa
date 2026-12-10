@@ -298,8 +298,17 @@ func (s *Server) processLLM(ctx context.Context) (bool, error) {
 
 // selectLLM chooses the provider of a job.
 func (s *Server) selectLLM(ctx context.Context, automatic bool) (llm.Provider, error) {
+	return s.selectLLMExcept(ctx, automatic, nil)
+}
+
+// selectLLMExcept chooses the provider of a job, leaving out the providers
+// in skip (ones that held this run).
+func (s *Server) selectLLMExcept(ctx context.Context, automatic bool, skip map[string]bool) (llm.Provider, error) {
 	cfg := s.llmConfig()
 	selection := llm.Select(cfg.Order, cfg.Providers, automatic, func(key string) bool {
+		if skip[key] {
+			return false
+		}
 		if key != llm.WorkersAI || cfg.Budget == nil {
 			return true
 		}
@@ -316,11 +325,42 @@ func (s *Server) selectLLM(ctx context.Context, automatic bool) (llm.Provider, e
 	return nil, llm.ErrNoProvider
 }
 
+// llmHeld reports whether a provider held a run (daily budget, used-up free
+// allocation or rate limit) rather than failing it.
+func llmHeld(err error) bool {
+	var hold *llm.BudgetHoldError
+	var busy *llm.RetryLaterError
+	return errors.As(err, &hold) || errors.As(err, &busy) || errors.Is(err, llm.ErrDailyAllocation)
+}
+
+// runLLMJob runs a job on the first available provider. When a provider
+// holds the run partway (for example the Workers AI budget runs out in the
+// middle of a long summary), the next eligible provider in OASA_LLM_PROVIDERS
+// takes over; only when none is left is the job held. Finished map steps
+// are kept (see llmPartCache), so a held run resumes where it stopped.
 func (s *Server) runLLMJob(ctx context.Context, job llmJob) (int64, string, error) {
-	provider, err := s.selectLLM(ctx, job.Origin == "auto")
-	if err != nil {
-		return 0, "", err
+	skip := map[string]bool{}
+	var held error
+	for {
+		provider, err := s.selectLLMExcept(ctx, job.Origin == "auto", skip)
+		if err != nil {
+			if held != nil {
+				return 0, "", held
+			}
+			return 0, "", err
+		}
+		id, name, err := s.runLLMJobWith(ctx, provider, job)
+		if !llmHeld(err) || skip[name] {
+			return id, name, err
+		}
+		if held == nil {
+			held = err
+		}
+		skip[name] = true
 	}
+}
+
+func (s *Server) runLLMJobWith(ctx context.Context, provider llm.Provider, job llmJob) (int64, string, error) {
 	ref, ok := parseLLMRef(job.Ref)
 	if !ok {
 		return 0, provider.Name(), errLLMRequest
@@ -476,7 +516,8 @@ func (s *Server) llmMaterial(ctx context.Context, ref llmRef) (llm.Material, llm
 // compactTracklist is a day's track count and its ten most played artists.
 func compactTracklist(ctx context.Context, q rowQuerier, station int64, start, end time.Time) (string, error) {
 	rows, err := q.QueryContext(ctx, `SELECT COALESCE(NULLIF(trim(artist),''),'(unknown artist)'),count(*) FROM metadata_logs
-		WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<? AND ignored=0 AND flap=0 GROUP BY 1`,
+		WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<? AND ignored=0 AND flap=0
+		AND no_title=0 AND trim(COALESCE(raw_text,''))<>'' GROUP BY 1`,
 		station, epochSeconds(start), epochSeconds(end))
 	if err != nil {
 		return "", err
@@ -537,6 +578,11 @@ func (s *Server) storeLLMResult(ctx context.Context, kind, ref string, scope llm
 	}
 	if kind != "answer" {
 		if _, err := searchBackend(ctx, tx); err == nil {
+			// Only the newest result of a range and language is searchable,
+			// so a redone summary does not show up twice.
+			if err := unindexOlderLLMResults(ctx, tx, kind, ref, lang, id); err != nil {
+				return 0, err
+			}
 			docRef := strconv.FormatInt(id, 10)
 			if len(segments) > 0 {
 				for i, line := range segments {
@@ -557,10 +603,12 @@ func (s *Server) summarize(ctx context.Context, p llm.Provider, ref llmRef, lang
 	if err != nil {
 		return 0, err
 	}
-	summary, usage, err := llm.Summarize(ctx, p, material, lang)
+	parts := s.newPartCache(p.Name(), p.Model())
+	summary, usage, err := llm.SummarizeResumable(ctx, p, material, lang, parts)
 	if err != nil {
 		return 0, err
 	}
+	defer parts.done(ctx)
 	return s.storeLLMResult(ctx, "summary", ref.refString, scope, lang, p, llm.SummaryPrompt, summary.Markdown(lang, providerSource(p)), usage, nil)
 }
 

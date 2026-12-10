@@ -20,6 +20,19 @@ func (h *TelegramCommands) searchReply(ctx context.Context, tx *sql.Tx, argument
 	if !ok {
 		return telegram.Reply{Text: i18n.T(h.Language, "Usage: /search TEXT [ID]")}, nil
 	}
+	if station > 0 {
+		// "/search hírek 2024": a trailing number that is no station is
+		// part of the text.
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM stations WHERE id=?`, station).Scan(&exists); err != nil {
+			return telegram.Reply{}, err
+		}
+		if exists == 0 {
+			if joined := text + " " + strconv.FormatInt(station, 10); len(joined) <= 200 {
+				text, station = joined, 0
+			}
+		}
+	}
 	hits, err := searchIndex(ctx, tx, searchQuery{Text: text, Station: station, Limit: 10})
 	if errors.Is(err, errSearchQuery) {
 		return telegram.Reply{Text: i18n.T(h.Language, "Usage: /search TEXT [ID]")}, nil
@@ -28,7 +41,13 @@ func (h *TelegramCommands) searchReply(ctx context.Context, tx *sql.Tx, argument
 		return telegram.Reply{}, err
 	}
 	if len(hits) == 0 {
-		return telegram.Reply{Text: i18n.Tf(h.Language, "No results for “%s”.", text)}, nil
+		reply := i18n.Tf(h.Language, "No results for “%s”.", text)
+		if station > 0 {
+			// The last number was read as a station ID.
+			reply += "\n" + i18n.Tf(h.Language, "Searched station %d only. To search for a text ending in a number, put it in quotes: /search \"%s %d\"",
+				station, text, station)
+		}
+		return telegram.Reply{Text: reply}, nil
 	}
 	kinds := map[string]string{"transcript": "speech", "track": "track", "programme": "programme", "llm": "AI summary or translation"}
 	var lines []string
@@ -48,12 +67,15 @@ func (h *TelegramCommands) searchReply(ctx context.Context, tx *sql.Tx, argument
 		}
 		lines = append(lines, fmt.Sprintf("%d. %s · %s (%d) · %s: %s", i+1, stationStamp(hit.start, loc, true), hit.StationName,
 			hit.StationID, i18n.T(h.Language, kinds[hit.Kind]), strings.Join(strings.Fields(snippet.String()), " ")))
-		clipFrom, _ := time.Parse(time.RFC3339Nano, hit.Clip.StartTime)
-		clipTo, _ := time.Parse(time.RFC3339Nano, hit.Clip.EndTime)
-		buttons = append(buttons, []telegram.InlineButton{
-			{Text: i18n.Tf(h.Language, "Open %d", i+1), Data: fmt.Sprintf("splay:%d:%d", hit.StationID, hit.start.Unix())},
-			{Text: i18n.Tf(h.Language, "Clip %d", i+1), Data: fmt.Sprintf("sclip:%d:%d:%d", hit.StationID, clipFrom.Unix(), clipTo.Unix()+1)},
-		})
+		row := []telegram.InlineButton{{Text: i18n.Tf(h.Language, "Open %d", i+1), Data: fmt.Sprintf("splay:%d:%d", hit.StationID, hit.start.Unix())}}
+		// A summary hit spans a whole range and has no clip.
+		if hit.Clip.StartTime != "" {
+			clipFrom, _ := time.Parse(time.RFC3339Nano, hit.Clip.StartTime)
+			clipTo, _ := time.Parse(time.RFC3339Nano, hit.Clip.EndTime)
+			row = append(row, telegram.InlineButton{Text: i18n.Tf(h.Language, "Clip %d", i+1),
+				Data: fmt.Sprintf("sclip:%d:%d:%d", hit.StationID, clipFrom.Unix(), clipTo.Unix()+1)})
+		}
+		buttons = append(buttons, row)
 	}
 	lines = append(lines, i18n.T(h.Language, "Clips are made by admins only."))
 	return telegram.Reply{Text: telegramText(h.Language, i18n.Tf(h.Language, "Search: %s", text), lines), Buttons: buttons}, nil

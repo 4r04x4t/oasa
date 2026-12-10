@@ -99,26 +99,26 @@ func engineModel(engine transcribe.Engine) string {
 }
 
 // reserveChunk books the Neurons of a Workers AI chunk before it is sent.
-// It returns the amount to refund if the provider refuses the request.
-func (s *Server) reserveChunk(ctx context.Context, engine string, audio time.Duration) (float64, error) {
+// It returns the reservation to refund if the provider refuses the request.
+func (s *Server) reserveChunk(ctx context.Context, engine string, audio time.Duration) (aibudget.Reservation, error) {
 	budget := s.workersBudget()
 	if engine != "workers-ai" || budget == nil {
-		return 0, nil
+		return aibudget.Reservation{}, nil
 	}
 	n := transcribe.NeuronsFor(audio)
-	ok, reset, err := budget.Reserve(ctx, n)
+	reserved, ok, reset, err := budget.Reserve(ctx, n)
 	if err != nil {
-		return 0, err
+		return aibudget.Reservation{}, err
 	}
 	if !ok {
-		return 0, &holdError{until: reset, reason: "daily_budget"}
+		return aibudget.Reservation{}, &holdError{until: reset, reason: "daily_budget"}
 	}
-	return n, nil
+	return reserved, nil
 }
 
 // chunkFailure converts an engine error: a busy provider or a used-up free
 // allocation holds the job, and their reservation is returned.
-func (s *Server) chunkFailure(ctx context.Context, reserved float64, err error) error {
+func (s *Server) chunkFailure(ctx context.Context, reserved aibudget.Reservation, err error) error {
 	budget := s.workersBudget()
 	var busy *transcribe.RetryLaterError
 	switch {

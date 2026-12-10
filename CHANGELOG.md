@@ -532,6 +532,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Workers AI Neuron budget: refunds and corrections of a reservation now go
+  to the UTC day it was booked on. A transcription chunk or language model
+  call reserved before 00:00 UTC and refunded or settled after it used to
+  credit the new day, which let that day's use exceed the daily budget.
+- Deleting a transcript now also deletes the summaries made from it (its
+  own, the day's and overlapping programmes'), the translations of those
+  summaries, and their search entries, at once and even when no language
+  model is configured any more. Translations of removed summaries are also
+  cleaned up by the always-running search index worker.
+- `OASA_LLM_LOCAL_URL` no longer accepts link-local addresses
+  (169.254.0.0/16, fe80::/10, e.g. the cloud metadata service), the AWS
+  IPv6 metadata address or `.internal` names.
+- The automatic day summary waits until automatic transcription has planned
+  past the day's end (at most six hours after the day), is made again when a
+  transcript of the day is finished after it, and no longer treats a summary
+  made by hand during the day as done.
+- Day SRT and WebVTT downloads (transcripts and translations) use positions
+  in the daily archive file, which leaves out unrecorded time; cue times
+  used to count wall-clock time from 00:00 UTC and drifted by every gap.
+- SRT and WebVTT cues no longer contain blank lines (a translation could
+  contain one), which ended the cue early.
+- A long (map-reduce) summary or question held by the Workers AI budget or
+  a rate limit keeps its finished parts and resumes after them, and a run
+  held by Workers AI falls back to the next provider in
+  `OASA_LLM_PROVIDERS` (for example `local`) before the job is held.
+- The FTS4 search fallback ranks the newest 2000 matches instead of the
+  oldest documents.
+- Search hits of day and programme summaries no longer offer a 12-hour
+  clip, and a redone summary no longer shows up twice.
+- The day material sent to the language model no longer counts blank and
+  no-title metadata rows as played tracks.
+- Telegram `/search TEXT ID`: a trailing number is read as a station ID only
+  when that station exists; `/search "Apollo 11"` keeps the number in the
+  text, and an empty station result says how.
+
 - Recording no longer fails on servers that send a burst of buffered audio
   when a listener connects (most Icecast servers, e.g. SomaFM). The first
   progress reports arrived mid-burst, so the media clock ran ahead of the

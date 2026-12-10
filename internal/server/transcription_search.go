@@ -23,6 +23,10 @@ import (
 // clipPadding is added before and after a hit when a clip is made of it.
 const clipPadding = 3 * time.Second
 
+// maxLLMClip is the longest language model hit (a translated line) that is
+// offered as a clip; summaries span whole days or programmes.
+const maxLLMClip = 15 * time.Minute
+
 type execQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -74,6 +78,9 @@ func (s *Server) RunSearchIndex(ctx context.Context, interval time.Duration) err
 	defer ticker.Stop()
 	for {
 		if time.Since(lastCleanup) > time.Hour {
+			if err := s.cleanupLLMResults(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("language model results: %v", err)
+			}
 			if err := s.cleanupSearchIndex(ctx); err != nil && ctx.Err() == nil {
 				log.Printf("search index cleanup: %v", err)
 			}
@@ -394,7 +401,9 @@ func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]search
 		where = append(where, "d.start_epoch<?")
 		args = append(args, epochSeconds(query.To))
 	}
-	order := ""
+	// FTS4 ranks in Go, so the candidates are the newest matches; without
+	// an order, SQLite would return the oldest documents first.
+	order := " ORDER BY d.start_epoch DESC"
 	if backend == searchFTS5 {
 		order = " ORDER BY " + rank + ",d.start_epoch DESC"
 	}
@@ -457,6 +466,12 @@ func (h *searchHit) fillLinks() {
 	params := url.Values{"station": {strconv.FormatInt(h.StationID, 10)}, "date": {h.start.UTC().Format("2006-01-02")},
 		"t": {h.start.UTC().Truncate(time.Second).Format(time.RFC3339)}}
 	h.TimelineURL = "/?" + params.Encode()
+	if h.Kind == "llm" && end.Sub(h.start) > maxLLMClip {
+		// A summary covers a whole day or programme, so the matching
+		// sentence has no time of its own: no clip is offered (empty clip
+		// times), and the timeline opens at the range's start.
+		return
+	}
 	clipEnd := end.Add(clipPadding)
 	if clipEnd.Sub(h.start) > 12*time.Hour {
 		clipEnd = h.start.Add(12 * time.Hour)
@@ -574,5 +589,21 @@ func (s *Server) searchAPI(w http.ResponseWriter, r *http.Request) {
 // another connection writes in between.
 func lockForWrite(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `UPDATE go_search_state SET value=value WHERE key='backend'`)
+	return err
+}
+
+// pruneLLMSearchDocs removes the search entries of language model results
+// that no longer exist.
+func pruneLLMSearchDocs(ctx context.Context, q execQuerier) error {
+	backend, err := searchBackend(ctx, q)
+	if err != nil {
+		return err
+	}
+	orphans := `SELECT id FROM go_search_docs d WHERE d.kind='llm'
+		AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.id=CAST(d.ref AS INTEGER))`
+	if _, err := q.ExecContext(ctx, `DELETE FROM `+backend+` WHERE rowid IN (`+orphans+`)`); err != nil {
+		return err
+	}
+	_, err = q.ExecContext(ctx, `DELETE FROM go_search_docs WHERE id IN (`+orphans+`)`)
 	return err
 }

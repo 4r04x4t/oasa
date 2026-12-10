@@ -343,3 +343,18 @@ func TestSubtitleAndJSONOutputs(t *testing.T) {
 		t.Fatalf("json=%s", data)
 	}
 }
+
+// A blank line inside a (translated) text would end the cue early.
+func TestCueTextHasNoBlankLines(t *testing.T) {
+	origin := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	lines := []TimedLine{
+		{Start: origin, End: origin.Add(2 * time.Second), Text: "Translation:\n\n  Hello \r\n\r\nworld"},
+		{Start: origin.Add(2 * time.Second), End: origin.Add(3 * time.Second), Text: "Bye"},
+	}
+	if srt := SRT(lines, origin); srt != "1\n00:00:00,000 --> 00:00:02,000\nTranslation:\nHello\nworld\n\n2\n00:00:02,000 --> 00:00:03,000\nBye\n\n" {
+		t.Fatalf("srt %q", srt)
+	}
+	if vtt := VTT(lines, origin); vtt != "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nTranslation:\nHello\nworld\n\n00:00:02.000 --> 00:00:03.000\nBye\n\n" {
+		t.Fatalf("vtt %q", vtt)
+	}
+}

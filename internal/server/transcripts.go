@@ -291,6 +291,17 @@ func (s *Server) transcriptAction(w http.ResponseWriter, r *http.Request) {
 		if err := deleteSearchDocs(r.Context(), s.DB, "transcript", id); err != nil {
 			log.Printf("transcript %s: search index: %v", id, err)
 		}
+		// Summaries and translations made from the transcript go with it.
+		if start, err := time.Parse(time.RFC3339Nano, job.StartTime); err == nil {
+			if end, err := time.Parse(time.RFC3339Nano, job.EndTime); err == nil {
+				if err := s.deleteLLMResultsCovering(r.Context(), job.StationID, start.UTC(), end.UTC()); err != nil {
+					log.Printf("transcript %s: language model results: %v", id, err)
+				}
+			}
+		}
+		if err := s.cleanupLLMResults(r.Context()); err != nil {
+			log.Printf("transcript %s: language model results: %v", id, err)
+		}
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "deleted"})
 	default:
 		http.NotFound(w, r)

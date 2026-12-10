@@ -114,8 +114,9 @@ func dayTranscript(ctx context.Context, q sqlQuerier, station int64, start, end 
 
 // dayTranscriptAPI serves GET /api/transcription/day?station_id=&date=&format=
 // (json, txt, text, srt or vtt); with download=1 the result is a file whose
-// SRT and VTT cue times count from 00:00 UTC of the day, like the daily
-// archive file. Without download, json is returned for the transcript pane.
+// SRT and VTT cue times are positions in the daily archive file, which
+// leaves out unrecorded time (see dayFileLines). Without download, json is
+// returned for the transcript pane.
 func (s *Server) dayTranscriptAPI(w http.ResponseWriter, r *http.Request) {
 	values := r.URL.Query()
 	station, err := strconv.ParseInt(values.Get("station_id"), 10, 64)
@@ -131,6 +132,12 @@ func (s *Server) dayTranscriptAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	format := values.Get("format")
 	if values.Get("download") == "1" {
+		if format == "srt" || format == "vtt" {
+			if lines, err = s.dayFileLines(r.Context(), station, day, lines); err != nil {
+				failure(w, http.StatusInternalServerError, "The transcript cannot be read")
+				return
+			}
+		}
 		if !writeTranscript(w, fmt.Sprintf("transcript-%d-%s", station, day.Format("20060102")), format, lines, day) {
 			failure(w, http.StatusBadRequest, "Invalid format")
 		}

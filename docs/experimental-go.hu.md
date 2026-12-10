@@ -1070,7 +1070,9 @@ hibákra): minden rész elküldése előtt hangpercenként 46,63 Neuront foglal 
 vagy „kapacitás túllépve” válasz nem számít bele; a feladat vár
 (`rate_limited`, a szolgáltató Retry-After értékéig vagy 10 percig), majd
 folytatódik. Ha a Cloudflare jelzi, hogy az ingyenes keret elfogyott, az OASA
-az aznapi keretet kimerültnek tekinti. A hang 16 kHz mono 32 kbit/s MP3
+az aznapi keretet kimerültnek tekinti. A visszatérítések és helyesbítések
+arra az UTC-napra kerülnek, amelyre a Neuronokat lefoglalta, így egy éjfél
+után befejeződő kérés nem szabadít fel keretet az új napon. A hang 16 kHz mono 32 kbit/s MP3
 formában, 10 perces részekben (egyenként kb. 2,4 MB) megy el, a kérés vagy az
 állomás nyelvével. A token a beállítások oldalon csak írható, és soha nem
 kerül naplóba; a hibaüzenetek sem tartalmazzák.
@@ -1151,7 +1153,11 @@ beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezér
 - Naponként: a `GET /api/transcription/day?station_id=&date=ÉÉÉÉ-HH-NN` az
   összes feladat sorait adja összefésülve (átfedésnél a legújabb feladat
   nyer); `&download=1&format=txt|text|srt|vtt|json` esetén fájl, amelynek
-  feliratidői 00:00 UTC-től számítanak, mint a napi archív fájlban.
+  feliratidői a napi archív fájlbeli pozíciók, amely kihagyja a felvétel
+  nélküli időt (a felvétel nélküli időben elhangzott sorok kimaradnak az
+  SRT- és WebVTT-fájlból; ha a napról nincs felvétel, az idők 00:00 UTC-től
+  számítanak). A szövegen belüli üres sorokat, amelyek idő előtt lezárnák a
+  feliratot, eltávolítja.
 - Az Archívum szakaszban „A nap átirata” panel lejátszás közben kiemeli az
   aktuális sort, és egy sor időgombja onnan indítja a lejátszást.
 - A napi archív jegyzet ÁTIRAT (TRANSCRIPT) részt kap (UTC, pozíció a
@@ -1162,7 +1168,9 @@ beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezér
   változatban) a feltöltött jegyzet soha nem tartalmaz átiratot. A helyi
   jegyzet mindig tartalmazza.
 - Keresés: egyetlen mező (Keresés szakasz,
-  `GET /api/search?q=&station=&from=&to=`, Telegram `/search SZÖVEG [ID]`)
+  `GET /api/search?q=&station=&from=&to=`, Telegram `/search SZÖVEG [ID]`; a
+  záró számot csak akkor tekinti állomásazonosítónak, ha létezik ilyen
+  állomás, a `/search "Apollo 11"` pedig a szövegben tartja)
   keres az átiratok mondataiban, a számcímekben és az adáscímekben (alcímmel
   és kategóriával). Minden szónak egyeznie kell; a legalább 3 betűs szavak a
   hosszabb szavakra is illeszkednek, az ékezetek nem számítanak. A találatok
@@ -1173,7 +1181,8 @@ beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezér
   (hivatkozás, ha az `OASA_PUBLIC_URL` be van állítva) és MP3 részlet
   készítéséhez (adminoknak). Az index SQLite FTS5, ha a program a
   `sqlite_fts5` címkével készült (a Dockerfile-ok és az install.sh így
-  fordítanak), egyébként FTS4, az OASA által számolt BM25-tel; váltáskor
+  fordítanak), egyébként FTS4, az OASA által a legújabb 2000 találatra számolt BM25-tel
+  (nagyon gyakori szavak régebbi találatai kimaradhatnak); váltáskor
   induláskor újraépül. A címek 30 másodpercenként kerülnek az indexbe.
 - A motorállapot-panel mutatja a motorsorrendet, a helyi modellfájl meglétét,
   a mai Workers AI Neuronokat (felhasznált, maradék, perc) és a várólistát,
@@ -1216,9 +1225,11 @@ A szolgáltatókat az `OASA_LLM_PROVIDERS` sorrendjében próbálja (alapértelm
 2. **Helyi OpenAI-kompatibilis kiszolgáló**, például Ollama vagy a llama.cpp
    kiszolgáló: ingyenes és privát. `OASA_LLM_LOCAL_URL` (például
    `http://127.0.0.1:11434` vagy `http://127.0.0.1:8080/v1`) és
-   `OASA_LLM_LOCAL_MODEL`. Csak visszacsatolási, privát és link-local cím
-   fogadható el, ezt minden kapcsolódáskor újra ellenőrzi (a streamkereső
-   szabálya, fordítva), átirányítást nem követ.
+   `OASA_LLM_LOCAL_MODEL`. Csak visszacsatolási és privát cím fogadható el
+   (a link-local címeket, például a 169.254.169.254-et, a felhős
+   metaadat-szolgáltatásokat és a `.internal` neveket elutasítja), ezt
+   minden kapcsolódáskor újra ellenőrzi (a streamkereső szabálya, fordítva),
+   átirányítást nem követ.
 3. **Claude API** (Anthropic), nem kötelező és **fizetős**.
    `OASA_ANTHROPIC_API_KEY` (csak írható) és `OASA_LLM_MODEL_ANTHROPIC`
    (az alapértelmezett `claude-haiku-5-5` a legolcsóbb; a `claude-sonnet-5-5`
@@ -1239,8 +1250,14 @@ az Ön hálózatát.
   előadó). Az összefoglaló 3–6 mondat, 3–8 pont és témák, a végén jelzi, hogy
   gépi eredmény, és rögzíti a szolgáltatót, a modellt és a prompt verzióját.
   A hosszú anyagot előbb részenként, majd a részeket együtt foglalja össze
-  (map-reduce). Az összefoglaló nyelve állomásonként állítható, alapértelmezésben
-  a felület nyelve.
+  (map-reduce). A kész részek a futás végéig megmaradnak, így a Workers AI
+  kerete vagy sebességkorlátja miatt felfüggesztett futás onnan folytatódik,
+  és nem fizet újra értük; ha a Workers AI felfüggeszt egy futást, az
+  `OASA_LLM_PROVIDERS` következő szolgáltatója (például a `local`) veszi át,
+  és a feladat csak akkor vár, ha nincs több. A számlista csak a címmel
+  rendelkező sorokat számolja (az üres és cím nélküli metaadatot kihagyja).
+  Az összefoglaló nyelve állomásonként állítható, alapértelmezésben a felület
+  nyelve.
 - **Fordítások**: átiratok szegmensenként (az időpontok megmaradnak, így az
   SRT és a WebVTT is lefordítva készül el), összefoglalók, valamint kérésre
   számcímek és adásleírások. Célnyelvek: `OASA_LLM_TARGETS` (alapértelmezés:
@@ -1260,7 +1277,15 @@ fordításai”), alapértelmezésben mind kikapcsolva: minden lezárult UTC-nap
 hozzáadása a napi jegyzethez. Az automatikus munka egyszerre egy feladatot
 futtat, a Workers AI kereten belül, és sosem használja a fizetős Claude API-t.
 Ha egy tartománynak már van eredménye, vagy automatikus feladata hibával
-végződött, nem kerül újra sorba.
+végződött, nem kerül újra sorba. A nap összefoglalója azt is megvárja, hogy
+az automatikus átírás (ha be van kapcsolva) a nap végén túlra tervezzen, vagy
+ha egy felvételi szünet visszatartja a tervezőt, a nap után hat órát. Újra
+elkészül, ha utána a nap egy átirata elkészül, és a nap közben kézzel
+készített összefoglaló nem számít késznek.
+
+Egy átirat törlése a belőle készült összefoglalókat (a sajátját, a napét és
+az átfedő adásokét), azok fordításait és keresési bejegyzéseit is törli,
+akkor is, ha már nincs nyelvi modell beállítva.
 
 ### Kimenetek
 
@@ -1274,7 +1299,10 @@ végződött, nem kerül újra sorba.
   az Archive.org automatikus frissítési funkciója nélkül ebben a buildben a
   feltöltött jegyzet sosem tartalmaz összefoglalót.
 - Az összefoglalók és a lefordított átiratsorok a keresésben is megjelennek
-  („MI-összefoglaló vagy -fordítás” típussal).
+  („MI-összefoglaló vagy -fordítás” típussal). Egy tartomány és nyelv
+  eredményei közül csak a legújabb kereshető. Az összefoglaló találatához
+  nincs részlet (egész napot vagy adást fed le); az idővonal-hivatkozása a
+  tartomány elejét nyitja meg.
 - Az eredmények a `data.db` adatbázisban (`go_llm_results`) vannak, így az
   adatmentések tartalmazzák őket.
 

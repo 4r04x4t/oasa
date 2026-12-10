@@ -30,11 +30,21 @@ type LocalProvider struct {
 	Context int
 }
 
+// metadataAddresses are cloud instance metadata services inside private
+// ranges; they are never a language model server.
+var metadataAddresses = []netip.Addr{netip.MustParseAddr("fd00:ec2::254")}
+
 // privateAddress reports whether an address is loopback or private (RFC
-// 1918, RFC 4193 or link-local).
+// 1918 or RFC 4193). Link-local addresses (169.254.0.0/16, fe80::/10) are
+// refused: they hold the cloud metadata services, the classic SSRF target.
 func privateAddress(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	return addr.IsValid() && (addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast())
+	for _, metadata := range metadataAddresses {
+		if addr == metadata {
+			return false
+		}
+	}
+	return addr.IsValid() && (addr.IsLoopback() || addr.IsPrivate())
 }
 
 // localOnlyDialer refuses connections to public addresses.
@@ -66,7 +76,7 @@ func NewLocal(rawURL, model string) (*LocalProvider, error) {
 			return nil, errors.New("OASA_LLM_LOCAL_URL must point to a loopback or private address, not a public one")
 		}
 	} else if strings.Contains(host, ".") && !strings.HasSuffix(host, ".local") && !strings.HasSuffix(host, ".lan") &&
-		!strings.HasSuffix(host, ".internal") && !strings.HasSuffix(host, ".localhost") {
+		!strings.HasSuffix(host, ".localhost") {
 		// Names are resolved at connection time and must resolve to private
 		// addresses; public-looking domain names are refused early.
 		return nil, errors.New("OASA_LLM_LOCAL_URL must be localhost, a private IP address or a local host name")

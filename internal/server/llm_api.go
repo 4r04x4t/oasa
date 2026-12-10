@@ -442,6 +442,12 @@ func (s *Server) llmDownload(w http.ResponseWriter, r *http.Request) {
 		if format == "md" {
 			format = "txt"
 		}
+		if ref.kind == "day" && (format == "srt" || format == "vtt") {
+			if lines, err = s.dayFileLines(r.Context(), scope.station, scope.start, lines); err != nil {
+				failure(w, http.StatusInternalServerError, "The results cannot be read")
+				return
+			}
+		}
 		if format == "json" || !writeTranscript(w, name, format, lines, scope.start) {
 			failure(w, http.StatusBadRequest, "Invalid format")
 		}

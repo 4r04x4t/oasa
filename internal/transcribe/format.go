@@ -17,8 +17,17 @@ type TimedLine struct {
 }
 
 func cueText(text string) string {
-	// A cue separator inside the text would end the cue early.
-	return strings.ReplaceAll(text, "-->", "→")
+	// A cue separator inside the text would end the cue early, and so would
+	// a blank line (translations can contain one): line breaks are kept, but
+	// blank lines are removed and each line's spacing is collapsed.
+	text = strings.ReplaceAll(text, "-->", "→")
+	var lines []string
+	for _, line := range strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func clock(d time.Duration, separator string) string {

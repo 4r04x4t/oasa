@@ -216,6 +216,12 @@ func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 // summaries are summarized again. It returns the parsed summary of the last
 // call.
 func Summarize(ctx context.Context, p Provider, m Material, language string) (Summary, Usage, error) {
+	return SummarizeResumable(ctx, p, m, language, nil)
+}
+
+// SummarizeResumable is Summarize with the map step's results kept in
+// cache, so a held run resumes after its finished chunks.
+func SummarizeResumable(ctx context.Context, p Provider, m Material, language string, cache PartCache) (Summary, Usage, error) {
 	const answerTokens = 900
 	var total Usage
 	limit := chunkBudget(p, answerTokens)
@@ -237,16 +243,23 @@ func Summarize(ctx context.Context, p Provider, m Material, language string) (Su
 		var partials []string
 		for _, block := range m.Blocks {
 			for i, part := range splitText(block.Text, limit-len(m.Context)-256) {
-				id := nonce()
 				chunk := Material{Context: m.Context, Blocks: []Block{{Label: fmt.Sprintf("%s, part %d", block.Label, i+1), Text: part}}}
+				key := partKey(p, SummaryPrompt, language, "", chunk.Blocks[0].Label, m.Context, part)
+				if partial, ok := getPart(ctx, cache, key); ok {
+					partials = append(partials, partial)
+					continue
+				}
+				id := nonce()
 				answer, usage, err := p.Complete(ctx, SummarySystem(id, language), summaryPrompt(id, chunk), Options{MaxTokens: answerTokens})
 				total = total.Add(usage)
 				if err != nil {
 					return Summary{}, total, err
 				}
 				s := ParseSummary(answer)
-				partials = append(partials, "Partial summary of "+chunk.Blocks[0].Label+":\n"+s.Text+"\n- "+strings.Join(s.Points, "\n- ")+
-					"\nTopics: "+strings.Join(s.Topics, ", ")+"\n")
+				partial := "Partial summary of " + chunk.Blocks[0].Label + ":\n" + s.Text + "\n- " + strings.Join(s.Points, "\n- ") +
+					"\nTopics: " + strings.Join(s.Topics, ", ") + "\n"
+				putPart(ctx, cache, key, partial)
+				partials = append(partials, partial)
 			}
 		}
 		// Reduce: the partial summaries together become the material; when
@@ -268,20 +281,33 @@ func AskSystem(id, language string) string {
 // to the passages relevant to the question. found is false when the model
 // says the answer is not in the archive.
 func Ask(ctx context.Context, p Provider, m Material, question, language string) (answer string, found bool, total Usage, err error) {
+	return AskResumable(ctx, p, m, question, language, nil)
+}
+
+// AskResumable is Ask with the extracted passages kept in cache, so a held
+// run resumes after its finished chunks.
+func AskResumable(ctx context.Context, p Provider, m Material, question, language string, cache PartCache) (answer string, found bool, total Usage, err error) {
 	const answerTokens = 700
 	limit := chunkBudget(p, answerTokens) - len(question)
 	for depth := 0; depth < 5 && m.size() > limit; depth++ {
 		var relevant []Block
 		for _, block := range m.Blocks {
 			for i, part := range splitText(block.Text, limit-len(m.Context)-256) {
-				id := nonce()
-				system := "You extract passages from archived radio material. " + materialRules(id) +
-					" Copy, with their times, only the lines relevant to the question; reply " + NotInArchive + " if none are."
-				prompt := m.Context + "\n\n" + Delimit(id, fmt.Sprintf("%s, part %d", block.Label, i+1), part) + Delimit(id, "question", question)
-				out, usage, err := p.Complete(ctx, system, prompt, Options{MaxTokens: answerTokens})
-				total = total.Add(usage)
-				if err != nil {
-					return "", false, total, err
+				label := fmt.Sprintf("%s, part %d", block.Label, i+1)
+				key := partKey(p, AskPrompt, language, question, label, m.Context, part)
+				out, cached := getPart(ctx, cache, key)
+				if !cached {
+					id := nonce()
+					system := "You extract passages from archived radio material. " + materialRules(id) +
+						" Copy, with their times, only the lines relevant to the question; reply " + NotInArchive + " if none are."
+					prompt := m.Context + "\n\n" + Delimit(id, label, part) + Delimit(id, "question", question)
+					reply, usage, err := p.Complete(ctx, system, prompt, Options{MaxTokens: answerTokens})
+					total = total.Add(usage)
+					if err != nil {
+						return "", false, total, err
+					}
+					out = reply
+					putPart(ctx, cache, key, out)
 				}
 				if !strings.Contains(out, NotInArchive) && strings.TrimSpace(out) != "" {
 					relevant = append(relevant, Block{Label: "relevant passages of " + block.Label, Text: out})

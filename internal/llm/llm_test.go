@@ -197,7 +197,8 @@ func TestLocalProviderAndAddressRules(t *testing.T) {
 	if err != nil || text != "helyi válasz" || usage.TokensIn != 5 || got["model"] != "llama3.2" || p.External() || p.Paid() {
 		t.Fatalf("local: %q %+v %v %v", text, usage, err, got)
 	}
-	for _, bad := range []string{"http://8.8.8.8:11434", "http://example.com:11434", "ftp://127.0.0.1", "http://user:pw@127.0.0.1", "http://[2001:db8::1]:80"} {
+	for _, bad := range []string{"http://8.8.8.8:11434", "http://example.com:11434", "ftp://127.0.0.1", "http://user:pw@127.0.0.1", "http://[2001:db8::1]:80",
+		"http://169.254.169.254", "http://[fe80::1]:80", "http://[fd00:ec2::254]", "http://metadata.google.internal"} {
 		if _, err := NewLocal(bad, "m"); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
@@ -212,6 +213,9 @@ func TestLocalProviderAndAddressRules(t *testing.T) {
 	}
 	// A name resolving to a public address is refused when connecting.
 	dialer := localOnlyDialer()
+	if err := dialer.Control("tcp", "169.254.169.254:80", nil); err == nil {
+		t.Error("dialled the metadata service")
+	}
 	if err := dialer.Control("tcp", "93.184.216.34:80", nil); err == nil {
 		t.Error("dialer accepted a public address")
 	}

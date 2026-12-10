@@ -1036,7 +1036,9 @@ part it books 46.63 Neurons per audio minute, and when the budget is used up
 the job waits (`daily_budget`) until 00:00 UTC. A 429 or "capacity exceeded"
 answer is not counted; the job waits (`rate_limited`, the provider's
 Retry-After or 10 minutes) and continues. If Cloudflare reports the free
-allocation as used up, OASA treats the day as exhausted. The audio is sent as
+allocation as used up, OASA treats the day as exhausted. Refunds and
+corrections go back to the UTC day the Neurons were booked on, so a request
+that finishes after midnight cannot free up the new day's budget. The audio is sent as
 16 kHz mono 32 kbit/s MP3 in parts of 10 minutes (about 2.4 MB each), with the
 language hint of the request or station. The token is write-only in the
 settings page and is never logged; error messages never contain it.
@@ -1111,7 +1113,10 @@ music can be misjudged, so tune the thresholds on your stations.
 - Per day: `GET /api/transcription/day?station_id=&date=YYYY-MM-DD` returns
   the merged lines of all jobs (where jobs overlap, the newest wins); with
   `&download=1&format=txt|text|srt|vtt|json` it is a file whose subtitle times
-  count from 00:00 UTC, like the daily archive file.
+  are positions in the daily archive file, which leaves out unrecorded time
+  (lines spoken while nothing was recorded are left out of SRT and WebVTT;
+  without any recording of the day, times count from 00:00 UTC). Blank lines
+  inside a text, which would end a cue early, are removed.
 - The Archive section has a "Transcript of the day" pane: the current line is
   highlighted during playback, and a line's time button plays from there.
 - The daily archive notes get a TRANSCRIPT section (UTC, position in the
@@ -1121,7 +1126,9 @@ music can be misjudged, so tune the thresholds on your stations.
   rights confirmation; without that feature in this build, uploaded notes
   never contain transcripts. Local notes always do.
 - Search: one box (Search section, `GET /api/search?q=&station=&from=&to=`,
-  Telegram `/search TEXT [ID]`) covers transcript sentences, track titles and
+  Telegram `/search TEXT [ID]`; a trailing number is read as a station ID
+  only when that station exists, and `/search "Apollo 11"` keeps it in the
+  text) covers transcript sentences, track titles and
   programme titles (with subtitle and category). Every word must match;
   words of 3 or more letters also match longer words, accents are ignored.
   Results are ranked by BM25, then newest first, with a highlighted snippet,
@@ -1130,7 +1137,8 @@ music can be misjudged, so tune the thresholds on your stations.
   to open the moment (a link when `OASA_PUBLIC_URL` is set) and to make an MP3
   clip (admins). The index is SQLite FTS5 when the binary is built with the
   `sqlite_fts5` tag (the Dockerfiles and install.sh do), otherwise FTS4 with
-  BM25 computed by OASA; switching rebuilds it at startup. Titles are
+  BM25 computed by OASA over the newest 2000 matches (older matches of very
+  common words can be missed); switching rebuilds it at startup. Titles are
   indexed every 30 seconds.
 - The engine status panel shows the engine order, whether the local model
   file exists, today's Workers AI Neurons (used, left, minutes) and the queue,
@@ -1173,9 +1181,10 @@ Providers are tried in the order of `OASA_LLM_PROVIDERS` (default
 2. **Local OpenAI-compatible server**, such as Ollama or the llama.cpp
    server: free and private. `OASA_LLM_LOCAL_URL` (for example
    `http://127.0.0.1:11434` or `http://127.0.0.1:8080/v1`) and
-   `OASA_LLM_LOCAL_MODEL`. Only loopback, private and link-local addresses
-   are accepted, checked again on every connection (the stream finder's
-   rule, inverted), and redirects are refused.
+   `OASA_LLM_LOCAL_MODEL`. Only loopback and private addresses are accepted
+   (link-local addresses such as 169.254.169.254, cloud metadata services
+   and `.internal` names are refused), checked again on every connection
+   (the stream finder's rule, inverted), and redirects are refused.
 3. **Claude API** (Anthropic), optional and **paid**.
    `OASA_ANTHROPIC_API_KEY` (write-only) and `OASA_LLM_MODEL_ANTHROPIC`
    (`claude-haiku-5-5`, the default, costs least; `claude-sonnet-5-5` is the
@@ -1196,6 +1205,12 @@ network.
   points and topics, ends with a notice that it is machine-generated, and
   records its provider, model and prompt version. Long material is summarized
   in parts first and the parts are then summarized together (map-reduce).
+  Finished parts are kept until the run ends, so a run held by the Workers
+  AI budget or a rate limit resumes after them instead of paying again; when
+  Workers AI holds a run, the next provider in `OASA_LLM_PROVIDERS` (for
+  example `local`) takes over, and the job waits only when none is left.
+  The tracklist counts only rows with a title (blank and no-title metadata
+  is left out).
   The summary language is a per-station setting; by default the interface
   language.
 - **Translations** of transcripts segment by segment (times are kept, so SRT
@@ -1216,7 +1231,15 @@ UTC day once its transcripts exist (looking back three days), translate new
 transcripts into chosen languages, and add the day's summary to the daily
 notes. Automatic work runs one job at a time, within the Workers AI budget,
 and never on the paid Claude API. A range that has a result, or whose
-automatic job failed, is not queued again.
+automatic job failed, is not queued again. A day summary also waits until
+automatic transcription (when it is on) has planned past the day's end, or
+six hours after the day if a recording gap holds the planner back. It is
+made again when a transcript of the day is finished after it, and a summary
+made by hand while the day was still running does not count as done.
+
+Deleting a transcript also deletes the summaries made from it (its own, the
+day's and overlapping programmes'), their translations and their search
+entries, even when no language model is configured any more.
 
 ### Outputs
 
@@ -1229,7 +1252,9 @@ automatic job failed, is not queued again.
   opt-in and rights confirmation as the transcript; without the Archive.org
   auto-update feature in this build, uploaded notes never contain summaries.
 - Summaries and translated transcript lines are part of the search (kind "AI
-  summary or translation").
+  summary or translation"). Only the newest result of a range and language
+  is searchable. A summary hit has no clip (it covers a whole day or
+  programme); its timeline link opens the range's start.
 - Results are stored in `data.db` (`go_llm_results`), so data backups include
   them.
 

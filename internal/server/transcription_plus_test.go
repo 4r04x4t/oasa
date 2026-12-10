@@ -514,7 +514,14 @@ func TestTelegramSearch(t *testing.T) {
 			}
 		}
 	}
-	if r := reply("search", "2 hírek"); r.Text != "Nincs találat erre: „hírek”." {
+	// Without a station 2, the trailing number is part of the text.
+	if r := reply("search", "2 hírek"); r.Text != "Nincs találat erre: „hírek 2”." {
+		t.Fatalf("no such station: %q", r.Text)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(2,'Other','other','https://invalid.example','2026-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	if r := reply("search", "2 hírek"); r.Text != "Nincs találat erre: „hírek”.\nCsak a(z) 2. állomásban kerestem. Számra végződő szöveg kereséséhez tegye idézőjelbe: /search \"hírek 2\"" {
 		t.Fatalf("other station: %q", r.Text)
 	}
 	if r := reply("search", "0 !!"); r.Text != "Használat: /search SZÖVEG [ID]" {
@@ -559,8 +566,10 @@ func TestDayTranscriptOutputsAndUploadGate(t *testing.T) {
 	if err != nil || len(lines) != 2 || lines[0].Text != "új 0" || lines[1].Text != "régi 1" {
 		t.Fatalf("day lines=%+v err=%v", lines, err)
 	}
+	// Recording starts at 12:00, so the cue times are positions in the day
+	// file, which begins then.
 	w := call(s, http.MethodGet, "/api/transcription/day?station_id=1&date=2026-01-01&format=srt&download=1", "viewer", "")
-	if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "1\n12:00:01,000 --> 12:00:02,000\núj 0\n") ||
+	if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "1\n00:00:01,000 --> 00:00:02,000\núj 0\n") ||
 		!strings.Contains(w.Header().Get("Content-Disposition"), "transcript-1-20260101.srt") {
 		t.Fatalf("srt=%d %q", w.Code, w.Body)
 	}

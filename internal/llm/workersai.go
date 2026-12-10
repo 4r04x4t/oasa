@@ -125,23 +125,23 @@ func (w *WorkersAIProvider) Estimate(system, prompt string, opts Options) float6
 }
 
 // reserve books n Neurons, or returns a hold until the next reset.
-func (w *WorkersAIProvider) reserve(ctx context.Context, n float64) error {
+func (w *WorkersAIProvider) reserve(ctx context.Context, n float64) (aibudget.Reservation, error) {
 	if w.Budget == nil {
-		return nil
+		return aibudget.Reservation{}, nil
 	}
-	ok, reset, err := w.Budget.Reserve(ctx, n)
+	reserved, ok, reset, err := w.Budget.Reserve(ctx, n)
 	if err != nil {
-		return err
+		return aibudget.Reservation{}, err
 	}
 	if !ok {
-		return &BudgetHoldError{Until: reset}
+		return aibudget.Reservation{}, &BudgetHoldError{Until: reset}
 	}
-	return nil
+	return reserved, nil
 }
 
 // settle corrects the reservation after a call: a refused request is
 // refunded, a used-up allocation exhausts today's budget.
-func (w *WorkersAIProvider) settle(ctx context.Context, reserved float64, used float64, err error) {
+func (w *WorkersAIProvider) settle(ctx context.Context, reserved aibudget.Reservation, used float64, err error) {
 	if w.Budget == nil {
 		return
 	}
@@ -252,7 +252,8 @@ func (w *WorkersAIProvider) run(ctx context.Context, model string, body any) (wo
 
 func (w *WorkersAIProvider) Complete(ctx context.Context, system, prompt string, opts Options) (string, Usage, error) {
 	estimate := w.Estimate(system, prompt, opts)
-	if err := w.reserve(ctx, estimate); err != nil {
+	reserved, err := w.reserve(ctx, estimate)
+	if err != nil {
 		return "", Usage{}, err
 	}
 	result, err := w.run(ctx, w.ChatModel, map[string]any{"messages": []map[string]string{
@@ -277,7 +278,7 @@ func (w *WorkersAIProvider) Complete(ctx context.Context, system, prompt string,
 	}
 	rate, _ := RateFor(w.ChatModel)
 	usage.Neurons = rate.Neurons(usage.TokensIn, usage.TokensOut)
-	w.settle(ctx, estimate, usage.Neurons, err)
+	w.settle(ctx, reserved, usage.Neurons, err)
 	if err != nil {
 		return "", Usage{}, err
 	}
@@ -293,7 +294,8 @@ func (w *WorkersAIProvider) Translate(ctx context.Context, text, from, to string
 	}
 	rate, _ := RateFor(w.TranslateModel)
 	estimate := rate.Neurons(EstimateTokens(text)+8, 2*EstimateTokens(text)+16)
-	if err := w.reserve(ctx, estimate); err != nil {
+	reserved, err := w.reserve(ctx, estimate)
+	if err != nil {
 		return "", Usage{}, err
 	}
 	result, err := w.run(ctx, w.TranslateModel, map[string]string{"text": text, "source_lang": from, "target_lang": to})
@@ -305,7 +307,7 @@ func (w *WorkersAIProvider) Translate(ctx context.Context, text, from, to string
 		usage.TokensIn, usage.TokensOut = EstimateTokens(text), EstimateTokens(*result.TranslatedText)
 		usage.Neurons = rate.Neurons(usage.TokensIn, usage.TokensOut)
 	}
-	w.settle(ctx, estimate, usage.Neurons, err)
+	w.settle(ctx, reserved, usage.Neurons, err)
 	if err != nil {
 		return "", Usage{}, err
 	}
