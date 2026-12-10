@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -42,6 +43,16 @@ type Worker struct {
 	StallAfter time.Duration
 	Logger     *log.Logger
 	OnEvent    func(state string, err error)
+	// OnSource reports the probed source and the chosen encoding before each
+	// capture attempt.
+	OnSource func(info SourceInfo, decision string)
+}
+
+func (w *Worker) ffmpeg() string {
+	if w.FFmpeg == "" {
+		return "ffmpeg"
+	}
+	return w.FFmpeg
 }
 
 func (w *Worker) ffprobe() string {
@@ -62,6 +73,32 @@ func (station Station) copiesSource() bool {
 	return station.Profile == Copy || station.Profile == "" && station.Mode == "bypass"
 }
 
+// probeRequired reports whether the encoding cannot be chosen without the
+// source codec. Fixed Opus profiles probe opportunistically to avoid exceeding
+// the source bit rate; legacy transcoding keeps its explicit settings.
+func (station Station) probeRequired() bool {
+	return station.copiesSource() || station.Profile == Auto || station.Profile == AutoCompact
+}
+
+func (station Station) probeUseful() bool {
+	return station.probeRequired() || station.Profile != ""
+}
+
+func (station Station) plan(info SourceInfo) (Plan, error) {
+	if station.Profile != "" {
+		return station.Profile.Plan(info)
+	}
+	args, ext, err := LegacyEncoding(station.Mode, station.Codec, station.Bitrate, info.Codec)
+	if err != nil {
+		return Plan{}, err
+	}
+	decision := "copy"
+	if station.Mode != "bypass" {
+		decision = "legacy " + station.Codec + " " + station.Bitrate
+	}
+	return Plan{Args: args, Ext: ext, Decision: decision}, nil
+}
+
 func (w *Worker) logf(format string, args ...any) {
 	if w.Logger != nil {
 		w.Logger.Printf(format, args...)
@@ -79,7 +116,7 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 		return errors.New("station URL must be HTTP or HTTPS")
 	}
 	codec := station.SourceCodec
-	if codec == "" && station.copiesSource() {
+	if codec == "" {
 		codec = "mp3"
 	}
 	_, _, err = station.encoding(codec)
@@ -115,17 +152,23 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 			w.OnEvent("connecting", nil)
 		}
 		started := time.Now()
-		source := station.SourceCodec
+		info := SourceInfo{Codec: station.SourceCodec}
 		var runErr error
-		if source == "" && station.copiesSource() {
-			source, runErr = w.probeSource(ctx, station.URL)
+		if info.Codec == "" && station.probeUseful() {
+			info, runErr = w.probeSource(ctx, station.URL)
+			if runErr != nil && !station.probeRequired() {
+				w.logf("station %d source probe failed; using the profile without a bit-rate cap", station.ID)
+				info, runErr = SourceInfo{}, nil
+			}
 		}
 		if runErr == nil {
-			var encoding []string
-			var ext string
-			encoding, ext, runErr = station.encoding(source)
+			var plan Plan
+			plan, runErr = station.plan(info)
 			if runErr == nil {
-				runErr = w.capture(ctx, root, station, binary, encoding, ext)
+				if w.OnSource != nil {
+					w.OnSource(info, plan.Decision)
+				}
+				runErr = w.capture(ctx, root, station, binary, plan.Args, plan.Ext)
 			}
 		}
 		if err := runErr; err != nil {
@@ -160,22 +203,57 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 	return nil
 }
 
-func (w *Worker) probeSource(ctx context.Context, source string) (string, error) {
+func (w *Worker) probeSource(ctx context.Context, source string) (SourceInfo, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, w.ffprobe(), "-v", "error", "-rw_timeout", "8000000",
-		"-protocol_whitelist", "http,https,tcp,tls,crypto", "-select_streams", "a:0", "-show_entries", "stream=codec_name",
-		"-of", "default=noprint_wrappers=1:nokey=1", source)
+		"-protocol_whitelist", "http,https,tcp,tls,crypto", "-select_streams", "a:0",
+		"-show_entries", "stream=codec_name,bit_rate,channels,sample_rate:format=bit_rate", "-of", "json", source)
 	output, err := cmd.Output()
 	if err != nil {
-		return "", errors.New("source audio codec probe failed")
+		return SourceInfo{}, errors.New("source audio probe failed")
 	}
-	codec := strings.TrimSpace(string(output))
-	if _, _, err := Copy.Encoding(codec); err != nil {
-		return "", err
-	}
-	return codec, nil
+	return parseProbe(output)
 }
+
+// parseProbe reads ffprobe JSON output. Implausible numeric values are
+// treated as unknown rather than trusted.
+func parseProbe(data []byte) (SourceInfo, error) {
+	var probe struct {
+		Streams []struct {
+			Codec      string `json:"codec_name"`
+			BitRate    string `json:"bit_rate"`
+			Channels   int    `json:"channels"`
+			SampleRate string `json:"sample_rate"`
+		} `json:"streams"`
+		Format struct {
+			BitRate string `json:"bit_rate"`
+		} `json:"format"`
+	}
+	if len(data) > 64*1024 || json.Unmarshal(data, &probe) != nil || len(probe.Streams) == 0 {
+		return SourceInfo{}, errors.New("source audio probe returned no audio stream")
+	}
+	stream := probe.Streams[0]
+	if !probeCodec.MatchString(stream.Codec) {
+		return SourceInfo{}, errors.New("source audio probe returned an invalid codec")
+	}
+	info := SourceInfo{Codec: stream.Codec}
+	for _, value := range []string{stream.BitRate, probe.Format.BitRate} {
+		if rate, err := strconv.ParseInt(value, 10, 64); err == nil && rate >= 8000 && rate <= 10000000 {
+			info.BitRate = rate
+			break
+		}
+	}
+	if stream.Channels >= 1 && stream.Channels <= 16 {
+		info.Channels = stream.Channels
+	}
+	if rate, err := strconv.Atoi(stream.SampleRate); err == nil && rate >= 8000 && rate <= 384000 {
+		info.SampleRate = rate
+	}
+	return info, nil
+}
+
+var probeCodec = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 
 // archiveRoot ensures a pre-existing station directory isn't a symlink escape.
 func archiveRoot(root, slug string) (string, error) {
@@ -206,6 +284,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	pattern := filepath.Join(dir, "segment-%09d"+ext)
 	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1", "-rw_timeout", "15000000", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-i", station.URL, "-map", "0:a:0", "-vn"}
 	args = append(args, encoding...)
+	args = append(args, interruptionSafeOutput(ext)...)
 	args = append(args, "-f", "segment", "-segment_time", strconv.Itoa(station.SegmentSeconds), "-reset_timestamps", "1",
 		"-segment_list", list, "-segment_list_type", "csv", pattern)
 	cmd := exec.Command(binary, args...)
@@ -302,6 +381,14 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			w.logf("station %d indexing finalized segments: %v", station.ID, err)
 		}
 	}
+	// salvage runs only after FFmpeg has exited, so no file is still written.
+	salvage := func() {
+		salvageCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		if err := salvageRun(salvageCtx, w.DB, root, station.ID, dir, binary, w.ffprobe()); err != nil {
+			w.logf("station %d salvaging the end of an interrupted run: %v", station.ID, err)
+		}
+	}
 	drain := func() error {
 		if anchors == nil {
 			return nil
@@ -328,9 +415,11 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			}
 		case err := <-done:
 			if anchorErr := drain(); anchorErr != nil {
+				salvage()
 				return anchorErr
 			}
 			index()
+			salvage()
 			if err == nil {
 				return errors.New("stream ended")
 			}
@@ -360,11 +449,27 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	}
 	if errors.Is(cause, ctx.Err()) {
 		if err := drain(); err != nil {
+			salvage()
 			return err
 		}
 	}
 	index()
+	salvage()
 	return cause
+}
+
+// interruptionSafeOutput makes FFmpeg hand every packet to the operating
+// system instead of holding up to 32 KiB in its own buffer, so a killed FFmpeg
+// leaves a readable partial segment. Ogg pages (Opus, Vorbis) are closed every
+// 0.5 s, which bounds the loss to about half a second at roughly 0.5 kbit/s of
+// extra container overhead. Data in the page cache can still be lost on power
+// failure until the segment is closed and synced.
+func interruptionSafeOutput(ext string) []string {
+	options := "flush_packets=1"
+	if ext == ".opus" || ext == ".ogg" {
+		options += ":page_duration=500000"
+	}
+	return []string{"-flush_packets", "1", "-segment_format_options", options}
 }
 
 func totalAudioBytes(dir, ext string) (int64, error) {

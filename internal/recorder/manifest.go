@@ -80,71 +80,122 @@ func saveCheckpoint(dir string, anchor runAnchor, first bool) error {
 	return d.Sync()
 }
 
-// indexManifest indexes only entries FFmpeg has written as complete. In the
-// absence of a durable anchor no UTC timestamp is invented.
-func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64, dir, ffprobe string, seen map[string]bool) error {
+type manifestRow struct {
+	name       string
+	start, end float64
+}
+
+func readAnchor(dir string) (runAnchor, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "run.json"))
 	if err != nil {
-		return fmt.Errorf("run anchor unavailable: %w", err)
+		return runAnchor{}, fmt.Errorf("run anchor unavailable: %w", err)
 	}
 	var anchor runAnchor
 	if err := json.Unmarshal(data, &anchor); err != nil || anchor.Version != 1 || anchor.UTC.IsZero() || anchor.TrustedUS < 0 {
-		return errors.New("invalid run anchor")
+		return runAnchor{}, errors.New("invalid run anchor")
 	}
+	return anchor, nil
+}
+
+// readManifest returns the rows FFmpeg has written for closed segments. A
+// missing manifest means no segment was closed. Rows before a malformed row are
+// returned together with the error.
+func readManifest(dir string) ([]manifestRow, error) {
 	list, err := os.Open(filepath.Join(dir, "segments.csv"))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer list.Close()
 	info, err := list.Stat()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if info.Size() > 16*1024*1024 {
-		return errors.New("segment manifest exceeds 16 MiB")
+		return nil, errors.New("segment manifest exceeds 16 MiB")
 	}
 	reader := csv.NewReader(io.LimitReader(list, 16*1024*1024))
 	reader.FieldsPerRecord = 3
-	var failures []error
+	var rows []manifestRow
 	for {
 		row, err := reader.Read()
 		if errors.Is(err, io.EOF) {
-			break
+			return rows, nil
 		}
 		if err != nil {
-			return errors.Join(append(failures, fmt.Errorf("invalid segment manifest: %w", err))...)
+			return rows, fmt.Errorf("invalid segment manifest: %w", err)
 		}
 		if !segmentName.MatchString(row[0]) {
-			return errors.Join(append(failures, errors.New("unsafe segment manifest filename"))...)
+			return rows, errors.New("unsafe segment manifest filename")
 		}
 		start, err1 := strconv.ParseFloat(strings.TrimSpace(row[1]), 64)
 		end, err2 := strconv.ParseFloat(strings.TrimSpace(row[2]), 64)
 		if err1 != nil || err2 != nil || math.IsNaN(start) || math.IsNaN(end) || math.IsInf(start, 0) || math.IsInf(end, 0) || start < 0 || end <= start || end > (30*24*time.Hour).Seconds() {
-			return errors.Join(append(failures, fmt.Errorf("invalid media timestamps for %s", row[0]))...)
+			return rows, fmt.Errorf("invalid media timestamps for %s", row[0])
 		}
-		if end > float64(anchor.TrustedUS)/1e6 {
+		rows = append(rows, manifestRow{name: row[0], start: start, end: end})
+	}
+}
+
+// syncFile flushes a closed file written by FFmpeg so that an indexed
+// segment cannot be lost from the page cache by a power failure.
+func syncFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// indexManifest indexes only entries FFmpeg has written as complete. In the
+// absence of a durable anchor no UTC timestamp is invented.
+func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64, dir, ffprobe string, seen map[string]bool) error {
+	anchor, err := readAnchor(dir)
+	if err != nil {
+		return err
+	}
+	rows, manifestErr := readManifest(dir)
+	var failures []error
+	indexed := false
+	for _, row := range rows {
+		if row.end > float64(anchor.TrustedUS)/1e6 {
 			continue
 		}
-		startOffset := time.Duration(start * float64(time.Second))
-		duration := time.Duration((end - start) * float64(time.Second))
-		path := filepath.Join(dir, row[0])
-		if seen[row[0]] {
+		startOffset := time.Duration(row.start * float64(time.Second))
+		duration := time.Duration((row.end - row.start) * float64(time.Second))
+		path := filepath.Join(dir, row.name)
+		if seen[row.name] {
+			continue
+		}
+		if err := syncFile(path); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", row.name, err))
 			continue
 		}
 		if err := archive.IndexFileAtWithProbe(ctx, db, root, stationID, path, anchor.UTC.Add(startOffset), duration, ffprobe); err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", row[0], err))
+			failures = append(failures, fmt.Errorf("%s: %w", row.name, err))
 			continue
 		}
 		if err := markFinalized(ctx, db, stationID, path); err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", row[0], err))
-		} else if seen != nil {
-			seen[row[0]] = true
+			failures = append(failures, fmt.Errorf("%s: %w", row.name, err))
+		} else {
+			indexed = true
+			if seen != nil {
+				seen[row.name] = true
+			}
 		}
 	}
-	return errors.Join(failures...)
+	if indexed {
+		if err := syncDir(dir); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(append(failures, manifestErr)...)
 }
 
 func markFinalized(ctx context.Context, db *sql.DB, stationID int64, path string) error {

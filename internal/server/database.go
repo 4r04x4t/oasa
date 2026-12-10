@@ -31,7 +31,7 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		return nil, err
 	}
 	u := url.URL{Scheme: "file", Path: path}
-	dsn := u.String() + "?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL"
+	dsn := u.String() + "?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL&_synchronous=FULL"
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
@@ -112,6 +112,15 @@ CREATE TABLE IF NOT EXISTS go_archive_segment_jobs (
 CREATE TABLE IF NOT EXISTS station_profiles (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   profile TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_station_sources (
+  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+  codec TEXT NOT NULL, bit_rate INTEGER NOT NULL DEFAULT 0, channels INTEGER NOT NULL DEFAULT 0,
+  sample_rate INTEGER NOT NULL DEFAULT 0, decision TEXT NOT NULL, probed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_salvaged_segments (
+  segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+  reason TEXT NOT NULL, created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS go_transcript_jobs (
   id TEXT PRIMARY KEY, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
