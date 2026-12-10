@@ -148,6 +148,9 @@ func NewFetcher(allowPrivate bool) *Fetcher {
 		if _, err := checkURL(req.URL.String()); err != nil {
 			return err
 		}
+		if guard, ok := req.Context().Value(redirectGuardKey{}).(func(*url.URL) bool); ok && !guard(req.URL) {
+			return errDisallowedRedirect
+		}
 		return nil
 	}}
 	return f

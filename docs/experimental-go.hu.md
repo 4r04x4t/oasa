@@ -557,6 +557,33 @@ menteni külön kell.
   Directories lista csak hivatkozásként jelenik meg, a saját böngészőben
   nyílik meg; ezeket a program nem olvassa (az FMSTREAM a címeket saját
   szkriptből tölti, nem az oldalba írja).
+- **onlinestream.live** (magyar címtár, alapértelmezés szerint bekapcsolva):
+  egy keresési oldalt (`main.cgi`) olvas be, abból legfeljebb 20 csatornát
+  vesz, és csatornánként beolvassa a `play.m3u` lejátszási listát (az oldal
+  saját `s=` tokenjével), egyszerre legfeljebb négyet, hogy megkapja az
+  eredeti stream-címet; a streameket ezután a többi jelölthöz hasonlóan
+  ellenőrzi. Minden jelöltnél látszik az állomás, a csatorna száma és
+  neve (például SQ, HQ, LQ, Hi-Fi), a címtár szerinti formátum, bitráta,
+  mintavétel, műfaj és hallgatószám (most/csúcs), az egy állomáshoz tartozó
+  csatornák pedig egy csoportban jelennek meg, így a minőségek egymás mellett
+  összevethetők. A bitráta nélküli (Hi-Fi) csatorna gyakran FLAC; az
+  ellenőrzés megmutatja, mi valójában. Az OASA betartja az oldal robots.txt
+  fájlját: soha nem kéri le a `list.json`, `list.xml`, `tracklist.cgi`,
+  `songsearch.cgi`, `/redirect/`, `/hls/`, `/js/` vagy a `main.cgi` és
+  `play.m3u` kivételével bármely más útvonalat, és az ezekre mutató
+  átirányítást is elutasítja. Az oldalra magára visszamutató stream-címet
+  (lejátszási listából vagy közvetlen linkből) kihagyja, nem ellenőrzi. A
+  teljes onlinestream.live-keresésre (oldal és lejátszási listák) 25
+  másodperc jut, így a többi címtár találatainak ellenőrzésére is marad
+  idő. A teljes eredményt 10 percig gyorsítótárazza; ha egyes lejátszási
+  listák nem voltak olvashatók (időtúllépés, hálózati vagy szerverhiba,
+  megszakított keresés), a keresés megmutatja, amit talált, egy ilyen
+  megjegyzéssel: „onlinestream: 20 csatorna lejátszási listájából 3 nem volt
+  olvasható; a lista hiányos lehet”, és a következő keresés újra az oldalhoz
+  fordul. Az oldal beolvasása legfeljebb 2 MiB és 15 másodperc. Ha az oldal felépítése
+  megváltozik, a keresés „a címtár formátuma nem ismerhető fel” jelzést ad,
+  a többi címtár pedig továbbra is válaszol. A streameket mindig az eredeti
+  forrásból játsszák le; semmi nem halad át az oldalon.
 
 Minden jelöltből legfeljebb 256 KiB-ot, kb. 4 másodpercnyi adatot olvas, és
 az ffprobe hálózati hozzáférés nélkül, csak a letöltött bájtokból állapítja
@@ -608,22 +635,33 @@ feloldás után és átirányításkor is elutasítja, így a kereső nem haszn�
 belső szolgáltatások elérésére. Helyi hálózati adóhoz
 `OASA_STREAM_FINDER_ALLOW_PRIVATE=true` engedélyezi ezeket; ezt csak
 megbízható adminisztrátorok mellett kapcsolja be. A `OASA_STREAM_DIRECTORIES`
-értéke `radio-browser`, `rcast`, ezek vesszővel elválasztva, vagy `none`
-(alapértelmezés: mindkettő); `OASA_STREAM_FINDER=false` az egész funkciót
+értéke a `radio-browser`, `rcast` és `onlinestream` közül egy vagy több,
+vesszővel elválasztva, vagy `none` (alapértelmezés: mindhárom); `OASA_STREAM_FINDER=false` az egész funkciót
 kikapcsolja. A régi SHOUTcast `ICY 200 OK` válaszokat is kezeli. Ha az űrlap
 User-Agent mezője ki van töltve, az átvizsgálás ezt küldi az állomásoldalnak,
 a lejátszóknak és szkripteknek és minden jelölt streamnek (lásd
-[Egyedi User-Agent](#egyedi-user-agent)), a radio-browser.info és az rcast.net
-API-jának azonban soha.
+[Egyedi User-Agent](#egyedi-user-agent)), a radio-browser.info, az rcast.net
+és az onlinestream.live címtárnak azonban soha. Az
+`OASA_ONLINESTREAM_USER_AGENT` csak az onlinestream.live-nak küldött
+User-Agentet írja felül; üresen az általános webes adatgyűjtési User-Agent
+(`OASA_SCRAPER_USER_AGENT`) érvényes, ha be van állítva, különben az
+`oasa-stream-finder/1.0`. Egy onlinestream.live-állomás csatornái egy
+csoportban, a címtár csatornasorrendjében jelennek meg, a címtárból vett
+csatornacímkével, mintavételi frekvenciával és hallgatószámmal.
 
 Korlátok: azokat a címeket, amelyeket az oldal később JavaScriptben állít
 elő (például egy alkalmazáscsomagban lévő REST API alapcímből), nem látja;
 ilyenkor a címtárak segíthetnek. A csatornák csoportosítása névalapú
 közelítés, ezért tévesen összevonhat vagy szétválaszthat csatornákat; a
-webhely saját csatornakatalógusát nem olvassa. Egyetlen StreamTitle-minta nem
-mutatja meg, hogy a cím sosem változik. Ezeket a viselkedéseket csak
-szimulált szervereken teszteltük, a mintául szolgáló valódi állomásokon nem.
-A „működik” csak az
+webhely saját csatornakatalógusát nem olvassa (kivéve az onlinestream.live-ot,
+amely maga sorolja fel egy állomás csatornáit). Egyetlen StreamTitle-minta nem
+mutatja meg, hogy a cím sosem változik. Egy címtárkeresés legfeljebb 20
+onlinestream.live-csatornát olvas, és kérésenként 16 találatot ellenőriz, így
+mindhárom címtárral akár egy percig is tarthat. Az onlinestream.live olvasója
+a 2026 decemberi oldalfelépítéshez készült, és csak egy kis, mesterséges
+mintaoldallal van tesztelve, így az oldal átalakítása kódmódosítást igényel.
+Ezeket a viselkedéseket csak szimulált szervereken teszteltük, a mintául
+szolgáló valódi állomásokon és címtárakon nem. A „működik” csak az
 ellenőrzés pillanatára igaz; a címtárak adatai harmadik féltől származnak, és
 a talált stream rögzítésének jogszerűségét az üzemeltetőnek kell megítélnie.
 Érvénytelen fejlécet (például vezérlőkaraktert) küldő szerver jelöltje
@@ -665,19 +703,21 @@ Az egyedi értéket a rögzítés (az FFmpeg átirányításkor és HLS esetén 
 lejátszási listánál és minden szegmenskérésnél is továbbadja), a
 formátum-ellenőrzés, az ICY számcímek és a stream-kereső oldal- és
 stream-ellenőrzése, valamint a műsorújság HLS ID3-olvasója használja. A
-radio-browser.info és az rcast.net címtár-API soha nem kapja meg.
+radio-browser.info, az rcast.net és az onlinestream.live címtár soha nem
+kapja meg.
 
 **User-Agent weboldalak olvasásához:** az `OASA_SCRAPER_USER_AGENT` beállítás
 (nyomtatható ASCII, legfeljebb 256 bájt; mentéskor ellenőrizzük) megy minden
 weboldal-olvasáskor: a stream-kereső lap-, keret-, szkript- és
 lejátszásilista-olvasásainál, a műsorújság-oldalaknál és iCalendar/XMLTV
-csatornáknál, valamint a radio-browser.info és rcast.net címtár-API-nál (a
-radio-browser beszédes alkalmazásnevet kér, pl. `MyArchive/1.0
-(+https://example.org)`). A legspecifikusabb érték nyer: a stream-keresőnél
-az állomásűrlap User-Agentje (HLS ID3-olvasásnál az állomásé), utána a
-műsorújság-forrás saját `user_agent` értéke, majd ez a beállítás, végül a
-beépített `oasa-stream-finder/1.0` vagy `oasa-epg/1.0`. Az állomás
-stream-User-Agentje sosem megy a címtáraknak.
+csatornáknál, valamint a radio-browser.info, az rcast.net és az
+onlinestream.live címtárnál (a radio-browser beszédes alkalmazásnevet kér, pl.
+`MyArchive/1.0 (+https://example.org)`). A legspecifikusabb érték nyer: a
+stream-keresőnél az állomásűrlap User-Agentje (HLS ID3-olvasásnál az
+állomásé), utána a műsorújság-forrás saját `user_agent` értéke (az
+onlinestream.live-nál csak az `OASA_ONLINESTREAM_USER_AGENT`), majd ez a
+beállítás, végül a beépített `oasa-stream-finder/1.0` vagy `oasa-epg/1.0`. Az
+állomás stream-User-Agentje sosem megy a címtáraknak.
 
 Szabályok: legfeljebb 256 nyomtatható ASCII-karakter, sortörés és más
 vezérlőkarakter nélkül; a szélső szóközöket eltávolítjuk; üresen az

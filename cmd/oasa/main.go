@@ -42,6 +42,7 @@ type config struct {
 	minFree                                                                                  server.MinFree
 	streamFinder, streamFinderPrivate                                                        bool
 	streamDirectories                                                                        []string
+	onlinestreamUA                                                                           string
 	language                                                                                 string
 	encoderEffort                                                                            string
 	dailyGrace                                                                               time.Duration
@@ -199,6 +200,9 @@ func settingsFrom(get func(string) string) (config, error) {
 			return c, errors.New("OASA_EPG_DAYS_AHEAD must be a whole number from 0 to 14")
 		}
 	}
+	if c.onlinestreamUA, err = useragent.Normalize(get("OASA_ONLINESTREAM_USER_AGENT")); err != nil {
+		return c, errors.New("OASA_ONLINESTREAM_USER_AGENT may contain only printable ASCII characters, at most 256")
+	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
 		return c, errors.New("both Archive.org keys must be configured together")
 	}
@@ -330,7 +334,7 @@ func directories(value string) ([]string, error) {
 	value = strings.TrimSpace(strings.ToLower(value))
 	switch value {
 	case "":
-		return []string{"radio-browser", "rcast"}, nil
+		return []string{"radio-browser", "rcast", "onlinestream"}, nil
 	case "none":
 		return nil, nil
 	}
@@ -338,8 +342,8 @@ func directories(value string) ([]string, error) {
 	seen := map[string]bool{}
 	for _, field := range strings.Split(value, ",") {
 		field = strings.TrimSpace(field)
-		if field != "radio-browser" && field != "rcast" {
-			return nil, errors.New("OASA_STREAM_DIRECTORIES accepts radio-browser, rcast or none")
+		if field != "radio-browser" && field != "rcast" && field != "onlinestream" {
+			return nil, errors.New("OASA_STREAM_DIRECTORIES accepts radio-browser, rcast, onlinestream or none")
 		}
 		if !seen[field] {
 			seen[field] = true
@@ -541,6 +545,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		// and directory APIs; a station form's User-Agent still wins.
 		fetcher.UserAgent = cfg.scraperUserAgent
 		app.StreamFinder = streamfind.NewFinder(fetcher, cfg.ffprobe, cfg.streamDirectories)
+		app.StreamFinder.OnlinestreamUserAgent = cfg.onlinestreamUA
 	}
 	if cfg.epg {
 		filesDir := filepath.Join(cfg.storage, "epg")

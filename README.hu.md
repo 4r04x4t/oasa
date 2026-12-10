@@ -85,10 +85,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   letölthetők (50 MB-ig fájlként a csevegésben, a nagyobbak Archive.org- vagy
   24 órás linkként).
 - Stream-cím kereső az állomásűrlapon: az állomás weboldalából vagy név
-  alapján a radio-browser.info és rcast.net címtárakból keres, a jelölteket
-  rövid beolvasással ellenőrzi (kodek, bitráta, élő-e, küld-e számcímeket);
-  a találatokat csatornánként, a bitráta-változatokat egymás mellett mutatja.
-  Privát hálózatot nem
+  alapján a radio-browser.info, rcast.net és onlinestream.live címtárakból
+  keres, a jelölteket rövid beolvasással ellenőrzi (kodek, bitráta, élő-e,
+  küld-e számcímeket); a találatokat csatornánként, a bitráta-változatokat és
+  egy állomás címtárbeli csatornáit egymás mellett mutatja. Privát hálózatot nem
   ér el, semmit nem ment; részletek:
   [stream-cím keresése](docs/experimental-go.hu.md#stream-cím-keresése).
 - Kísérleti rögzítésfigyelés: a hitelesített állapotjelzés és opcionális

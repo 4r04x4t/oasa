@@ -526,6 +526,31 @@ separate step.
   Directories lists appear only as links and open in your own browser; the
   program does not read them (FMSTREAM loads the URLs from its own script
   rather than writing them into the page).
+- **onlinestream.live** (Hungarian directory, on by default): one search
+  page (`main.cgi`) is read, up to 20 channels are taken from it, and each
+  channel's `play.m3u` playlist (with the page's own `s=` token) is read, at
+  most four at a time, to get the original stream address; the streams are
+  then checked like any other candidate. Each candidate shows the station,
+  the channel number and label (for example SQ, HQ, LQ, Hi-Fi), the
+  directory's format, bitrate, sample rate, genre and listeners (now/peak),
+  and the channels of one station are grouped together so the qualities can
+  be compared side by side. A channel without a bitrate (Hi-Fi) is often
+  FLAC; the check shows what it really is. OASA respects the site's
+  robots.txt: it never requests `list.json`, `list.xml`, `tracklist.cgi`,
+  `songsearch.cgi`, `/redirect/`, `/hls/`, `/js/` or any path other than
+  `main.cgi` and `play.m3u`, and refuses redirects to them. A stream
+  address that points back to the site itself (from a playlist or a direct
+  link) is skipped, never checked. The whole onlinestream.live search,
+  page and playlists, has 25 seconds, so the other directories' hits keep
+  time for their checks. Complete results are cached for 10 minutes; when
+  some playlists could not be read (timeout, network or server error, a
+  cancelled search) the search shows what it found with a note such as
+  "onlinestream: 3 of 20 channel playlists could not be read; the list may
+  be incomplete", and the next search asks the site again. The page read is
+  capped at 2 MiB and 15 seconds. If
+  the page layout changes, the search reports "directory format not
+  recognised" and the other directories still answer. Streams are always
+  played from the original source; nothing passes through the site.
 
 From each candidate it reads at most 256 KiB, about 4 seconds of data, and
 ffprobe determines the codec, bitrate, channel count and sample rate from the
@@ -574,21 +599,34 @@ nothing. Loopback, private, link-local and other non-public addresses are
 rejected both after resolution and on redirects, so the finder cannot be used
 to reach internal services. For a station on the local network,
 `OASA_STREAM_FINDER_ALLOW_PRIVATE=true` allows these; only enable it when all
-administrators are trusted. `OASA_STREAM_DIRECTORIES` is `radio-browser`,
-`rcast`, both separated by a comma, or `none` (default: both);
+administrators are trusted. `OASA_STREAM_DIRECTORIES` lists `radio-browser`,
+`rcast` and `onlinestream`, separated by commas, or is `none` (default: all
+three);
 `OASA_STREAM_FINDER=false` disables the whole feature. Old SHOUTcast
 `ICY 200 OK` responses are also handled. If the form's User-Agent field is
 filled in, the scan sends that value to the station page, its players and
 scripts and every candidate stream (see [Custom User-Agent](#custom-user-agent)),
-but never to the radio-browser.info or rcast.net APIs.
+but never to the radio-browser.info, rcast.net or onlinestream.live
+directories. `OASA_ONLINESTREAM_USER_AGENT` overrides the User-Agent sent to
+onlinestream.live only; empty means the general web-scraping User-Agent
+(`OASA_SCRAPER_USER_AGENT`) when one is set, otherwise
+`oasa-stream-finder/1.0`. The channels of one onlinestream.live station are
+shown in one group, in the directory's channel order, with the channel
+label, sample rate and listener counts from the directory.
 
 Limitations: it does not see URLs that a page builds later in JavaScript
 (for example from a REST API base address in an app bundle); the directories
 may help in that case. Channel grouping is a name heuristic and can join or
-split channels wrongly; it does not read a site's own channel catalog. A
-single StreamTitle sample cannot show that a title never changes. These
-behaviours are tested only against simulated servers, not against the real
-stations they were modelled on. "Works" is only true
+split channels wrongly; it does not read a site's own channel catalog (except
+for onlinestream.live, which lists a station's channels itself). A single
+StreamTitle sample cannot show that a title never changes. A directory
+search reads at most 20 onlinestream.live channels and checks 16 hits per
+request, so a search with all three directories can take up to a minute. The
+onlinestream.live reader was written against the page layout seen in
+December 2026 and is tested only with a small synthetic page, so a redesign
+of the site needs a code update. These behaviours are tested only against
+simulated servers, not against the real stations and directories they were
+modelled on. "Works" is only true
 at the moment of the check; directory data comes from third parties, and the
 operator must judge whether recording the found stream is lawful.
 A candidate from a server that sends an invalid header (for example a control
@@ -628,20 +666,21 @@ existing station), nothing changes:
 A custom value is used for the recording (FFmpeg passes it on redirects and,
 for HLS, on the playlist and every segment request), the format check, the ICY
 track titles, the HLS ID3 reader of the programme guide and the stream
-finder's page and stream checks. It is never sent to the radio-browser.info
-or rcast.net directory APIs.
+finder's page and stream checks. It is never sent to the radio-browser.info,
+rcast.net or onlinestream.live directories.
 
 **User-Agent for web scraping:** the setting `OASA_SCRAPER_USER_AGENT`
 (printable ASCII, at most 256 bytes; checked when saved) is sent whenever
 OASA reads web pages: the stream finder's page, frame, script and playlist
 reads, programme guide pages and iCalendar/XMLTV feeds, and the
-radio-browser.info and rcast.net directory APIs (radio-browser asks
-applications for a descriptive name, such as `MyArchive/1.0
-(+https://example.org)`). The most specific value wins: the station form's
-User-Agent for the stream finder (and the station's for HLS ID3 reading),
-then a programme source's own `user_agent`, then this setting, then the
-built-in `oasa-stream-finder/1.0` or `oasa-epg/1.0`. A station's stream
-User-Agent is never sent to the directories.
+radio-browser.info, rcast.net and onlinestream.live directories
+(radio-browser asks applications for a descriptive name, such as
+`MyArchive/1.0 (+https://example.org)`). The most specific value wins: the
+station form's User-Agent for the stream finder (and the station's for HLS
+ID3 reading), then a programme source's own `user_agent` (or, for
+onlinestream.live only, `OASA_ONLINESTREAM_USER_AGENT`), then this setting,
+then the built-in `oasa-stream-finder/1.0` or `oasa-epg/1.0`. A station's
+stream User-Agent is never sent to the directories.
 
 Rules: at most 256 printable ASCII characters, no line breaks or other control
 characters; surrounding spaces are removed; empty means the defaults. The

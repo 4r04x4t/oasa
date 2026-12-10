@@ -1,0 +1,70 @@
+<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8"><title>Synthetic directory fixture</title></head><body>
+<!-- A small synthetic page with the shape of an onlinestream.live search
+     result: invented stations, names, tokens and numbers. {{STREAM}} is
+     replaced by the test stream server. -->
+<p><a href="/list.json">JSON</a> <a href="/list.xml">XML</a> <a href="/js/app.js">app</a></p>
+<div class="lista"><table><tbody>
+<tr class="lista_head_row"><th class="info">Infó</th><th class="allomasnev left">Állomás neve</th></tr>
+<tr class="lista_paratlan_sor">
+<td class="sorszam">1.</td>
+<td class="info"><a class="ajax_link" href="/teszt-radio/online/101-1" data-ajax_link="/info.cgi?id=101&ch=1&mode=ajax">i</a></td>
+<td class="letoltes"><ul class="dropdown-menu"><li class="dropdown-header">Összes csatorna:</li>
+<li><a href="/play.m3u?s=tok123&id=101&ext=.m3u"><span class="m3u"></span></a></li></ul></td>
+<td class="allomasnev"><p class="allomasnev_sorszam hidden-lg">1.&nbsp;&nbsp;Teszt R&aacute;di&oacute;</p>
+<span class="allomasnev"><a target="_blank" href="jump.cgi?id=101" class="allomasnev_allomasnev hidden-xs">Teszt Rádió - Csak teszt</a></span>
+<p class="allomasnev_mufaj hidden-xs">Pop</p></td>
+<td class="minoseg"><b>3</b><span class="csati"></span></td>
+<td class="kapcs"><span class="kapcs_bold">170</span>/400</td>
+</tr>
+<tr><td class="collapse_cella" colspan="8"><div class="lista lista_collapse collapse"><table><tbody>
+<tr class="lista_collapse_paratlan_sor">
+<td class="sorszam">#1</td>
+<td class="info"><a class="ajax_link" href="/teszt-radio/online/101-1" data-ajax_link="/info.cgi?id=101&ch=1&mode=ajax">i</a></td>
+<td class="letoltes"><ul class="dropdown-menu">
+<li><a href="/play.m3u?s=tok123&amp;id=101&amp;ch=1&amp;ext=.m3u"><span class="m3u"></span></a></li>
+<li><a href="/play.pls?s=tok123&amp;id=101&amp;ch=1&amp;ext=.pls"><span class="pls"></span></a></li>
+<li><a target="_blank" href="{{STREAM}}/direct-sq.mp3"><span class="direct"></span></a></li></ul></td>
+<td class="play"><a class="audio_player_play_link" data-stream-url="play.cgi?s=tok123&id=101&ch=1">play</a></td>
+<td class="allomasnev"><p class="allomasnev_sorszam hidden-lg">#1:&nbsp;&nbsp;Csak teszt</p>
+<a target="_blank" href="/jump.cgi?id=101" class="allomasnev_allomasnev hidden-xs">Teszt Rádió SQ - Csak teszt</a>
+<p class="allomasnev_mufaj hidden-xs">Pop</p>
+<a target="_blank" href="/teszt-radio/tracklist/101-1" class="allomasnev_szamcim">Valaki - Valami</a></td>
+<td class="minoseg"><b><span class="MP3"></span></b>, <b>128</b>k<br><b>44.1</b> <span class="khz"></span></td>
+<td class="kapcs"><b>120</b>/250</td>
+</tr>
+<tr class="lista_collapse_paros_sor">
+<td class="sorszam">#2</td>
+<td class="info"><a class="ajax_link" href="/teszt-radio/online/101-2" data-ajax_link="/info.cgi?id=101&ch=2&mode=ajax">i</a></td>
+<td class="letoltes"><ul class="dropdown-menu">
+<li><a href="/play.m3u?s=tok123&amp;id=101&amp;ch=2&amp;ext=.m3u"><span class="m3u"></span></a></li></ul></td>
+<td class="allomasnev"><a target="_blank" href="/jump.cgi?id=101" class="allomasnev_allomasnev hidden-xs">Teszt Rádió LQ - Csak teszt</a>
+<p class="allomasnev_mufaj hidden-xs">Pop</p></td>
+<td class="minoseg"><b><span class="AAC"></span></b>, <b>64</b>k<br><b>48</b> <span class="khz"></span></td>
+<td class="kapcs"><b>45</b>/90</td>
+</tr>
+<tr class="lista_collapse_paratlan_sor">
+<td class="sorszam">#3</td>
+<td class="letoltes"><ul class="dropdown-menu">
+<li><a href="/redirect/play.m3u?s=tok123&amp;id=101&amp;ch=3&amp;ext=.m3u">trap</a></li>
+<li><a href="/tracklist.cgi?id=101&amp;ch=3">tracks</a></li>
+<li><a href="/play.m3u?s=tok123&amp;id=101&amp;ch=3&amp;ext=.m3u"><span class="m3u"></span></a></li>
+<li><a target="_blank" href="{{STREAM}}/hifi.flac"><span class="direct"></span></a></li></ul></td>
+<td class="allomasnev"><a target="_blank" href="/jump.cgi?id=101" class="allomasnev_allomasnev hidden-xs">Teszt Rádió Hi-Fi - Csak teszt</a></td>
+<td class="minoseg"><b><span class="FLAC"></span></b>, <br><b>44.1</b> <span class="khz"></span></td>
+<td class="kapcs"><b>5</b>/60</td>
+</tr>
+</tbody></table></div></td></tr>
+<tr class="lista_paros_sor">
+<td class="sorszam">2.</td>
+<td class="info"><a class="ajax_link" href="/minta-fm/online/202-1" data-ajax_link="/info.cgi?id=202&ch=1&mode=ajax">i</a></td>
+<td class="letoltes"><ul class="dropdown-menu">
+<li><a href="/play.m3u?s=tok123&amp;id=202&amp;ch=1&amp;ext=.m3u"><span class="m3u"></span></a></li></ul></td>
+<td class="allomasnev"><p class="allomasnev_sorszam hidden-lg">2.&nbsp;&nbsp;Minta FM</p>
+<span class="allomasnev"><a target="_blank" href="jump.cgi?id=202" class="allomasnev_allomasnev hidden-xs">Minta FM</a></span>
+<p class="allomasnev_mufaj hidden-xs">Hírek</p></td>
+<td class="minoseg"><b><span class="AACP"></span></b>, <b>96</b>k<br><b>44.1</b> <span class="khz"></span></td>
+<td class="kapcs"><span class="kapcs_bold">7</span>/?</td>
+</tr>
+</tbody></table></div>
+<p><a href="/songsearch.cgi?q=teszt">Dalkeresés</a></p>
+</body></html>

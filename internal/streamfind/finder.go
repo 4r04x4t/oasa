@@ -92,6 +92,9 @@ type Candidate struct {
 	language    string
 	// body keeps a JSON reply for the fallback scan of status data.
 	body []byte
+	// Directory holds per-channel details from a directory that lists
+	// several channels per station (onlinestream.live).
+	Directory *DirectoryInfo `json:"directory,omitempty"`
 }
 
 // Link is a directory page the operator can open in their own browser.
@@ -125,12 +128,19 @@ type Finder struct {
 	// Base URLs of the directory services; tests replace them.
 	RadioBrowserURL string
 	RcastURL        string
+	// OnlinestreamURL is the onlinestream.live base URL; tests replace it.
+	OnlinestreamURL string
+	// OnlinestreamUserAgent overrides the User-Agent sent to
+	// onlinestream.live; "" means the finder's default.
+	OnlinestreamUserAgent string
+	onlinestream          onlinestreamCache
 }
 
 // NewFinder returns a finder using the public directory services.
 func NewFinder(fetcher *Fetcher, ffprobe string, directories []string) *Finder {
 	return &Finder{Fetcher: fetcher, FFprobe: ffprobe, Directories: directories,
-		RadioBrowserURL: "https://all.api.radio-browser.info", RcastURL: "https://www.rcast.net"}
+		RadioBrowserURL: "https://all.api.radio-browser.info", RcastURL: "https://www.rcast.net",
+		OnlinestreamURL: "https://onlinestream.live"}
 }
 
 func cleanText(value string, limit int) string {
@@ -680,6 +690,8 @@ func describeError(err error) string {
 		return "Local or private network address; not checked, for security"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "Timed out"
+	case errors.Is(err, errDirectoryFormat):
+		return "directory format not recognised"
 	}
 	text := err.Error()
 	if strings.HasPrefix(text, "HTTP status ") {
@@ -720,7 +732,7 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 	)
 	for _, name := range f.Directories {
 		search, ok := map[string]func(context.Context, string) ([]Candidate, error){
-			"radio-browser": f.searchRadioBrowser, "rcast": f.searchRcast}[name]
+			"radio-browser": f.searchRadioBrowser, "rcast": f.searchRcast, "onlinestream": f.searchOnlinestream}[name]
 		if !ok {
 			continue
 		}
@@ -730,6 +742,11 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 			found, err := search(ctx, searched)
 			mu.Lock()
 			defer mu.Unlock()
+			if partial := (*partialError)(nil); errors.As(err, &partial) {
+				notes = append(notes, name+": "+partial.Error())
+				hits[name] = found
+				return
+			}
 			if err != nil {
 				notes = append(notes, fmt.Sprintf("%s: search failed (%s)", name, describeError(err)))
 				return
@@ -752,6 +769,9 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 	for i := 0; ; i++ {
 		added := false
 		for _, name := range f.Directories {
+			if name == "onlinestream" {
+				continue // its channels are added below, grouped by station
+			}
 			if i < len(hits[name]) {
 				added = true
 				c := hits[name][i]
@@ -773,6 +793,14 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 			break
 		}
 	}
+	// A multi-channel directory's channels come after the other hits (a
+	// stream already found keeps its entry and gains the channel details);
+	// they are ranked by relevance like every other hit.
+	before := len(merged)
+	merged = mergeChannelHits(merged, hits["onlinestream"])
+	for i := before; i < len(merged); i++ {
+		merged[i].relevance = relevance(searched, hint, merged[i])
+	}
 	sort.SliceStable(merged, func(i, j int) bool { return merged[i].relevance > merged[j].relevance })
 	merged = dropUnrelated(merged, searched, hint)
 	offset := max(opts.Offset, 0)
@@ -782,7 +810,8 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 		end := min(offset+searchBatch, len(merged))
 		batch, unchecked = merged[offset:end], len(merged)-end
 	}
-	candidates := f.finish(ctx, f.verifyHits(ctx, batch, opts.UserAgent), hint, opts.UserAgent)
+	// Channels of one directory station stay together, in channel order.
+	candidates := groupByStation(f.finish(ctx, f.verifyHits(ctx, batch, opts.UserAgent), hint, opts.UserAgent))
 	sort.Strings(notes)
 	result := Result{Candidates: candidates, Links: ManualLinks(searched), Notes: notes, Unchecked: unchecked}
 	if unchecked > 0 {
@@ -879,25 +908,27 @@ func (f *Finder) nameOfSite(ctx context.Context, site *url.URL, ua string) (stri
 }
 
 // verifyHits probes directory hits while keeping the directory's own data.
+// Hits are probed in list order by a pool of workers; a list longer than one
+// search batch gets twice the parallelism.
 func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []Candidate {
 	out := make([][]Candidate, len(hits))
-	sem := make(chan struct{}, parallelProbes)
+	next := make(chan int, len(hits))
+	for i := range hits {
+		next <- i
+	}
+	close(next)
+	workers := parallelProbes
+	if len(hits) > searchBatch {
+		workers *= 2
+	}
 	var wg sync.WaitGroup
-	for i, hit := range hits {
+	for range min(workers, len(hits)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			group := f.verify(ctx, found{URL: hit.URL, From: hit.Found, Score: len(hits) - i}, true, ua)
-			for j := range group {
-				group[j].Name = hit.Name
-				group[j].Homepage, group[j].Country = hit.Homepage, hit.Country
-				group[j].DirectoryCodec, group[j].DirectoryBitRate = hit.DirectoryCodec, hit.DirectoryBitRate
-				group[j].Group = hit.Group
-				group[j].relevance, group[j].countryCode, group[j].language = hit.relevance, hit.countryCode, hit.language
+			for i := range next {
+				out[i] = f.verifyHit(ctx, hits[i], len(hits)-i, ua)
 			}
-			out[i] = group
 		}()
 	}
 	wg.Wait()
@@ -912,6 +943,19 @@ func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []
 		}
 	}
 	return flat
+}
+
+// verifyHit probes one directory hit and keeps the directory's own data.
+func (f *Finder) verifyHit(ctx context.Context, hit Candidate, score int, ua string) []Candidate {
+	group := f.verify(ctx, found{URL: hit.URL, From: hit.Found, Score: score}, true, ua)
+	for j := range group {
+		group[j].Name = hit.Name
+		group[j].Homepage, group[j].Country = hit.Homepage, hit.Country
+		group[j].DirectoryCodec, group[j].DirectoryBitRate = hit.DirectoryCodec, hit.DirectoryBitRate
+		group[j].Group, group[j].Directory = hit.Group, hit.Directory
+		group[j].relevance, group[j].countryCode, group[j].language = hit.relevance, hit.countryCode, hit.language
+	}
+	return group
 }
 
 // ManualLinks are directories opened in the operator's own browser; the

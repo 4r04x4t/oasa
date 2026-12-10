@@ -93,6 +93,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   site's domain, country and language; a domain such as `kissfm.ua` can be
   searched; unrelated hits are dropped when enough related ones exist.
 
+- onlinestream.live as a stream finder directory beside radio-browser and
+  rcast: one search page is read, up to 20 channels are resolved through
+  their `play.m3u` playlists (at most four at a time) and probed like other
+  candidates. Candidates show the channel label (SQ, HQ, LQ, Hi-Fi), format,
+  bitrate, sample rate and listeners, grouped by station. Only `main.cgi`
+  and `play.m3u` are ever requested (robots.txt is respected, also on
+  redirects), and stream addresses pointing back to the site are skipped.
+  The directory search has its own 25-second budget so the other
+  directories' hits keep time for their checks. Complete results are cached
+  for 10 minutes; when some playlists cannot be read the hits are shown
+  with a note and not cached. A changed page layout fails soft with
+  "directory format not recognised". New setting
+  `OASA_ONLINESTREAM_USER_AGENT` overrides the User-Agent sent to it; empty
+  uses `OASA_SCRAPER_USER_AGENT` when set. Its channels join the grouped
+  results as one group per station, in channel order.
 - Per-station time zone (IANA name, default UTC) for display: the timeline,
   track lists, input fields, transcript list, daily notes files, Archive.org
   descriptions and Telegram replies show station time with its UTC offset
@@ -412,6 +427,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   search waits up to 30 seconds for a running one before answering 429 (now
   with `Retry-After`).
 
+- `OASA_STREAM_DIRECTORIES` accepts `onlinestream`, and its default is now
+  `radio-browser,rcast,onlinestream`, so a directory search also sends the
+  searched name to onlinestream.live; set the old value to opt out. The
+  station form notice and the setting help name the services.
 - Track list TXT downloads and Telegram `/history` and `/archives` show
   readable station-time and UTC stamps instead of raw RFC3339; the track list
   CSV gains `local_time` and `time_zone` columns at the end. Labels in the web

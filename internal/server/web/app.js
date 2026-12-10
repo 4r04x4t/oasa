@@ -1049,6 +1049,7 @@ function finderKbit(rate) {
 function describeCandidate(c) {
   const parts = [];
   parts.push(t({ audio: "audio stream", hls: "HLS", playlist: "playlist", page: "web page" }[c.kind] || "unknown"));
+  if (c.directory) parts.push(...describeChannel(c));
   let codec = finderCodec(c);
   if (codec && c.container === "ogg") codec = t("{codec} in Ogg", { codec });
   if (codec) parts.push(codec);
@@ -1200,7 +1201,11 @@ function renderFinder() {
     box.append(filter, count);
   }
   for (const { name, members } of groups.values()) {
-    members.sort((a, b) => (b.bit_rate || b.directory_bit_rate || 0) - (a.bit_rate || a.directory_bit_rate || 0));
+    // Channels of one directory station keep the directory's channel order;
+    // other variants go from the highest bit rate down.
+    const channels = members.every((c) => c.directory && c.directory.station_id === members[0].directory.station_id);
+    members.sort((a, b) => channels ? a.directory.channel - b.directory.channel
+      : (b.bit_rate || b.directory_bit_rate || 0) - (a.bit_rate || a.directory_bit_rate || 0));
     const item = document.createElement("li");
     item.className = "finder-group";
     item.dataset.search = [name, ...members.map((c) => `${c.name || ""} ${c.url} ${c.country || ""}`)].join(" ").toLowerCase();
@@ -1212,6 +1217,7 @@ function renderFinder() {
     if (country) facts.push(country.country);
     if (members.some((c) => c.same_site)) facts.push(t("served from the station's own domain"));
     if (members.length > 1) facts.push(t("{n} variants", { n: members.length }));
+    if (members.some((c) => c.directory)) facts.push(t("listed on onlinestream.live"));
     if (facts.length) item.append(" ", facts.join(" · "));
     const homepage = members.find((c) => c.homepage);
     if (homepage) {
@@ -2193,3 +2199,18 @@ loadLanguage().then(() => { initTimeline(); return request("/api/auth/me"); }).t
   return refresh().then(applyStationLink);
 }).catch((err) => { if (err.message !== t("Login required")) notice(err.message); });
 setInterval(refresh, 10000);
+
+// Channels of a multi-channel directory (onlinestream.live): the channel
+// number and label, the directory's own format, sample rate and listeners,
+// so a station's SQ, HQ, LQ and Hi-Fi channels can be compared side by side.
+function describeChannel(c) {
+  const d = c.directory;
+  const parts = [d.label ? `#${d.channel} ${d.label}` : `#${d.channel}`];
+  if (!c.codec && c.directory_codec) parts.push(`${c.directory_codec} ${t("(per directory)")}`);
+  if (!c.sample_rate && d.sample_rate) parts.push(`${d.sample_rate / 1000} kHz ${t("(per directory)")}`);
+  if (d.genre) parts.push(d.genre);
+  if (d.listeners != null) {
+    parts.push(d.listener_peak != null ? t("{n} listeners (peak {peak})", { n: d.listeners, peak: d.listener_peak }) : t("{n} listeners", { n: d.listeners }));
+  }
+  return parts;
+}
