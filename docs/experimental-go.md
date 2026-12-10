@@ -1057,7 +1057,12 @@ kept.
 Limitations: the Ogg, in-band ID3 and HLS readers were tested against local
 fakes and FFmpeg-generated Ogg FLAC only, not against real Triton, iHeart or
 Danubius streams. Burst back-dating needs `icy-br`; Ogg and in-stream ID3
-titles of the connect burst are marked `late` instead. A merge of two
+titles of the connect burst are marked `late` instead. On a server that sends
+a long connect burst, every ICY title can lead the recorded audio by about
+the burst's length (about 26 s observed on Danubius): the title connection
+reads the live edge while the recorder's connection is still behind by its
+burst. Only the titles replayed in the burst itself are back-dated today; the
+steady lead is not corrected. A merge of two
 versions of a song updates the database, but the line already written to
 the text file stays as it was.
 

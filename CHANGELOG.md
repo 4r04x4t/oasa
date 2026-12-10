@@ -688,6 +688,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Documented limitation: on Icecast servers that send a long connect burst,
+  ICY titles can lead the recorded audio by about the burst's length (about
+  26 s observed on Danubius), because the title connection reads the live
+  edge while the recorder's connection is still behind by its burst. Only
+  titles replayed in the burst itself are back-dated; the steady lead is not
+  corrected yet. See the title section of the operator guide.
 - Track statistics use the title rules of metadata-dynamics: the stored
   artist/title split (rows without one follow the station's title order),
   the "no title" and ignored markers and the stored durations; besides

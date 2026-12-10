@@ -1119,7 +1119,12 @@ Korlátok: az Ogg-, az adásba ágyazott ID3- és a HLS-olvasót csak helyi
 utánzatokkal és FFmpeg által készített Ogg FLAC-kal teszteltük, valódi
 Triton-, iHeart- vagy Danubius-adással nem. A pufferidő szerinti
 visszadátumozáshoz `icy-br` kell; az Ogg és az adásba ágyazott ID3 címek a
-kapcsolódáskor `late` jelölést kapnak. Ha egy dal két változata összevonódik,
+kapcsolódáskor `late` jelölést kapnak. Hosszú csatlakozási löketet küldő
+szerveren minden ICY-cím körülbelül a löket hosszával (Danubiuson kb. 26 s)
+megelőzheti a rögzített hangot: a címfigyelő kapcsolat az élő szélt olvassa,
+míg a rögzítő kapcsolata a saját löketével még hátrébb jár. Ma csak a
+löketben visszajátszott címek kerülnek korábbra; az állandó előresietés nem
+javítódik. Ha egy dal két változata összevonódik,
 az adatbázis frissül, de a szövegfájlba már kiírt sor marad.
 
 ### Figyelt Icecast- és SHOUTcast-szerverek
