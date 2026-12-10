@@ -1,0 +1,130 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func settingsServer(t *testing.T) (*Server, *int) {
+	t.Helper()
+	db, err := OpenDatabase(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := Bootstrap(context.Background(), db, "settingsadmin001", "correct-horse-battery"); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, "", "", false)
+	var user User
+	if err := db.QueryRow(`SELECT id,identifier,role FROM users`).Scan(&user.ID, &user.Identifier, &user.Role); err != nil {
+		t.Fatal(err)
+	}
+	s.sessions["admin"] = session{user: user, expires: time.Now().Add(time.Hour)}
+	s.sessions["viewer"] = session{user: User{ID: 99, Identifier: "viewer", Role: "viewer"}, expires: time.Now().Add(time.Hour)}
+	restarts := 0
+	env := map[string]string{"OASA_STORAGE": "/data", "OASA_LANGUAGE": "hu", "OASA_TELEGRAM_TOKEN": "123:from-environment"}
+	s.Settings = &SettingsHooks{Env: func(key string) string { return env[key] }, Restart: func() { restarts++ },
+		Validate: func(get func(string) string) error {
+			if get("OASA_MAX_RECORDERS") == "-1" {
+				return errors.New("OASA_MAX_RECORDERS must be a whole number from 0 (no limit) to 1000000")
+			}
+			return nil
+		}}
+	return s, &restarts
+}
+
+func TestSettingsPage(t *testing.T) {
+	s, restarts := settingsServer(t)
+	if code, _ := adminCallAs(t, s, "viewer", http.MethodGet, "/api/settings", ""); code != http.StatusForbidden {
+		t.Fatalf("viewer can read settings: %d", code)
+	}
+	code, out := adminCall(t, s, http.MethodGet, "/api/settings", "")
+	if code != http.StatusOK {
+		t.Fatalf("read: %d %v", code, out)
+	}
+	byKey := map[string]map[string]any{}
+	for _, raw := range out["settings"].([]any) {
+		setting := raw.(map[string]any)
+		byKey[setting["key"].(string)] = setting
+	}
+	if s := byKey["OASA_LANGUAGE"]; s["value"] != "hu" || s["source"] != "environment" {
+		t.Errorf("environment value: %v", s)
+	}
+	if s := byKey["OASA_MAX_RECORDER_CPU"]; s["value"] != "80" || s["source"] != "default" {
+		t.Errorf("default value: %v", s)
+	}
+	if s := byKey["OASA_TELEGRAM_TOKEN"]; s["value"] != nil || s["is_set"] != true {
+		t.Errorf("a secret must never be returned: %v", s)
+	}
+	if s := byKey["OASA_STORAGE"]; s["bootstrap"] != true {
+		t.Errorf("storage must be bootstrap-only: %v", s)
+	}
+	// An ordinary setting needs no password; the saved value wins over the
+	// environment.
+	if code, out := adminCall(t, s, http.MethodPost, "/api/settings", `{"values":{"OASA_LANGUAGE":"en","OASA_MAX_RECORDERS":"4"}}`); code != http.StatusOK {
+		t.Fatalf("save: %d %v", code, out)
+	}
+	_, out = adminCall(t, s, http.MethodGet, "/api/settings", "")
+	if out["restart_pending"] != true {
+		t.Error("saving should mark a restart as pending")
+	}
+	for _, raw := range out["settings"].([]any) {
+		setting := raw.(map[string]any)
+		if setting["key"] == "OASA_LANGUAGE" && (setting["value"] != "en" || setting["source"] != "web") {
+			t.Errorf("saved value: %v", setting)
+		}
+	}
+	// Protected settings and secrets need the current password.
+	for _, body := range []string{`{"values":{"OASA_RETENTION_DELETE":"true"}}`, `{"values":{"OASA_TELEGRAM_TOKEN":"456:x"}}`,
+		`{"values":{"OASA_RETENTION_DELETE":"true"},"password":"wrong"}`} {
+		if code, _ := adminCall(t, s, http.MethodPost, "/api/settings", body); code != http.StatusForbidden {
+			t.Errorf("%s without the right password: %d", body, code)
+		}
+	}
+	if code, _ := adminCall(t, s, http.MethodPost, "/api/settings", `{"values":{"OASA_RETENTION_DELETE":"true"},"password":"correct-horse-battery"}`); code != http.StatusOK {
+		t.Fatalf("protected setting with password: %d", code)
+	}
+	// Unchanged protected values need no password (saving the form again).
+	if code, _ := adminCall(t, s, http.MethodPost, "/api/settings", `{"values":{"OASA_RETENTION_DELETE":"true","OASA_LANGUAGE":"hu"}}`); code != http.StatusOK {
+		t.Fatalf("unchanged protected value: %d", code)
+	}
+	// Validation uses the same rules as startup.
+	if code, out := adminCall(t, s, http.MethodPost, "/api/settings", `{"values":{"OASA_MAX_RECORDERS":"-1"}}`); code != http.StatusBadRequest ||
+		!strings.Contains(out["detail"].(string), "OASA_MAX_RECORDERS") {
+		t.Fatalf("invalid value: %d %v", code, out)
+	}
+	for _, body := range []string{`{"values":{"OASA_STORAGE":"/elsewhere"}}`, `{"values":{"OASA_UNKNOWN":"x"}}`,
+		`{"values":{"OASA_LANGUAGE":"en\nOASA_X=1"}}`, `{}`} {
+		if code, _ := adminCall(t, s, http.MethodPost, "/api/settings", body); code != http.StatusBadRequest {
+			t.Errorf("%s accepted: %d", body, code)
+		}
+	}
+	// Reset falls back to the environment.
+	if code, _ := adminCall(t, s, http.MethodPost, "/api/settings", `{"reset":["OASA_LANGUAGE"]}`); code != http.StatusOK {
+		t.Fatal("reset")
+	}
+	saved, _ := storedSettings(context.Background(), s.DB)
+	if _, ok := saved["OASA_LANGUAGE"]; ok || saved["OASA_RETENTION_DELETE"] != "true" || saved["OASA_MAX_RECORDERS"] != "4" {
+		t.Fatalf("saved: %v", saved)
+	}
+	if code, _ := adminCall(t, s, http.MethodPost, "/api/settings/apply", `{}`); code != http.StatusAccepted {
+		t.Fatal("apply")
+	}
+	time.Sleep(500 * time.Millisecond)
+	if *restarts != 1 {
+		t.Fatalf("restart called %d times", *restarts)
+	}
+}
+
+func adminCallAs(t *testing.T, s *Server, cookie, method, path, body string) (int, map[string]any) {
+	t.Helper()
+	previous := s.sessions["admin"]
+	s.sessions["admin"] = s.sessions[cookie]
+	defer func() { s.sessions["admin"] = previous }()
+	return adminCall(t, s, method, path, body)
+}

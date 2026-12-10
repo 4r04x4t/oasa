@@ -74,6 +74,12 @@ type Server struct {
 	// OpusSpeed is the measured Opus encoding speed (times real time on one
 	// core) shown in the capacity overview; 0 if not measured.
 	OpusSpeed float64
+	// Settings connects the settings page to the running program; nil
+	// makes settings read-only.
+	Settings *SettingsHooks
+	// Telegram is set when the bot is configured.
+	Telegram        *TelegramControl
+	settingsChanged atomic.Bool
 	// DailyGrace is how long after a UTC day ends its daily archive is made
 	// (default 2 hours).
 	DailyGrace time.Duration
@@ -187,6 +193,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.stationAction(w, r)
 	case r.URL.Path == "/api/stream-finder" && r.Method == http.MethodPost:
 		s.findStream(w, r)
+	case r.URL.Path == "/api/settings" && r.Method == http.MethodGet:
+		s.settingsPage(w, r, user)
+	case r.URL.Path == "/api/settings" && r.Method == http.MethodPost:
+		s.saveSettings(w, r, user)
+	case r.URL.Path == "/api/settings/apply" && r.Method == http.MethodPost:
+		s.applySettings(w, r)
+	case r.URL.Path == "/api/telegram" && r.Method == http.MethodGet:
+		s.telegramStatus(w, r, user)
+	case r.URL.Path == "/api/telegram/webhook" && r.Method == http.MethodPost:
+		s.registerTelegramWebhook(w, r)
+	case r.URL.Path == "/api/telegram/test" && r.Method == http.MethodPost:
+		s.sendTelegramTest(w, r)
 	case r.URL.Path == "/api/capacity" && r.Method == http.MethodGet:
 		s.capacity(w, r)
 	case r.URL.Path == "/api/daily-archive" && r.Method == http.MethodGet:

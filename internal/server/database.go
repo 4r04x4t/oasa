@@ -170,6 +170,9 @@ CREATE TABLE IF NOT EXISTS go_station_streams (
   parent_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
   label TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS go_settings (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS go_station_intents (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   desired INTEGER NOT NULL CHECK(desired IN (0,1)),

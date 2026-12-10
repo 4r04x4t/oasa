@@ -3,6 +3,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"database/sql"
@@ -54,10 +55,13 @@ type Inbox struct {
 	AllowedUsers map[int64]bool
 	AllowedChats map[int64]bool
 	Admins       map[int64]bool
+	// Polling means updates are fetched with getUpdates; no webhook secret
+	// is needed then.
+	Polling bool
 }
 
 func (i *Inbox) Init(ctx context.Context) error {
-	if i.DB == nil || !webhookSecretPattern.MatchString(i.Secret) || len(i.AllowedUsers) == 0 || len(i.AllowedChats) == 0 {
+	if i.DB == nil || !i.Polling && !webhookSecretPattern.MatchString(i.Secret) || len(i.AllowedUsers) == 0 || len(i.AllowedChats) == 0 {
 		return errors.New("invalid Telegram webhook configuration")
 	}
 	_, err := i.DB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS go_telegram_inbox (
@@ -78,25 +82,42 @@ func (i *Inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if i.DB == nil {
-		http.Error(w, "inbox unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
-	var u update
-	d := json.NewDecoder(r.Body)
-	if err := d.Decode(&u); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+	if err != nil {
 		http.Error(w, "invalid update", http.StatusBadRequest)
 		return
+	}
+	switch status, message := i.Accept(r.Context(), body); status {
+	case http.StatusOK:
+		w.Header().Set("X-Oasa-Telegram-Accepted", "1")
+		w.WriteHeader(http.StatusOK)
+	default:
+		http.Error(w, message, status)
+	}
+}
+
+// Accept checks one update (as JSON) and queues it durably. It returns an
+// HTTP status: 200 when queued or already queued, 400 for invalid or
+// unsupported updates, 403 for senders or chats that are not allowed, 503
+// when the inbox cannot take it now (the caller should retry).
+func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
+	if i.DB == nil {
+		return http.StatusServiceUnavailable, "inbox unavailable"
+	}
+	if len(body) > 64*1024 {
+		return http.StatusBadRequest, "invalid update"
+	}
+	var u update
+	d := json.NewDecoder(bytes.NewReader(body))
+	if err := d.Decode(&u); err != nil {
+		return http.StatusBadRequest, "invalid update"
 	}
 	var extra any
 	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
-		http.Error(w, "invalid update", http.StatusBadRequest)
-		return
+		return http.StatusBadRequest, "invalid update"
 	}
 	if u.ID <= 0 || (u.Message == nil) == (u.Callback == nil) {
-		http.Error(w, "unsupported update", http.StatusBadRequest)
-		return
+		return http.StatusBadRequest, "unsupported update"
 	}
 	var sender *actor
 	var source *message
@@ -115,23 +136,18 @@ func (i *Inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if source == nil || sender == nil || sender.IsBot || sender.ID <= 0 || source.SenderChat != nil ||
 		!i.AllowedUsers[sender.ID] || !i.AllowedChats[source.Chat.ID] ||
 		(source.Chat.Type != "private" && source.Chat.Type != "group" && source.Chat.Type != "supergroup") {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+		return http.StatusForbidden, "forbidden"
 	}
 	if !ok {
-		http.Error(w, "unsupported command", http.StatusBadRequest)
-		return
+		return http.StatusBadRequest, "unsupported command"
 	}
 	if adminCommand(command) && !i.Admins[sender.ID] {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+		return http.StatusForbidden, "forbidden"
 	}
-	if err := i.accept(r.Context(), u.ID, sender.ID, source.Chat.ID, command, argument, callbackID); err != nil {
-		http.Error(w, "inbox unavailable", http.StatusServiceUnavailable)
-		return
+	if err := i.accept(ctx, u.ID, sender.ID, source.Chat.ID, command, argument, callbackID); err != nil {
+		return http.StatusServiceUnavailable, "inbox unavailable"
 	}
-	w.Header().Set("X-Oasa-Telegram-Accepted", "1")
-	w.WriteHeader(http.StatusOK)
+	return http.StatusOK, ""
 }
 
 func parseCommand(text, botName string) (string, string, bool) {

@@ -13,8 +13,10 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
+	oasasettings "onlineaudiostreamarchiver/internal/settings"
 	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
@@ -42,23 +45,30 @@ type config struct {
 	encoderEffort                                                                            string
 	dailyGrace                                                                               time.Duration
 	limits                                                                                   recorder.Limits
+	telegramMode, telegramWebhookURL                                                         string
 }
 
 func settings() (config, error) {
+	return settingsFrom(os.Getenv)
+}
+
+// settingsFrom builds and validates the configuration from a lookup that
+// returns each setting's effective value (see internal/settings).
+func settingsFrom(get func(string) string) (config, error) {
 	c := config{
-		storage: os.Getenv("OASA_STORAGE"), listen: os.Getenv("OASA_LISTEN"),
-		ffmpeg: os.Getenv("OASA_FFMPEG"), ffprobe: os.Getenv("OASA_FFPROBE"),
-		adminID: os.Getenv("OASA_ADMIN_ID"), adminPassword: os.Getenv("OASA_ADMIN_PASSWORD"),
-		archiveAccess: os.Getenv("OASA_ARCHIVE_ACCESS_KEY"), archiveSecret: os.Getenv("OASA_ARCHIVE_SECRET_KEY"),
-		telegramToken: os.Getenv("OASA_TELEGRAM_TOKEN"), telegramSecret: os.Getenv("OASA_TELEGRAM_SECRET"),
-		telegramBot: os.Getenv("OASA_TELEGRAM_BOT_NAME"), telegramUsers: os.Getenv("OASA_TELEGRAM_USERS"),
-		telegramChats: os.Getenv("OASA_TELEGRAM_CHATS"), telegramAdmins: os.Getenv("OASA_TELEGRAM_ADMINS"),
-		telegramWorkerSecret: os.Getenv("OASA_TELEGRAM_WORKER_SECRET"),
-		telegramAlertChats:   os.Getenv("OASA_TELEGRAM_ALERT_CHATS"),
-		backendSecret:        os.Getenv("OASA_BACKEND_SECRET"), publicURL: os.Getenv("OASA_PUBLIC_URL"),
-		whisperCLI: os.Getenv("OASA_WHISPER_CLI"), whisperModel: os.Getenv("OASA_WHISPER_MODEL"),
-		transcribeURL: os.Getenv("OASA_TRANSCRIBE_API_URL"), transcribeKey: os.Getenv("OASA_TRANSCRIBE_API_KEY"),
-		transcribeModel: os.Getenv("OASA_TRANSCRIBE_API_MODEL"),
+		storage: get("OASA_STORAGE"), listen: get("OASA_LISTEN"),
+		ffmpeg: get("OASA_FFMPEG"), ffprobe: get("OASA_FFPROBE"),
+		adminID: get("OASA_ADMIN_ID"), adminPassword: get("OASA_ADMIN_PASSWORD"),
+		archiveAccess: get("OASA_ARCHIVE_ACCESS_KEY"), archiveSecret: get("OASA_ARCHIVE_SECRET_KEY"),
+		telegramToken: get("OASA_TELEGRAM_TOKEN"), telegramSecret: get("OASA_TELEGRAM_SECRET"),
+		telegramBot: get("OASA_TELEGRAM_BOT_NAME"), telegramUsers: get("OASA_TELEGRAM_USERS"),
+		telegramChats: get("OASA_TELEGRAM_CHATS"), telegramAdmins: get("OASA_TELEGRAM_ADMINS"),
+		telegramWorkerSecret: get("OASA_TELEGRAM_WORKER_SECRET"),
+		telegramAlertChats:   get("OASA_TELEGRAM_ALERT_CHATS"),
+		backendSecret:        get("OASA_BACKEND_SECRET"), publicURL: get("OASA_PUBLIC_URL"),
+		whisperCLI: get("OASA_WHISPER_CLI"), whisperModel: get("OASA_WHISPER_MODEL"),
+		transcribeURL: get("OASA_TRANSCRIBE_API_URL"), transcribeKey: get("OASA_TRANSCRIBE_API_KEY"),
+		transcribeModel: get("OASA_TRANSCRIBE_API_MODEL"),
 	}
 	if c.storage == "" {
 		return c, errors.New("OASA_STORAGE must be set explicitly")
@@ -81,16 +91,16 @@ func settings() (config, error) {
 	if c.ffprobe == "" {
 		c.ffprobe = "ffprobe"
 	}
-	if c.secureCookies, err = envBool("OASA_SECURE_COOKIES", false); err != nil {
+	if c.secureCookies, err = envBool(get, "OASA_SECURE_COOKIES", false); err != nil {
 		return c, err
 	}
-	if c.autoStart, err = envBool("OASA_AUTOSTART", true); err != nil {
+	if c.autoStart, err = envBool(get, "OASA_AUTOSTART", true); err != nil {
 		return c, err
 	}
 	if (c.whisperCLI == "") != (c.whisperModel == "") {
 		return c, errors.New("OASA_WHISPER_CLI and OASA_WHISPER_MODEL must be configured together")
 	}
-	if threads := os.Getenv("OASA_WHISPER_THREADS"); threads != "" {
+	if threads := get("OASA_WHISPER_THREADS"); threads != "" {
 		if c.whisperThreads, err = strconv.Atoi(threads); err != nil || c.whisperThreads < 1 || c.whisperThreads > 256 {
 			return c, errors.New("OASA_WHISPER_THREADS must be between 1 and 256")
 		}
@@ -98,16 +108,16 @@ func settings() (config, error) {
 	if (c.transcribeURL == "") != (c.transcribeKey == "") || (c.transcribeURL == "") != (c.transcribeModel == "") {
 		return c, errors.New("OASA_TRANSCRIBE_API_URL, OASA_TRANSCRIBE_API_KEY and OASA_TRANSCRIBE_API_MODEL must be configured together")
 	}
-	if c.retentionDelete, err = envBool("OASA_RETENTION_DELETE", false); err != nil {
+	if c.retentionDelete, err = envBool(get, "OASA_RETENTION_DELETE", false); err != nil {
 		return c, err
 	}
-	if c.minFree, err = server.ParseMinFree(os.Getenv("OASA_DISK_MIN_FREE")); err != nil {
+	if c.minFree, err = server.ParseMinFree(get("OASA_DISK_MIN_FREE")); err != nil {
 		return c, err
 	}
-	if c.language, err = i18n.Parse(os.Getenv("OASA_LANGUAGE")); err != nil {
+	if c.language, err = i18n.Parse(get("OASA_LANGUAGE")); err != nil {
 		return c, errors.New("OASA_LANGUAGE must be en or hu")
 	}
-	c.encoderEffort = strings.ToLower(strings.TrimSpace(os.Getenv("OASA_ENCODER_EFFORT")))
+	c.encoderEffort = strings.ToLower(strings.TrimSpace(get("OASA_ENCODER_EFFORT")))
 	if c.encoderEffort == "" {
 		c.encoderEffort = "auto"
 	}
@@ -122,7 +132,7 @@ func settings() (config, error) {
 	}
 	c.limits.MaxCPUPercent = 80
 	for key, target := range map[string]*int64{"OASA_MAX_RECORDERS": nil, "OASA_MAX_INPUT_KBPS": &c.limits.MaxInputKbps} {
-		value := os.Getenv(key)
+		value := get(key)
 		if value == "" {
 			continue
 		}
@@ -136,7 +146,7 @@ func settings() (config, error) {
 			*target = number
 		}
 	}
-	if value := os.Getenv("OASA_MAX_RECORDER_CPU"); value != "" {
+	if value := get("OASA_MAX_RECORDER_CPU"); value != "" {
 		percent, err := strconv.ParseFloat(value, 64)
 		if err != nil || percent < 0 || percent > 100 {
 			return c, errors.New("OASA_MAX_RECORDER_CPU must be a percentage from 0 (no limit) to 100")
@@ -144,18 +154,18 @@ func settings() (config, error) {
 		c.limits.MaxCPUPercent = percent
 	}
 	c.dailyGrace = 2 * time.Hour
-	if value := os.Getenv("OASA_ARCHIVE_DAILY_GRACE"); value != "" {
+	if value := get("OASA_ARCHIVE_DAILY_GRACE"); value != "" {
 		if c.dailyGrace, err = time.ParseDuration(value); err != nil || c.dailyGrace < 0 || c.dailyGrace > 48*time.Hour {
 			return c, errors.New("OASA_ARCHIVE_DAILY_GRACE must be a duration between 0s and 48h, e.g. 2h")
 		}
 	}
-	if c.streamFinder, err = envBool("OASA_STREAM_FINDER", true); err != nil {
+	if c.streamFinder, err = envBool(get, "OASA_STREAM_FINDER", true); err != nil {
 		return c, err
 	}
-	if c.streamFinderPrivate, err = envBool("OASA_STREAM_FINDER_ALLOW_PRIVATE", false); err != nil {
+	if c.streamFinderPrivate, err = envBool(get, "OASA_STREAM_FINDER_ALLOW_PRIVATE", false); err != nil {
 		return c, err
 	}
-	if c.streamDirectories, err = directories(os.Getenv("OASA_STREAM_DIRECTORIES")); err != nil {
+	if c.streamDirectories, err = directories(get("OASA_STREAM_DIRECTORIES")); err != nil {
 		return c, err
 	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
@@ -172,12 +182,75 @@ func settings() (config, error) {
 	if c.backendSecret != "" && !c.secureCookies {
 		return c, errors.New("backend proxy mode requires OASA_SECURE_COOKIES=true")
 	}
+	c.telegramMode = strings.ToLower(strings.TrimSpace(get("OASA_TELEGRAM_MODE")))
+	if c.telegramMode == "" {
+		c.telegramMode = "webhook"
+	}
+	if c.telegramMode != "webhook" && c.telegramMode != "polling" {
+		return c, errors.New("OASA_TELEGRAM_MODE must be polling or webhook")
+	}
+	c.telegramWebhookURL = strings.TrimSpace(get("OASA_TELEGRAM_WEBHOOK_URL"))
+	if c.telegramWebhookURL != "" {
+		u, err := url.Parse(c.telegramWebhookURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return c, errors.New("OASA_TELEGRAM_WEBHOOK_URL must be an HTTPS URL")
+		}
+	}
 	if c.telegramToken == "" && (c.telegramSecret != "" || c.telegramUsers != "" || c.telegramChats != "" ||
 		c.telegramAdmins != "" || c.telegramBot != "" || c.telegramWorkerSecret != "" || c.telegramAlertChats != "") {
 		return c, errors.New("Telegram configuration requires a bot token")
 	}
+	if c.telegramToken != "" {
+		if err := checkTelegram(c); err != nil {
+			return c, err
+		}
+	}
 	return c, nil
 }
+
+// checkTelegram validates the bot settings that startup needs, so a bad
+// combination is refused when it is saved rather than when it is applied.
+func checkTelegram(c config) error {
+	if _, err := telegram.NewClient(c.telegramToken); err != nil {
+		return errors.New("OASA_TELEGRAM_TOKEN is not a valid bot token")
+	}
+	users, err := parseIDs(c.telegramUsers, true)
+	if err != nil || len(users) == 0 {
+		return errors.New("OASA_TELEGRAM_USERS must list at least one numeric user ID")
+	}
+	chats, err := parseIDs(c.telegramChats, false)
+	if err != nil || len(chats) == 0 {
+		return errors.New("OASA_TELEGRAM_CHATS must list at least one numeric chat ID")
+	}
+	admins, err := parseIDs(c.telegramAdmins, true)
+	if err != nil {
+		return errors.New("OASA_TELEGRAM_ADMINS must be numeric user IDs")
+	}
+	for admin := range admins {
+		if !users[admin] {
+			return errors.New("Telegram admins must also be allowed users")
+		}
+	}
+	alertChats, err := parseIDs(c.telegramAlertChats, false)
+	if err != nil {
+		return errors.New("OASA_TELEGRAM_ALERT_CHATS must be numeric chat IDs")
+	}
+	for chat := range alertChats {
+		if !chats[chat] {
+			return errors.New("Telegram alert chats must also be allowed chats")
+		}
+	}
+	if c.telegramMode == "webhook" && !telegramSecret.MatchString(c.telegramSecret) {
+		return errors.New("webhook mode needs OASA_TELEGRAM_SECRET: 16-256 letters, digits, - or _")
+	}
+	if c.telegramWorkerSecret != "" && (len(c.telegramWorkerSecret) < 32 || c.telegramWorkerSecret == c.telegramSecret ||
+		strings.ContainsAny(c.telegramWorkerSecret, " \t\r\n")) {
+		return errors.New("OASA_TELEGRAM_WORKER_SECRET must have at least 32 characters and differ from the webhook secret")
+	}
+	return nil
+}
+
+var telegramSecret = regexp.MustCompile(`^[A-Za-z0-9_-]{16,256}$`)
 
 func parseIDs(value string, positive bool) (map[int64]bool, error) {
 	result := make(map[int64]bool)
@@ -237,8 +310,8 @@ func encoderEffort(ctx context.Context, cfg config) (func(int) recorder.Effort, 
 	return adaptive.For, adaptive.Speed
 }
 
-func envBool(key string, fallback bool) (bool, error) {
-	value := os.Getenv(key)
+func envBool(get func(string) string, key string, fallback bool) (bool, error) {
+	value := get(key)
 	if value == "" {
 		return fallback, nil
 	}
@@ -261,18 +334,71 @@ func main() {
 			}
 		}
 	} else if err == nil {
-		var listener net.Listener
-		listener, err = net.Listen("tcp", cfg.listen)
-		if err == nil {
-			defer listener.Close()
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			err = run(ctx, cfg, listener)
-		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = serve(ctx, cfg)
 	}
 	if err != nil {
 		log.Print(err)
 		os.Exit(1)
+	}
+}
+
+// serve runs the worker with the effective settings (saved in the web
+// interface, then the environment, then defaults) and starts it again when
+// the settings page applies changes. If the saved settings are invalid or
+// fail at startup, it runs with the environment alone and reports why.
+func serve(ctx context.Context, envCfg config) error {
+	var previous *server.Server
+	useSaved := true
+	for {
+		cfg, loadError := envCfg, ""
+		if useSaved {
+			saved, err := server.ReadSettings(ctx, envCfg.storage)
+			switch {
+			case err != nil:
+				loadError = "The saved settings cannot be read; the environment settings are used: " + err.Error()
+			case len(saved) > 0:
+				if c, err := settingsFrom(oasasettings.Lookup(saved, os.Getenv)); err != nil {
+					loadError = "The saved settings are invalid; the environment settings are used: " + err.Error()
+				} else {
+					cfg = c
+				}
+			}
+		} else {
+			loadError = "The saved settings failed at startup; the environment settings are used. Check the server log."
+		}
+		listener, err := net.Listen("tcp", cfg.listen)
+		if err != nil && cfg.listen != envCfg.listen {
+			loadError = "The saved listen address cannot be used (" + err.Error() + "); the environment settings are used"
+			cfg = envCfg
+			listener, err = net.Listen("tcp", cfg.listen)
+		}
+		if err != nil {
+			return err
+		}
+		runCtx, cancel := context.WithCancel(ctx)
+		var restarting atomic.Bool
+		started := time.Now()
+		err = run(runCtx, cfg, listener, runHooks{loadError: loadError, previous: &previous,
+			restart: func() { restarting.Store(true); cancel() }})
+		cancel()
+		listener.Close()
+		switch {
+		case ctx.Err() != nil:
+			return err
+		case restarting.Load():
+			if err != nil {
+				log.Printf("stopping for the settings change: %v", err)
+			}
+			log.Printf("applying the saved settings")
+			useSaved = true
+		case err != nil && useSaved && loadError == "" && time.Since(started) < time.Minute:
+			log.Printf("startup with the saved settings failed: %v; starting with the environment settings", err)
+			useSaved = false
+		default:
+			return err
+		}
 	}
 }
 
@@ -291,7 +417,17 @@ func migrateUser(cfg config) (result error) {
 		os.Getenv("OASA_LEGACY_PASSWORD"), os.Getenv("OASA_NEW_PASSWORD"))
 }
 
-func run(ctx context.Context, cfg config, listener net.Listener) (result error) {
+// runHooks connect one run to the settings loop in main.
+type runHooks struct {
+	// restart applies saved settings by ending this run; main starts the
+	// next one.
+	restart   func()
+	loadError string
+	// previous is the server of the last run, whose sessions are kept.
+	previous **server.Server
+}
+
+func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks) (result error) {
 	addr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok || !addr.IP.IsLoopback() {
 		return errors.New("experimental server only listens on a loopback address")
@@ -329,6 +465,12 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
 	app.Language = cfg.language
+	app.Settings = &server.SettingsHooks{Restart: hooks.restart, LoadError: hooks.loadError,
+		Validate: func(get func(string) string) error { _, err := settingsFrom(get); return err }}
+	if hooks.previous != nil {
+		app.AdoptSessions(*hooks.previous)
+		*hooks.previous = app
+	}
 	app.OpusSpeed = opusSpeed
 	app.DailyGrace = cfg.dailyGrace
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
@@ -359,6 +501,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	}
 	var inbox *telegram.Inbox
 	var dispatcher *telegram.Dispatcher
+	var poller *telegram.Poller
 	var alerts server.LivenessNotifier
 	if cfg.telegramToken != "" {
 		users, err := parseIDs(cfg.telegramUsers, true)
@@ -379,7 +522,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 			}
 		}
 		inbox = &telegram.Inbox{DB: db, Secret: cfg.telegramSecret, BotName: cfg.telegramBot,
-			AllowedUsers: users, AllowedChats: chats, Admins: admins}
+			AllowedUsers: users, AllowedChats: chats, Admins: admins, Polling: cfg.telegramMode == "polling"}
 		if err := inbox.Init(ctx); err != nil {
 			return err
 		}
@@ -396,6 +539,18 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 				return err
 			}
 		}
+		webhookURL := cfg.telegramWebhookURL
+		if webhookURL == "" && cfg.publicURL != "" {
+			webhookURL = cfg.publicURL + "/telegram/webhook"
+		}
+		app.Telegram = &server.TelegramControl{Client: client, Mode: cfg.telegramMode, WebhookURL: webhookURL, Secret: cfg.telegramSecret}
+		if alerts != nil {
+			app.Telegram.Alerts = alerts
+		}
+		if cfg.telegramMode == "polling" {
+			poller = &telegram.Poller{Inbox: inbox, Client: client}
+			log.Printf("Telegram: polling for updates (no webhook is used)")
+		}
 		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
 			Transcribers: app.Transcribers}, Sender: client}
 	}
@@ -408,7 +563,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", appHandler)
-	if inbox != nil {
+	if inbox != nil && !inbox.Polling {
 		mux.Handle("/telegram/webhook", inbox)
 		if cfg.telegramWorkerSecret != "" {
 			worker, err := telegram.WorkerHandler(inbox, cfg.telegramWorkerSecret)
@@ -446,7 +601,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 			}
 		}
 	}
-	queueErrors := make(chan error, 8)
+	queueErrors := make(chan error, 9)
 	workers := 5
 	go func() { queueErrors <- app.RunDailyArchive(workerCtx, 30*time.Second) }()
 	go func() { queueErrors <- app.RunExports(workerCtx) }()
@@ -460,6 +615,10 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	if len(app.Transcribers) > 0 {
 		workers++
 		go func() { queueErrors <- app.RunTranscripts(workerCtx) }()
+	}
+	if poller != nil {
+		workers++
+		go func() { queueErrors <- poller.Run(workerCtx) }()
 	}
 	if dispatcher != nil {
 		workers++

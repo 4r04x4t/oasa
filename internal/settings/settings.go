@@ -1,0 +1,162 @@
+// Package settings lists every runtime setting of the worker, with its type,
+// default and how carefully it must be handled. The effective value of a
+// setting is, in order: the value saved in the web interface, the process
+// environment, the default. OASA_STORAGE and the first-administrator
+// variables are bootstrap values and only come from the environment.
+package settings
+
+import (
+	"strings"
+)
+
+// Kind is how a value is edited and validated in the interface.
+type Kind string
+
+const (
+	Text     Kind = "text"
+	Bool     Kind = "bool"
+	Number   Kind = "number"
+	Choice   Kind = "choice"
+	Duration Kind = "duration"
+	List     Kind = "list"
+	Secret   Kind = "secret"
+)
+
+// Definition describes one setting.
+type Definition struct {
+	Key     string   `json:"key"`
+	Group   string   `json:"group"`
+	Label   string   `json:"label"`
+	Help    string   `json:"help"`
+	Kind    Kind     `json:"kind"`
+	Default string   `json:"default"`
+	Choices []string `json:"choices,omitempty"`
+	// Sensitive settings weaken protection, run programs, expose data or
+	// hold credentials; changing them requires the current password.
+	Sensitive bool `json:"sensitive"`
+	// Bootstrap settings are read from the environment only.
+	Bootstrap bool `json:"bootstrap"`
+}
+
+// Definitions in the order the interface shows them.
+var Definitions = []Definition{
+	{Key: "OASA_STORAGE", Group: "General", Label: "Data directory", Kind: Text, Bootstrap: true,
+		Help: "Recordings, exports and the database (which also stores these settings). Set only in the environment."},
+	{Key: "OASA_LISTEN", Group: "General", Label: "Listen address", Kind: Text, Default: "127.0.0.1:8000", Sensitive: true,
+		Help: "Loopback address and port of the web interface. After applying, the interface moves to the new address."},
+	{Key: "OASA_LANGUAGE", Group: "General", Label: "Default language", Kind: Choice, Default: "en", Choices: []string{"en", "hu"},
+		Help: "Language of the bot, alerts and the default of the web interface."},
+	{Key: "OASA_AUTOSTART", Group: "General", Label: "Start old stations at startup", Kind: Bool, Default: "true",
+		Help: "Starts stations marked for automatic start that have no saved start or stop request."},
+	{Key: "OASA_PUBLIC_URL", Group: "General", Label: "Public HTTPS address", Kind: Text, Sensitive: true,
+		Help: "HTTPS origin under which the interface is reachable through a reverse proxy; used in bot links and for the Telegram webhook."},
+	{Key: "OASA_SECURE_COOKIES", Group: "General", Label: "Secure cookies (HTTPS only)", Kind: Bool, Default: "false", Sensitive: true,
+		Help: "Required behind an HTTPS reverse proxy and for the hybrid frontend."},
+	{Key: "OASA_FFMPEG", Group: "Recording", Label: "FFmpeg program", Kind: Text, Default: "ffmpeg", Sensitive: true,
+		Help: "Name or path of the FFmpeg executable."},
+	{Key: "OASA_FFPROBE", Group: "Recording", Label: "ffprobe program", Kind: Text, Default: "ffprobe", Sensitive: true,
+		Help: "Name or path of the ffprobe executable."},
+	{Key: "OASA_ENCODER_EFFORT", Group: "Recording", Label: "Encoder effort", Kind: Text, Default: "auto",
+		Help: "auto (measured at startup) or a fixed Opus compression level from 0 to 10."},
+	{Key: "OASA_MAX_RECORDERS", Group: "Recording", Label: "Most recorders at once", Kind: Number, Default: "0",
+		Help: "0 means no limit. Running recordings are never stopped by a limit."},
+	{Key: "OASA_MAX_RECORDER_CPU", Group: "Recording", Label: "Recorder CPU limit (% of all cores)", Kind: Number, Default: "80",
+		Help: "No new recorder starts while the running ones use more; 0 disables the limit."},
+	{Key: "OASA_MAX_INPUT_KBPS", Group: "Recording", Label: "Incoming bandwidth limit (kbit/s)", Kind: Number, Default: "0",
+		Help: "Total probed source bit rate; 0 means no limit."},
+	{Key: "OASA_DISK_MIN_FREE", Group: "Storage", Label: "Minimum free space", Kind: Text,
+		Help: "For example 20GiB or 10%. Empty: 1 GiB or 5%, whichever is larger."},
+	{Key: "OASA_RETENTION_DELETE", Group: "Storage", Label: "Allow retention to delete recordings", Kind: Bool, Default: "false", Sensitive: true,
+		Help: "Without it, retention only previews. Deletion cannot be undone."},
+	{Key: "OASA_STREAM_FINDER", Group: "Stream finder", Label: "Stream finder", Kind: Bool, Default: "true",
+		Help: "Scan web pages and directories for stream addresses in the station form."},
+	{Key: "OASA_STREAM_DIRECTORIES", Group: "Stream finder", Label: "Directories to search", Kind: Text, Default: "radio-browser,rcast",
+		Help: "radio-browser, rcast (comma-separated) or none. The searched name is sent to these services."},
+	{Key: "OASA_STREAM_FINDER_ALLOW_PRIVATE", Group: "Stream finder", Label: "Allow local and private network addresses", Kind: Bool, Default: "false", Sensitive: true,
+		Help: "Lets admins probe addresses inside your network; enable only with trusted administrators."},
+	{Key: "OASA_ARCHIVE_ACCESS_KEY", Group: "Archive.org", Label: "Archive.org access key", Kind: Secret, Sensitive: true,
+		Help: "S3-style key from archive.org/account/s3.php. Uploads to Archive.org are public."},
+	{Key: "OASA_ARCHIVE_SECRET_KEY", Group: "Archive.org", Label: "Archive.org secret key", Kind: Secret, Sensitive: true},
+	{Key: "OASA_ARCHIVE_DAILY_GRACE", Group: "Archive.org", Label: "Daily archive delay after the day ends", Kind: Duration, Default: "2h",
+		Help: "A duration from 0s to 48h, e.g. 2h."},
+	{Key: "OASA_WHISPER_CLI", Group: "Transcription", Label: "whisper.cpp program", Kind: Text, Sensitive: true,
+		Help: "Path of whisper-cli for local transcription; together with the model."},
+	{Key: "OASA_WHISPER_MODEL", Group: "Transcription", Label: "whisper.cpp model file", Kind: Text},
+	{Key: "OASA_WHISPER_THREADS", Group: "Transcription", Label: "whisper.cpp threads", Kind: Number,
+		Help: "1 to 256; empty lets whisper.cpp decide."},
+	{Key: "OASA_TRANSCRIBE_API_URL", Group: "Transcription", Label: "External transcription API (HTTPS)", Kind: Text, Sensitive: true,
+		Help: "OpenAI-compatible /v1/audio/transcriptions endpoint. The selected audio is sent to this provider."},
+	{Key: "OASA_TRANSCRIBE_API_KEY", Group: "Transcription", Label: "External transcription API key", Kind: Secret, Sensitive: true},
+	{Key: "OASA_TRANSCRIBE_API_MODEL", Group: "Transcription", Label: "External transcription model", Kind: Text},
+	{Key: "OASA_TELEGRAM_TOKEN", Group: "Telegram", Label: "Bot token", Kind: Secret, Sensitive: true,
+		Help: "From @BotFather. Without a token the bot is off."},
+	{Key: "OASA_TELEGRAM_MODE", Group: "Telegram", Label: "How updates arrive", Kind: Choice, Default: "webhook", Choices: []string{"polling", "webhook"},
+		Help: "polling: the worker fetches updates itself, no public address needed. webhook: Telegram calls a public HTTPS address (this server through a reverse proxy, the hybrid frontend or a serverless relay)."},
+	{Key: "OASA_TELEGRAM_SECRET", Group: "Telegram", Label: "Webhook secret", Kind: Secret, Sensitive: true,
+		Help: "16–256 letters, digits, - or _; Telegram sends it with every webhook call. Webhook mode only."},
+	{Key: "OASA_TELEGRAM_WEBHOOK_URL", Group: "Telegram", Label: "Webhook address", Kind: Text, Sensitive: true,
+		Help: "HTTPS address registered with Telegram, e.g. a serverless relay. Empty: the public address + /telegram/webhook."},
+	{Key: "OASA_TELEGRAM_WORKER_SECRET", Group: "Telegram", Label: "Relay-to-worker secret", Kind: Secret, Sensitive: true,
+		Help: "At least 32 characters, different from the webhook secret; shared with the hybrid frontend or a serverless relay."},
+	{Key: "OASA_TELEGRAM_BOT_NAME", Group: "Telegram", Label: "Bot user name", Kind: Text,
+		Help: "Without @; accepts commands addressed as /command@name in groups."},
+	{Key: "OASA_TELEGRAM_USERS", Group: "Telegram", Label: "Allowed user IDs", Kind: List, Sensitive: true,
+		Help: "Comma-separated numeric Telegram user IDs."},
+	{Key: "OASA_TELEGRAM_CHATS", Group: "Telegram", Label: "Allowed chat IDs", Kind: List, Sensitive: true,
+		Help: "Comma-separated chat IDs (private chats have the user's ID; groups are negative)."},
+	{Key: "OASA_TELEGRAM_ADMINS", Group: "Telegram", Label: "Admin user IDs", Kind: List, Sensitive: true,
+		Help: "Users who may start and stop recording, make clips and share; must also be allowed users."},
+	{Key: "OASA_TELEGRAM_ALERT_CHATS", Group: "Telegram", Label: "Alert chat IDs", Kind: List,
+		Help: "Chats that receive recording and storage alerts; must also be allowed chats."},
+	{Key: "OASA_BACKEND_SECRET", Group: "Hybrid frontend", Label: "Frontend-to-worker secret", Kind: Secret, Sensitive: true,
+		Help: "At least 32 characters; enables the stateless frontend (oasa-frontend, also as a serverless container) in front of this worker. Requires secure cookies."},
+}
+
+// Find returns the definition of key.
+func Find(key string) (Definition, bool) {
+	for _, d := range Definitions {
+		if d.Key == key {
+			return d, true
+		}
+	}
+	return Definition{}, false
+}
+
+// Lookup returns the effective value: saved > environment > default.
+func Lookup(saved map[string]string, env func(string) string) func(string) string {
+	return func(key string) string {
+		if d, ok := Find(key); ok && !d.Bootstrap {
+			if value, ok := saved[key]; ok {
+				return value
+			}
+		}
+		if value := env(key); value != "" {
+			return value
+		}
+		if d, ok := Find(key); ok {
+			return d.Default
+		}
+		return ""
+	}
+}
+
+// Source tells where the effective value of key comes from.
+func Source(saved map[string]string, env func(string) string, key string) string {
+	d, _ := Find(key)
+	if _, ok := saved[key]; ok && !d.Bootstrap {
+		return "web"
+	}
+	if env(key) != "" {
+		return "environment"
+	}
+	return "default"
+}
+
+// Clean normalizes a submitted value: surrounding space is removed, and line
+// breaks are refused by returning false.
+func Clean(value string) (string, bool) {
+	if strings.ContainsAny(value, "\r\n\x00") || len(value) > 4096 {
+		return "", false
+	}
+	return strings.TrimSpace(value), true
+}

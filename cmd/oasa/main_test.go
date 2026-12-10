@@ -32,7 +32,7 @@ func TestLocalStartupAndGracefulShutdown(t *testing.T) {
 		adminID: "TEST-IDENTITY-01", adminPassword: "test-passphrase-long"}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, listener) }()
+	go func() { done <- run(ctx, cfg, listener, runHooks{}) }()
 	stopped := false
 	defer func() {
 		cancel()
@@ -256,7 +256,7 @@ func TestInvalidTelegramConfigDoesNotStartStations(t *testing.T) {
 	defer listener.Close()
 	cfg := config{storage: dir, ffmpeg: ffmpeg, ffprobe: ffprobe, autoStart: true,
 		telegramToken: "token", telegramSecret: "invalid"}
-	if err := run(context.Background(), cfg, listener); err == nil {
+	if err := run(context.Background(), cfg, listener, runHooks{}); err == nil {
 		t.Fatal("invalid Telegram configuration accepted")
 	}
 	time.Sleep(100 * time.Millisecond)
