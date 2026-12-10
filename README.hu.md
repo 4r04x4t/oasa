@@ -21,13 +21,15 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   [nyelv](docs/experimental-go.hu.md#nyelv).
 - Hitelesített állomáskezelés, indítás/leállítás; automatikus formátumválasztás
   forrásvizsgálattal (változatlan másolat, ha lehet), helytakarékos mód,
-  Opus profilok és MP3/AAC/Opus átkódolás. Részletek és veszteségmentesség:
+  `efficient` profil (MP3-ból Opus kb. fele bitrátán), `lossless` profil
+  (másolat vagy FLAC), a géphez igazított kódolási erőfeszítésű Opus profilok
+  és MP3/AAC/Opus átkódolás. Részletek és veszteségmentesség:
   [formátumválasztás](docs/experimental-go.hu.md#formátumválasztás).
 - Megszakításálló rögzítés: önálló szegmensek, azonnali kiírás, `fsync`, és a
   leállított vagy megszakadt felvétel végének mentése az eredeti módosítása
   nélkül.
 - Lezárt szegmensekből álló idővonal, tartománykérések, hézagokat tiszteletben
-  tartó visszajátszás és legfeljebb 12 órás MP3/Opus részletek.
+  tartó visszajátszás és legfeljebb 12 órás MP3/Opus/FLAC részletek.
 - ICY címváltozások és történeti műsorlista; a külön metadata-kapcsolat
   pufferelése miatt a címek időzítése hozzávetőleges. Sok adó nem ad címet.
 - Kísérleti, kérésre készülő átirat (legfeljebb 4 órás tartomány) helyi

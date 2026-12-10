@@ -39,7 +39,7 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	}
 	start, e1 := time.Parse(time.RFC3339Nano, request.StartTime)
 	end, e2 := time.Parse(time.RFC3339Nano, request.EndTime)
-	if e1 != nil || e2 != nil || !end.After(start) || end.Sub(start) > 12*time.Hour || (request.Format != "mp3" && request.Format != "opus") {
+	if e1 != nil || e2 != nil || !end.After(start) || end.Sub(start) > 12*time.Hour || (request.Format != "mp3" && request.Format != "opus" && request.Format != "flac") {
 		failure(w, http.StatusBadRequest, "Invalid time range or format")
 		return
 	}
@@ -210,7 +210,7 @@ func (s *Server) processNextExport(ctx context.Context) error {
 	}
 	outputDir, err := filepath.Abs(s.Exports)
 	if err != nil || !safeJobID.MatchString(id) || !strings.HasPrefix(id, "go-") ||
-		(format != "mp3" && format != "opus") || filepath.Clean(path) != filepath.Join(outputDir, id+"."+format) {
+		(format != "mp3" && format != "opus" && format != "flac") || filepath.Clean(path) != filepath.Join(outputDir, id+"."+format) {
 		return s.failExport(id, errors.New("invalid stored export destination"))
 	}
 	info, err := os.Lstat(path)

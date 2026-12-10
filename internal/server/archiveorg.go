@@ -55,7 +55,7 @@ func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
-	if format != "mp3" && format != "opus" {
+	if format != "mp3" && format != "opus" && format != "flac" {
 		failure(w, http.StatusBadRequest, "The export format is not supported")
 		return
 	}

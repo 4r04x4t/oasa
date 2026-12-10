@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/binary"
@@ -124,6 +125,27 @@ func TestExportCrossSegment(t *testing.T) {
 	}
 	if err := Export(context.Background(), dir, destination, "mp3", spans); err == nil {
 		t.Fatal("overwrote an existing export")
+	}
+	// A FLAC export of PCM sources is bit-exact: decoding it gives back the
+	// same samples as cutting the sources directly.
+	flacClip := filepath.Join(dir, "clip.flac")
+	if err := Export(context.Background(), dir, flacClip, "flac", spans); err != nil {
+		t.Fatal(err)
+	}
+	if err := Export(context.Background(), dir, filepath.Join(dir, "clip2.mp3"), "flac", spans); err == nil {
+		t.Fatal("FLAC export accepted a .mp3 destination")
+	}
+	decoded, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-i", flacClip, "-f", "s16le", "pipe:1").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-ss", "1", "-t", "1", "-i", filepath.Join(dir, "0.wav"),
+		"-ss", "0", "-t", "1", "-i", filepath.Join(dir, "1.wav"), "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1", "-f", "s16le", "pipe:1").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(decoded, reference) {
+		t.Fatalf("FLAC export is not bit-exact: %d vs %d bytes", len(decoded), len(reference))
 	}
 	if err := Export(context.Background(), dir, filepath.Join(dir, "clip.opus"), "opus", spans); err != nil {
 		t.Fatalf("Opus export: %v", err)

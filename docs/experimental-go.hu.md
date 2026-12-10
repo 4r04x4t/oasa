@@ -130,15 +130,25 @@ eredményt és a választott kódolást az állomáslista „Forrás” sora és
 `/api/stations` `source` mezője mutatja. Élő adásnál a bitráta gyakran
 nem ismert; ilyenkor a döntés óvatos (másolás, illetve alapértelmezett
 Opus-bitráta). A profil csak leállított állomáson módosítható.
+Az új állomás változatlanul másolja a streamet (az állomásűrlapon „Eredeti
+másolása (bitre azonos)”, ugyanaz, mint a `copy` profil), amíg más profilt
+nem választanak.
 
 | Profil | Mit csinál | Veszteség | Mikor ajánlott |
 | --- | --- | --- | --- |
-| `auto` (ajánlott) | Másolja a forrást; ha a kodek nem másolható (pl. MP2, AC-3, PCM), Opusra kódol a forrás bitrátájához igazítva (sztereó 32–128, mono 24–64 kbit/s, ismeretlennél 96/48), 2-nél több csatornát sztereóra kever | másolásnál nincs | általános archiválás |
+| `copy` (alapértelmezett) | Csak másol; nem másolható kodeknél hibát jelez és újrapróbál | nincs | pontosan azt archiválja, amit az adó küld |
+| `efficient` | Az MP3 forrást valós időben Opusra kódolja kb. az MP3 bitrátájának felén (sztereó 48–128, mono 24–64 kbit/s; ismeretlennél 96/48; pl. MP3 128k → Opus 64k); az AAC, Opus és Vorbis forrást másolja; a FLAC-ot Opus 128/64 kbit/s-ra, a többi nem másolható kodeket az `auto` szerint kódolja | MP3 és FLAC forrásnál van, visszafordíthatatlan | sok MP3 adó, kb. fele tárhely |
+| `lossless` | A másolható kodeket másolja; a nem másolható forrást (pl. PCM, AC-3, MP2) Opus helyett FLAC-ba kódolja | a forrás saját veszteségén túl nincs | a dekóder minden bitjének megőrzése |
+| `auto` | Másolja a forrást; ha a kodek nem másolható (pl. MP2, AC-3, PCM), Opusra kódol a forrás bitrátájához igazítva (sztereó 32–128, mono 24–64 kbit/s, ismeretlennél 96/48), 2-nél több csatornát sztereóra kever | másolásnál nincs | általános archiválás |
 | `auto-compact` | Mint az `auto`, de 160 kbit/s feletti sztereó, 96 kbit/s feletti mono vagy FLAC forrást Opus 128/64 kbit/s-ra kódol | átkódoláskor kicsi, de visszafordíthatatlan | sok állomás, kevés tárhely |
-| `copy` | Csak másol; nem másolható kodeknél hibát jelez és újrapróbál | nincs | ha a bitazonos hang kötelező |
 | `music-64/96/128` | Opus zene a megadott bitrátán, de soha nem a forrás ismert bitrátája fölött | van | méretre optimalizált zene |
 | `speech-mono-24/32` | Opus mono beszéd | van | beszédrádió, podcast |
 | `legacy` | a régi mód/kodek/bitráta beállítás változatlanul | átkódolásnál van | meglévő állomások |
+
+A részletek MP3 (192 kbit/s), Opus (192 kbit/s) vagy FLAC (veszteségmentes,
+8-as tömörítési szint) formátumban exportálhatók. A veszteségmentes felvételből
+készült FLAC részlet bitpontos kivágás; veszteséges felvételnél a dekódolt hang
+veszteségmentes másolata, nagyobb, de további generációs veszteség nélkül.
 
 Másolható kodekek és tárolók: MP3 (`.mp3`), AAC/HE-AAC (ADTS `.aac`),
 Opus (`.opus`), Vorbis (`.ogg`), FLAC (`.flac`).
@@ -152,7 +162,29 @@ FLAC-ba menteni csak a méretet növeli. Valódi veszteségmentes archívum csak
 FLAC forrás másolásával készül. Minden átkódolás újabb, visszafordíthatatlan
 veszteség; az Opus a forrásnál alacsonyabb bitrátán is gyakran hasonló
 minőséget ad, de ez műsorfüggő, és itt nem hallásvizsgálattal igazolt.
-A transzkódolás CPU-t igényel; a másolás gyakorlatilag nem.
+A transzkódolás CPU-t igényel; a másolás gyakorlatilag nem. Az `efficient`
+profil feleződő bitrátája azt az általános tapasztalatot követi, hogy az
+Opus kb. fele bitrátán éri el az MP3 minőségét; már veszteséges jelet kódol
+újra, így marad generációs veszteség, és hallásvizsgálattal nem igazoltuk.
+
+**Kódolási erőfeszítés.** Az Opus `-vbr on -application audio` beállítással
+és tömörítési szinttel (0–10), a FLAC tömörítési szinttel (0–12) készül. A
+magasabb szint több CPU-időért ugyanazon a bitrátán jobb minőséget (Opus)
+vagy kisebb fájlt (FLAC) ad; a kodeket és a bitrátát sosem változtatja. Az
+`OASA_ENCODER_EFFORT=auto` (alapértelmezés) mellett a worker induláskor
+megméri, milyen gyorsan kódol egy mag Opust 10-es szinten (20 másodperces
+szintetikus minta, naplózva), és felvétel indításakor azt a legmagasabb
+szintet választja, amelynél az összes futó rögzítő legfeljebb a CPU-magok
+negyedét használná; a FLAC ennek megfelelően 8-as, 5-ös vagy 2-es szintet
+kap. Az `OASA_ENCODER_EFFORT=0`…`10` rögzíti az Opus szintet (a FLAC
+legfeljebb 8). A választott szint az állomás „Forrás” sorában látszik, pl.
+`opus 64k (efficient re-encode of mp3 128k), level 10`. A becslés modell, nem
+a futó rögzítők mérése; az FFmpeg saját demuxolását és más terhelést nem
+tartalmazza.
+
+**FLAC szegmensek.** Az FFmpeg nem ír megbízható hosszt a FLAC szegmensekbe
+(semmit, illetve az utolsó szegmensnél a teljes futás hosszát), ezért az
+indexelő a FLAC szegmensek hosszát a hangcsomagokból méri.
 
 A szintetikus tesztek ellenőrzik a profilok döntéseit, a kimeneti kodeket,
 a beszédprofilok monó csatornáját és hogy a 128k zenei profil az adott

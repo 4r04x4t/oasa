@@ -46,6 +46,9 @@ type Worker struct {
 	// OnSource reports the probed source and the chosen encoding before each
 	// capture attempt.
 	OnSource func(info SourceInfo, decision string)
+	// Effort returns the encoder effort for the next capture attempt; nil
+	// means DefaultEffort.
+	Effort func() Effort
 }
 
 func (w *Worker) ffmpeg() string {
@@ -77,16 +80,25 @@ func (station Station) copiesSource() bool {
 // source codec. Fixed Opus profiles probe opportunistically to avoid exceeding
 // the source bit rate; legacy transcoding keeps its explicit settings.
 func (station Station) probeRequired() bool {
-	return station.copiesSource() || station.Profile == Auto || station.Profile == AutoCompact
+	return station.copiesSource() || station.Profile == Auto || station.Profile == AutoCompact ||
+		station.Profile == Efficient || station.Profile == Lossless
 }
 
 func (station Station) probeUseful() bool {
 	return station.probeRequired() || station.Profile != ""
 }
 
-func (station Station) plan(info SourceInfo) (Plan, error) {
+func (station Station) plan(info SourceInfo, effort Effort) (Plan, error) {
 	if station.Profile != "" {
-		return station.Profile.Plan(info)
+		plan, err := station.Profile.PlanWith(info, effort)
+		if err == nil && plan.Decision != "copy" {
+			level := effort.opus()
+			if plan.Ext == ".flac" {
+				level = effort.flac()
+			}
+			plan.Decision += fmt.Sprintf(", level %d", level)
+		}
+		return plan, err
 	}
 	args, ext, err := LegacyEncoding(station.Mode, station.Codec, station.Bitrate, info.Codec)
 	if err != nil {
@@ -163,7 +175,11 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 		}
 		if runErr == nil {
 			var plan Plan
-			plan, runErr = station.plan(info)
+			effort := DefaultEffort()
+			if w.Effort != nil {
+				effort = w.Effort()
+			}
+			plan, runErr = station.plan(info, effort)
 			if runErr == nil {
 				if w.OnSource != nil {
 					w.OnSource(info, plan.Decision)

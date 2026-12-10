@@ -39,8 +39,11 @@ type Manager struct {
 	Root    string
 	FFmpeg  string
 	FFprobe string
-	mu      sync.Mutex
-	runs    map[int64]*runningStation
+	// Effort chooses the encoder effort for the number of stations currently
+	// recording; nil means DefaultEffort.
+	Effort func(recording int) Effort
+	mu     sync.Mutex
+	runs   map[int64]*runningStation
 }
 
 func NewManager(ctx context.Context, db *sql.DB, root, ffmpeg, ffprobe string) *Manager {
@@ -83,6 +86,21 @@ func (m *Manager) Start(id int64) error {
 		return err
 	}
 	worker := &Worker{DB: m.DB, Root: m.Root, FFmpeg: m.FFmpeg, FFprobe: m.FFprobe}
+	if m.Effort != nil {
+		worker.Effort = func() Effort {
+			m.mu.Lock()
+			recording := 0
+			for _, other := range m.runs {
+				select {
+				case <-other.done:
+				default:
+					recording++
+				}
+			}
+			m.mu.Unlock()
+			return m.Effort(recording)
+		}
+	}
 	runCtx, cancel := context.WithCancel(m.Context)
 	run := &runningStation{cancel: cancel, done: make(chan struct{}), status: Status{State: "recovering"}}
 	m.runs[id] = run

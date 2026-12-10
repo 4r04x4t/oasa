@@ -39,6 +39,7 @@ type config struct {
 	streamFinder, streamFinderPrivate                                                        bool
 	streamDirectories                                                                        []string
 	language                                                                                 string
+	encoderEffort                                                                            string
 }
 
 func settings() (config, error) {
@@ -103,6 +104,19 @@ func settings() (config, error) {
 	}
 	if c.language, err = i18n.Parse(os.Getenv("OASA_LANGUAGE")); err != nil {
 		return c, errors.New("OASA_LANGUAGE must be en or hu")
+	}
+	c.encoderEffort = strings.ToLower(strings.TrimSpace(os.Getenv("OASA_ENCODER_EFFORT")))
+	if c.encoderEffort == "" {
+		c.encoderEffort = "auto"
+	}
+	if c.encoderEffort != "auto" {
+		level, err := strconv.Atoi(c.encoderEffort)
+		if err == nil {
+			_, err = recorder.FixedEffort(level)
+		}
+		if err != nil {
+			return c, errors.New("OASA_ENCODER_EFFORT must be auto or a number from 0 to 10")
+		}
 	}
 	if c.streamFinder, err = envBool("OASA_STREAM_FINDER", true); err != nil {
 		return c, err
@@ -172,6 +186,24 @@ func directories(value string) ([]string, error) {
 		}
 	}
 	return result, nil
+}
+
+// encoderEffort returns the effort chooser for the recorders. "auto" measures
+// this machine's Opus speed once at startup.
+func encoderEffort(ctx context.Context, cfg config) func(int) recorder.Effort {
+	if cfg.encoderEffort != "auto" {
+		level, _ := strconv.Atoi(cfg.encoderEffort)
+		fixed, _ := recorder.FixedEffort(level)
+		log.Printf("encoder effort: %s", fixed.Reason)
+		return func(int) recorder.Effort { return fixed }
+	}
+	adaptive, err := recorder.NewAdaptiveEffort(ctx, cfg.ffmpeg)
+	if err != nil {
+		log.Printf("encoder benchmark failed, assuming a slow machine: %v", err)
+	} else {
+		log.Printf("encoder benchmark: %d cores, Opus level 10 runs %.0fx real time on one core", adaptive.Cores, adaptive.Speed)
+	}
+	return adaptive.For
 }
 
 func envBool(key string, fallback bool) (bool, error) {
@@ -260,6 +292,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	manager := recorder.NewManager(workerCtx, db, recordings, cfg.ffmpeg, cfg.ffprobe)
+	manager.Effort = encoderEffort(workerCtx, cfg)
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
 	app.Language = cfg.language

@@ -129,15 +129,25 @@ chosen encoding are shown in the "Source" row of the station list and in the
 `source` field of `/api/stations`. For live streams the bitrate is often
 unknown; in that case the decision is conservative (copy, or the default
 Opus bitrate). The profile can only be changed on a stopped station.
+A new station copies the stream unchanged ("Copy original (bit-identical)" in
+the station form, the same as the `copy` profile) until another profile is
+chosen.
 
 | Profile | What it does | Loss | When recommended |
 | --- | --- | --- | --- |
-| `auto` (recommended) | Copies the source; if the codec cannot be copied (e.g. MP2, AC-3, PCM), encodes to Opus matched to the source bitrate (stereo 32–128, mono 24–64 kbit/s, 96/48 when unknown), downmixes more than 2 channels to stereo | none when copying | general archiving |
+| `copy` (default) | Only copies; with a non-copyable codec it reports an error and retries | none | archiving exactly what the station sends |
+| `efficient` | Encodes MP3 sources to Opus in real time at about half the MP3 bitrate (stereo 48–128, mono 24–64 kbit/s; 96/48 when unknown; e.g. MP3 128k → Opus 64k); copies AAC, Opus and Vorbis; encodes FLAC to Opus 128/64 kbit/s and other non-copyable codecs like `auto` | yes for MP3 and FLAC sources, irreversible | many MP3 stations, saving about half the space |
+| `lossless` | Copies copyable codecs; encodes non-copyable sources (e.g. PCM, AC-3, MP2) to FLAC instead of Opus | none beyond the source's own | keeping every bit the decoder produces |
+| `auto` | Copies the source; if the codec cannot be copied (e.g. MP2, AC-3, PCM), encodes to Opus matched to the source bitrate (stereo 32–128, mono 24–64 kbit/s, 96/48 when unknown), downmixes more than 2 channels to stereo | none when copying | general archiving |
 | `auto-compact` | Like `auto`, but encodes stereo sources above 160 kbit/s, mono sources above 96 kbit/s, or FLAC sources to Opus 128/64 kbit/s | small when transcoding, but irreversible | many stations, little storage |
-| `copy` | Only copies; with a non-copyable codec it reports an error and retries | none | when bit-identical audio is mandatory |
 | `music-64/96/128` | Opus music at the given bitrate, but never above the source's known bitrate | yes | size-optimized music |
 | `speech-mono-24/32` | Opus mono speech | yes | talk radio, podcasts |
 | `legacy` | the old mode/codec/bitrate setting, unchanged | yes when transcoding | existing stations |
+
+Clips can be exported as MP3 (192 kbit/s), Opus (192 kbit/s) or FLAC
+(lossless, compression level 8). FLAC clips are bit-exact cuts of lossless
+recordings; of a lossy recording they are a lossless copy of the decoded
+audio, larger but without a further generation loss.
 
 Copyable codecs and containers: MP3 (`.mp3`), AAC/HE-AAC (ADTS `.aac`),
 Opus (`.opus`), Vorbis (`.ogg`), FLAC (`.flac`).
@@ -152,7 +162,28 @@ archive is produced only by copying a FLAC source. Every transcode is a
 further, irreversible loss; Opus often gives similar quality even at a lower
 bitrate than the source, but this depends on the program material and has
 not been verified here by listening tests.
-Transcoding requires CPU; copying practically does not.
+Transcoding requires CPU; copying practically does not. The `efficient`
+profile's halved bitrate follows the common rule that Opus reaches MP3's
+quality at roughly half the bitrate; it re-encodes an already lossy signal,
+so some generation loss remains, and it was not verified by listening tests.
+
+**Encoder effort.** Opus is encoded with `-vbr on -application audio` and a
+compression level (0–10); FLAC with a compression level (0–12). A higher level
+gives better quality at the same bitrate (Opus) or smaller files (FLAC) for
+more CPU time; it never changes the codec or bitrate. With
+`OASA_ENCODER_EFFORT=auto` (default) the worker measures at startup how fast
+one core encodes Opus at level 10 (a 20-second synthetic sample, logged), and
+when a recording starts it chooses the highest level at which all running
+recorders would use at most a quarter of the CPU cores; FLAC uses level 8, 5
+or 2 accordingly. `OASA_ENCODER_EFFORT=0`…`10` fixes the Opus level (FLAC at
+most 8). The chosen level is shown in the station's "Source" row, e.g.
+`opus 64k (efficient re-encode of mp3 128k), level 10`. The estimate is a
+model, not a measurement of the running recorders; FFmpeg's own demuxing and
+other load are not included.
+
+**FLAC segments.** FFmpeg writes no reliable duration into FLAC segments
+(none, or for the last segment the length of the whole run), so the indexer
+measures FLAC segments from their audio packets.
 
 The synthetic tests check the profiles' decisions, the output codec, the mono
 channel of the speech profiles, and that the 128k music profile produces a

@@ -73,6 +73,12 @@ func indexFile(ctx context.Context, db *sql.DB, stationID int64, path string, st
 		return fmt.Errorf("ffprobe %s: %w: %s", name, err, strings.TrimSpace(string(output)))
 	}
 	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(output)), 64)
+	if strings.EqualFold(filepath.Ext(path), ".flac") || strings.TrimSpace(string(output)) == "N/A" {
+		// FFmpeg's segment muxer writes no total sample count into FLAC
+		// segments, or, for the last segment of a run, the count since the run
+		// started, so the header duration is unreliable; measure the packets.
+		seconds, err = packetDuration(ctx, ffprobe, path)
+	}
 	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > (24*time.Hour).Seconds() {
 		return fmt.Errorf("invalid duration for %s: %q", name, output)
 	}
@@ -107,4 +113,32 @@ func indexFile(ctx context.Context, db *sql.DB, stationID int64, path string, st
 		return err
 	}
 	return tx.Commit()
+}
+
+// packetDuration is the span from the first audio packet's start to the last
+// packet's end. It reads packet headers only, not the decoded audio.
+func packetDuration(ctx context.Context, ffprobe, path string) (float64, error) {
+	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "a:0",
+		"-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return 0, err
+	}
+	var first, end float64
+	seen := false
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		pts, duration, ok := strings.Cut(strings.TrimSpace(line), ",")
+		start, err1 := strconv.ParseFloat(pts, 64)
+		length, err2 := strconv.ParseFloat(duration, 64)
+		if !ok || err1 != nil || err2 != nil || length < 0 {
+			return 0, fmt.Errorf("unreadable packet timing %q", line)
+		}
+		if !seen {
+			first, seen = start, true
+		}
+		end = max(end, start+length)
+	}
+	if !seen {
+		return 0, fmt.Errorf("no audio packets")
+	}
+	return end - first, nil
 }

@@ -21,13 +21,15 @@ systems or architectures has not been verified.
   [language](docs/experimental-go.md#language).
 - Authenticated station management, start/stop; automatic format selection
   based on source probing (unchanged copy when possible), a space-saving mode,
-  Opus profiles and MP3/AAC/Opus transcoding. Details and losslessness:
+  an `efficient` profile (MP3 to Opus at about half the bitrate), a `lossless`
+  profile (copy, or FLAC), Opus profiles with machine-adapted encoder effort,
+  and MP3/AAC/Opus transcoding. Details and losslessness:
   [format selection](docs/experimental-go.md#format-selection).
 - Interruption-resistant recording: independent segments, immediate writes,
   `fsync`, and salvaging the end of a stopped or interrupted recording without
   modifying the original.
 - A timeline built from finalized segments, range requests, gap-aware
-  playback and MP3/Opus clips of up to 12 hours.
+  playback and MP3/Opus/FLAC clips of up to 12 hours.
 - ICY title changes and a historical playlist; because the separate metadata
   connection is buffered, title timing is approximate. Many stations provide
   no titles.

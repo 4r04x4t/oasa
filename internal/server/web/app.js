@@ -148,7 +148,7 @@ function describeSource(source) {
   if (source.bit_rate) parts.push(`${Math.round(source.bit_rate / 1000)} kbit/s`);
   if (source.channels) parts.push(source.channels === 1 ? t("mono") : t("{n} channels", { n: source.channels }));
   if (source.sample_rate) parts.push(`${(source.sample_rate / 1000).toLocaleString(language === "hu" ? "hu-HU" : "en-GB")} kHz`);
-  const decision = source.decision === "copy" ? t("unchanged copy") : source.decision;
+  const decision = source.decision === "copy" ? t("bit-identical copy") : source.decision;
   return `${parts.join(", ")} → ${decision}`;
 }
 
@@ -212,7 +212,7 @@ async function loadStations() {
     }));
     const profile = document.createElement("select");
     profile.setAttribute("aria-label", t("{name} recording profile", { name: station.name }));
-    for (const [value, label] of [["legacy", t("Custom settings")], ["auto", t("Automatic (original if possible)")], ["auto-compact", t("Automatic, space-saving")], ["copy", t("Original")], ["music-64", t("Music 64k")], ["music-96", t("Music 96k")], ["music-128", t("Music 128k")], ["speech-mono-24", t("Speech 24k")], ["speech-mono-32", t("Speech 32k")]]) {
+    for (const [value, label] of [["copy", t("Copy unchanged (bit-identical)")], ["efficient", t("Efficient: MP3 to Opus, others copied")], ["lossless", t("Lossless: copy, or FLAC if not copyable")], ["auto", t("Automatic (original if possible)")], ["auto-compact", t("Automatic, space-saving")], ["music-64", t("Music 64k")], ["music-96", t("Music 96k")], ["music-128", t("Music 128k")], ["speech-mono-24", t("Speech 24k")], ["speech-mono-32", t("Speech 32k")], ["legacy", t("Station form settings")]]) {
       const option = document.createElement("option");
       option.value = value;
       option.textContent = label;

@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Recording profiles `efficient` and `lossless`. `efficient` encodes MP3
+  streams to Opus in real time at about half the MP3 bit rate (stereo 48–128,
+  mono 24–64 kbit/s), copies AAC, Opus and Vorbis, and encodes FLAC to Opus.
+  `lossless` copies copyable codecs and encodes other sources (e.g. PCM,
+  AC-3) to FLAC instead of Opus.
+- Machine-adapted encoder effort: Opus and FLAC compression levels are chosen
+  from a startup benchmark and the number of running recorders, so that
+  encoders plan to use at most a quarter of the CPU cores
+  (`OASA_ENCODER_EFFORT=auto`, default), or fixed with `OASA_ENCODER_EFFORT=0`
+  to `10`. The chosen level is shown with the station's encoding decision.
+- Clips can be exported as FLAC (lossless) besides MP3 and Opus, and FLAC
+  clips can be published to Archive.org.
 - Experimental Go archive components can resolve indexed intervals, probe and
   index finalized segments, and export contiguous clips as MP3 or Opus.
 - Experimental Go recorder and recording-profile definitions cover source copy
@@ -127,6 +139,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Copying the stream unchanged is presented as the default: it is the first
+  profile in the web interface, labelled bit-identical, and the station form's
+  "Copy original" mode says so. New stations already copied by default.
+- Opus encodes use `-application audio` and an explicit compression level
+  (10 unless the encoder effort lowers it).
 - English is now the default language of the web interface, API messages,
   Telegram bot and operator alerts. Hungarian remains available:
   `OASA_LANGUAGE=hu` makes it the default, and the web interface has a
@@ -147,6 +164,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- FLAC segments are indexed with their measured duration. FFmpeg's segment
+  muxer writes no duration into FLAC segments, or the whole run's length into
+  the last one, so recordings of FLAC streams were rejected by the indexer or
+  would have been indexed with a wrong length.
 - The last segment of every stopped or ended recording run was not indexed
   because it closed after the last media checkpoint.
 
