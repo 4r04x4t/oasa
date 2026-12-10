@@ -2572,7 +2572,13 @@ make a backup first if in doubt.
   name with IA-S3 `DELETE` (`x-archive-cascade-delete: 1`), stops automatic
   updates of the item and then checks the public metadata every 5 minutes
   until the files are no longer listed (at most 48 hours, then the job fails
-  and can be retried). Archive.org processes deletions asynchronously; the
+  and can be retried). The deletes go through the upload queue's pacing:
+  one per pass, each after `check_limit` (nothing is sent while Archive.org
+  reports the account over its limit or the check fails), honouring the
+  slowdown backoff, the minimum interval, the item spacing and the daily
+  file cap, and each one counts as a write in the queue state, so the next
+  upload waits for it too. A day of 26 hourly files therefore takes about
+  an hour at the default spacing; the job stays pending in between. Archive.org processes deletions asynchronously; the
   item page, its metadata and its history stay. This was tested only
   against a fake server, not against Archive.org itself.
 - **Time range** (Archive management → Delete recordings): deletes the

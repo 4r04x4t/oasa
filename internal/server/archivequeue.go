@@ -384,6 +384,92 @@ func (s *Server) nextArchiveCandidate(ctx context.Context, now time.Time) (archi
 	return c, true, nil
 }
 
+// archiveWriteWait reports when the next IA-S3 write (a PUT or a DELETE)
+// may be sent and why it has to wait: the slowdown and over-limit backoffs,
+// the daily file cap, the minimum interval between writes and, for a named
+// item, the item spacing. A zero time means now. Uploads pass "" and apply
+// the item spacing in their candidate query instead.
+func (s *Server) archiveWriteWait(ctx context.Context, item string, now time.Time) (time.Time, string, error) {
+	mem := &s.archiveState
+	mem.mu.Lock()
+	slowUntil, limitUntil := mem.slowUntil, mem.limitUntil
+	mem.mu.Unlock()
+	if now.Before(slowUntil) {
+		return slowUntil, "slowdown_backoff", nil
+	}
+	if now.Before(limitUntil) {
+		return limitUntil, "over_limit", nil
+	}
+	if limit := s.ArchivePacing.DailyFileCap; limit > 0 {
+		var today int
+		midnight := utcMidnight(now)
+		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_puts WHERE sent_at>=?`, copyStamp(midnight)).Scan(&today); err != nil {
+			return time.Time{}, "", err
+		}
+		if today >= limit {
+			return midnight.Add(24 * time.Hour), "daily_cap", nil
+		}
+	}
+	if gap := s.ArchivePacing.MinInterval; gap > 0 {
+		var last sql.NullString
+		if err := s.DB.QueryRowContext(ctx, `SELECT max(sent_at) FROM go_archive_puts`).Scan(&last); err != nil {
+			return time.Time{}, "", err
+		}
+		if last.Valid {
+			if at, err := time.Parse(copyStampLayout, last.String); err == nil && now.Before(at.Add(gap)) {
+				return at.Add(gap), "min_interval", nil
+			}
+		}
+	}
+	if gap := s.ArchivePacing.ItemSpacing; gap > 0 && item != "" {
+		var last sql.NullString
+		if err := s.DB.QueryRowContext(ctx, `SELECT max(sent_at) FROM go_archive_puts WHERE item_id=?`, item).Scan(&last); err != nil {
+			return time.Time{}, "", err
+		}
+		if last.Valid {
+			if at, err := time.Parse(copyStampLayout, last.String); err == nil && now.Before(at.Add(gap)) {
+				return at.Add(gap), "item_spacing", nil
+			}
+		}
+	}
+	return time.Time{}, "", nil
+}
+
+// noteCheckLimit records a check_limit answer. While Archive.org reports
+// the account over its limit, or the check failed (fail closed), it returns
+// blocked with the time of the next check (30 s doubling up to 15 minutes)
+// and how long the account has been over.
+func (s *Server) noteCheckLimit(now time.Time, over bool, limitErr error) (until time.Time, waited time.Duration, blocked bool) {
+	mem := &s.archiveState
+	mem.mu.Lock()
+	defer mem.mu.Unlock()
+	mem.lastLimitAt, mem.lastLimitOver, mem.lastLimitFailed = now, over, limitErr != nil
+	if !over && limitErr == nil {
+		mem.limitSince = time.Time{}
+		return time.Time{}, 0, false
+	}
+	if mem.limitSince.IsZero() {
+		mem.limitSince = now
+	}
+	waited = now.Sub(mem.limitSince)
+	n := int(waited/uploadBackoffMin) + 1
+	mem.limitUntil = now.Add(min(uploadBackoff(n, 0), 15*time.Minute))
+	return mem.limitUntil, waited, true
+}
+
+// recordArchiveWrite counts an IA-S3 write (PUT or DELETE) for the pacing
+// and forgets the cached item metadata.
+func (s *Server) recordArchiveWrite(ctx context.Context, item, name string, now time.Time, size int64) error {
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_archive_puts(item_id,filename,sent_at,size_bytes) VALUES(?,?,?,?)`, item, name, copyStamp(now),
+		size); err != nil {
+		return err
+	}
+	s.archiveState.mu.Lock()
+	delete(s.archiveState.items, item)
+	s.archiveState.mu.Unlock()
+	return nil
+}
+
 // idleReason explains why no pending file can be uploaded now.
 func (s *Server) idleReason(ctx context.Context, now time.Time) {
 	var waiting int
@@ -415,40 +501,12 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 		s.setQueueState(s.Usage.HoldUntil(""), "cap_reached")
 		return false, nil
 	}
-	mem := &s.archiveState
-	mem.mu.Lock()
-	slowUntil, limitUntil := mem.slowUntil, mem.limitUntil
-	mem.mu.Unlock()
-	if now.Before(slowUntil) {
-		s.setQueueState(slowUntil, "slowdown_backoff")
+	// The pacing shared with remote deletes (deleteDayRemote).
+	if until, reason, err := s.archiveWriteWait(ctx, "", now); err != nil {
+		return false, err
+	} else if !until.IsZero() {
+		s.setQueueState(until, reason)
 		return false, nil
-	}
-	if now.Before(limitUntil) {
-		s.setQueueState(limitUntil, "over_limit")
-		return false, nil
-	}
-	if limit := s.ArchivePacing.DailyFileCap; limit > 0 {
-		var today int
-		midnight := utcMidnight(now)
-		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_puts WHERE sent_at>=?`, copyStamp(midnight)).Scan(&today); err != nil {
-			return false, err
-		}
-		if today >= limit {
-			s.setQueueState(midnight.Add(24*time.Hour), "daily_cap")
-			return false, nil
-		}
-	}
-	if gap := s.ArchivePacing.MinInterval; gap > 0 {
-		var last sql.NullString
-		if err := s.DB.QueryRowContext(ctx, `SELECT max(sent_at) FROM go_archive_puts`).Scan(&last); err != nil {
-			return false, err
-		}
-		if last.Valid {
-			if at, err := time.Parse(copyStampLayout, last.String); err == nil && now.Before(at.Add(gap)) {
-				s.setQueueState(at.Add(gap), "min_interval")
-				return false, nil
-			}
-		}
 	}
 	c, ok, err := s.nextArchiveCandidate(ctx, now)
 	if err != nil {
@@ -473,20 +531,7 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	// over the limit the file is deferred (pending with a later attempt),
 	// still without sending it, and the queue keeps checking.
 	over, limitErr := s.Archive.CheckLimit(ctx, c.item)
-	mem.mu.Lock()
-	mem.lastLimitAt, mem.lastLimitOver, mem.lastLimitFailed = now, over, limitErr != nil
-	mem.mu.Unlock()
-	if over || limitErr != nil {
-		mem.mu.Lock()
-		if mem.limitSince.IsZero() {
-			mem.limitSince = now
-		}
-		since := mem.limitSince
-		waited := now.Sub(since)
-		n := int(waited/uploadBackoffMin) + 1
-		mem.limitUntil = now.Add(min(uploadBackoff(n, 0), 15*time.Minute))
-		until := mem.limitUntil
-		mem.mu.Unlock()
+	if until, waited, blocked := s.noteCheckLimit(now, over, limitErr); blocked {
 		s.setQueueState(until, "over_limit")
 		if waited < checkLimitCap {
 			return false, nil
@@ -494,10 +539,6 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 		_, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET next_attempt_at=?,error=?,updated_at=? WHERE id=? AND status='pending'`,
 			copyStamp(now.Add(uploadBackoffMax)), archiveDeferredMessage, now.Format(time.RFC3339Nano), c.id)
 		return true, err
-	} else {
-		mem.mu.Lock()
-		mem.limitSince = time.Time{}
-		mem.mu.Unlock()
 	}
 	source := ""
 	if c.station > 0 {
@@ -524,13 +565,9 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_archive_puts(item_id,filename,sent_at,size_bytes) VALUES(?,?,?,?)`, c.item, c.name, copyStamp(now),
-		src.Size); err != nil {
+	if err := s.recordArchiveWrite(ctx, c.item, c.name, now, src.Size); err != nil {
 		return false, err
 	}
-	s.archiveState.mu.Lock()
-	delete(s.archiveState.items, c.item)
-	s.archiveState.mu.Unlock()
 	uploadCtx, cancel := context.WithTimeout(ctx, uploadDeadline(src.Size, s.ArchivePacing.MinRateKbps))
 	defer cancel()
 	opts := internetarchive.UploadOptions{KeepOldVersion: plan.keepOld, SkipDerive: !c.derive, SizeHint: plan.sizeHint, NoMeta: plan.itemExists}

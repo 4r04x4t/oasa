@@ -2710,7 +2710,15 @@ vissza; kétség esetén előbb készítsen mentést.
   legutóbbi fájlját IA-S3 `DELETE` kéréssel (`x-archive-cascade-delete: 1`)
   törli, leállítja az elem automatikus frissítését, majd 5 percenként
   ellenőrzi a nyilvános metaadatokat, amíg a fájlok eltűnnek a listából
-  (legfeljebb 48 óráig, utána a feladat sikertelen és újraindítható). Az
+  (legfeljebb 48 óráig, utána a feladat sikertelen és újraindítható). A
+  törlések a feltöltési sor ütemezésén mennek át: menetenként egy, mindegyik
+  `check_limit` után (semmi nem megy ki, amíg az Archive.org a fiókot a
+  korlát felett jelenti, vagy az ellenőrzés sikertelen), a lassítási
+  várakozást, a legkisebb időközt, az elemenkénti időközt és a napi
+  fájlkorlátot betartva, és mindegyik írásnak számít a sor állapotában, így
+  a következő feltöltés is kivárja. Egy 26 órás fájlból álló nap így az
+  alapértelmezett időközökkel körülbelül egy órát vesz igénybe; a feladat
+  közben függőben marad. Az
   Archive.org aszinkron dolgozza fel a törlést; az elem oldala, metaadatai és
   előzményei megmaradnak. Ezt csak tesztkiszolgálón próbáltuk ki, magán az
   Archive.org-on nem.

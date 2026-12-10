@@ -1054,6 +1054,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Deleting a day's files on Archive.org sent the IA-S3 `DELETE`s back to
+  back, with no `check_limit` and none of the upload pacing. They now go
+  through the upload queue's gate: one per pass, each after `check_limit`
+  (nothing is sent while the account is over its limit or the check fails),
+  within the slowdown backoff, the minimum interval, the item spacing and
+  the daily file cap, and each counted as a write, so the next upload waits
+  for it too; a 503/429 answer backs off like an upload and rejected keys
+  pause the queue. The job stays pending between the files.
 - Archive.org item identifiers are checked against Archive.org's own rule
   (1 to 100 lowercase letters, digits, `-`, `_` and `.`, starting with a
   letter or digit; a daily rule's prefix at most 80) instead of accepting

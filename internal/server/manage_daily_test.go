@@ -165,3 +165,108 @@ func TestDayDeleteOnArchiveOrg(t *testing.T) {
 	}
 	_ = os.Remove
 }
+
+// TestDayDeleteOnArchiveOrgIsPaced checks that remote deletes go through
+// the upload queue's pacing: check_limit before each DELETE, nothing sent
+// while over the limit, one DELETE per pass, the item spacing between them,
+// and each counted as a write the upload queue waits for.
+func TestDayDeleteOnArchiveOrgIsPaced(t *testing.T) {
+	s, fake, sum := renderedDay(t, "")
+	withAdmin(t, s)
+	manager := &managedArchive{updatingArchive: fake, listed: true}
+	s.Archive = manager
+	s.ArchiveRemoteDelete = true
+	s.ArchivePacing = ArchivePacing{MinInterval: 30 * time.Second, ItemSpacing: 2 * time.Minute, DailyFileCap: 1000}
+	now := time.Date(2026, 3, 3, 12, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	s.DB.Exec(`UPDATE go_daily_archive_files SET status='verified',md5=?`, sum)
+	s.DB.Exec(`UPDATE go_daily_archive_days SET status='verified',item_id='testradio-20260301'`)
+	files := count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE md5!='' AND item_id!=''`)
+	if files < 2 {
+		t.Fatalf("the fixture has %d Archive.org files", files)
+	}
+	ctx := context.Background()
+	pass := func() {
+		t.Helper()
+		s.DB.Exec(`UPDATE go_manage_ops SET not_before=''`)
+		if err := s.managementPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted := func() int {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		return len(manager.deleted)
+	}
+	fake.mu.Lock()
+	fake.over = true
+	fake.mu.Unlock()
+	body := `{"password":"` + adminPassword + `","local":false,"remote":true,"confirm_remote":true}`
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/daily-archive/days/1/2026-03-01/delete", body)
+	if code != http.StatusAccepted {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	op := out["op_id"].(string)
+	pass()
+	fake.mu.Lock()
+	limitCalls := fake.limitCalls
+	fake.over = false
+	fake.mu.Unlock()
+	if limitCalls == 0 || deleted() != 0 {
+		t.Fatalf("over the limit: %d check_limit calls, %d deletes", limitCalls, deleted())
+	}
+	if status, phase, _ := opState(t, s, op); status != "pending" || phase != "local" {
+		t.Fatalf("op while over the limit: %s %s", status, phase)
+	}
+	if state := s.archiveQueueState(ctx); state["reason"] != "over_limit" {
+		t.Fatalf("queue state: %v", state["reason"])
+	}
+	// Still inside the over-limit backoff: nothing is sent, not even a check.
+	now = now.Add(5 * time.Second)
+	pass()
+	if deleted() != 0 {
+		t.Fatal("a DELETE was sent during the over-limit backoff")
+	}
+	now = now.Add(20 * time.Minute)
+	pass()
+	if deleted() != 1 || count(t, s, `SELECT count(*) FROM go_archive_puts`) != 1 ||
+		count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE status='remote_deleting'`) != 1 {
+		t.Fatalf("after the backoff: %d deletes, %d writes", deleted(), count(t, s, `SELECT count(*) FROM go_archive_puts`))
+	}
+	// The same instant: the item spacing holds the second file, and the
+	// upload queue waits for the delete as for any write.
+	pass()
+	if deleted() != 1 {
+		t.Fatalf("item spacing ignored: %d deletes", deleted())
+	}
+	if status, phase, _ := opState(t, s, op); status != "pending" || phase != "local" {
+		t.Fatalf("op between files: %s %s", status, phase)
+	}
+	if until, reason, err := s.archiveWriteWait(ctx, "", now); err != nil || reason != "min_interval" || !until.Equal(now.Add(30*time.Second)) {
+		t.Fatalf("upload gate after a delete: %v %s %v", until, reason, err)
+	}
+	if until, reason, err := s.archiveWriteWait(ctx, "testradio-20260301", now.Add(time.Minute)); err != nil || reason != "item_spacing" ||
+		!until.Equal(now.Add(2*time.Minute)) {
+		t.Fatalf("item gate after a delete: %v %s %v", until, reason, err)
+	}
+	for i := 0; i < 2*files && deleted() < files; i++ {
+		now = now.Add(2 * time.Minute)
+		pass()
+	}
+	if deleted() != files {
+		t.Fatalf("deleted %d of %d files", deleted(), files)
+	}
+	if status, phase, _ := opState(t, s, op); status != "pending" || phase != "remote" {
+		t.Fatalf("waiting for the listing: %s %s", status, phase)
+	}
+	manager.mu.Lock()
+	manager.listed = false
+	manager.mu.Unlock()
+	drainOps(t, s)
+	if status, _, message := opState(t, s, op); status != "completed" {
+		t.Fatalf("op: %s %s", status, message)
+	}
+	if count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE status='remote_deleted'`) != files {
+		t.Fatal("files not marked deleted")
+	}
+}

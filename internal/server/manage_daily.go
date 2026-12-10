@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/internetarchive"
 )
 
 // ArchiveManager deletes files on Archive.org. It is optional: the server
@@ -410,7 +412,12 @@ func (s *Server) deleteDayLocal(ctx context.Context, op *manageOp, station int64
 }
 
 // deleteDayRemote deletes the latest revision of every Archive.org file of
-// the day and stops automatic updates of the item.
+// the day and stops automatic updates of the item. The DELETEs go through
+// the upload queue's pacing: one per pass, each after check_limit, within
+// the slowdown backoff, the minimum interval, the item spacing and the daily
+// file cap, and each counted as a write (go_archive_puts), so uploads wait
+// for them too. A file is marked remote_deleting once its DELETE was
+// accepted; the job stays pending between the files.
 func (s *Server) deleteDayRemote(ctx context.Context, op *manageOp, manager ArchiveManager, station int64, day string) error {
 	files, err := s.dayFiles(ctx, station, day)
 	if err != nil {
@@ -431,21 +438,61 @@ func (s *Server) deleteDayRemote(ctx context.Context, op *manageOp, manager Arch
 			latest[f.item+"/"+f.filename] = f
 		}
 	}
+	keys := make([]string, 0, len(latest))
+	for key := range latest {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
 	op.Progress.Total, op.Progress.Done = len(latest), 0
-	for _, f := range latest {
-		if f.status == "remote_deleted" {
+	for _, key := range keys {
+		f := latest[key]
+		if f.status == "remote_deleted" || f.status == "remote_deleting" {
 			continue
 		}
-		if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_files SET status='remote_deleting',updated_at=? WHERE id=?`, now, f.id); err != nil {
+		at := s.clock()
+		if paused, _ := s.archivePaused(ctx); paused {
+			return retryIn(5 * time.Minute)
+		}
+		until, reason, err := s.archiveWriteWait(ctx, f.item, at)
+		if err != nil {
 			return err
 		}
-		if err := manager.DeleteFile(ctx, f.item, f.filename); err != nil {
+		if !until.IsZero() {
+			s.setQueueState(until, reason)
+			return retryIn(max(until.Sub(at), time.Second))
+		}
+		over, limitErr := s.Archive.CheckLimit(ctx, f.item)
+		if until, _, blocked := s.noteCheckLimit(at, over, limitErr); blocked {
+			s.setQueueState(until, "over_limit")
+			return retryIn(max(until.Sub(at), time.Second))
+		}
+		if err := s.recordArchiveWrite(ctx, f.item, f.filename, at, 0); err != nil {
+			return err
+		}
+		err = manager.DeleteFile(ctx, f.item, f.filename)
+		var retry *internetarchive.RetryError
+		switch {
+		case errors.As(err, &retry):
+			wait := uploadBackoff(1, retry.After)
+			s.archiveState.mu.Lock()
+			s.archiveState.slowUntil = at.Add(wait)
+			s.archiveState.mu.Unlock()
+			s.setQueueState(at.Add(wait), "slowdown_backoff")
 			log.Printf("archive management %s: delete %s/%s: %v", op.ID, f.item, f.filename, err)
-			if _, dbErr := s.DB.ExecContext(context.WithoutCancel(ctx), `UPDATE go_daily_archive_files SET status=?,updated_at=? WHERE id=?`,
-				f.status, now, f.id); dbErr != nil {
-				return dbErr
+			return retryIn(wait)
+		case errors.Is(err, internetarchive.ErrAuth):
+			log.Printf("archive management %s: delete %s/%s: %v", op.ID, f.item, f.filename, err)
+			if err := s.pauseArchiveQueue(context.WithoutCancel(ctx), "auth"); err != nil {
+				return err
 			}
 			return failOp("Archive.org did not accept the deletion; use Retry later")
+		case err != nil:
+			log.Printf("archive management %s: delete %s/%s: %v", op.ID, f.item, f.filename, err)
+			return failOp("Archive.org did not accept the deletion; use Retry later")
+		}
+		if _, err := s.DB.ExecContext(context.WithoutCancel(ctx), `UPDATE go_daily_archive_files SET status='remote_deleting',updated_at=? WHERE id=?`,
+			at.Format(time.RFC3339Nano), f.id); err != nil {
+			return err
 		}
 	}
 	// Share links of files deleted remotely would redirect to Archive.org.
