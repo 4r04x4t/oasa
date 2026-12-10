@@ -1,6 +1,7 @@
 package archive
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -150,7 +151,7 @@ func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64
 	name := filepath.Base(path)
 	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).CombinedOutput()
 	if err != nil {
-		return 0, false, fmt.Errorf("%w: ffprobe %s: %v: %s", ErrUnreadableMedia, name, err, strings.TrimSpace(string(output)))
+		return 0, false, probeFailure(ctx, path, err, output)
 	}
 	seconds, err = strconv.ParseFloat(strings.TrimSpace(string(output)), 64)
 	if ext := strings.ToLower(filepath.Ext(path)); ext == ".flac" || ext == ".aac" || strings.TrimSpace(string(output)) == "N/A" {
@@ -159,6 +160,9 @@ func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64
 		// started; raw ADTS AAC (including HE-AAC) has no length at all and
 		// ffprobe only estimates it from the bit rate. Measure the packets.
 		seconds, err = packetDuration(ctx, ffprobe, path)
+		if err != nil && !errors.Is(err, ErrUnreadableMedia) {
+			return 0, false, err
+		}
 		measured = err == nil
 	}
 	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > (24*time.Hour).Seconds() {
@@ -173,23 +177,59 @@ func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64
 // each chain's own frame numbers, so timestamps restart at every chain
 // boundary while the durations stay exact.
 func packetDuration(ctx context.Context, ffprobe, path string) (float64, error) {
-	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "a:0",
-		"-show_entries", "packet=duration_time", "-of", "csv=p=0", path).Output()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "a:0",
+		"-show_entries", "packet=duration_time", "-of", "csv=p=0", path)
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
 	if err != nil {
-		return 0, err
+		return 0, probeFailure(ctx, path, err, stderr.Bytes())
 	}
 	var total float64
 	seen := false
 	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
 		length, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(line), ","), 64)
 		if err != nil || length < 0 || math.IsNaN(length) || math.IsInf(length, 0) {
-			return 0, fmt.Errorf("unreadable packet timing %q", line)
+			return 0, fmt.Errorf("%w: unreadable packet timing %q", ErrUnreadableMedia, line)
 		}
 		total += length
 		seen = true
 	}
 	if !seen {
-		return 0, fmt.Errorf("no audio packets")
+		return 0, fmt.Errorf("%w: no audio packets", ErrUnreadableMedia)
 	}
 	return total, nil
+}
+
+// transientProbeErrors are system errors in ffprobe's output that say
+// nothing about the file's content.
+var transientProbeErrors = []string{"Resource temporarily unavailable", "Cannot allocate memory",
+	"Too many open files", "Input/output error", "Interrupted system call"}
+
+// probeFailure classifies a failed ffprobe run. Only a run that ended
+// normally and blamed the file itself (FFmpeg prefixes such errors with the
+// file's path, e.g. "…/segment-000000001.mp3: Invalid data found when
+// processing input") is a content failure (ErrUnreadableMedia), which may
+// eventually give the segment up. A missing or broken ffprobe (exec errors,
+// shared libraries missing during an FFmpeg upgrade: exit status 127, not
+// executable: 126), a signal, a timeout and system errors such as EAGAIN are transient: the
+// segment is retried with backoff and indexed once ffprobe works again.
+func probeFailure(ctx context.Context, path string, err error, output []byte) error {
+	name := filepath.Base(path)
+	text := strings.TrimSpace(string(output))
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	var exit *exec.ExitError
+	content := ctx.Err() == nil && errors.As(err, &exit) && exit.Exited() && exit.ExitCode() != 126 && exit.ExitCode() != 127 &&
+		(strings.Contains(text, path) || strings.Contains(text, name))
+	for _, system := range transientProbeErrors {
+		if strings.Contains(text, system) {
+			content = false
+		}
+	}
+	if content {
+		return fmt.Errorf("%w: ffprobe %s: %v: %s", ErrUnreadableMedia, name, err, text)
+	}
+	return fmt.Errorf("ffprobe %s (not counted against the file): %v: %s", name, err, text)
 }

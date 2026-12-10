@@ -610,6 +610,19 @@ station's "Source" row shows `flac (lossless re-encode of flac for continuous
 timestamps), level N`. Recordings made by earlier versions are indexed with
 their measured length; their files are not rewritten.
 
+FLAC sources are also timed by their sample count (`-af asetpts=N/SR/TB`,
+also when a profile encodes them to Opus). At every chain boundary FFmpeg's
+timestamp correction loses one FLAC frame (4096 samples, 93 ms at 44.1 kHz)
+of media time while every sample is still written, so the media clock and
+the segment list fell behind the audio by about 0.09 s per title change
+(about 4 s an hour on a station with 45 title changes an hour): segments
+were placed early, consecutive segments overlapped, and long runs still
+ended with "media clock diverged". On the 349-second capture the segment
+list now ends at 349.32 s, where the decoded audio ends (before: 349.04 s),
+with the same PCM MD5. A test records 30 chains and checks that the segment
+list ends where the audio ends (before: 2.7 s short). Other chained Ogg
+sources (Vorbis, Opus) are copied and were not measured for this effect.
+
 The synthetic tests check the profiles' decisions, the output codec, the mono
 channel of the speech profiles, and that the 128k music profile produces a
 larger file than the 64k profile on the given noise sample. This is not a
@@ -646,8 +659,14 @@ readable.
 Indexing a closed segment can fail: the database is locked, or the file
 cannot be probed or its length contradicts the segment list. A failed segment
 is retried with exponential backoff (1 s, 2 s, 4 s … at most one minute), not
-every second. A file that fails because of its content 6 times is recorded in
-`go_unindexable_segments` with the reason; it is not probed again (also not by
+every second. Only a failure that concerns the file counts against it: a
+length that contradicts the segment list, unreadable packet timing, or an
+ffprobe run that ended normally with an error naming the file. A missing or
+broken ffprobe (for example shared libraries missing during an FFmpeg
+upgrade, exit status 127), a crash or signal, a timeout and system errors such
+as "Resource temporarily unavailable" are only retried, so such a segment is
+indexed once ffprobe works again. A file that fails because of its content 6
+times is recorded in `go_unindexable_segments` with the reason; it is not probed again (also not by
 recovery) unless the file changes, and the timeline (`unindexable` in
 `/api/timeshift/timeline`, rows in the segment table) shows its time, file and
 reason. When a run ends (stop, end of stream, reconnect), its final indexing
@@ -657,12 +676,13 @@ failing. Startup recovery indexes every segment a previous run left unindexed;
 segments already finalized and unchanged are skipped.
 
 After a reconnect, the server's connect burst can replay audio the previous
-run already recorded, so the two runs' segments overlap. A segment at least
-90 % covered by another one is marked `duplicate`: it disappears from the
-timeline, clips and totals, its file stays until retention deletes it. The
-finalized (verified) one is kept over a salvaged one, then the longer one.
-Partial overlaps keep both segments; the timeline's `total_duration_sec`
-counts overlapping time once.
+run already recorded, so the two runs' segments overlap. A segment that
+another one covers except for at most 0.5 s is marked `duplicate`: it
+disappears from the timeline, clips and totals, its file stays until
+retention deletes it. When the two cover each other, the finalized (verified)
+one is kept over a salvaged one, then the longer one. Partial overlaps, however
+large, keep both segments, so audio that only one of them holds is never
+hidden; the timeline's `total_duration_sec` counts overlapping time once.
 
 Segments carry no tags from the source: the recorder's connection asks for no
 inline ICY titles and FFmpeg copies no source metadata, so a title from the
@@ -711,8 +731,20 @@ source slower than real time after its drift has grown that far (with 6-second
 HLS a lag of up to about 12 s is accepted). The tests replay progress traces
 recorded from real HLS (radiorecord.ru, 235 s each) and Ogg FLAC
 (danubiusradio.hu, 210 and 330 s) streams, which the fixed tolerance rejected
-within seconds to minutes, and check that the same traces with injected lost
-audio or a 10 % slow clock are rejected.
+within seconds to minutes, and check that the same traces with 35 s or 20 s
+(Ogg FLAC also 5 s) of injected lost audio or a 10 % slow clock are rejected.
+
+Limitation for HLS: a loss of audio within the tolerance, such as one 6 s
+media segment, is not detected by the clock check. Right after a delivery the
+drift legitimately wanders by up to one segment duration, because FFmpeg's
+playlist reloads slip a little later each time (in the recorded traces it
+rose from 0.6 s to 2.9 s in 200 s) until one reload brings two segments, so a
+tighter check would reconnect healthy streams. When FFmpeg skips a segment
+that failed to load or expired, its MPEG-TS timestamps go with it: the media
+clock jumps over the missing audio, the segment list shows the gap and later
+segments keep their place (tested with a missing segment of a local HLS
+server). Only a source whose own timestamps run on across missing audio would
+shift the rest of the run, by up to about 12 s, without a log line.
 
 While a run settles after connecting, a report that moves the anchor (media
 running ahead during the burst) no longer counts as calm; before, a burst

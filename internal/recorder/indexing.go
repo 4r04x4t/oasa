@@ -165,17 +165,20 @@ func retryLocked(delays []time.Duration, f func() error) error {
 	return err
 }
 
-// duplicateShare is how much of the shorter of two overlapping segments
-// must be covered by the other for one of them to be a duplicate.
-const duplicateShare = 0.9
+// duplicateSlack is how much of a segment another may leave uncovered for
+// it still to be a duplicate. Only a segment whose audio the other holds
+// (almost) entirely may leave the timeline; a partial overlap, however
+// large, keeps both, so no audio that exists only in one of them is hidden.
+const duplicateSlack = 500 * time.Millisecond
 
 // resolveDuplicate checks a freshly indexed segment against the station's
 // other segments. When a new run's connect burst replays audio an earlier
-// run already recorded, the two segments overlap. If one is (almost) wholly
-// covered by another, the worse one is marked status='duplicate': it leaves
+// run already recorded, the two segments overlap. A segment the other covers
+// except for at most duplicateSlack is marked status='duplicate': it leaves
 // the timeline, exports and totals but stays on disk for retention to
-// remove. The better one is finalized rather than salvaged, then longer,
-// then older. Partial overlaps keep both; totals count the time once.
+// remove. When each covers the other, the worse one is the duplicate; the
+// better one is finalized rather than salvaged, then longer, then older.
+// Partial overlaps keep both; totals count the time once.
 func resolveDuplicate(ctx context.Context, db *sql.DB, stationID int64, path string) error {
 	var id int64
 	var startText, endText string
@@ -264,13 +267,24 @@ func resolveDuplicate(ctx context.Context, db *sql.DB, stationID int64, path str
 			to = other.end
 		}
 		overlap := to.Sub(from)
-		shorter := min(self.end.Sub(self.start), other.end.Sub(other.start))
-		if overlap <= 500*time.Millisecond || overlap.Seconds() < duplicateShare*shorter.Seconds() {
+		if overlap <= duplicateSlack {
 			continue
 		}
-		loser := self
-		if better(self, other) {
+		selfCovered := self.end.Sub(self.start)-overlap <= duplicateSlack
+		otherCovered := other.end.Sub(other.start)-overlap <= duplicateSlack
+		var loser candidate
+		switch {
+		case selfCovered && otherCovered:
+			loser = self
+			if better(self, other) {
+				loser = other
+			}
+		case selfCovered:
+			loser = self
+		case otherCovered:
 			loser = other
+		default:
+			continue
 		}
 		if _, err := db.ExecContext(ctx, `UPDATE segments SET status='duplicate' WHERE id=? AND station_id=? AND status='completed'`,
 			loser.id, stationID); err != nil {

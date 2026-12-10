@@ -141,8 +141,21 @@ func (p Profile) PlanWith(info SourceInfo, effort Effort) (Plan, error) {
 	if err == nil && plan.Decision == "copy" && info.Codec == "flac" {
 		plan = Plan{Args: flacArgs(effort), Ext: ".flac", Decision: flacRecode}
 	}
+	if err == nil && info.Codec == "flac" {
+		plan.Args = append([]string{"-af", sampleClock}, plan.Args...)
+	}
 	return plan, err
 }
+
+// sampleClock times a decoded FLAC source by its sample count. At every Ogg
+// chain boundary (a title change) FFmpeg's timestamp correction loses one
+// FLAC frame (4096 samples, 93 ms at 44.1 kHz) of media time while every
+// sample is still decoded and written, so out_time and the segment list fell
+// behind the audio by about 4 s an hour: segments were placed early and
+// long runs ended with "media clock diverged". Counting samples keeps the
+// media clock equal to the audio written; the samples themselves are
+// unchanged.
+const sampleClock = "asetpts=N/SR/TB"
 
 // flacRecode is the decision for a FLAC source that a profile would copy.
 // FLAC frames carry their own frame numbers; copied from a chained Ogg FLAC

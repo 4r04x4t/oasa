@@ -324,9 +324,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   report whose media time has not advanced (the source is between two
   deliveries) is not checked. Continuous Icecast MP3/AAC keeps 1.5 s; live
   HLS with 6 s segments gets about 12.5 s, Ogg FLAC about 2.5–3.5 s. Lost
-  audio without catch-up and sources slower than real time are still
-  detected (tested on recorded progress traces of real HLS and Ogg FLAC
-  streams).
+  audio without catch-up beyond the tolerance and sources slower than real
+  time are still detected (tested on recorded progress traces of real HLS and
+  Ogg FLAC streams with 35 s, 20 s and, for Ogg FLAC, 5 s of lost audio). For
+  HLS, a loss within the tolerance (one 6 s segment) is not detected by this
+  check; a segment FFmpeg skips leaves a gap in the timestamps, not a shift
+  (see the operator guide).
 - FLAC sources are no longer copied frame by frame but decoded and encoded
   again with FLAC by every profile that would copy them (`copy`, `auto`,
   `lossless`): lossless (the decoded samples are bit-identical to the
@@ -395,12 +398,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   last segment out of the timeline until the next start.
 - A segment that cannot be indexed is retried with exponential backoff (1 s
   up to 1 minute) instead of every second, which starved the recorder's
-  progress handling, and after 6 attempts recorded as unindexable.
+  progress handling, and after 6 attempts recorded as unindexable. Only
+  failures that concern the file count: a missing or broken ffprobe (for
+  example during an FFmpeg library upgrade), a crash, a timeout or a system
+  error such as "Resource temporarily unavailable" is only retried, so a good
+  segment is indexed once ffprobe works again instead of being given up.
 - When a reconnect's connect burst replays audio the previous run recorded, a
-  segment wholly covered by another is marked as a duplicate (the finalized,
-  then the longer one is kept), and the timeline's `total_duration_sec`
-  counts overlapping time once.
+  segment that another covers except for at most 0.5 s is marked as a
+  duplicate (when both cover each other, the finalized, then the longer one is
+  kept), and the timeline's `total_duration_sec` counts overlapping time once.
+  A partial overlap, however large, keeps both segments, so audio that only
+  one of them holds is not hidden.
 - The first segment of a copied Ogg FLAC run no longer claims more audio than
   it holds (it was placed up to 6 s too early).
+- Ogg FLAC recordings are timed by their sample count. At every chain
+  boundary (title change) FFmpeg lost 93 ms of media time while still writing
+  every sample, so the media clock fell behind the audio by about 4 s an hour:
+  segments were placed early and overlapped, and long runs still ended with
+  "media clock diverged". The segment list of a 349 s real capture now ends
+  where its audio ends (349.32 s instead of 349.04 s), with identical samples.
 - A stopped station no longer shows its last capture error as
   `recorder_error`.

@@ -85,3 +85,73 @@ func TestLiveHLSRecordsWithoutReconnecting(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// When FFmpeg's HLS demuxer skips a media segment (it failed to load, or it
+// expired from the live window), the segment's MPEG-TS timestamps go with
+// it: the media clock jumps over the missing audio instead of running on,
+// so the segment list shows a gap where the audio is missing and later
+// segments keep their place. The run clock's HLS tolerance (about two
+// segment durations) is therefore not what keeps a skipped segment from
+// shifting the rest of the run.
+func TestSkippedHLSSegmentLeavesAGapNotAShift(t *testing.T) {
+	needFFmpeg(t)
+	const target = 3
+	media := t.TempDir()
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=18",
+		"-c:a", "aac", "-b:a", "64k", "-f", "hls", "-hls_time", fmt.Sprint(target), "-hls_list_size", "0",
+		"-hls_segment_filename", filepath.Join(media, "seg%03d.ts"), filepath.Join(media, "all.m3u8")).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+	segments, _ := filepath.Glob(filepath.Join(media, "seg*.ts"))
+	if len(segments) < 6 {
+		t.Fatalf("%d fixture segments", len(segments))
+	}
+	segments = segments[:6] // 18 s; the encoder's last few samples are left out
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".ts") {
+			if strings.HasSuffix(r.URL.Path, "seg002.ts") {
+				http.NotFound(w, r) // the demuxer skips a segment it cannot load
+				return
+			}
+			http.ServeFile(w, r, filepath.Join(media, filepath.Base(r.URL.Path)))
+			return
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n", target)
+		for i := range segments {
+			fmt.Fprintf(&b, "#EXTINF:%d.000,\nseg%03d.ts\n", target, i)
+		}
+		b.WriteString("#EXT-X-ENDLIST\n")
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		w.Write([]byte(b.String()))
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	plan, err := Copy.Plan(SourceInfo{Codec: "aac", Channels: 1, SampleRate: 44100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	station := Station{ID: 1, Slug: "hls", URL: server.URL + "/live.m3u8", SegmentSeconds: 2}
+	out, err := exec.Command("ffmpeg", captureArgs(station, plan.Args, plan.Ext, dir)...).Output()
+	if err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	var last int64
+	for _, line := range strings.Split(string(out), "\n") {
+		if value, ok := strings.CutPrefix(line, "out_time_us="); ok {
+			fmt.Sscan(value, &last)
+		}
+	}
+	rows, err := readManifest(dir)
+	if err != nil || len(rows) < 4 {
+		t.Fatalf("%d segments listed: %v", len(rows), err)
+	}
+	gap := 0.0
+	for i := 1; i < len(rows); i++ {
+		gap += rows[i].start - rows[i-1].end
+	}
+	end := rows[len(rows)-1].end
+	if gap < target-0.2 || gap > target+0.2 || end < 17.8 || end > 18.2 || float64(last)/1e6 < 17.8 {
+		t.Fatalf("gap %.3f s, manifest end %.3f s, out_time %.3f s; want a %d s gap and the full 18 s timeline", gap, end, float64(last)/1e6, target)
+	}
+}

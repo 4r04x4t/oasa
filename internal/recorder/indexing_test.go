@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -248,6 +249,112 @@ func TestOverlappingDuplicateKeepsTheBetterSegment(t *testing.T) {
 	for id, status := range want {
 		if got[id] != status {
 			t.Errorf("segment %d: %s, want %s", id, got[id], status)
+		}
+	}
+}
+
+// A broken ffprobe (here: failing with EAGAIN, as during an FFmpeg library
+// upgrade) says nothing about the segment. Its failures are retried with
+// backoff but never give a good segment up; once ffprobe works again the
+// segment is indexed, and nothing is recorded as unindexable.
+func TestBrokenProbeDoesNotGiveUpAGoodSegment(t *testing.T) {
+	db, root, dir := salvageFixture(t)
+	if _, err := db.Exec(unindexableSchema); err != nil {
+		t.Fatal(err)
+	}
+	real, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	tone(t, filepath.Join(dir, "segment-000000000.mp3"), "2")
+	anchor := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	writeRun(t, dir, anchor, 5_000_000, "segment-000000000.mp3,0.000000,2.000000\n")
+	bin := t.TempDir()
+	broken := map[string]string{
+		"eagain":  "#!/bin/sh\necho 'Resource temporarily unavailable' >&2\nexit 1\n",
+		"libs":    "#!/bin/sh\necho 'ffprobe: error while loading shared libraries: libavformat.so.62' >&2\nexit 127\n",
+		"crash":   "#!/bin/sh\nkill -SEGV $$\n",
+		"generic": "#!/bin/sh\necho 'something unrelated went wrong' >&2\nexit 1\n",
+	}
+	var probes []string
+	for name, script := range broken {
+		path := filepath.Join(bin, name)
+		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		probes = append(probes, path)
+	}
+	probes = append(probes, filepath.Join(bin, "missing"))
+	state := newIndexState()
+	clock := anchor
+	state.now = func() time.Time { return clock }
+	for tick := 0; tick < 200; tick++ {
+		_ = indexManifest(context.Background(), db, root, 1, dir, probes[tick%len(probes)], state)
+		clock = clock.Add(time.Second)
+	}
+	// The forced final pass still tries it.
+	state.force = true
+	if err := indexManifest(context.Background(), db, root, 1, dir, probes[0], state); err == nil {
+		t.Fatal("the forced final pass reported nothing: the segment was skipped as given up")
+	}
+	if n := count(t, db, "SELECT count(*) FROM go_unindexable_segments WHERE attempts>0"); n != 0 {
+		t.Fatalf("%d segments recorded as unindexable because ffprobe was broken", n)
+	}
+	if err := indexManifest(context.Background(), db, root, 1, dir, real, state); err != nil {
+		t.Fatalf("final pass with a working ffprobe: %v", err)
+	}
+	if n := count(t, db, "SELECT count(*) FROM segments WHERE status='completed'"); n != 1 {
+		t.Fatalf("%d segments indexed once ffprobe worked again", n)
+	}
+}
+
+// Only a segment the other covers (almost) entirely is a duplicate. A burst
+// replay that overlaps most, but not all, of the old run's last segment
+// keeps both: the old segment's first 1.5 s exist nowhere else.
+func TestPartialOverlapIsNotADuplicate(t *testing.T) {
+	db, _, _ := salvageFixture(t)
+	at := func(s string) string { return "2026-12-10T" + s + "Z" }
+	rows := []struct {
+		id         int64
+		start, end string
+		finalized  bool
+		salvaged   bool
+	}{
+		{1, at("08:00:00"), at("08:00:23"), false, true},     // old run's tail
+		{2, at("08:00:01.5"), at("08:02:01.5"), true, false}, // new run, 93 % of 1 overlapped
+		{3, at("09:00:00"), at("09:01:00"), false, true},     // salvaged, long
+		{4, at("09:00:20"), at("09:00:30"), true, false},     // finalized, inside 3
+		{5, at("10:00:00"), at("10:00:10"), false, true},     // salvaged
+		{6, at("10:00:00.3"), at("10:00:10.2"), true, false}, // finalized, both cover each other
+	}
+	for _, r := range rows {
+		if _, err := db.Exec(`INSERT INTO segments(id,station_id,filename,filepath,start_time,end_time,status) VALUES(?,1,'x',?,?,?,'completed')`,
+			r.id, fmt.Sprintf("/r/%d", r.id), r.start, r.end); err != nil {
+			t.Fatal(err)
+		}
+		if r.finalized {
+			db.Exec(`INSERT INTO go_finalized_segments VALUES(?,0,0)`, r.id)
+		}
+		if r.salvaged {
+			db.Exec(`INSERT INTO go_salvaged_segments VALUES(?,'x','x')`, r.id)
+		}
+	}
+	for _, r := range rows {
+		if err := resolveDuplicate(context.Background(), db, 1, fmt.Sprintf("/r/%d", r.id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 4 is wholly inside 3: 3 holds all of its audio, so 4 is the duplicate
+	// even though it was finalized. 5 and 6 cover each other: the finalized
+	// one stays.
+	want := map[int64]string{1: "completed", 2: "completed", 3: "completed", 4: "duplicate", 5: "duplicate", 6: "completed"}
+	for id, status := range want {
+		var got string
+		if err := db.QueryRow(`SELECT status FROM segments WHERE id=?`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != status {
+			t.Errorf("segment %d: %s, want %s", id, got, status)
 		}
 	}
 }

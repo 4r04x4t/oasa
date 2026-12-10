@@ -636,6 +636,19 @@ meg. Az állomás „Forrás” sora ezt mutatja: `flac (lossless re-encode of f
 for continuous timestamps), level N`. A korábbi változatokkal készült
 felvételeket a mért hosszukkal indexeli; a fájljaikat nem írja át.
 
+A FLAC forrásokat a mintaszámuk alapján is időzíti (`-af asetpts=N/SR/TB`,
+akkor is, ha egy profil Opusra kódolja őket). Az FFmpeg időbélyeg-javítása
+minden lánchatáron egy FLAC keretnyi (4096 minta, 44,1 kHz-en 93 ms)
+médiaidőt elveszít, miközben minden mintát kiír, ezért a médiaóra és a
+szegmenslista címváltásonként kb. 0,09 s-mal lemaradt a hangtól (óránként 45
+címváltású állomáson kb. 4 s-mal): a szegmensek túl korán kerültek az
+idővonalra, az egymást követők átfedték egymást, és a hosszú futások továbbra
+is „media clock diverged” hibával értek véget. A 349 másodperces felvételen a
+szegmenslista most 349,32 s-nál ér véget, ahol a dekódolt hang (korábban:
+349,04 s), azonos PCM MD5-tel. Egy teszt 30 láncot rögzít, és ellenőrzi, hogy
+a szegmenslista ott ér véget, ahol a hang (korábban 2,7 s-mal előbb). Más
+láncolt Ogg forrásokat (Vorbis, Opus) másol, ezeken ezt a hatást nem mértük.
+
 A szintetikus tesztek ellenőrzik a profilok döntéseit, a kimeneti kodeket,
 a beszédprofilok monó csatornáját és hogy a 128k zenei profil az adott
 zajmintán nagyobb fájlt készít a 64k profilnál. Ez nem hallásos
@@ -670,8 +683,14 @@ ADTS `.aac` tárolót használ; a meglévő `.m4a` fájlok olvashatók maradnak.
 Egy lezárt szegmens indexelése meghiúsulhat: az adatbázis zárolt, vagy a
 fájl nem vizsgálható, illetve a hossza ellentmond a szegmenslistának. A
 sikertelen szegmenst exponenciális várakozással (1 s, 2 s, 4 s … legfeljebb
-egy perc) próbálja újra, nem másodpercenként. A tartalma miatt 6-szor
-sikertelen fájlt az okkal együtt a `go_unindexable_segments` táblába jegyzi;
+egy perc) próbálja újra, nem másodpercenként. Csak a fájlra vonatkozó hiba
+számít ellene: a szegmenslistának ellentmondó hossz, olvashatatlan
+csomagidőzítés, vagy egy rendben véget ért ffprobe-futás, amelynek hibaüzenete
+a fájlt nevezi meg. A hiányzó vagy hibás ffprobe (például FFmpeg-frissítés
+közben hiányzó megosztott könyvtárak, 127-es kilépési kód), az összeomlás vagy
+jelzés, az időtúllépés és az olyan rendszerhibák, mint a „Resource temporarily
+unavailable”, csak újrapróbálást váltanak ki, így az ilyen szegmenst indexeli,
+amint az ffprobe ismét működik. A tartalma miatt 6-szor sikertelen fájlt az okkal együtt a `go_unindexable_segments` táblába jegyzi;
 ezután (a helyreállítás sem) vizsgálja újra, hacsak a fájl nem változik, az
 idővonal (`unindexable` a `/api/timeshift/timeline` válaszában, sorok a
 szegmenstáblázatban) pedig mutatja az idejét, a fájlt és az okot. Egy futás
@@ -684,12 +703,14 @@ szegmenseket kihagyja.
 
 Újracsatlakozás után a szerver csatlakozási löketje visszajátszhat olyan
 hangot, amelyet az előző futás már rögzített, így a két futás szegmensei
-átfedik egymást. Azt a szegmenst, amelyet egy másik legalább 90%-ban lefed,
-`duplicate` (ismétlődő) jelölést kap: eltűnik az idővonalról, a részletekből
-és az összegekből, a fájlja megmarad, amíg a megőrzés nem törli. A
-véglegesített (ellenőrzött) szegmens marad meg a mentett helyett, azon belül a
-hosszabb. Részleges átfedésnél mindkét szegmens megmarad; az idővonal
-`total_duration_sec` értéke az átfedő időt egyszer számolja.
+átfedik egymást. Azt a szegmenst, amelyet egy másik legfeljebb 0,5 s
+kivételével lefed, `duplicate` (ismétlődő) jelölést kap: eltűnik az
+idővonalról, a részletekből és az összegekből, a fájlja megmarad, amíg a
+megőrzés nem törli. Ha a kettő kölcsönösen lefedi egymást, a véglegesített
+(ellenőrzött) szegmens marad meg a mentett helyett, azon belül a hosszabb.
+Részleges átfedésnél, akármekkora is, mindkét szegmens megmarad, így a csak az
+egyikükben meglévő hang soha nem rejtődik el; az idővonal `total_duration_sec`
+értéke az átfedő időt egyszer számolja.
 
 A szegmensek nem hordoznak címkéket a forrásból: a rögzítő kapcsolata nem kér
 beágyazott ICY-címeket, és az FFmpeg nem másol forrás-metaadatot, így a
@@ -740,8 +761,22 @@ HLS-nél legfeljebb kb. 12 s késést fogad el). A tesztek valódi HLS
 (radiorecord.ru, egyenként 235 s) és Ogg FLAC (danubiusradio.hu, 210 és 330 s)
 folyamokból rögzített haladásjelentés-sorozatokat játszanak vissza, amelyeket a
 rögzített tűréshatár másodpercek vagy percek alatt elutasított, és ellenőrzik,
-hogy ugyanezeket beinjektált hangvesztéssel vagy 10%-kal lassabb órával
-elutasítja.
+hogy ugyanezeket 35 s vagy 20 s (Ogg FLAC-nál 5 s) beinjektált hangvesztéssel
+vagy 10%-kal lassabb órával elutasítja.
+
+Korlát HLS esetén: a tűréshatáron belüli hangvesztést, például egyetlen 6 s-os
+médiaszegmensét, az óraellenőrzés nem észleli. Közvetlenül egy kézbesítés után
+az eltérés jogosan egy szegmensnyi időn belül vándorol, mert az FFmpeg
+lejátszásilista-újratöltései mindig kicsit később történnek (a rögzített
+sorozatokban 200 s alatt 0,6 s-ról 2,9 s-ra nőtt), amíg egy újratöltés két
+szegmenst nem hoz, így egy szigorúbb ellenőrzés az ép folyamokat is
+újracsatlakoztatná. Ha az FFmpeg kihagy egy szegmenst, mert nem töltődött be
+vagy kikerült a listából, az MPEG-TS időbélyegei vele együtt eltűnnek: a
+médiaóra átugorja a hiányzó hangot, a szegmenslista mutatja a rést, és a
+későbbi szegmensek a helyükön maradnak (egy helyi HLS-szerver hiányzó
+szegmensével tesztelve). Csak az a forrás tolná el a futás hátralévő részét
+legfeljebb kb. 12 s-mal, naplóbejegyzés nélkül, amelynek saját időbélyegei a
+hiányzó hangon át is folytatódnak.
 
 Csatlakozás utáni beálláskor a horgonyt elmozdító jelentés (a löket alatt
 előresiető média) már nem számít nyugodtnak; korábban a háromnál több

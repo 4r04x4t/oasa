@@ -145,30 +145,39 @@ func TestRecordedProgressPatternsKeepRecording(t *testing.T) {
 func TestRecordedProgressPatternsStillDetectDivergence(t *testing.T) {
 	for name, reports := range progressTraces(t) {
 		after := 60 * time.Second
-		// Lost audio: from 60 s on, the media clock is 35 s behind (beyond
-		// every tolerance cap), as if a stretch of audio never arrived.
-		lost := make([]progressReport, len(reports))
-		copy(lost, reports)
-		shift := int64(-1)
-		for i := range lost {
-			if lost[i].at >= after {
-				if shift < 0 {
-					shift = 35_000_000
+		// Lost audio: from 60 s on, the media clock is behind, as if a
+		// stretch of audio never arrived: 35 s is beyond every tolerance
+		// cap; 20 s is below the cap but beyond the widest adaptive
+		// tolerance (HLS: about two 6 s segments); 5 s exceeds the FLAC
+		// tolerance. A loss within the HLS tolerance (one media segment)
+		// is not detectable from progress reports, because the drift right
+		// after a delivery legitimately wanders by up to a segment while
+		// FFmpeg's playlist reloads slip; FFmpeg keeps the timestamp gap of
+		// a skipped segment instead (TestSkippedHLSSegmentLeavesAGapNotAShift).
+		losses := []int64{35_000_000, 20_000_000}
+		if !strings.HasPrefix(name, "hls-") {
+			losses = append(losses, 5_000_000)
+		}
+		for _, loss := range losses {
+			lost := make([]progressReport, len(reports))
+			copy(lost, reports)
+			for i := range lost {
+				if lost[i].at >= after {
+					lost[i].micros -= loss
 				}
-				lost[i].micros -= shift
 			}
-		}
-		// Keep the media clock monotonic: hold it until it passes the
-		// last value reported before the loss.
-		held := int64(0)
-		for i := range lost {
-			if lost[i].micros < held {
-				lost[i].micros = held
+			// Keep the media clock monotonic: hold it until it passes the
+			// last value reported before the loss.
+			held := int64(0)
+			for i := range lost {
+				if lost[i].micros < held {
+					lost[i].micros = held
+				}
+				held = lost[i].micros
 			}
-			held = lost[i].micros
-		}
-		if failed, _ := replay(lost); failed < 0 || reports[failed].at > after+90*time.Second {
-			t.Errorf("%s: lost audio not detected in time (report %d)", name, failed)
+			if failed, _ := replay(lost); failed < 0 || reports[failed].at > after+90*time.Second {
+				t.Errorf("%s: %d s of lost audio not detected in time (report %d)", name, loss/1_000_000, failed)
+			}
 		}
 		// Slow source: from 60 s on, media advances at 90% of real time.
 		slow := make([]progressReport, len(reports))
