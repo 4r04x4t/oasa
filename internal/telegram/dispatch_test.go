@@ -71,7 +71,7 @@ func TestDispatchDurablyAppliesOnceAndDoesNotReplayUncertainDelivery(t *testing.
 	if _, err := db.Exec("UPDATE go_telegram_inbox SET status='sending' WHERE update_id=1"); err != nil {
 		t.Fatal(err)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	runCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	if err := dispatch.Run(runCtx); err != nil {
 		t.Fatal(err)
