@@ -16,9 +16,9 @@ var (
 )
 
 // confirmPassword checks the current password of user before a destructive
-// action. It does not change last_login, and after 5 failures in a minute it
-// refuses further attempts for that user until the minute has passed. The
-// password is never logged or stored.
+// action. It does not change last_login, and after OASA_LOGIN_RATE (default
+// 5) failures in a minute it refuses further attempts for that user until the
+// minute has passed. The password is never logged or stored.
 func (s *Server) confirmPassword(ctx context.Context, user User, password string) error {
 	key := "confirm:" + strconv.FormatInt(user.ID, 10)
 	s.authMu.Lock()
@@ -32,7 +32,8 @@ func (s *Server) confirmPassword(ctx context.Context, user User, password string
 		failed = loginFailure{}
 		delete(s.loginFailures, key)
 	}
-	if failed.count >= 5 {
+	if failed.count >= s.loginLimit() {
+		s.Limits.Login().Note()
 		return errConfirmLimited
 	}
 	fail := func() error {

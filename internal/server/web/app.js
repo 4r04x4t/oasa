@@ -1402,6 +1402,7 @@ async function loadCapacity() {
     cell(row, recorder.output_kbps ? `${recorder.output_kbps} kbit/s` : "–");
     rows.appendChild(row);
   }
+  renderLimits(data);
 }
 $("capacity-details").addEventListener("toggle", () => {
   if ($("capacity-details").open) loadCapacity().catch((err) => notice(err.message));
@@ -1950,3 +1951,46 @@ loadLanguage().then(() => { initTimeline(); return request("/api/auth/me"); }).t
   return refresh().then(applyStationLink);
 }).catch((err) => { if (err.message !== t("Login required")) notice(err.message); });
 setInterval(refresh, 10000);
+
+// Work pools and rate limits of the capacity panel (threads-and-rate-limits).
+// The names are built on use, so they follow the loaded language.
+function poolName(name) {
+  return ({
+    exports: t("Exports and clips"), renders: t("Daily archive renders"), index: t("Segment indexing"),
+    finder: t("Stream finder searches"), epg: t("Programme guide fetches"), observer: t("Icecast observer fetches"),
+    transcribe: t("Transcription jobs"),
+  })[name];
+}
+function limitName(name) {
+  return ({
+    login: t("Failed logins per IP address"), api: t("API requests per session"), download: t("Downloads per session"),
+    download_parallel: t("Downloads at once per user"), download_bandwidth: t("Bandwidth per download"),
+    share: t("Shared links per IP address"), telegram_commands: t("Telegram commands per user"),
+    scrape: t("Requests per web host"), telegram_send: t("Telegram sends"), upload_bandwidth: t("Upload bandwidth per destination"),
+  })[name];
+}
+const limitUnits = { "failures/min": "/min", "requests/min": "/min", "commands/min": "/min", "messages/s": "/s", "kbit/s": " kbit/s", downloads: "" };
+
+function renderLimits(data) {
+  const pools = $("capacity-pools");
+  pools.replaceChildren();
+  for (const pool of data.pools || []) {
+    const row = document.createElement("tr");
+    const upload = pool.name.startsWith("upload:") ? t("Uploads to {destination}", { destination: pool.name.slice(7) }) : "";
+    cell(row, poolName(pool.name) || upload || pool.name);
+    cell(row, pool.busy);
+    cell(row, pool.queued);
+    cell(row, pool.size ? pool.size : t("no limit"));
+    pools.appendChild(row);
+  }
+  const limits = $("capacity-limits");
+  limits.replaceChildren();
+  for (const limit of (data.limits && data.limits.rates) || []) {
+    const row = document.createElement("tr");
+    cell(row, limitName(limit.name) || limit.name);
+    cell(row, limit.rate ? `${limit.rate}${limitUnits[limit.unit] ?? ""}` : t("off"));
+    cell(row, limit.keys || "–");
+    cell(row, limit.limited_last_hour);
+    limits.appendChild(row);
+  }
+}

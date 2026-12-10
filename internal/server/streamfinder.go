@@ -41,11 +41,12 @@ func (s *Server) findStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := streamfind.Options{UserAgent: ua}
-	if !s.finderBusy.CompareAndSwap(false, true) {
-		failure(w, http.StatusTooManyRequests, "A search is already running; wait until it finishes")
+	release, ok := s.finderSlot()
+	if !ok {
+		tooMany(w, finderRetry, "A search is already running; wait until it finishes")
 		return
 	}
-	defer s.finderBusy.Store(false)
+	defer release()
 	var result streamfind.Result
 	if request.PageURL != "" {
 		result, err = s.StreamFinder.FromPage(r.Context(), request.PageURL, opts)

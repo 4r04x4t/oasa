@@ -1239,6 +1239,83 @@ csatlakozó rögzítők mellett induló újabb rögzítő egy ideig a korlát f�
 viheti az összeget. A kódolási erőfeszítés (lásd formátumválasztás) ettől
 függetlenül a magok negyede alatt tartja a tervezett kódolási terhelést.
 
+### Szálak és sebességkorlátok
+
+Minden pontnak, ahol az OASA párhuzamosan dolgozik, illetve kéréseket küld
+vagy fogad, van beállítása. Az alapértékek megegyeznek a korábbi beépített
+működéssel; ezeket regressziós teszt sorolja fel. A Beállítások
+„Teljesítmény”, „Biztonság” és „Hálózat” csoportjában találhatók, és az
+Alkalmazással lépnek életbe (ez a folyamaton belüli újraindítás, amely a
+rögzítőket is újraindítja; más semmi nem szakítja meg a rögzítést).
+
+Teljesítmény (szálak és párhuzamosság):
+
+| Beállítás | Alapérték | Tartomány | Hatás |
+| --- | --- | --- | --- |
+| `OASA_FFMPEG_THREADS` | `0` | 0–64 | `-threads` az exportokhoz, részletekhez, napi archívumokhoz, a FLAC újrakódolásához és a beszédhanghoz; `0` esetén az FFmpeg dönt. A streammásolást és a rögzítőket nem érinti. |
+| `OASA_EXPORT_WORKERS` | `1` | 1–16 | Egyszerre futó export- és részletfeladatok. |
+| `OASA_RENDER_WORKERS` | `1` | 1–8 | Egyszerre előállított napi archívumok. |
+| `OASA_INDEX_WORKERS` | `0` | 0–64 | Az összes rögzítőn együtt egyszerre indexelt és vizsgált lezárt szegmensek; `0` esetén minden rögzítő a saját szegmenseit indexeli, mint korábban. Kis érték terhelt gépen késleltetheti az indexelést (a következő szegmensnél újrapróbálja); a rögzítés soha nem vár rá. |
+| `OASA_FINDER_PARALLEL` | `4` | 1–16 | Jelöltvizsgálatok stream-keresésenként. |
+| `OASA_FINDER_MAX_REQUESTS` | `1` | 1–8 | Egyszerre futó stream-keresések; a többit 429-cel utasítja el. |
+| `OASA_EPG_PARALLEL` | `1` | 1–8 | Egyszerre frissített műsorforrások (az egy XMLTV-letöltésen osztozó források együtt maradnak). |
+| `OASA_OBSERVER_PARALLEL` | `1` | 1–16 | Az Icecast-megfigyelő egyidejű letöltései (ha a megfigyelő jelen van). |
+| `OASA_UPLOAD_PARALLEL` | `1` | 1–8 | Egyidejű feltöltések S3- vagy FTP-célhelyenként. Az Archive.org-ra fiókonként mindig egy feltöltés megy, mert ezt kérik az ütemezési szabályai; a beállítás ezt nem emelheti meg. |
+| `OASA_TRANSCRIBE_PARALLEL` | `1` | 1–8 | Egyidejű átiratfeladatok; az `OASA_WHISPER_THREADS` feladatonként érvényes. |
+
+A `GOMAXPROCS` nem beállítás: a Go futtatókörnyezet saját környezeti
+változója (hány CPU-magot használhat egyszerre a Go-kód), a szolgáltatás
+környezetében adható meg.
+
+Biztonság (bejövő korlátok). Minden korlátozott válasz HTTP 429
+`Retry-After` fejléccel. A korlátok memóriában tárolt tokenvödrök
+munkamenet, felhasználó vagy IP-cím szerint; a táblák korlátosak (10 000
+kulcs), a tétlen kulcsok kikerülnek, így támadás alatt is korlátos a
+memóriahasználat. Újraindításkor nullázódnak.
+
+| Beállítás | Alapérték | Hatás |
+| --- | --- | --- |
+| `OASA_LOGIN_RATE` | `5` | Sikertelen belépések IP-címenként (és sikertelen jelszó-megerősítések felhasználónként) egy percen belül; ezután a további kísérletek a perc leteltéig elutasításra kerülnek. |
+| `OASA_API_RATE`, `OASA_API_BURST` | `600`, `120` | API-kérések percenként munkamenetenként, lökettel. `0` kikapcsolja. |
+| `OASA_DOWNLOAD_RATE` | `600` | Letöltési és lejátszási kérések percenként munkamenetenként (minden lejátszott szegmens számít). Ezek nem számítanak az API-korlátba. |
+| `OASA_DOWNLOAD_KBPS` | `0` | Sávszélesség letöltési vagy lejátszási folyamonként, a megosztott linkeket is beleértve; `0`: nincs korlát. |
+| `OASA_DOWNLOAD_PARALLEL` | `0` | Egyidejű letöltések felhasználónként (megosztott linkeknél IP-címenként); `0`: nincs korlát. |
+| `OASA_TELEGRAM_RATE` | `20` | Bot-parancsok felhasználónként percenként. A korlát felett a bot egyszer válaszol („túl sok kérés, várjon N másodpercet”), majd a felhasználó parancsait csendben figyelmen kívül hagyja, amíg a korlát ismét engedi. |
+| `OASA_SHARE_RATE` | `60` | Kérések megosztott és nyilvános linkekre IP-címenként percenként. |
+
+Az API-, letöltési, bot-parancs- és megosztási korlát korábban nem létezett;
+alapértékük bőkezű, így a szokásos használat (a felület 10 másodpercenként
+frissít) nem éri el. `0` értékkel visszaáll a korábbi korlátlan működés. A
+hibrid előtér vagy fordított proxy mögött a megosztott linkek a proxy címe
+szerint számítanak, hacsak nem a proxy az egyetlen kliens.
+
+Hálózat (kimenő korlátok):
+
+| Beállítás | Alapérték | Hatás |
+| --- | --- | --- |
+| `OASA_SCRAPE_RATE` | `30` | Kérések webkiszolgálónként percenként (10-es lökettel); kiszolgálónként egy vödör, amelyen a stream-kereső, a műsorújság oldalai és hírcsatornái, az Icecast-megfigyelő és a címtárak osztoznak. Az állomás HLS-streamjének olvasása ID3-címekhez nem kaparás, nem számít bele. A saját dokumentált szabályokkal rendelkező címtárak azokat felső korlátként megtartják. |
+| `OASA_UPLOAD_KBPS` | `0` | Feltöltési sávszélesség célhelyenként, az oda irányuló párhuzamos feltöltések osztoznak rajta; `0`: nincs korlát. Most az Archive.org-feltöltésekre vonatkozik, és az S3- és FTP-célhelyekre, ahol ezek léteznek. Az adatkorlátok ettől függetlenül érvényesek. |
+| `OASA_TELEGRAM_SEND_RATE` | `30` | Bot API-üzenetek és -fájlok összesen másodpercenként (1–30; a 30 a Telegram korlátja). |
+| `OASA_TELEGRAM_CHAT_RATE` | `60` | Üzenetek csevegésenként percenként (1–60; csoportokban legfeljebb 20, a Telegram korlátai). A Telegram `retry_after` értéket tartalmazó `429` válaszát továbbra is betartja. |
+
+Az Archive.org ütemezése (fiókonként egyszerre egy feltöltés) a helyén
+marad; egyik beállítás sem lazít rajta.
+
+A kapacitáspanel mutatja a munkakészleteket (fut, várakozik és a méret; a
+várakozók közé az adatbázisban sorban álló feladatok is beletartoznak) és a
+sebességkorlátokat azzal, hogy az elmúlt órában hány kérést utasítottak el,
+késleltettek vagy fojtottak. A `GET /api/capacity` ezeket `pools`, illetve
+`limits.rates` néven adja vissza (a rögzítőkorlátok a `limits` alatt
+maradnak), és a bot `/limits` parancsa (adminoknak) ugyanezt mutatja.
+
+Szándékosan rögzített: a kódolási teljesítménymérés egy szálon futtatja az
+FFmpeg-et (egy magot mér); a Telegram-diszpécser egyszerre egy választ küld
+(a sorrend számít); a stream-kereső keresésenként legfeljebb 12 jelöltet
+ellenőriz; a megőrzés, az élőség-ellenőrzés és a műsorújság HLS-címolvasói
+szerverenként, illetve állomásonként egy példányban futnak; a munkamenetek
+száma legfeljebb 1000. Valós szolgáltatásokkal nem tesztelt: a fojtásokat
+és az ütemezést csak helyi hamis szerverekkel teszteltük.
+
 ### Rögzítés haladásának figyelése
 
 A worker 30 másodpercenként ellenőrzi azokat az állomásokat, amelyeknek

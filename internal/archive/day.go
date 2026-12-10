@@ -131,6 +131,7 @@ func RenderDay(ctx context.Context, root, destination, format string, spans []Sp
 	decoded := ext == ".flac"
 	if decoded {
 		args = append(args, "-c:a", "flac", "-compression_level", "8", "-f", "flac")
+		args = append(args, threadArgs()...)
 		codec = "flac"
 	} else {
 		args = append(args, "-c:a", "copy", "-f", dayMuxers[ext])

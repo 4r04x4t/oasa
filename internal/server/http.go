@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/internetarchive"
+	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/transcribe"
@@ -109,6 +110,8 @@ type Server struct {
 	epgMu       sync.Mutex
 	epgTrackers map[int64]*hlsRun
 	epgWG       sync.WaitGroup
+	// Limits holds the pools and rate limiters; nil limits nothing.
+	Limits *limits.Registry
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
@@ -167,7 +170,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/share/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		s.sharedDownload(w, r)
+		limited, done, ok := s.limitShare(w, r)
+		if !ok {
+			return
+		}
+		defer done()
+		s.sharedDownload(limited, r)
 		return
 	}
 	user, ok := s.currentUser(r)
@@ -183,6 +191,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusForbidden, "Administrator rights required")
 		return
 	}
+	limited, done, ok := s.limitRequest(w, r, user)
+	if !ok {
+		return
+	}
+	defer done()
+	w = limited
 	switch {
 	case r.URL.Path == "/api/auth/me" && r.Method == http.MethodGet:
 		jsonResponse(w, http.StatusOK, map[string]any{"status": "authenticated", "user": user})
@@ -301,11 +315,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(s.loginFailures) >= 2048 {
 		if _, ok := s.loginFailures[host]; !ok {
+			s.noteLoginLimited(w, now.Add(time.Minute))
 			failure(w, http.StatusTooManyRequests, "Too many failed logins")
 			return
 		}
 	}
-	if s.loginFailures[host].count >= 5 {
+	if s.loginFailures[host].count >= s.loginLimit() {
+		s.noteLoginLimited(w, s.loginFailures[host].until)
 		failure(w, http.StatusTooManyRequests, "Too many failed logins; try again later")
 		return
 	}

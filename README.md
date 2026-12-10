@@ -30,6 +30,12 @@ systems or architectures has not been verified.
   per recorder) and limits that refuse new recorders when reached. Details:
   [extra streams](docs/experimental-go.md#extra-streams-per-station),
   [capacity](docs/experimental-go.md#capacity-and-limits).
+- Settings for every thread pool and rate limit: parallel exports, renders,
+  indexing, finder probes, programme guide fetches, uploads and
+  transcriptions; FFmpeg threads; login, API, download, share and bot
+  command limits (HTTP 429 with Retry-After); a shared per-host request rate
+  for scraping, upload bandwidth and Telegram send pacing. Details:
+  [threads and rate limits](docs/experimental-go.md#threads-and-rate-limits).
 - An optional custom User-Agent per station or extra stream, for servers that
   refuse unknown clients; empty keeps the defaults. Details:
   [custom User-Agent](docs/experimental-go.md#custom-user-agent).

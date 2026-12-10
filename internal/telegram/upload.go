@@ -59,6 +59,9 @@ func (c *Client) SendDocument(ctx context.Context, chatID int64, u Upload) (Sent
 	if chatID == 0 || !validFileName(u.Name) || len(u.Caption) > 1024 {
 		return SentFile{}, errors.New("invalid Telegram document")
 	}
+	if err := c.pace(ctx, chatID); err != nil {
+		return SentFile{}, err
+	}
 	if u.FileID != "" {
 		payload := map[string]any{"chat_id": chatID, "document": u.FileID}
 		if u.Caption != "" {

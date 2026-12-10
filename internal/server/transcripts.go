@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
@@ -289,18 +290,8 @@ func (s *Server) RunTranscripts(ctx context.Context) error {
 	if err := os.RemoveAll(filepath.Join(s.Exports, ".transcribe")); err != nil {
 		return err
 	}
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for {
-		if err := s.processTranscript(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("transcription: %v", err)
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-	}
+	// OASA_TRANSCRIBE_PARALLEL loops claim jobs atomically.
+	return s.runQueue(ctx, limits.PoolTranscribe, 2*time.Second, "transcription", s.processTranscript)
 }
 
 // resetInterruptedTranscripts handles jobs left running by a crash or kill.

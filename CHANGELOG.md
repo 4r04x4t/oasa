@@ -341,9 +341,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   settings; such an upload never includes audio.
 - Retention applies to the title files of stations with retention enabled,
   and deletes them only with `OASA_RETENTION_DELETE`.
+- Threads and rate limits: every parallel worker and every request limit is
+  a setting (groups "Performance", "Security" and "Network"), with defaults
+  equal to the earlier behaviour: `OASA_FFMPEG_THREADS`,
+  `OASA_EXPORT_WORKERS`, `OASA_RENDER_WORKERS`, `OASA_INDEX_WORKERS`,
+  `OASA_FINDER_PARALLEL`, `OASA_FINDER_MAX_REQUESTS`, `OASA_EPG_PARALLEL`,
+  `OASA_OBSERVER_PARALLEL`, `OASA_UPLOAD_PARALLEL` (S3 and FTP only;
+  Archive.org stays at one upload per account) and
+  `OASA_TRANSCRIBE_PARALLEL`; inbound `OASA_LOGIN_RATE`, `OASA_API_RATE`
+  with `OASA_API_BURST`, `OASA_DOWNLOAD_RATE`, `OASA_DOWNLOAD_KBPS`,
+  `OASA_DOWNLOAD_PARALLEL`, `OASA_TELEGRAM_RATE` and `OASA_SHARE_RATE`
+  (HTTP 429 with `Retry-After`; in-memory token buckets with bounded maps);
+  outbound `OASA_SCRAPE_RATE` (one per-host bucket shared by the stream
+  finder, the programme guide and the directories), `OASA_UPLOAD_KBPS`,
+  `OASA_TELEGRAM_SEND_RATE` and `OASA_TELEGRAM_CHAT_RATE` (never above
+  Telegram's limits; `retry_after` is still honoured). The capacity panel
+  shows the work pools and the limits with their counts in the last hour;
+  `GET /api/capacity` gains `pools` and `limits.rates`, and the bot gains
+  `/limits` (admins).
 
 ### Changed
 
+- New request limits with generous defaults: 600 API requests per minute
+  per session (burst 120), 600 downloads and playback requests per minute
+  per session, 60 shared-link requests per minute per IP address, 20 bot
+  commands per user per minute and 30 requests per minute to one web host
+  for scraping (burst 10); Telegram sends are paced at Telegram's own limits.
+  Set a rate to `0` (where allowed) for the earlier unlimited behaviour.
+  Refused logins and stream finder searches now also send `Retry-After`.
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a
   reconnect while it is still playing (the new connection carries it, so the

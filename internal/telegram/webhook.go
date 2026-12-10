@@ -225,7 +225,7 @@ func parseCommand(text, botName string) (string, string, bool) {
 	switch name {
 	case "start":
 		return "help", "", len(fields) == 1
-	case "help", "stations", "jobs":
+	case "help", "stations", "jobs", "limits":
 		return name, "", len(fields) == 1
 	case "clip", "clip_mp3", "clip_opus", "clip_flac", "clip_copy":
 		// The format is part of the command name because a command has at
@@ -396,7 +396,7 @@ var callbackExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,56}$`)
 
 // adminCommands are the commands only admins may use.
 var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true,
-	"programme_clip": true}
+	"programme_clip": true, "limits": true}
 
 // adminOnly reports whether command needs an admin. /get is admin-only
 // unless the downloads policy is "users"; /day is open to every allowed

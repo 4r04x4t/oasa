@@ -102,7 +102,10 @@ type Fetcher struct {
 	// UserAgent is this fetcher's default User-Agent; "" means
 	// oasa-stream-finder/1.0. A request may override it (see get).
 	UserAgent string
-	client    *http.Client
+	// Hosts, when set, delays requests to keep within the per-host rate
+	// (OASA_SCRAPE_RATE); see WithoutHostLimit.
+	Hosts  HostWaiter
+	client *http.Client
 }
 
 // NewFetcher returns a fetcher with fixed timeouts and at most five redirects.
@@ -141,7 +144,7 @@ func NewFetcher(allowPrivate bool) *Fetcher {
 		MaxIdleConns:           4,
 		IdleConnTimeout:        10 * time.Second,
 	}
-	f.client = &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	f.client = &http.Client{Transport: hostLimited{f: f, next: transport}, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
 			return errors.New("too many redirects")
 		}

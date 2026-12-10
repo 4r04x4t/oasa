@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/i18n"
+	"onlineaudiostreamarchiver/internal/limits"
 )
 
 type AcceptedUpdate struct {
@@ -55,6 +56,8 @@ type Dispatcher struct {
 	Language string
 	// FileLimit is the largest document in bytes; 0 means MaxFileBytes.
 	FileLimit int64
+	// RateLimit is OASA_TELEGRAM_RATE, keyed by user; nil means no limit.
+	RateLimit *limits.Keyed
 	// Now overrides the wall clock in tests.
 	Now func() time.Time
 
@@ -172,6 +175,8 @@ func (d *Dispatcher) process(ctx context.Context) error {
 		if !d.authorized(update) {
 			_, err = tx.ExecContext(ctx, "UPDATE go_telegram_inbox SET status='failed',error=? WHERE update_id=? AND status='pending'",
 				"Authorization was revoked", update.ID)
+		} else if limited, limitErr := d.rateLimited(ctx, tx, update); limited || limitErr != nil {
+			err = limitErr
 		} else {
 			var reply Reply
 			reply, err = d.handle(ctx, tx, update)

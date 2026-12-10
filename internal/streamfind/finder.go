@@ -73,6 +73,8 @@ type Finder struct {
 	// Base URLs of the directory services; tests replace them.
 	RadioBrowserURL string
 	RcastURL        string
+	// Parallel is how many candidates are probed at once; 0 means 4.
+	Parallel int
 }
 
 // NewFinder returns a finder using the public directory services.
@@ -179,7 +181,7 @@ func (f *Finder) verifyAll(ctx context.Context, list []found, title, ua string) 
 		list = list[:maxVerified]
 	}
 	results := make([][]Candidate, len(list))
-	sem := make(chan struct{}, parallelProbes)
+	sem := make(chan struct{}, f.parallel())
 	var wg sync.WaitGroup
 	for i, item := range list {
 		wg.Add(1)
@@ -396,7 +398,7 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 // verifyHits probes directory hits while keeping the directory's own data.
 func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []Candidate {
 	out := make([][]Candidate, len(hits))
-	sem := make(chan struct{}, parallelProbes)
+	sem := make(chan struct{}, f.parallel())
 	var wg sync.WaitGroup
 	for i, hit := range hits {
 		wg.Add(1)
