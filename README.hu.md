@@ -43,7 +43,11 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   leállított vagy megszakadt felvétel végének mentése az eredeti módosítása
   nélkül.
 - Lezárt szegmensekből álló idővonal, tartománykérések, hézagokat tiszteletben
-  tartó visszajátszás és legfeljebb 12 órás MP3/Opus/FLAC részletek.
+  tartó visszajátszás és legfeljebb 12 órás MP3/Opus/FLAC részletek; vizuális
+  napsáv nagyítással, kimaradásokkal, mentett részekkel, címekkel és a
+  lejátszási pozícióval; kattintásra lejátszás, húzással részlet- vagy
+  átirattartomány kijelölése (billentyűzettel is). Részletek:
+  [vizuális idővonal](docs/experimental-go.hu.md#vizuális-idővonal).
 - Részletek MP3, Opus, FLAC vagy az eredeti kodek formájában, részletenként
   választható bitrátával, csatornaszámmal és mintavétellel; az eredeti
   szegmensek letölthetők az idővonalról. Részletek:

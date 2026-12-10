@@ -90,6 +90,9 @@ function notice(text) {
 
 function showLogin() {
   authenticated = false;
+  stopLiveReload();
+  if (timeline) timeline.clear();
+  $("tl").hidden = true;
   $("app").hidden = true;
   $("login-section").hidden = false;
   $("audio").pause();
@@ -165,6 +168,7 @@ function zoneISO(value, zone) {
 // the time inputs, which are typed in inputZone.
 function setInstantInput(input, ms) {
   input.value = Number.isFinite(ms) ? OasaTime.wall(ms, inputZone) : "";
+  if (input.id === "clip-start" || input.id === "clip-end") showClipOnTimeline();
 }
 
 function readInstantInput(input) {
@@ -178,6 +182,70 @@ function formatStamp(iso, zone) {
 }
 
 const timeInputs = ["play-time", "clip-start", "clip-end", "transcript-start", "transcript-end"];
+
+// ---- Visual timeline (timeline.js) ----
+
+let timeline = null;
+let liveReloadTimer = 0;
+
+function initTimeline() {
+  if (timeline || typeof OasaTimeline === "undefined") return;
+  timeline = OasaTimeline.createTimeline($("tl"), {
+    t, language,
+    onPlay: (ms) => {
+      setInstantInput($("play-time"), ms);
+      playAt(new Date(ms).toISOString()).catch((err) => notice(err.message));
+    },
+    onSelect: fillRangeInputs,
+    onNotice: notice,
+  });
+}
+
+// fillRangeInputs copies a timeline selection into the clip times and the
+// playback start, and into the transcript times when it fits their 4-hour
+// limit (rounded outward to whole seconds, as those inputs require).
+function fillRangeInputs(startMs, endMs) {
+  setInstantInput($("clip-start"), startMs);
+  setInstantInput($("clip-end"), endMs);
+  setInstantInput($("play-time"), startMs);
+  if (endMs - startMs <= 4 * 3600 * 1000) {
+    const range = OasaTimeline.helpers.transcriptRange(startMs, endMs);
+    setInstantInput($("transcript-start"), range.start);
+    setInstantInput($("transcript-end"), range.end);
+  } else {
+    notice(t("The selection is longer than 4 hours; the transcript range was not changed."));
+  }
+}
+
+// showClipOnTimeline draws the clip times on the timeline.
+function showClipOnTimeline() {
+  if (timeline) timeline.setSelection(readInstantInput($("clip-start")), readInstantInput($("clip-end")));
+}
+
+// timelineSelection is the current timeline selection ({start, end} in
+// milliseconds) or null, for other parts of the page.
+function timelineSelection() {
+  return timeline ? timeline.getSelection() : null;
+}
+
+function stopLiveReload() {
+  clearTimeout(liveReloadTimer);
+  liveReloadTimer = 0;
+}
+
+// scheduleLiveReload reloads a timeline whose window reaches into the future
+// every 60 seconds while the page is visible.
+function scheduleLiveReload() {
+  stopLiveReload();
+  if (!timeline || !timeline.wantsLiveReload()) return;
+  const station = $("station-select").value;
+  liveReloadTimer = setTimeout(() => {
+    liveReloadTimer = 0;
+    if (!authenticated || $("station-select").value !== station) return;
+    if (document.visibilityState !== "visible") { scheduleLiveReload(); return; }
+    loadTimeline().catch((err) => notice(err.message));
+  }, 60000);
+}
 
 function updateZoneHints() {
   const zone = inputZone;
@@ -431,6 +499,7 @@ async function loadTimeline() {
   data.params = params.toString();
   lastTimeline = data;
   renderTimeline(data);
+  scheduleLiveReload();
 }
 
 // renderTimeline draws a loaded timeline in the current display zone; it is
@@ -473,7 +542,7 @@ function renderTimeline(data) {
     cell(row, "");
     const actions = cell(row, "");
     if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
-      actions.append(button(t("Play"), () => { setInstantInput($("play-time"), start.getTime()); }),
+      actions.append(button(t("Play"), () => { setInstantInput($("play-time"), start.getTime()); if (timeline) timeline.setCursor(start.getTime()); }),
         button(t("Start"), () => { setInstantInput($("clip-start"), start.getTime()); }),
         button(t("End"), () => { setInstantInput($("clip-end"), end.getTime()); }));
     }
@@ -498,12 +567,18 @@ function renderTimeline(data) {
     if (!Number.isNaN(date.getTime())) {
       actions.append(button(t("Start"), () => { setInstantInput($("clip-start"), date.getTime()); }),
         button(t("End"), () => { setInstantInput($("clip-end"), date.getTime()); }),
-        button(t("Play"), () => { setInstantInput($("play-time"), date.getTime()); }));
+        button(t("Play"), () => { setInstantInput($("play-time"), date.getTime()); if (timeline) timeline.setCursor(date.getTime()); }));
     }
     rows.appendChild(row);
   }
   if (data.tracks_truncated) notice(t("The track list is limited to the first 1000 entries shown."));
   updateZoneHints();
+  if (timeline) {
+    timeline.setTimeZone(zone);
+    timeline.load(data);
+    showClipOnTimeline();
+  }
+  $("tl").hidden = !data.window || !timeline;
 }
 
 async function playAt(target) {
@@ -534,6 +609,7 @@ function showTrack(result) {
 
 async function updatePlayingTrack() {
   if (!playback || !Number.isFinite($("audio").currentTime)) return;
+  if (timeline && playback.station === $("station-select").value) timeline.setPlayhead(playback.start + $("audio").currentTime * 1000);
   const second = Math.floor($("audio").currentTime);
   if (second === lastTrackSecond) return;
   lastTrackSecond = second;
@@ -810,12 +886,28 @@ async function refresh() {
   finally { polling = false; }
 }
 
+// applyStationLink opens a shared link: ?station=ID, optionally with
+// date=YYYY-MM-DD (the day to load) and t=RFC3339 (the moment to point at,
+// without starting playback).
 async function applyStationLink() {
-  const station = new URLSearchParams(location.search).get("station");
+  const query = new URLSearchParams(location.search);
+  const station = query.get("station");
   if (station && /^[1-9][0-9]*$/.test(station) &&
       Array.from($("station-select").options).some((option) => option.value === station)) {
-    $("station-select").value = station;
+    if ($("station-select").value !== station) {
+      $("station-select").value = station;
+      $("station-select").dispatchEvent(new Event("change"));
+    }
+    const date = query.get("date");
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(`${date}T00:00:00Z`))) $("day").value = date;
     await loadTimeline();
+    const moment = query.get("t");
+    const pattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+    const ms = moment && pattern.test(moment) ? Date.parse(moment) : NaN;
+    if (Number.isFinite(ms)) {
+      setInstantInput($("play-time"), ms);
+      if (timeline) timeline.setCursor(ms);
+    }
   }
 }
 
@@ -1263,6 +1355,9 @@ $("retention-details").addEventListener("toggle", () => {
 $("load-timeline").addEventListener("click", () => { loadTimeline().catch((err) => notice(err.message)); });
 $("station-select").addEventListener("change", () => {
   lastTimeline = null;
+  stopLiveReload();
+  if (timeline) { timeline.clear(); timeline.setPlayhead(null); }
+  $("tl").hidden = true;
   syncInputZone();
   playGeneration++;
   playback = null;
@@ -1302,6 +1397,10 @@ $("clip-form").addEventListener("submit", async (event) => {
 });
 
 $("clip-format").addEventListener("change", updateClipFields);
+for (const id of ["clip-start", "clip-end"]) {
+  $(id).addEventListener("input", showClipOnTimeline);
+  $(id).addEventListener("change", showClipOnTimeline);
+}
 $("clip-sample-rate").addEventListener("change", updateClipFields);
 
 $("transcript-engine").addEventListener("change", () => loadTranscripts().catch((err) => notice(err.message)));
@@ -1367,7 +1466,7 @@ $("station-details").addEventListener("toggle", () => {
 });
 updateZoneHints();
 $("day").value = new Date().toISOString().slice(0, 10);
-loadLanguage().then(() => request("/api/auth/me")).then((data) => {
+loadLanguage().then(() => { initTimeline(); return request("/api/auth/me"); }).then((data) => {
   authenticated = true;
   $("login-section").hidden = true;
   $("app").hidden = false;

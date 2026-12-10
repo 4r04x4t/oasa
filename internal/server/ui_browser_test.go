@@ -53,6 +53,17 @@ func TestBrowserArchivePlaybackAndSharing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A third, salvaged segment after a 2-second gap, for the visual timeline.
+	salvagedPath := filepath.Join(recordings, "2.wav")
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=1100:duration=2",
+		"-c:a", "pcm_s16le", salvagedPath).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v: %s", err, out)
+	}
+	if _, err := db.Exec(`INSERT INTO segments(id,station_id,filename,filepath,start_time,end_time,duration_sec,status,created_at)
+		VALUES(3,1,'2.wav',?,'2026-01-01T00:00:06Z','2026-01-01T00:00:08Z',2,'completed','2026-01-01T00:00:06Z');
+		INSERT INTO go_salvaged_segments VALUES(3,'partial segment of an interrupted run','2026-01-01')`, salvagedPath); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO metadata_logs(station_id,artist,title,raw_text,timestamp,timestamp_epoch,duration_sec,created_at)
 		VALUES(1,'','First','First','2026-01-01T00:00:00.1Z',1767225600.1,0,'2026-01-01'),
 		      (1,'','Second','Second','2026-01-01T00:00:02.1Z',1767225602.1,0,'2026-01-01');

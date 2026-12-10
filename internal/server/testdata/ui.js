@@ -21,6 +21,7 @@ try {
     const page = await browser.newPage();
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => { if (message.text().includes("Content Security Policy")) errors.push(message.text()); });
     await page.goto(process.argv[2]);
     await page.getByLabel("Identifier", { exact: true }).fill("TEST-IDENTITY-01");
     await page.getByLabel("Password", { exact: true }).fill("test-passphrase-long");
@@ -39,6 +40,65 @@ try {
     await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("First"), null, { timeout: 5000 });
     await page.waitForFunction(() => document.getElementById("audio").currentSrc.endsWith("/api/timeshift/segment/2"), null, { timeout: 8000 });
     await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("Second"), null, { timeout: 5000 });
+    // Visual timeline: gap and salvaged markers, zoom, click to play, drag
+    // and keyboard selection.
+    await page.locator("#tl").waitFor();
+    if (await page.locator("#tl-svg .tl-gap").count() < 1) throw new Error("no gap drawn");
+    if (await page.locator("#tl-svg .tl-band.salvaged").count() !== 1) throw new Error("no salvaged band drawn");
+    if (!(await page.locator("#segments-details").getAttribute("open") === null)) throw new Error("segment list should start closed");
+    const bar = page.locator("#tl-bar");
+    await bar.focus();
+    await page.keyboard.press("Home");
+    for (let i = 0; i < 5; i++) await page.keyboard.press(i % 2 ? "=" : "NumpadAdd");
+    if (!await page.locator("#tl-overview").isVisible()) throw new Error("overview hidden when zoomed in");
+    const box = await bar.boundingBox();
+    const viewMs = 5 * 60 * 1000;
+    const xAt = (ms) => box.x + (box.width * ms) / viewMs;
+    const y = box.y + 14;
+    await page.mouse.click(xAt(1000), y);
+    await page.waitForFunction(() => document.getElementById("audio").currentSrc.endsWith("/api/timeshift/segment/1"), null, { timeout: 8000 });
+    await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("First"), null, { timeout: 5000 });
+    const headX = async () => Number(await page.locator("#tl-svg .tl-playhead").getAttribute("x1"));
+    const firstX = await headX();
+    await page.waitForFunction((x) => Number(document.querySelector("#tl-svg .tl-playhead").getAttribute("x1")) !== x, firstX, { timeout: 3000 });
+    const msTolerance = viewMs / box.width + 1;
+    const instant = async (id) => Date.parse(await page.locator(id).inputValue() + "Z");
+    await page.keyboard.down("Shift");
+    await page.mouse.move(xAt(500), y);
+    await page.mouse.down();
+    await page.mouse.move(xAt(3500), y, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    const base = Date.parse("2026-01-01T00:00:00Z");
+    if (Math.abs(await instant("#clip-start") - (base + 500)) > msTolerance || Math.abs(await instant("#clip-end") - (base + 3500)) > msTolerance) {
+      throw new Error(`drag selection: ${await page.locator("#clip-start").inputValue()} – ${await page.locator("#clip-end").inputValue()}`);
+    }
+    if (await instant("#transcript-start") !== base || await instant("#transcript-end") !== base + 4000) {
+      throw new Error(`transcript range: ${await page.locator("#transcript-start").inputValue()} – ${await page.locator("#transcript-end").inputValue()}`);
+    }
+    await page.mouse.move(xAt(3000), y);
+    await page.mouse.down();
+    await page.mouse.move(xAt(7000), y, { steps: 8 });
+    await page.mouse.up();
+    if (!(await page.locator("#tl-selection").textContent()).includes("gap")) throw new Error("selection across the gap not flagged");
+    await bar.focus();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("s");
+    for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("e");
+    if (await instant("#clip-start") !== base || await instant("#clip-end") !== base + 3000) {
+      throw new Error(`keyboard selection: ${await page.locator("#clip-start").inputValue()} – ${await page.locator("#clip-end").inputValue()}`);
+    }
+    const valueText = await bar.getAttribute("aria-valuetext");
+    if (!valueText.includes("00:00:03") || !valueText.includes("Recorded")) throw new Error(`aria-valuetext: ${valueText}`);
+    await page.keyboard.press("0");
+    if (await page.locator("#tl-overview").isVisible()) throw new Error("overview visible at whole-day zoom");
+    const bandFill = () => page.locator("#tl-svg .tl-band").first().evaluate((element) => getComputedStyle(element).fill);
+    const lightFill = await bandFill();
+    await page.emulateMedia({ colorScheme: "dark" });
+    const darkFill = await bandFill();
+    await page.emulateMedia({ colorScheme: "light" });
+    if (lightFill === darkFill) throw new Error(`band fill ignores the colour scheme: ${lightFill}`);
     await page.locator("#track-rows tr").nth(0).getByRole("button", { name: "Start" }).click();
     await page.locator("#track-rows tr").nth(1).getByRole("button", { name: "End" }).click();
     const clipStart = await page.locator("#clip-start").inputValue();
@@ -111,6 +171,13 @@ try {
     await page.getByLabel("Playback start", { exact: true }).fill("2026-01-01T01:00:00.500");
     await page.getByRole("button", { name: "Play back" }).click();
     await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("First"), null, { timeout: 5000 });
+    // A shared link with a day and a moment, in Hungarian.
+    await page.evaluate(() => localStorage.setItem("oasa-language", "hu"));
+    await page.goto(`${process.argv[2]}/?station=1&date=2026-01-01&t=2026-01-01T00:00:01Z`);
+    await page.locator("#tl").waitFor();
+    if (await page.locator("#tl-whole").textContent() !== "Egész nap") throw new Error("timeline buttons not translated");
+    if (await page.locator("#day").inputValue() !== "2026-01-01") throw new Error("link date not applied");
+    if (await wallOf("#play-time") !== "2026-01-01T01:00:01.000") throw new Error(`link moment: ${await page.locator("#play-time").inputValue()}`);
     if (errors.length) throw new Error(errors.join("\n"));
   } finally {
     await browser.close();

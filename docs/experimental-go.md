@@ -308,6 +308,97 @@ fields: they are applied at every start, and omitting them resets the station
 to UTC and no location. Older binaries refuse an `OASA_STATIONS` value that
 contains these fields.
 
+### Visual timeline
+
+After **Load timeline** with a day selected, the Archive section shows a day
+bar above the segment list (which is now collapsed under **Segment list**).
+It is drawn by the page itself as SVG, without external libraries.
+
+What it shows:
+
+| Lane / mark | Meaning |
+| --- | --- |
+| Solid blue | Recorded audio |
+| Diagonal stripes | Salvaged recording (the end of an interrupted run) |
+| Hatched grey | Gap: nothing was recorded |
+| Light blue | Still being recorded and not yet indexed; not playable yet |
+| Titles lane | Observed titles, only where the title connection was verified; a title lasts until the next change or the end of that coverage. Titles seen outside verified coverage are dashed ticks only |
+| Programme guide lane | Shown only when the response has programme data (EPG) |
+| Orange area | The selection |
+| Dark line | The playback position |
+
+Gaps follow the daily archive's rule: recordings less than 50 ms apart count
+as continuous. Gaps shorter than a pixel are still drawn one pixel wide, so a
+day with many tiny gaps can look noisy; the summary line gives the exact
+count. State never depends on colour alone (stripes and hatching), the
+colours follow light and dark mode, and Windows high-contrast mode uses the
+system colours.
+
+Mouse and touch: a click plays from that moment (in a gap, from the next
+recording; in the part still being recorded, a notice explains why it
+cannot play). Dragging selects a range; dragging within 6 pixels of a
+selection edge moves that edge. Edges snap to title changes and recording
+edges within 6 pixels; hold Shift to turn snapping off. Esc cancels a drag.
+The mouse wheel is not captured, and vertical scrolling on touch screens
+keeps working.
+
+Keyboard (the bar is one focusable slider, with every action also on a
+button):
+
+| Key | Action |
+| --- | --- |
+| Left / Right | Move by about 1/120 of the visible span (1 s to 5 min); with Shift ×10 |
+| Page Up / Page Down | Move by 1/12 of the visible span |
+| Home / End | Window start / end |
+| Enter, Space | Play from the cursor |
+| S, E | Set the selection start / end |
+| + or =, − or _ , 0 | Zoom in, zoom out, whole day |
+| [ and ] | Previous / next change (recording edge or title change) |
+| Esc | Cancel a drag, or a start set with S but no end yet |
+
+Zoom levels are the whole day, 6 hours, 3 hours, 1 hour, 15 minutes and
+5 minutes, centred on the keyboard cursor, the playback position, the
+selection or the middle of the day, in that order. When zoomed in, a thin
+overview strip shows the whole day; clicking it moves the view.
+**Earlier** and **Later** move by half the view.
+
+A selection fills the clip start and end and the playback start. It also
+fills the transcript range when it is at most 4 hours long, widened to whole
+seconds (the transcript fields take whole seconds); a longer selection leaves
+the transcript range unchanged and says so. Changing the clip times by hand
+or with the title list's Start/End buttons moves the selection on the bar. A
+selection that crosses a gap or is longer than 12 hours is allowed on the
+bar but marked: the server refuses such clips.
+
+Times on the bar are shown in the same zone as the rest of the page: the
+station's time zone, or UTC when **Show and enter times in** is set to UTC.
+The day itself is always the UTC day. While the selected day is still
+running and the tab is visible, the bar reloads every 60 seconds. Each
+reload reads the station's whole segment index (as **Load timeline** always
+has), so with very long retention it costs more.
+
+The part shown as still being recorded is an estimate: when the recorder is
+recording, it is the time from the last indexed recording (but at most two
+segment lengths back) until now. Right after a reconnect it may briefly
+cover a few minutes that turn out to be a gap.
+
+API: `GET /api/timeshift/timeline` takes, besides `station_id`, either
+`date=YYYY-MM-DD` (a UTC day) or `from` and `to` (RFC3339, both together,
+`to` after `from`, at most 49 hours apart). Errors are 400 with
+`Invalid date`, `Invalid time range` or `The time range can be at most 49
+hours`. Without a window the response is unchanged. With a window it also
+contains `window`, `bands` (`start`, `end`, `kind`: `recorded` or
+`salvaged`), `gaps`, `pending` (or null), `recorded_sec`,
+`metadata_coverage` (at most 2000, `metadata_coverage_truncated`),
+`track_before` (the verified title playing when the window starts, or null),
+`now` and `recording`. All times are UTC. The pending part is listed both as
+a gap and as `pending`.
+
+Links: `/?station=ID&date=YYYY-MM-DD&t=RFC3339` opens the station, loads the
+day and points the cursor and the playback start at the moment, without
+starting playback. Telegram `/timeline` replies with such a link when
+`OASA_PUBLIC_URL` is set.
+
 ### Finding a stream URL
 
 The station form's "Find stream" field helps find a recordable URL in two
@@ -695,7 +786,7 @@ required. Registering the webhook is an operator task; the bot cannot start a
 conversation until the user has started it. Requests receive a reply after
 persistent acceptance; the recording commands are restricted to admins. The
 current commands: `/help`, `/start`, `/stations`, `/now ID`, `/history ID`,
-`/archives ID`, `/jobs`, `/start_recording ID`, `/stop_recording ID`,
+`/archives ID`, `/timeline ID [YYYY-MM-DD]`, `/jobs`, `/start_recording ID`, `/stop_recording ID`,
 `/clip ID START END` (MP3 192k), `/clip_opus`, `/clip_flac` and `/clip_copy`
 with the same arguments (Opus 96k, FLAC, or the original format without
 re-encoding; `/clip_mp3` is the same as `/clip`), and `/share JOB` for a
@@ -706,6 +797,11 @@ with `Z` or an offset; both times must use the same form. `/history` and
 `/archives` show station time and UTC, `/now` adds since when the current
 title has been playing, and `/stations` shows each station's location. The last four commands require admin rights. The playlist and
 archive commands also support an optional page number and navigation buttons.
+`/timeline` shows a UTC day's recording coverage as two lines of 12 hourly
+cells (█ recorded, ▒ partly, ░ little, · nothing), the recorded total, the
+number of salvaged parts and up to 10 gaps (UTC), plus a link to the day in
+the web interface when `OASA_PUBLIC_URL` is set; without a day it shows today
+up to now. It only reads and is open to every allowed user.
 Direct audio sending, notifications other than recording monitoring, and
 Archive.org publishing are not yet available in the bot; `/share` gives a
 24-hour download link. Creating and sharing are not the same as public

@@ -24,6 +24,8 @@ type TelegramCommands struct {
 	Language string
 	// Transcribers enables /transcribe; the bot only queues local jobs.
 	Transcribers map[string]transcribe.Engine
+	// Now overrides the wall clock in tests.
+	Now func() time.Time
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -34,6 +36,7 @@ var helpLines = []string{
 	"/now ID - current title",
 	"/history ID [PAGE] - track history",
 	"/archives ID [PAGE] - archive",
+	"/timeline ID [DAY] - recording coverage of a day (UTC)",
 	"/jobs - jobs",
 	"/clip ID START END - MP3 clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset",
 	"/clip_opus, /clip_flac, /clip_copy ID START END - Opus, FLAC or original-format clip (admin)",
@@ -63,6 +66,8 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 		return h.queueTranscript(ctx, tx, update.Argument)
 	case "transcript":
 		return h.showTranscript(ctx, tx, update.Argument)
+	case "timeline":
+		return h.timelineReport(ctx, tx, update.Argument)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)

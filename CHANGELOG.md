@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Visual timeline in the Archive section: a day bar with zoom down to 5
+  minutes showing recorded parts, gaps, salvaged parts, the part still being
+  recorded, observed titles and the playback position. Click to play from a
+  moment; drag (or press S and E) to select a range that fills the clip and
+  transcript times. Keyboard accessible, follows light and dark mode and the
+  station time zone, translated, no external libraries. Links accept
+  `date=YYYY-MM-DD` and `t=RFC3339` next to `station=ID`.
+- `GET /api/timeshift/timeline` accepts `from`/`to` and, with a window,
+  returns the window, recorded bands, gaps, the part still being recorded,
+  metadata coverage and the title playing at the window start (existing
+  fields are unchanged).
+- Telegram: `/timeline ID [YYYY-MM-DD]` shows a UTC day's recording coverage
+  and gaps as text.
 - Clip options: each clip chooses MP3, Opus, FLAC or the original codec
   without re-encoding (cut at frame boundaries; only for ranges recorded in
   one format and with the same audio settings), plus bit rate, channels and
@@ -231,6 +244,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The Archive segment table is collapsed under "Segment list"; the visual
+  timeline replaces it for navigation.
 - Opus clips default to 96 kbit/s (MP3 stays 192 kbit/s) when no bit rate
   is given; the API no longer accepts a bit rate for FLAC clips. Downloads
   send explicit audio content types; clips in the original format can be

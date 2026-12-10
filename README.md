@@ -42,7 +42,10 @@ systems or architectures has not been verified.
   `fsync`, and salvaging the end of a stopped or interrupted recording without
   modifying the original.
 - A timeline built from finalized segments, range requests, gap-aware
-  playback and MP3/Opus/FLAC clips of up to 12 hours.
+  playback and MP3/Opus/FLAC clips of up to 12 hours; a visual day bar with
+  zoom, gaps, salvaged parts, titles and the playback position; click to
+  play, drag to select a clip or transcript range (keyboard accessible).
+  Details: [visual timeline](docs/experimental-go.md#visual-timeline).
 - Clips in MP3, Opus, FLAC or the original codec, with bit rate, channels
   and sample rate per clip; original segments downloadable from the
   timeline. Details:

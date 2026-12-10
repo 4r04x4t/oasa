@@ -76,4 +76,16 @@ func TestStationsReportSourceFormatAndTimelineMarksSalvage(t *testing.T) {
 			t.Fatalf("segment %d: %+v", segment.ID, segment)
 		}
 	}
+	var day struct {
+		Bands []struct {
+			Start string `json:"start"`
+			End   string `json:"end"`
+			Kind  string `json:"kind"`
+		} `json:"bands"`
+	}
+	get("/api/timeshift/timeline?station_id=1&date=2026-01-01", &day)
+	if len(day.Bands) != 2 || day.Bands[1].Kind != "salvaged" || day.Bands[1].Start != "2026-01-01T00:01:00Z" ||
+		day.Bands[1].End != "2026-01-01T00:01:20Z" || day.Bands[0].Kind != "recorded" {
+		t.Fatalf("bands: %+v", day.Bands)
+	}
 }

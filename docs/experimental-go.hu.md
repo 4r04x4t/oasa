@@ -326,6 +326,99 @@ deklaratív: minden indításkor érvényesül, elhagyásuk pedig UTC-re és hel
 nélkülire állítja vissza az állomást. A régebbi programverziók elutasítják az
 ilyen mezőket tartalmazó `OASA_STATIONS` értéket.
 
+### Vizuális idővonal
+
+Kiválasztott nappal az **Idővonal betöltése** után az Archívum részben egy
+napsáv jelenik meg a szegmenslista fölött (a lista most a **Szegmenslista**
+alá van összecsukva). A sávot maga az oldal rajzolja SVG-ként, külső
+könyvtár nélkül.
+
+Amit mutat:
+
+| Sáv / jel | Jelentés |
+| --- | --- |
+| Tömör kék | Rögzített hang |
+| Átlós csíkok | Mentett felvétel (egy megszakadt futás vége) |
+| Sraffozott szürke | Kimaradás: nem készült felvétel |
+| Világoskék | Még rögzítés alatt, még nincs indexelve; még nem játszható le |
+| Címek sáv | Megfigyelt címek, csak ahol a címkapcsolat ellenőrzött volt; egy cím a következő váltásig vagy az ellenőrzött lefedettség végéig tart. Az ezen kívül látott címek csak szaggatott jelek |
+| Műsorújság sáv | Csak akkor látszik, ha a válaszban van műsoradat (EPG) |
+| Narancs terület | A kijelölés |
+| Sötét vonal | A lejátszási pozíció |
+
+A kimaradások a napi archívum szabályát követik: az 50 ms-nál közelebbi
+felvételek folytonosnak számítanak. Az egy képpontnál rövidebb kimaradások
+is egy képpont szélesen látszanak, így sok apró kimaradás zajosnak tűnhet; a
+pontos számot az összegző sor adja. Az állapot sosem csak a színen múlik
+(csíkozás és sraffozás), a színek követik a világos és sötét módot, a
+Windows nagy kontrasztú módja pedig a rendszerszíneket használja.
+
+Egér és érintés: a kattintás az adott pillanattól játszik le (kimaradásban a
+következő felvételtől; a még rögzítés alatt álló részben egy üzenet
+elmagyarázza, miért nem lehet). Húzással tartomány jelölhető ki; egy
+kijelölésszél 6 képpontos környezetéből húzva az a szél mozdul. A szélek
+6 képponton belül a címváltásokhoz és a felvételek széleihez illeszkednek; a
+Shift lenyomva tartása kikapcsolja ezt. Az Esc megszakítja a húzást. Az
+egérgörgőt nem fogja el a sáv, és érintőképernyőn a függőleges görgetés
+működik.
+
+Billentyűzet (a sáv egyetlen fókuszálható csúszka, és minden művelet gombbal
+is elérhető):
+
+| Billentyű | Művelet |
+| --- | --- |
+| Bal / Jobb nyíl | A látható szakasz kb. 1/120-ával (1 mp – 5 perc) mozgat; Shifttel ×10 |
+| Page Up / Page Down | A látható szakasz 1/12-ével mozgat |
+| Home / End | Az ablak eleje / vége |
+| Enter, szóköz | Lejátszás a kurzortól |
+| S, E | A kijelölés kezdete / vége |
+| + vagy =, − vagy _, 0 | Nagyítás, kicsinyítés, egész nap |
+| [ és ] | Előző / következő változás (felvételszél vagy címváltás) |
+| Esc | Húzás megszakítása, vagy az S-sel megadott, vég nélküli kezdet törlése |
+
+A nagyítási szintek: egész nap, 6 óra, 3 óra, 1 óra, 15 perc és 5 perc; a
+nézet közepe sorrendben a billentyűzetkurzor, a lejátszási pozíció, a
+kijelölés vagy a nap közepe. Nagyításkor egy vékony áttekintő csík mutatja az
+egész napot; rákattintva a nézet oda ugrik. A **Korábban** és **Később** fél
+nézetnyit lép.
+
+A kijelölés kitölti a részlet kezdetét és végét, valamint a lejátszás
+kezdetét. Az átirat tartományát is kitölti, ha legfeljebb 4 órás, egész
+másodpercekre kiterjesztve (az átiratmezők egész másodpercet fogadnak); a
+hosszabb kijelölés ezt nem változtatja, és ezt jelzi is. A részlet idejének
+kézi módosítása vagy a címlista Kezdet/Vég gombja a sávon is áthelyezi a
+kijelölést. A kimaradáson átnyúló vagy 12 óránál hosszabb kijelölés a sávon
+megengedett, de jelölve van: ilyen részletet a szerver elutasít.
+
+A sáv idői ugyanabban a zónában látszanak, mint az oldal többi része: az
+állomás időzónájában, vagy UTC-ben, ha **Az idők megjelenítése és megadása**
+UTC-re van állítva. Maga a nap mindig az UTC-nap. Amíg a kiválasztott nap
+még tart és a lap látható, a sáv 60 másodpercenként újratölt. Minden
+újratöltés az állomás teljes szegmensindexét olvassa (ahogy az **Idővonal
+betöltése** eddig is), így nagyon hosszú megőrzésnél többe kerül.
+
+A még rögzítés alatt állónak mutatott rész becslés: ha a rögzítő éppen
+rögzít, ez az utolsó indexelt felvételtől (de legfeljebb két szegmenshossznyit
+visszamenőleg) mostanáig tart. Újracsatlakozás után rövid ideig lefedhet
+néhány percet, amely végül kimaradásnak bizonyul.
+
+API: a `GET /api/timeshift/timeline` a `station_id` mellett vagy
+`date=ÉÉÉÉ-HH-NN` (UTC-nap), vagy `from` és `to` (RFC3339, együtt, a `to` a
+`from` után, legfeljebb 49 óra különbséggel) paramétert fogad. Hibánál 400 a
+válasz `Invalid date`, `Invalid time range` vagy `The time range can be at
+most 49 hours` üzenettel. Ablak nélkül a válasz változatlan. Ablakkal ezeket
+is tartalmazza: `window`, `bands` (`start`, `end`, `kind`: `recorded` vagy
+`salvaged`), `gaps`, `pending` (vagy null), `recorded_sec`,
+`metadata_coverage` (legfeljebb 2000, `metadata_coverage_truncated`),
+`track_before` (az ablak kezdetekor szóló ellenőrzött cím vagy null), `now`
+és `recording`. Minden idő UTC. A még rögzítés alatti rész kimaradásként és
+`pending`-ként is szerepel.
+
+Linkek: a `/?station=ID&date=ÉÉÉÉ-HH-NN&t=RFC3339` megnyitja az állomást,
+betölti a napot, és a kurzort meg a lejátszás kezdetét az adott pillanatra
+állítja lejátszás nélkül. A Telegram `/timeline` ilyen linket ad, ha az
+`OASA_PUBLIC_URL` be van állítva.
+
 ### Stream-cím keresése
 
 Az állomásűrlap „Stream keresése” mezője két módon segít megtalálni a
@@ -712,7 +805,8 @@ eltérő `OASA_TELEGRAM_WORKER_SECRET` is szükséges. A webhook regisztrálása
 üzemeltetői feladat; a bot nem indíthat beszélgetést, amíg a felhasználó
 nem kezdte el. A kérések tartós elfogadás után kapnak választ, a
 felvételi parancsok adminhoz kötöttek. A jelenlegi parancsok: `/help`,
-`/start`, `/stations`, `/now ID`, `/history ID`, `/archives ID`, `/jobs`,
+`/start`, `/stations`, `/now ID`, `/history ID`, `/archives ID`,
+`/timeline ID [ÉÉÉÉ-HH-NN]`, `/jobs`,
 `/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG` (MP3
 192k), azonos argumentumokkal a `/clip_opus`, `/clip_flac` és `/clip_copy`
 (Opus 96k, FLAC, illetve az eredeti formátum újrakódolás nélkül; a
@@ -725,7 +819,13 @@ a két időnek azonos formájúnak kell lennie. A `/history` és az `/archives`
 állomásidőt és UTC-t mutat, a `/now` azt is, mióta szól az aktuális cím, a
 `/stations` pedig az állomások helyét.
 Az utóbbi négy parancs adminjogot igényel. A műsorlista és archívum
-parancs opcionális oldalszámot és navigációs gombokat is támogat. Közvetlen
+parancs opcionális oldalszámot és navigációs gombokat is támogat.
+A `/timeline` egy UTC-nap felvételi lefedettségét mutatja két, 12 órás
+cellasorban (█ rögzítve, ▒ részben, ░ kevés, · semmi), a rögzített
+összidőt, a mentett részek számát és legfeljebb 10 kimaradást (UTC), valamint
+az `OASA_PUBLIC_URL` beállításakor egy linket a nap webes nézetére; nap
+nélkül a mai napot mutatja mostanáig. Csak olvas, és minden engedélyezett
+felhasználó használhatja. Közvetlen
 hangküldés, a rögzítésfigyelésen kívüli értesítések és Archive.org-közzététel
 a botban még nincs; a `/share` 24 órás letöltési linket ad. A létrehozás és megosztás nem azonos a nyilvános
 Archive.org-közzététellel.

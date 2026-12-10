@@ -207,6 +207,18 @@ func parseCommand(text, botName string) (string, string, bool) {
 		}
 		_, _, ok := ParseStationPage(argument)
 		return name, argument, ok
+	case "timeline":
+		// /timeline ID [YYYY-MM-DD]; the argument is colon-joined like
+		// /history's page.
+		if len(fields) != 2 && len(fields) != 3 {
+			return "", "", false
+		}
+		argument = fields[1]
+		if len(fields) == 3 {
+			argument += ":" + fields[2]
+		}
+		_, _, ok := ParseStationDay(argument)
+		return name, argument, ok
 	case "now", "start_recording", "stop_recording":
 		if len(fields) != 2 {
 			return "", "", false
@@ -292,6 +304,23 @@ func ParseStationPage(value string) (int64, int, bool) {
 		}
 	}
 	return id, page, true
+}
+
+// ParseStationDay accepts a canonical station ID and an optional UTC day,
+// "ID" or "ID:YYYY-MM-DD"; day is "" when it is not given.
+func ParseStationDay(value string) (int64, string, bool) {
+	idText, day, hasDay := strings.Cut(value, ":")
+	id, err := strconv.ParseInt(idText, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != idText {
+		return 0, "", false
+	}
+	if hasDay {
+		parsed, err := time.Parse("2006-01-02", day)
+		if err != nil || parsed.Format("2006-01-02") != day {
+			return 0, "", false
+		}
+	}
+	return id, day, true
 }
 
 func parseCallback(data string) (string, string, bool) {

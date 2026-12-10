@@ -6,6 +6,7 @@
   <title>OASA - Audio archive</title>
   <link rel="stylesheet" href="/assets/style.css">
   <script src="/assets/time.js" defer></script>
+  <script src="/assets/timeline.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
@@ -136,12 +137,40 @@
       <p id="timeline-summary"></p>
       <p id="time-zone-note" aria-live="polite"></p>
       <p><a id="tracks-txt">Download track list (TXT)</a> · <a id="tracks-csv">Download track list (CSV)</a></p>
-      <div class="table-wrap">
-        <table><caption>Available segments</caption>
-          <thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col" class="num">Length</th><th scope="col">Format</th><th scope="col" class="num">Size</th><th scope="col">Status</th><th scope="col">Stored</th><th scope="col">Actions</th></tr></thead>
-          <tbody id="segment-rows"></tbody>
-        </table>
+      <div id="tl" class="timeline" hidden>
+        <p id="tl-summary"></p>
+        <div class="tl-controls" role="toolbar" aria-label="Timeline controls">
+          <button id="tl-zoom-out" type="button">Zoom out</button><button id="tl-zoom-in" type="button">Zoom in</button><button id="tl-whole" type="button">Whole day</button><button id="tl-earlier" type="button">Earlier</button><button id="tl-later" type="button">Later</button><button id="tl-prev" type="button">Previous change</button><button id="tl-next" type="button">Next change</button>
+        </div>
+        <svg id="tl-overview" class="tl-overview" aria-hidden="true" focusable="false" hidden></svg>
+        <div id="tl-bar" class="tl-bar" tabindex="0" role="slider" aria-label="Recording timeline" aria-describedby="tl-help" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+          <svg id="tl-svg" aria-hidden="true" focusable="false"></svg>
+          <div id="tl-tip" class="tl-tip" hidden aria-hidden="true"></div>
+        </div>
+        <ul id="tl-legend" class="tl-legend">
+          <li><span class="tl-swatch recorded"></span>Recorded</li>
+          <li><span class="tl-swatch salvaged"></span>Salvaged recording</li>
+          <li><span class="tl-swatch gap"></span>Gap</li>
+          <li><span class="tl-swatch pending"></span>Recording in progress, not yet available</li>
+          <li><span class="tl-swatch title"></span>Titles</li>
+          <li><span class="tl-swatch selection"></span>Selection</li>
+          <li><span class="tl-swatch playhead"></span>Playback position</li>
+        </ul>
+        <p id="tl-help"><small>Click or press Enter to play from a moment. Drag, or press S and E, to select a range; it fills the clip and transcript times. Arrow keys move, Page Up and Page Down move faster, + and − zoom, [ and ] jump between changes, Home and End go to the edges. Hold Shift while dragging to turn off snapping.</small></p>
+        <p id="tl-selection" aria-live="polite"></p>
+        <div class="tl-actions">
+          <button id="tl-play" type="button">Play from here</button><button id="tl-set-start" type="button">Set start here</button><button id="tl-set-end" type="button">Set end here</button><button id="tl-clear" type="button">Clear selection</button>
+        </div>
       </div>
+      <details id="segments-details">
+        <summary>Segment list</summary>
+        <div class="table-wrap">
+          <table><caption>Available segments</caption>
+            <thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col" class="num">Length</th><th scope="col">Format</th><th scope="col" class="num">Size</th><th scope="col">Status</th><th scope="col">Stored</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="segment-rows"></tbody>
+          </table>
+        </div>
+      </details>
       <div class="grid">
         <div><label for="play-time">Playback start</label><input id="play-time" type="datetime-local" step="0.001" aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
         <div><button id="play" type="button">Play back</button></div>

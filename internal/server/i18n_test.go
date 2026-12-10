@@ -68,7 +68,7 @@ func TestWebInterfaceIsFullyTranslated(t *testing.T) {
 			t.Errorf("no Hungarian translation for %q", text)
 		}
 	}
-	if checked < 150 {
+	if checked < 180 {
 		t.Fatalf("only %d texts checked; the extraction is broken", checked)
 	}
 }
