@@ -171,3 +171,35 @@ func TestDispatcherRetryDoesNotSpendRateTokenAgain(t *testing.T) {
 		t.Fatalf("replies: %q", sender.texts)
 	}
 }
+
+// A formatted reply (entities) is spaced by the same pacer as a plain one;
+// before, it went out unpaced.
+func TestSendMessageWithEntitiesIsPaced(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = fmt.Fprint(w, `{"ok":true,"result":{}}`)
+	}))
+	defer server.Close()
+	client, err := NewClient("123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.baseURL = server.URL
+	pacer := &countingPacer{}
+	client.SetPacer(pacer)
+	entities := []MessageEntity{{Type: "code", Offset: 0, Length: 5}}
+	if err := client.SendMessageWithEntities(context.Background(), -20, "hello", entities); err != nil || calls.Load() != 1 {
+		t.Fatalf("send: calls=%d err=%v", calls.Load(), err)
+	}
+	if fmt.Sprint(pacer.chats) != "[-20]" {
+		t.Fatalf("paced chats: %v", pacer.chats)
+	}
+	// A pacer that refuses (context over) stops the send before any request.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	client.SetPacer(limits.NewTelegramPacer(30, 60))
+	if err := client.SendMessageWithEntities(ctx, -20, "hello", entities); err == nil || calls.Load() != 1 {
+		t.Fatalf("cancelled send: calls=%d err=%v", calls.Load(), err)
+	}
+}

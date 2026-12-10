@@ -86,6 +86,9 @@ func (c *Client) SendMessageWithEntities(ctx context.Context, chatID int64, text
 	if chatID == 0 || text == "" || len(text) > 4096 || len(entities) > 10 {
 		return errors.New("invalid Telegram message")
 	}
+	if err := c.pace(ctx, chatID); err != nil {
+		return err
+	}
 	return c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": text, "entities": entities})
 }
 
