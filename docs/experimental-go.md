@@ -102,7 +102,7 @@ A transzkódolás CPU-t igényel; a másolás gyakorlatilag nem.
 A szintetikus tesztek ellenőrzik a profilok döntéseit, a kimeneti kodeket,
 a beszédprofilok monó csatornáját és hogy a 128k zenei profil az adott
 zajmintán nagyobb fájlt készít a 64k profilnál. Ez nem hallásos
-minőségértékelés. Automatikus megőrzési törlés még nincs.
+minőségértékelés. Az automatikus törlést lásd: [Megőrzés és tárhelyfigyelés](#megőrzés-és-tárhelyfigyelés).
 
 ### Megszakítások és sérülés elleni védelem
 
@@ -261,3 +261,61 @@ médiaeszköz-ellenőrzést, Linuxon szabad helyet, valamint a fent leírt
 szegmensalapú rögzítési állapotot jelzi; ez sem igazolja a hézagmentes
 vagy hallhatóan helyes felvételt. Rendszeresen
 ellenőrizze a rögzítő állapotát, naplóit, szabad helyét és a visszaállítást.
+
+### Megőrzés és tárhelyfigyelés
+
+**Tárhelyfigyelés.** A `/api/health` és a webes állapotsor a felvételi
+kötet szabad helyét, a beállított minimumot, az elmúlt 24 órában rögzített
+(ott véget ért) szegmensek alapján számolt napi mennyiséget és azt mutatja, kb.
+hány óra múlva csökken a szabad hely a minimum alá. A minimum az
+`OASA_DISK_MIN_FREE` változóval állítható méretként (`20GiB`, `500MB`) vagy
+százalékként (`10%`); alapértéke 1 GiB vagy a kötet 5 %-a, amelyik nagyobb.
+Az állapot `warning`, ha a becslés 72 óránál kevesebb, és `low`, ha a szabad
+hely már a minimum alatt van; a küszöbök körüli ingadozás nem vált
+állapotot minden ellenőrzéskor. A figyelő a rögzítésfigyeléssel együtt
+30 másodpercenként fut, és beállított riasztási chat esetén romlásonként
+és helyreálláskor egy Telegram-üzenetet küld, URL és fájlútvonal nélkül.
+A figyelő soha nem állítja le a rögzítést és nem töröl semmit.
+
+**Megőrzés.** Az automatikus törlés alapból ki van kapcsolva, és két
+külön lépéssel kapcsolható be:
+
+1. Az állomás szerkesztésekor a „régebbi felvételek automatikus törlése”
+   jelölőnégyzettel állomásonként. A megőrzési idő a meglévő „Megőrzés (nap)”
+   mező; ez a régi adatbázisokban alapból 30, ezért önmagában soha nem töröl.
+2. Az üzemeltető az `OASA_RETENTION_DELETE=true` beállítással engedélyezi a
+   tényleges törlést. Enélkül a worker óránként csak naplózza, mit törölne, a
+   webes felület „Megőrzés és tárhely” része és a hitelesített
+   `/api/retention` pedig állomásonként előnézetet ad (szegmensszám, méret,
+   legrégebbi és legújabb érintett idő, védett szegmensek).
+
+Javasolt sorrend: bekapcsolás az állomásnál, az előnézet és a napló
+ellenőrzése, friss mentés, és csak ezután az `OASA_RETENTION_DELETE=true`.
+
+Az első futás a worker indulása után 2 perccel, utána óránként történik.
+Csak azok a lezárt szegmensek törlődnek, amelyek vége régebbi a megőrzési
+időnél. Megmaradnak:
+
+- a szegmensek, amelyekhez bármilyen Archive.org szegmensfeltöltési feladat
+  tartozik;
+- a még nem kész (`pending`, `running`) részletexportok és a még nem kész
+  átiratfeladatok időtartományába eső szegmensek;
+- azok az indexsorok, amelyek fájlja hiányzik (például leválasztott kötet
+  miatt), vagy a felvételi könyvtáron kívül van; ezeket az előnézet külön
+  jelzi.
+
+Minden törlés előbb bekerül a `go_retention_deletions` naplóba, a szegmens
+indexsorával együtt egy tranzakcióban, és csak utána törlődik a fájl; ha a
+folyamat közben leáll, a következő futás befejezi. Egy mentett
+(`salvaged-*`) szegmenssel együtt törlődik a megszakított, nem indexelt
+eredeti is. A futáskönyvtárak, a `segments.csv` és `run.json` fájlok és a
+műsorlista (`metadata_logs`) megmaradnak; az újraindításkori helyreállítás a
+törölt fájlokat kihagyja, nem jelzi hiányzóként. A már elkészült részletek
+külön fájlok, ezért a forrásszegmensek törlése nem érinti őket.
+
+Korlátok: a megőrzés csak az indexelt sorok alapján dönt; nem indexelt vagy
+a régi alkalmazás által máshová írt fájlokat nem töröl. Kevés tárhely esetén
+sincs vészhelyzeti törlés, és a tárhelybecslés nem számol a megőrzés által
+később felszabadított hellyel. A törlés nem vonható vissza; a mentésből
+való visszaállítás az egyetlen visszaút. Archive.org-ra feltöltött példány
+a helyi törléstől függetlenül nyilvános marad.

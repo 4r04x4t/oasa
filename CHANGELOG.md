@@ -77,12 +77,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segments are marked in the timeline, stay within 2 seconds of the last
   durable media checkpoint and are not offered as attested original segments.
 - A format and interruption guide in the operator notes.
+- Experimental storage guard: `/api/health` and the web status line report
+  the free space, the effective minimum (`OASA_DISK_MIN_FREE`, e.g. `20GiB` or
+  `10%`; default 1 GiB or 5 %, whichever is larger), the recording rate of the
+  last 24 hours and the projected hours until free space reaches the minimum.
+  The state is `warning` below 72 projected hours and `low` below the minimum,
+  with hysteresis. One Telegram alert is sent per worsening or recovery when
+  alert chats are configured. The guard never stops recording or deletes
+  anything.
+- Experimental per-station retention, off by default. A station opts in
+  explicitly in the station form; the existing `retention_days` value alone
+  never deletes anything. Deletion additionally requires
+  `OASA_RETENTION_DELETE=true`; without it an hourly pass only logs, and
+  `/api/retention` and the web interface preview, what would be deleted.
+  Segments with an Archive.org segment job and time ranges of unfinished
+  clip or transcript jobs are kept, as are index rows whose files are missing
+  or outside the recordings directory. Every deletion is recorded before the
+  file is removed, so an interrupted deletion is completed by the next pass.
 - A project-local skill describes safe Go/audio development and validation.
 - Experimental systemd and container examples and Hungarian operator notes
   describe migration, backup, access boundaries and current limitations.
 
 ### Changed
 
+- Recovery skips run-manifest entries whose files retention deleted instead
+  of reporting them as missing.
 - Fixed Opus profiles no longer exceed a known source bit rate.
 - FFmpeg hands every packet to the operating system immediately, and Ogg pages
   close every 0.5 seconds, so a killed recorder leaves a readable partial
