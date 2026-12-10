@@ -1073,6 +1073,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     answers) go through the same send pacer as plain replies
     (`OASA_TELEGRAM_SEND_RATE`, `OASA_TELEGRAM_CHAT_RATE`); before, they
     were sent without per-chat or global spacing.
+  - `/timeline ID DAY` with a malformed day answers "Invalid date; use
+    YYYY-MM-DD." instead of "Invalid station ID.".
 - The recorder's encoding decision in the station list ("Source") and the
   capacity panel is translated in Hungarian. Before, every decision other
   than an unchanged copy stayed in English, for example "flac (lossless

@@ -22,6 +22,9 @@ const timelineGapLines = 10
 func (h *TelegramCommands) timelineReport(ctx context.Context, tx *sql.Tx, argument string) (string, error) {
 	id, dayText, ok := telegram.ParseStationDay(argument)
 	if !ok {
+		if _, _, hasDay := strings.Cut(argument, ":"); hasDay && validStationIDText(argument) {
+			return i18n.T(h.Language, "Invalid date; use YYYY-MM-DD."), nil
+		}
 		return i18n.T(h.Language, "Invalid station ID."), nil
 	}
 	now := time.Now().UTC()
@@ -32,7 +35,7 @@ func (h *TelegramCommands) timelineReport(ctx context.Context, tx *sql.Tx, argum
 	if dayText != "" {
 		parsed, err := time.Parse("2006-01-02", dayText)
 		if err != nil {
-			return i18n.T(h.Language, "Invalid station ID."), nil
+			return i18n.T(h.Language, "Invalid date; use YYYY-MM-DD."), nil
 		}
 		day = parsed
 	}
@@ -158,4 +161,13 @@ func salvagedSegmentsTx(ctx context.Context, tx *sql.Tx, stationID int64) (map[i
 		result[id] = true
 	}
 	return result, rows.Err()
+}
+
+// validStationIDText reports whether the part of an "ID[:DAY]" argument
+// before the colon is a canonical positive station ID, so a parse failure
+// can be blamed on the day instead.
+func validStationIDText(argument string) bool {
+	idText, _, _ := strings.Cut(argument, ":")
+	id, err := strconv.ParseInt(idText, 10, 64)
+	return err == nil && id > 0 && strconv.FormatInt(id, 10) == idText
 }

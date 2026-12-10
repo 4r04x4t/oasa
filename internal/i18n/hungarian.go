@@ -725,6 +725,7 @@ var hungarian = map[string]string{
 	"Archive.org copy: %s":                                                               "Archive.org-másolat: %s",
 	"The file is not available on this server.":                                          "A fájl nem érhető el ezen a szerveren.",
 	"Invalid station or day.":                                                            "Érvénytelen állomás vagy nap.",
+	"Invalid date; use YYYY-MM-DD.":                                                      "Érvénytelen dátum; a forma ÉÉÉÉ-HH-NN.",
 	"Day not found or not archived yet.":                                                 "A nap nem található, vagy még nincs archiválva.",
 	"Files are only sent in a private chat with the bot.":                                "Fájlt a bot csak privát csevegésben küld.",
 	"Download links are only sent in a private chat with the bot.":                       "Letöltési linket a bot csak privát csevegésben küld.",

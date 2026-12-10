@@ -91,6 +91,18 @@ func TestTelegramTimelineReport(t *testing.T) {
 	if got := reply(h, "99"); got != "Station not found." {
 		t.Fatalf("unknown station: %q", got)
 	}
+	if got := reply(h, "1:2026-13-01"); got != "Invalid date; use YYYY-MM-DD." {
+		t.Fatalf("invalid date: %q", got)
+	}
+	if got := reply(h, "1:yesterday"); got != "Invalid date; use YYYY-MM-DD." {
+		t.Fatalf("invalid date: %q", got)
+	}
+	if got := reply(h, "x:2026-12-09"); got != "Invalid station ID." {
+		t.Fatalf("invalid station: %q", got)
+	}
+	if got := reply(&TelegramCommands{Now: later, Language: "hu"}, "1:2026-13-01"); got != "Érvénytelen dátum; a forma ÉÉÉÉ-HH-NN." {
+		t.Fatalf("Hungarian invalid date: %q", got)
+	}
 	if got := reply(h, "1:2026-12-01"); !strings.Contains(got, "\nNo recordings on this day.") {
 		t.Fatalf("empty day: %q", got)
 	}
