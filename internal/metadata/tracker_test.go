@@ -3,14 +3,20 @@ package metadata
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
+
+	"onlineaudiostreamarchiver/internal/netguard"
 )
 
 func TestTrackerPersistsICYChanges(t *testing.T) {
@@ -22,8 +28,10 @@ func TestTrackerPersistsICYChanges(t *testing.T) {
 
 	defer db.Close()
 	if _, err := db.Exec(`CREATE TABLE metadata_logs (id INTEGER PRIMARY KEY,station_id INTEGER,artist TEXT,title TEXT,
-		raw_text TEXT,timestamp TEXT,timestamp_epoch REAL,duration_sec REAL,created_at TEXT);
-		CREATE TABLE go_metadata_coverage (id INTEGER PRIMARY KEY,station_id INTEGER,start_epoch REAL,end_epoch REAL)`); err != nil {
+		raw_text TEXT,timestamp TEXT,timestamp_epoch REAL,duration_sec REAL,created_at TEXT,
+		no_title INTEGER NOT NULL DEFAULT 0,flap INTEGER NOT NULL DEFAULT 0,late INTEGER NOT NULL DEFAULT 0,
+		ignored INTEGER NOT NULL DEFAULT 0,stream_url TEXT NOT NULL DEFAULT '',source TEXT NOT NULL DEFAULT '');
+		CREATE TABLE go_metadata_coverage (id INTEGER PRIMARY KEY,station_id INTEGER,start_epoch REAL,end_epoch REAL,carried_id INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
 	var data []byte
@@ -38,6 +46,10 @@ func TestTrackerPersistsICYChanges(t *testing.T) {
 		if strings.HasPrefix(r.UserAgent(), "Go-http-client") {
 			http.Error(w, "refused", http.StatusForbidden)
 			return
+		}
+		// Without a custom value the default is sent unchanged.
+		if r.UserAgent() != UserAgent || UserAgent != "oasa-archiver/1.0" {
+			t.Errorf("User-Agent %q", r.UserAgent())
 		}
 		w.Header().Set("icy-metaint", "4")
 		for i := 0; i < len(data); i += 2 {
@@ -56,6 +68,7 @@ func TestTrackerPersistsICYChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracker.AllowPrivate = true // the test server is on loopback
 	defer tracker.client.CloseIdleConnections()
 	var got []Track
 	tracker.OnStatus = func(state string, track *Track, err error) {
@@ -89,8 +102,125 @@ func TestTrackerUnavailableMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracker.AllowPrivate = true // the test server is on loopback
 	defer tracker.client.CloseIdleConnections()
 	if err := tracker.readOnce(context.Background()); err == nil {
 		t.Fatal("missing ICY metadata accepted")
+	}
+}
+
+func metadataDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if _, err := db.Exec(`CREATE TABLE metadata_logs (id INTEGER PRIMARY KEY,station_id INTEGER,artist TEXT,title TEXT,
+		raw_text TEXT,timestamp TEXT,timestamp_epoch REAL,duration_sec REAL,created_at TEXT,
+		no_title INTEGER NOT NULL DEFAULT 0,flap INTEGER NOT NULL DEFAULT 0,late INTEGER NOT NULL DEFAULT 0,
+		ignored INTEGER NOT NULL DEFAULT 0,stream_url TEXT NOT NULL DEFAULT '',source TEXT NOT NULL DEFAULT '');
+		CREATE TABLE go_metadata_coverage (id INTEGER PRIMARY KEY,station_id INTEGER,start_epoch REAL,end_epoch REAL,carried_id INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
+
+func TestTrackerUsesCustomUserAgent(t *testing.T) {
+	db := metadataDB(t)
+	data := icyBlock("abcd", "StreamTitle='Artist - One';")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Like a server that only serves known players.
+		if r.UserAgent() != "Winamp/5.9" {
+			http.Error(w, "refused", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("icy-metaint", "4")
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	tracker, err := NewTracker(db, 1, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.AllowPrivate = true // the test server is on loopback
+	defer tracker.client.CloseIdleConnections()
+	tracker.UserAgent = "Winamp/5.9"
+	if err := tracker.readOnce(context.Background()); err == nil {
+		t.Fatal("expected end of stream")
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM metadata_logs WHERE raw_text='Artist - One'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("stored=%d error=%v", count, err)
+	}
+}
+
+func TestTrackerRejectsInvalidUserAgent(t *testing.T) {
+	db := metadataDB(t)
+	hits := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer server.Close()
+	tracker, err := NewTracker(db, 1, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.AllowPrivate = true // the test server is on loopback
+	tracker.UserAgent = "Winamp\r\nX-Injected: 1"
+	err = tracker.readOnce(context.Background())
+	if err == nil || err.Error() != "invalid metadata User-Agent" {
+		t.Fatalf("invalid User-Agent: %v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("server contacted %d times", hits)
+	}
+}
+
+// TestTrackerRefusesPrivateAddresses: without AllowPrivate the tracker never
+// connects to a loopback HLS playlist (checked at dial time, so a host name
+// resolving inward is refused too) and refuses redirects to private
+// addresses; with AllowPrivate (OASA_STREAM_FINDER_ALLOW_PRIVATE) the
+// playlist is read.
+func TestTrackerRefusesPrivateAddresses(t *testing.T) {
+	db := metadataDB(t)
+	var hits atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:1.0,\nseg1.aac\n")
+	}))
+	defer server.Close()
+	for _, address := range []string{server.URL + "/live.m3u8", strings.Replace(server.URL, "127.0.0.1", "localhost", 1) + "/live.m3u8"} {
+		tracker, err := NewTracker(db, 1, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tracker.client.CloseIdleConnections()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = tracker.readHLS(ctx, UserAgent)
+		cancel()
+		if !errors.Is(err, ErrPrivateAddress) || hits.Load() != 0 {
+			t.Fatalf("%s: err %v, hits %d; want ErrPrivateAddress and no request", address, err, hits.Load())
+		}
+		req, _ := http.NewRequest(http.MethodGet, "http://10.0.0.7/live.m3u8", nil)
+		if err := tracker.client.CheckRedirect(req, []*http.Request{{URL: &url.URL{Scheme: "http", Host: "radio.example"}}}); !errors.Is(err, netguard.ErrBlockedAddress) {
+			t.Fatalf("redirect to a private address: %v", err)
+		}
+	}
+	tracker, err := NewTracker(db, 1, server.URL+"/live.m3u8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tracker.client.CloseIdleConnections()
+	tracker.AllowPrivate = true
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	// The playlist and its segment are fetched; the run ends with ctx.
+	tracker.readHLS(ctx, UserAgent)
+	if hits.Load() < 2 {
+		t.Fatalf("with AllowPrivate: %d requests, want the playlist and a segment", hits.Load())
+	}
+	req, _ := http.NewRequest(http.MethodGet, "http://10.0.0.7/live.m3u8", nil)
+	if err := tracker.client.CheckRedirect(req, []*http.Request{{URL: &url.URL{Scheme: "http", Host: "radio.example"}}}); err != nil {
+		t.Fatalf("redirect with AllowPrivate: %v", err)
 	}
 }

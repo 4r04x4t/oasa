@@ -15,7 +15,8 @@ func TestProfilePlans(t *testing.T) {
 		decision string
 	}{
 		{"auto copies mp3", Auto, SourceInfo{Codec: "mp3", BitRate: 320000, Channels: 2}, "-c:a copy", ".mp3", "copy"},
-		{"auto copies flac losslessly", Auto, SourceInfo{Codec: "flac", Channels: 2}, "-c:a copy", ".flac", "copy"},
+		{"auto keeps flac losslessly", Auto, SourceInfo{Codec: "flac", Channels: 2}, "-af asetpts=N/SR/TB -c:a flac -compression_level 8", ".flac", flacRecode},
+		{"copy keeps flac losslessly", Copy, SourceInfo{Codec: "flac", Channels: 2}, "-af asetpts=N/SR/TB -c:a flac -compression_level 8", ".flac", flacRecode},
 		{"auto follows source rate when copy is impossible", Auto, SourceInfo{Codec: "mp2", BitRate: 192000, Channels: 2},
 			"-c:a libopus -b:a 128k -vbr on -application audio -compression_level 10", ".opus", "opus 128k (source codec mp2 cannot be copied)"},
 		{"auto keeps a low source rate", Auto, SourceInfo{Codec: "mp2", BitRate: 64000, Channels: 2},
@@ -29,7 +30,7 @@ func TestProfilePlans(t *testing.T) {
 		{"compact shrinks 320k", AutoCompact, SourceInfo{Codec: "mp3", BitRate: 320000, Channels: 2},
 			"-c:a libopus -b:a 128k -vbr on -application audio -compression_level 10", ".opus", "opus 128k (compacted high-rate source)"},
 		{"compact shrinks flac", AutoCompact, SourceInfo{Codec: "flac", Channels: 2},
-			"-c:a libopus -b:a 128k -vbr on -application audio -compression_level 10", ".opus", "opus 128k (compacted high-rate source)"},
+			"-af asetpts=N/SR/TB -c:a libopus -b:a 128k -vbr on -application audio -compression_level 10", ".opus", "opus 128k (compacted high-rate source)"},
 		{"compact mono threshold", AutoCompact, SourceInfo{Codec: "mp3", BitRate: 128000, Channels: 1},
 			"-c:a libopus -b:a 64k -vbr on -application audio -compression_level 10 -ac 1", ".opus", "opus 64k (compacted high-rate source)"},
 		{"music profile capped at source", Music128, SourceInfo{Codec: "aac", BitRate: 64000, Channels: 2},
@@ -85,6 +86,15 @@ func TestParseProbe(t *testing.T) {
 	info, err = parseProbe([]byte(`{"streams":[{"codec_name":"opus","sample_rate":"N/A","channels":99,"bit_rate":"1"}],"format":{}}`))
 	if err != nil || info != (SourceInfo{Codec: "opus"}) {
 		t.Fatalf("implausible values kept: %+v err=%v", info, err)
+	}
+	// The AAC profile tells HE-AAC (SBR) and HE-AACv2 apart from AAC LC.
+	info, err = parseProbe([]byte(`{"streams":[{"codec_name":"aac","profile":"HE-AACv2","sample_rate":"44100","channels":2}],"format":{"bit_rate":"48000"}}`))
+	if err != nil || info.Profile != "HE-AACv2" {
+		t.Fatalf("profile not kept: %+v err=%v", info, err)
+	}
+	info, err = parseProbe([]byte(`{"streams":[{"codec_name":"aac","profile":"<script>","sample_rate":"44100","channels":2}],"format":{}}`))
+	if err != nil || info.Profile != "" {
+		t.Fatalf("unsafe profile kept: %+v err=%v", info, err)
 	}
 	for _, bad := range []string{`{}`, `{"streams":[]}`, `{"streams":[{"codec_name":"../x"}]}`, `not json`} {
 		if _, err := parseProbe([]byte(bad)); err == nil {

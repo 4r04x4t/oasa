@@ -28,6 +28,12 @@ type runAnchor struct {
 }
 
 func advanceCheckpoint(previous runAnchor, observed time.Time, micros int64) (runAnchor, error) {
+	return advanceCheckpointWithin(previous, observed, micros, baseClockTolerance)
+}
+
+// advanceCheckpointWithin is advanceCheckpoint with the tolerance chosen for
+// the source's delivery granularity (see deliveryClock).
+func advanceCheckpointWithin(previous runAnchor, observed time.Time, micros int64, tolerance time.Duration) (runAnchor, error) {
 	if observed.IsZero() || micros < 0 || micros > (30*24*time.Hour).Microseconds() {
 		return previous, errors.New("invalid progress timestamp")
 	}
@@ -38,7 +44,7 @@ func advanceCheckpoint(previous runAnchor, observed time.Time, micros int64) (ru
 		return previous, errors.New("media clock moved backwards")
 	}
 	drift := observed.Sub(previous.UTC.Add(time.Duration(micros) * time.Microsecond))
-	if drift < -1500*time.Millisecond || drift > 1500*time.Millisecond {
+	if drift < -tolerance || drift > tolerance {
 		return previous, errors.New("media clock diverged from observed UTC; later segments are unindexed")
 	}
 	previous.TrustedUS = micros
@@ -58,6 +64,12 @@ const (
 )
 
 func absorbBurst(previous runAnchor, observed time.Time, micros int64) (runAnchor, time.Duration, error) {
+	return absorbBurstWithin(previous, observed, micros, baseClockTolerance)
+}
+
+// absorbBurstWithin is absorbBurst with the tolerance chosen for the
+// source's delivery granularity (see deliveryClock).
+func absorbBurstWithin(previous runAnchor, observed time.Time, micros int64, tolerance time.Duration) (runAnchor, time.Duration, error) {
 	if observed.IsZero() || micros < 0 || micros > (30*24*time.Hour).Microseconds() {
 		return previous, 0, errors.New("invalid progress timestamp")
 	}
@@ -70,7 +82,7 @@ func absorbBurst(previous runAnchor, observed time.Time, micros int64) (runAncho
 		previous.UTC = observed.UTC().Add(-media)
 		drift = 0
 	}
-	if drift > 1500*time.Millisecond {
+	if drift > tolerance {
 		return previous, drift, errors.New("media clock diverged from observed UTC; later segments are unindexed")
 	}
 	previous.TrustedUS = micros
@@ -186,8 +198,10 @@ func syncFile(path string) error {
 }
 
 // indexManifest indexes only entries FFmpeg has written as complete. In the
-// absence of a durable anchor no UTC timestamp is invented.
-func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64, dir, ffprobe string, seen map[string]bool) error {
+// absence of a durable anchor no UTC timestamp is invented. state carries the
+// run's progress and retry backoff; nil (recovery) tries every segment once,
+// except those already given up as unindexable.
+func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64, dir, ffprobe string, state *indexState, finalizer *segmentFinalizer) error {
 	anchor, err := readAnchor(dir)
 	if err != nil {
 		return err
@@ -206,24 +220,38 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 		startOffset := time.Duration(row.start * float64(time.Second))
 		duration := time.Duration((row.end - row.start) * float64(time.Second))
 		path := filepath.Join(dir, row.name)
-		if seen[row.name] || removed[row.name] {
+		if removed[row.name] || !state.due(row.name) {
 			continue
 		}
-		if err := syncFile(path); err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", row.name, err))
+		// Recovery indexes what is missing: segments a run left unindexed
+		// (orphans), not those already finalized unchanged, nor those
+		// given up on.
+		if state == nil && (alreadyFinalized(ctx, db, stationID, path) || knownUnindexable(ctx, db, path)) {
 			continue
 		}
-		if err := archive.IndexFileAtWithProbe(ctx, db, root, stationID, path, anchor.UTC.Add(startOffset), duration, ffprobe); err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", row.name, err))
+		start := anchor.UTC.Add(startOffset)
+		// A FLAC segment becomes a standalone file first, so its duration,
+		// size and modification time are indexed afterwards.
+		finalizer.finalize(ctx, db, ffprobe, path)
+		err := syncFile(path)
+		if err == nil {
+			err = archive.IndexManifestSegment(ctx, db, root, stationID, path, start, duration, manifestStart(row), ffprobe)
+		}
+		if errors.Is(err, archive.ErrIndexBusy) {
+			// Every indexing slot is taken; the next pass continues here.
+			break
+		}
+		if err == nil {
+			err = markFinalized(ctx, db, stationID, path)
+		}
+		if err != nil {
+			failures = append(failures, segmentFailure(ctx, db, stationID, path, start, start.Add(duration), err, state))
 			continue
 		}
-		if err := markFinalized(ctx, db, stationID, path); err != nil {
+		indexed = true
+		state.success(row.name)
+		if err := errors.Join(clearIndexFailure(ctx, db, path), resolveDuplicate(ctx, db, stationID, path)); err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", row.name, err))
-		} else {
-			indexed = true
-			if seen != nil {
-				seen[row.name] = true
-			}
 		}
 	}
 	if indexed {
@@ -234,16 +262,45 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 	return errors.Join(append(failures, manifestErr)...)
 }
 
-// retentionRemoved returns the names of files in dir that retention has
-// deleted, so that recovery neither reports them missing nor indexes a file
-// whose removal was interrupted. Databases without the retention table (only
-// minimal test schemas) have none.
-func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]bool, error) {
-	var tables int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='go_retention_deletions'`).Scan(&tables); err != nil {
-		return nil, err
+// segmentFailure counts a failed attempt and returns the error to report.
+func segmentFailure(ctx context.Context, db *sql.DB, stationID int64, path string, start, end time.Time, cause error, state *indexState) error {
+	name := filepath.Base(path)
+	attempt := state.failure(name)
+	if !errors.Is(cause, archive.ErrUnreadableMedia) {
+		return fmt.Errorf("%s: %w", name, cause)
 	}
-	if tables == 0 {
+	given, err := recordIndexFailure(ctx, db, stationID, path, start, end, cause, attempt.attempts)
+	if err != nil {
+		return fmt.Errorf("%s: %w (recording the failure: %v)", name, cause, err)
+	}
+	if given {
+		attempt.given = true
+		return fmt.Errorf("%s: %w; marked unindexable after repeated attempts", name, cause)
+	}
+	return fmt.Errorf("%s: %w", name, cause)
+}
+
+// retentionRemoved returns the names of files in dir that retention has
+// deleted or that were offloaded, so that recovery neither reports them
+// missing, indexes a file whose removal was interrupted, nor touches a
+// downloaded copy. Databases without these tables (only minimal test
+// schemas) have none.
+func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]bool, error) {
+	var queries []string
+	for table, query := range map[string]string{
+		"go_retention_deletions": `SELECT filepath FROM go_retention_deletions WHERE substr(filepath,1,?)=?`,
+		"go_segment_offloads": `SELECT s.filepath FROM go_segment_offloads o JOIN segments s ON s.id=o.segment_id
+			WHERE substr(s.filepath,1,?)=?`,
+	} {
+		var tables int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&tables); err != nil {
+			return nil, err
+		}
+		if tables > 0 {
+			queries = append(queries, query)
+		}
+	}
+	if len(queries) == 0 {
 		return nil, nil
 	}
 	dirs := []string{filepath.Clean(dir)}
@@ -253,25 +310,40 @@ func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]b
 	removed := make(map[string]bool)
 	for _, d := range dirs {
 		prefix := d + string(filepath.Separator)
-		rows, err := db.QueryContext(ctx, `SELECT filepath FROM go_retention_deletions WHERE substr(filepath,1,?)=?`, len(prefix), prefix)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var path string
-			if err := rows.Scan(&path); err != nil {
-				rows.Close()
+		for _, query := range queries {
+			rows, err := db.QueryContext(ctx, query, len(prefix), prefix)
+			if err != nil {
 				return nil, err
 			}
-			if filepath.Dir(path) == d {
-				removed[filepath.Base(path)] = true
+			for rows.Next() {
+				var path string
+				if err := rows.Scan(&path); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if filepath.Dir(path) == d {
+					removed[filepath.Base(path)] = true
+				}
 			}
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return nil, err
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return removed, nil
+}
+
+// alreadyFinalized reports whether path is indexed and finalized and has
+// not changed since.
+func alreadyFinalized(ctx context.Context, db *sql.DB, stationID int64, path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	var n int
+	err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_finalized_segments f JOIN segments s ON s.id=f.segment_id
+		WHERE s.station_id=? AND s.filepath=? AND f.size_bytes=? AND f.mtime_ns=?`, stationID, path, info.Size(), info.ModTime().UnixNano()).Scan(&n)
+	return err == nil && n > 0
 }
 
 func markFinalized(ctx context.Context, db *sql.DB, stationID int64, path string) error {

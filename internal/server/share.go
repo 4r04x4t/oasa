@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -8,9 +9,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/archive"
 )
 
 var shareTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
@@ -23,17 +28,55 @@ func randomID(bytes int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(value), nil
 }
 
+// insertShare stores a share token for an export (table share_tokens) or a
+// daily archive file (table go_daily_share_tokens). The table is chosen from
+// a fixed list, never from input. Only the token's hash is stored.
+func insertShare(ctx context.Context, exec sqlExecer, table, target string, ttl time.Duration, now time.Time) (id, token string, expires time.Time, err error) {
+	var query string
+	switch table {
+	case "share_tokens":
+		query = `INSERT INTO share_tokens(id,token_hash,export_id,expires_at,created_at) VALUES(?,?,?,?,?)`
+	case "go_daily_share_tokens":
+		query = `INSERT INTO go_daily_share_tokens(id,token_hash,daily_file_id,expires_at,created_at) VALUES(?,?,?,?,?)`
+	default:
+		return "", "", time.Time{}, errors.New("unknown share table")
+	}
+	if token, err = randomID(32); err != nil {
+		return "", "", time.Time{}, err
+	}
+	if id, err = randomID(18); err != nil {
+		return "", "", time.Time{}, err
+	}
+	now = now.UTC()
+	expires = now.Add(ttl)
+	hash := sha256.Sum256([]byte(token))
+	if _, err = exec.ExecContext(ctx, query, id, hex.EncodeToString(hash[:]), target,
+		expires.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+		return "", "", time.Time{}, err
+	}
+	return id, token, expires, nil
+}
+
+// shareTTL reads a share request's validity: 60 seconds to 7 days.
+func shareTTL(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
+	var payload struct {
+		TTLSeconds int `json:"ttl_seconds"`
+	}
+	if err := decodeJSON(w, r, &payload); err != nil || payload.TTLSeconds < 60 || payload.TTLSeconds > 7*24*3600 {
+		failure(w, http.StatusBadRequest, "Validity must be between 60 seconds and 7 days")
+		return 0, false
+	}
+	return time.Duration(payload.TTLSeconds) * time.Second, true
+}
+
 func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/exports/"), "/share")
 	if !safeJobID.MatchString(id) {
 		failure(w, http.StatusBadRequest, "Invalid export ID")
 		return
 	}
-	var payload struct {
-		TTLSeconds int `json:"ttl_seconds"`
-	}
-	if err := decodeJSON(w, r, &payload); err != nil || payload.TTLSeconds < 60 || payload.TTLSeconds > 7*24*3600 {
-		failure(w, http.StatusBadRequest, "Validity must be between 60 seconds and 7 days")
+	ttl, ok := shareTTL(w, r)
+	if !ok {
 		return
 	}
 	var status string
@@ -44,26 +87,74 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
-	token, err := randomID(32)
-	if err != nil {
-		failure(w, http.StatusInternalServerError, "The share cannot be created")
+	// No share link may point at a clip that was moved to a destination.
+	if remote, err := exportStoredRemotely(r.Context(), s.DB, id); err != nil {
+		failure(w, http.StatusInternalServerError, "The export cannot be read")
+		return
+	} else if remote {
+		failure(w, http.StatusConflict, storedRemoteDetail)
 		return
 	}
-	shareID, err := randomID(18)
-	if err != nil {
-		failure(w, http.StatusInternalServerError, "The share cannot be created")
-		return
-	}
-	now := time.Now().UTC()
-	expires := now.Add(time.Duration(payload.TTLSeconds) * time.Second)
-	hash := sha256.Sum256([]byte(token))
-	_, err = s.DB.ExecContext(r.Context(), `INSERT INTO share_tokens (id,token_hash,export_id,expires_at,created_at)
-		VALUES (?,?,?,?,?)`, shareID, hex.EncodeToString(hash[:]), id, expires.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	shareID, token, expires, err := insertShare(r.Context(), s.DB, "share_tokens", id, ttl, time.Now())
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The share cannot be saved")
 		return
 	}
 	jsonResponse(w, http.StatusCreated, map[string]string{"id": shareID, "path": "/share/" + token, "expires_at": expires.Format(time.RFC3339Nano)})
+}
+
+// createDayFileShare creates a share link for a daily archive file that is
+// still on this server.
+func (s *Server) createDayFileShare(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/daily-archive/files/"), "/share")
+	if !safeJobID.MatchString(id) {
+		failure(w, http.StatusNotFound, "File not found")
+		return
+	}
+	ttl, ok := shareTTL(w, r)
+	if !ok {
+		return
+	}
+	var path string
+	err := s.DB.QueryRowContext(r.Context(), `SELECT path FROM go_daily_archive_files WHERE id=? AND status!='removed'`, id).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusNotFound, "File not found")
+		return
+	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The daily archive cannot be read")
+		return
+	}
+	if _, err := localDayFile(s.Exports, path); err != nil {
+		failure(w, http.StatusNotFound, "File not found")
+		return
+	}
+	shareID, token, expires, err := insertShare(r.Context(), s.DB, "go_daily_share_tokens", id, ttl, time.Now())
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The share cannot be saved")
+		return
+	}
+	jsonResponse(w, http.StatusCreated, map[string]string{"id": shareID, "path": "/share/" + token, "expires_at": expires.Format(time.RFC3339Nano)})
+}
+
+// localDayFile resolves a daily file's path under the daily directory and
+// checks that it is a regular file.
+func localDayFile(exports, path string) (string, error) {
+	if exports == "" {
+		return "", errors.New("no exports directory")
+	}
+	path, err := archive.SafePath(filepath.Join(exports, "daily"), path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("not a regular file")
+	}
+	return path, nil
 }
 
 func (s *Server) sharedDownload(w http.ResponseWriter, r *http.Request) {
@@ -72,10 +163,32 @@ func (s *Server) sharedDownload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	hash := sha256.Sum256([]byte(token))
+	sum := sha256.Sum256([]byte(token))
+	hash := hex.EncodeToString(sum[:])
+	live := func(expiresText string) bool {
+		expires, err := time.Parse(time.RFC3339Nano, expiresText)
+		return err == nil && time.Now().Before(expires)
+	}
 	var id, expiresText string
-	err := s.DB.QueryRowContext(r.Context(), "SELECT export_id,expires_at FROM share_tokens WHERE token_hash=?", hex.EncodeToString(hash[:])).Scan(&id, &expiresText)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := s.DB.QueryRowContext(r.Context(), "SELECT export_id,expires_at FROM share_tokens WHERE token_hash=?", hash).Scan(&id, &expiresText)
+	if err == nil {
+		if !live(expiresText) {
+			http.NotFound(w, r)
+			return
+		}
+		s.serveExport(w, r, id)
+		return
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusInternalServerError, "The share cannot be read")
+		return
+	}
+	var status, item, filename, dayStatus string
+	err = s.DB.QueryRowContext(r.Context(), `SELECT t.daily_file_id,t.expires_at,f.status,f.item_id,f.filename,COALESCE(d.status,'')
+		FROM go_daily_share_tokens t JOIN go_daily_archive_files f ON f.id=t.daily_file_id
+		LEFT JOIN go_daily_archive_days d ON d.station_id=f.station_id AND d.day=f.day
+		WHERE t.token_hash=?`, hash).Scan(&id, &expiresText, &status, &item, &filename, &dayStatus)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !live(expiresText) {
 		http.NotFound(w, r)
 		return
 	}
@@ -83,12 +196,17 @@ func (s *Server) sharedDownload(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The share cannot be read")
 		return
 	}
-	expires, err := time.Parse(time.RFC3339Nano, expiresText)
-	if err != nil || !time.Now().Before(expires) {
-		http.NotFound(w, r)
+	if status == "removed" {
+		// Files are removed locally only after Archive.org verified them.
+		if item == "" || dayStatus != "verified" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, archiveDownloadURL(item, filename), http.StatusFound)
 		return
 	}
-	s.serveExport(w, r, id)
+	s.serveDayFile(w, r, id)
 }
 
 func (s *Server) revokeShare(w http.ResponseWriter, r *http.Request) {
@@ -97,18 +215,32 @@ func (s *Server) revokeShare(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid share")
 		return
 	}
-	result, err := s.DB.ExecContext(r.Context(), "DELETE FROM share_tokens WHERE id=?", id)
+	tx, err := s.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The share cannot be revoked")
 		return
 	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		failure(w, http.StatusInternalServerError, "The share cannot be revoked")
-		return
+	defer tx.Rollback()
+	var count int64
+	for _, query := range []string{"DELETE FROM share_tokens WHERE id=?", "DELETE FROM go_daily_share_tokens WHERE id=?"} {
+		result, err := tx.ExecContext(r.Context(), query, id)
+		if err != nil {
+			failure(w, http.StatusInternalServerError, "The share cannot be revoked")
+			return
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			failure(w, http.StatusInternalServerError, "The share cannot be revoked")
+			return
+		}
+		count += n
 	}
 	if count == 0 {
 		http.NotFound(w, r)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		failure(w, http.StatusInternalServerError, "The share cannot be revoked")
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "revoked"})

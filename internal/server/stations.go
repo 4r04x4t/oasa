@@ -16,6 +16,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 
 	"onlineaudiostreamarchiver/internal/recorder"
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 var stationSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$`)
@@ -38,9 +39,122 @@ type stationSettings struct {
 	// RetentionEnabled opts the station into retention; omitted keeps the
 	// current choice. retention_days alone never deletes anything.
 	RetentionEnabled *bool `json:"retention_enabled,omitempty"`
+	// UserAgent is the custom User-Agent sent to the stream server. Omitted
+	// keeps the current value (none on create); "" returns to the defaults.
+	UserAgent *string `json:"user_agent,omitempty"`
+	// TimeZone is the IANA zone times are shown in. Omitted keeps the
+	// current zone (UTC on create); "" or "UTC" clears it.
+	TimeZone *string `json:"timezone,omitempty"`
+	// Location is where the station broadcasts from. Omitted keeps the
+	// current one; an empty object clears it.
+	Location *stationLocation `json:"location,omitempty"`
+	// Capture ("audio" or "metadata"), MetadataLog ("timestamps" or
+	// "tracklist"), TitleOrder and TitleIgnore are the title options; each
+	// omitted keeps the current value (the default on create).
+	Capture     *string   `json:"capture,omitempty"`
+	MetadataLog *string   `json:"metadata_log,omitempty"`
+	TitleOrder  *string   `json:"title_order,omitempty"`
+	TitleIgnore *[]string `json:"title_ignore,omitempty"`
+	// Password is the current password of the user; it is needed only when
+	// retention deletion is enabled (OASA_RETENTION_DELETE) and the change
+	// turns retention on or shortens the retention period.
+	Password string `json:"password,omitempty"`
+}
+
+// mergeTitles applies the sent title options to current.
+func (request *stationSettings) mergeTitles(current titleOptions) titleOptions {
+	if request.Capture != nil {
+		current.Capture = *request.Capture
+	}
+	if request.MetadataLog != nil {
+		current.MetadataLog = *request.MetadataLog
+	}
+	if request.TitleOrder != nil {
+		current.TitleOrder = *request.TitleOrder
+	}
+	if request.TitleIgnore != nil {
+		current.TitleIgnore = append([]string{}, (*request.TitleIgnore)...)
+	}
+	return current
+}
+
+// titlesSent reports whether any title option was sent.
+func (request *stationSettings) titlesSent() bool {
+	return request.Capture != nil || request.MetadataLog != nil || request.TitleOrder != nil || request.TitleIgnore != nil
+}
+
+// checkTitles validates the sent title options and returns the API error
+// message, or "".
+func (request *stationSettings) checkTitles() string {
+	merged := request.mergeTitles(defaultTitleOptions())
+	if merged.normalize() != nil {
+		return invalidTitleOptions
+	}
+	return ""
+}
+
+// saveTitles stores the sent title options merged into the current ones.
+func (request *stationSettings) saveTitles(ctx context.Context, tx *sql.Tx, id int64, now time.Time) error {
+	if !request.titlesSent() {
+		return nil
+	}
+	current, err := loadTitleOptions(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	return setTitleOptions(ctx, tx, id, request.mergeTitles(current), now)
+}
+
+// normalizePlace checks the optional time zone and location in place and
+// returns the API error message, or "".
+func (request *stationSettings) normalizePlace() string {
+	if request.TimeZone != nil {
+		name, _, err := parseTimeZone(*request.TimeZone)
+		if err != nil {
+			return invalidTimeZone
+		}
+		request.TimeZone = &name
+	}
+	if request.Location != nil {
+		location, err := request.Location.normalize()
+		if err != nil {
+			return invalidLocation
+		}
+		request.Location = &location
+	}
+	return ""
+}
+
+// savePlace stores the time zone and location fields that were sent.
+func (request *stationSettings) savePlace(ctx context.Context, exec sqlExecer, id int64, now time.Time) error {
+	if request.TimeZone != nil {
+		if err := setStationTimeZone(ctx, exec, id, *request.TimeZone, now); err != nil {
+			return err
+		}
+	}
+	if request.Location != nil {
+		return setStationLocation(ctx, exec, id, *request.Location, now)
+	}
+	return nil
+}
+
+// normalizeUserAgent trims and checks the optional User-Agent in place.
+func (request *stationSettings) normalizeUserAgent() bool {
+	if request.UserAgent == nil {
+		return true
+	}
+	ua, err := useragent.Normalize(*request.UserAgent)
+	if err != nil {
+		return false
+	}
+	request.UserAgent = &ua
+	return true
 }
 
 func (request *stationSettings) valid() bool {
+	if !request.normalizeUserAgent() {
+		return false
+	}
 	request.Name = strings.TrimSpace(request.Name)
 	u, err := url.Parse(request.StreamURL)
 	_, _, encodingErr := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3")
@@ -105,10 +219,30 @@ func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool)
 	return tx.Commit()
 }
 
-func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createStation(w http.ResponseWriter, r *http.Request, user User) {
 	var request stationSettings
-	if decodeJSON(w, r, &request) != nil || !request.valid() {
+	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, "Invalid station details")
+		return
+	}
+	if !request.normalizeUserAgent() {
+		failure(w, http.StatusBadRequest, invalidUserAgent)
+		return
+	}
+	if message := request.normalizePlace(); message != "" {
+		failure(w, http.StatusBadRequest, message)
+		return
+	}
+	if message := request.checkTitles(); message != "" {
+		failure(w, http.StatusBadRequest, message)
+		return
+	}
+	if !request.valid() {
+		failure(w, http.StatusBadRequest, "Invalid station details")
+		return
+	}
+	if s.RetentionDelete && request.RetentionEnabled != nil && *request.RetentionEnabled &&
+		!s.requireConfirmation(w, r, user, request.Password, "Enter your current password to turn on deletion") {
 		return
 	}
 	tx, err := s.DB.BeginTx(r.Context(), nil)
@@ -143,6 +277,20 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if request.UserAgent != nil && *request.UserAgent != "" {
+		if err := setStationUserAgent(r.Context(), tx, id, *request.UserAgent, s.clock()); err != nil {
+			failure(w, http.StatusInternalServerError, "The station cannot be saved")
+			return
+		}
+	}
+	if err := request.savePlace(r.Context(), tx, id, s.clock()); err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be saved")
+		return
+	}
+	if err := request.saveTitles(r.Context(), tx, id, s.clock()); err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be saved")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
@@ -150,7 +298,7 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusCreated, map[string]int64{"id": id})
 }
 
-func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
+func (s *Server) stationAction(w http.ResponseWriter, r *http.Request, user User) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/stations/"), "/")
 	if len(parts) != 2 {
 		http.NotFound(w, r)
@@ -162,13 +310,38 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch parts[1] {
+	case "rename":
+		s.renameStation(w, r, id, user)
+		return
+	case "delete":
+		s.deleteStation(w, r, id, user)
+		return
 	case "streams":
 		s.addStream(w, r, id)
 		return
 	case "settings":
 		var request stationSettings
-		if decodeJSON(w, r, &request) != nil || !request.valid() {
+		if decodeJSON(w, r, &request) != nil {
 			failure(w, http.StatusBadRequest, "Invalid station details")
+			return
+		}
+		if !request.normalizeUserAgent() {
+			failure(w, http.StatusBadRequest, invalidUserAgent)
+			return
+		}
+		if message := request.normalizePlace(); message != "" {
+			failure(w, http.StatusBadRequest, message)
+			return
+		}
+		if message := request.checkTitles(); message != "" {
+			failure(w, http.StatusBadRequest, message)
+			return
+		}
+		if !request.valid() {
+			failure(w, http.StatusBadRequest, "Invalid station details")
+			return
+		}
+		if !s.confirmRetentionChange(w, r, id, user, request) {
 			return
 		}
 		tx, updateErr := s.DB.BeginTx(r.Context(), nil)
@@ -197,6 +370,15 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if request.RetentionEnabled != nil {
 			updateErr = setRetentionPolicy(r.Context(), tx, id, *request.RetentionEnabled, s.clock())
+		}
+		if updateErr == nil && request.UserAgent != nil {
+			updateErr = setStationUserAgent(r.Context(), tx, id, *request.UserAgent, s.clock())
+		}
+		if updateErr == nil {
+			updateErr = request.savePlace(r.Context(), tx, id, s.clock())
+		}
+		if updateErr == nil {
+			updateErr = request.saveTitles(r.Context(), tx, id, s.clock())
 		}
 		if updateErr != nil || tx.Commit() != nil {
 			failure(w, http.StatusInternalServerError, "The station cannot be changed")
@@ -243,4 +425,39 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+// confirmRetentionChange asks for the current password when a station
+// settings change widens automatic deletion: retention turned on, or the
+// retention period shortened while retention is on. It matters only with
+// OASA_RETENTION_DELETE, since without it retention only previews. It
+// answers the request and reports false when the change may not go on.
+func (s *Server) confirmRetentionChange(w http.ResponseWriter, r *http.Request, id int64, user User, request stationSettings) bool {
+	if !s.RetentionDelete {
+		return true
+	}
+	var wasDays sql.NullInt64
+	var wasEnabled bool
+	err := s.DB.QueryRowContext(r.Context(), `SELECT s.retention_days,p.station_id IS NOT NULL FROM stations s
+		LEFT JOIN go_retention_policies p ON p.station_id=s.id WHERE s.id=?`, id).Scan(&wasDays, &wasEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true // the UPDATE answers 404
+	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be changed")
+		return false
+	}
+	enabled := wasEnabled
+	if request.RetentionEnabled != nil {
+		enabled = *request.RetentionEnabled
+	}
+	switch {
+	case !enabled:
+		return true
+	case !wasEnabled:
+		return s.requireConfirmation(w, r, user, request.Password, "Enter your current password to turn on deletion")
+	case wasDays.Valid && int64(request.RetentionDays) < wasDays.Int64:
+		return s.requireConfirmation(w, r, user, request.Password, "Enter your current password to shorten the retention period")
+	}
+	return true
 }

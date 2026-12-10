@@ -1,0 +1,1 @@
+{"item":"(?s)<li class=\"show\">(.*?)</li>","start":"<time>(\\d\\d:\\d\\d)</time>","end":"<time class=\"end\">(?P<v>\\d\\d:\\d\\d)</time>","title":"<h3>(.*?)</h3>","description":"<p>(.*?)</p>","url":"href=\"([^\"]+)\"","time_layout":"15:04","timezone":"Europe/Budapest"}

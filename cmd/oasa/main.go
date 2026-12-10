@@ -3,8 +3,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -13,23 +17,31 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/backup"
+	"onlineaudiostreamarchiver/internal/destination"
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/internetarchive"
+	oasalimits "onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
+	oasasettings "onlineaudiostreamarchiver/internal/settings"
 	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
+	"onlineaudiostreamarchiver/internal/usage"
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 type config struct {
 	storage, listen, ffmpeg, ffprobe, adminID, adminPassword                                 string
-	archiveAccess, archiveSecret                                                             string
+	archiveAccess, archiveSecret, archiveCollection                                          string
 	telegramToken, telegramSecret, telegramBot, telegramUsers, telegramChats, telegramAdmins string
 	telegramWorkerSecret, telegramAlertChats, backendSecret, publicURL                       string
 	secureCookies, autoStart, retentionDelete                                                bool
@@ -38,27 +50,76 @@ type config struct {
 	minFree                                                                                  server.MinFree
 	streamFinder, streamFinderPrivate                                                        bool
 	streamDirectories                                                                        []string
+	onlinestreamUA                                                                           string
 	language                                                                                 string
 	encoderEffort                                                                            string
 	dailyGrace                                                                               time.Duration
-	limits                                                                                   recorder.Limits
+	// Archive.org updates of uploaded days and upload pacing.
+	archiveUpdateDays, archiveMetadataLimit, archiveDailyFileCap, archiveMinKbps int
+	hourGrace, archiveMinInterval, archiveItemSpacing                            time.Duration
+	limits                                                                       recorder.Limits
+	telegramMode, telegramWebhookURL                                             string
+	telegramDownloads                                                            string
+	telegramFileLimit, telegramDailyFiles                                        int64
+	stations                                                                     []server.StationSpec
+	// scraperUserAgent is OASA_SCRAPER_USER_AGENT; "" means the built-in
+	// names.
+	scraperUserAgent string
+	epg, epgPrivate  bool
+	archiveIndexes   bool
+	epgRefresh       time.Duration
+	epgDaysAhead     int
+
+	observer observerConfig
+	// rates are the thread, concurrency and rate settings.
+	rates oasalimits.Config
+	// transcription holds the transcription-plus settings.
+	transcription transcriptionSettings
+	// llm holds the language model settings.
+	llm llmSettings
+	// destinations are the configured private copy destinations ("s3",
+	// "ftp"), built from OASA_S3_*, OASA_FTP_* and OASA_DESTINATION_KBPS.
+	destinations map[string]destination.Store
+	// Database backups and segment offload.
+	backupDestination, backupKey            string
+	backupInterval                          time.Duration
+	backupKeep                              int
+	backupOnShutdown                        bool
+	restoreFrom                             string
+	offloadDestination                      string
+	offloadDeleteLocal, offloadDeleteRemote bool
+	offloadBackfill                         bool
+	offloadLocalKeep                        time.Duration
+	offloadCache                            int64
+	// Archive management: deleting files on Archive.org, and management
+	// from Telegram.
+	archiveRemoteDelete, telegramManage bool
+	telegramAllowSecrets                bool
+	// usage holds the data and storage caps (usage-caps).
+	usage usage.Config
 }
 
 func settings() (config, error) {
+	return settingsFrom(os.Getenv)
+}
+
+// settingsFrom builds and validates the configuration from a lookup that
+// returns each setting's effective value (see internal/settings).
+func settingsFrom(get func(string) string) (config, error) {
 	c := config{
-		storage: os.Getenv("OASA_STORAGE"), listen: os.Getenv("OASA_LISTEN"),
-		ffmpeg: os.Getenv("OASA_FFMPEG"), ffprobe: os.Getenv("OASA_FFPROBE"),
-		adminID: os.Getenv("OASA_ADMIN_ID"), adminPassword: os.Getenv("OASA_ADMIN_PASSWORD"),
-		archiveAccess: os.Getenv("OASA_ARCHIVE_ACCESS_KEY"), archiveSecret: os.Getenv("OASA_ARCHIVE_SECRET_KEY"),
-		telegramToken: os.Getenv("OASA_TELEGRAM_TOKEN"), telegramSecret: os.Getenv("OASA_TELEGRAM_SECRET"),
-		telegramBot: os.Getenv("OASA_TELEGRAM_BOT_NAME"), telegramUsers: os.Getenv("OASA_TELEGRAM_USERS"),
-		telegramChats: os.Getenv("OASA_TELEGRAM_CHATS"), telegramAdmins: os.Getenv("OASA_TELEGRAM_ADMINS"),
-		telegramWorkerSecret: os.Getenv("OASA_TELEGRAM_WORKER_SECRET"),
-		telegramAlertChats:   os.Getenv("OASA_TELEGRAM_ALERT_CHATS"),
-		backendSecret:        os.Getenv("OASA_BACKEND_SECRET"), publicURL: os.Getenv("OASA_PUBLIC_URL"),
-		whisperCLI: os.Getenv("OASA_WHISPER_CLI"), whisperModel: os.Getenv("OASA_WHISPER_MODEL"),
-		transcribeURL: os.Getenv("OASA_TRANSCRIBE_API_URL"), transcribeKey: os.Getenv("OASA_TRANSCRIBE_API_KEY"),
-		transcribeModel: os.Getenv("OASA_TRANSCRIBE_API_MODEL"),
+		storage: get("OASA_STORAGE"), listen: get("OASA_LISTEN"),
+		ffmpeg: get("OASA_FFMPEG"), ffprobe: get("OASA_FFPROBE"),
+		adminID: get("OASA_ADMIN_ID"), adminPassword: get("OASA_ADMIN_PASSWORD"),
+		archiveAccess: get("OASA_ARCHIVE_ACCESS_KEY"), archiveSecret: get("OASA_ARCHIVE_SECRET_KEY"),
+		telegramToken: get("OASA_TELEGRAM_TOKEN"), telegramSecret: get("OASA_TELEGRAM_SECRET"),
+		telegramBot: get("OASA_TELEGRAM_BOT_NAME"), telegramUsers: get("OASA_TELEGRAM_USERS"),
+		telegramChats: get("OASA_TELEGRAM_CHATS"), telegramAdmins: get("OASA_TELEGRAM_ADMINS"),
+		telegramWorkerSecret: get("OASA_TELEGRAM_WORKER_SECRET"),
+		telegramAlertChats:   get("OASA_TELEGRAM_ALERT_CHATS"),
+		backendSecret:        get("OASA_BACKEND_SECRET"), publicURL: get("OASA_PUBLIC_URL"),
+		whisperCLI: get("OASA_WHISPER_CLI"), whisperModel: get("OASA_WHISPER_MODEL"),
+		transcribeURL: get("OASA_TRANSCRIBE_API_URL"), transcribeKey: get("OASA_TRANSCRIBE_API_KEY"),
+		transcribeModel: get("OASA_TRANSCRIBE_API_MODEL"),
 	}
 	if c.storage == "" {
 		return c, errors.New("OASA_STORAGE must be set explicitly")
@@ -81,16 +142,16 @@ func settings() (config, error) {
 	if c.ffprobe == "" {
 		c.ffprobe = "ffprobe"
 	}
-	if c.secureCookies, err = envBool("OASA_SECURE_COOKIES", false); err != nil {
+	if c.secureCookies, err = envBool(get, "OASA_SECURE_COOKIES", false); err != nil {
 		return c, err
 	}
-	if c.autoStart, err = envBool("OASA_AUTOSTART", true); err != nil {
+	if c.autoStart, err = envBool(get, "OASA_AUTOSTART", true); err != nil {
 		return c, err
 	}
 	if (c.whisperCLI == "") != (c.whisperModel == "") {
 		return c, errors.New("OASA_WHISPER_CLI and OASA_WHISPER_MODEL must be configured together")
 	}
-	if threads := os.Getenv("OASA_WHISPER_THREADS"); threads != "" {
+	if threads := get("OASA_WHISPER_THREADS"); threads != "" {
 		if c.whisperThreads, err = strconv.Atoi(threads); err != nil || c.whisperThreads < 1 || c.whisperThreads > 256 {
 			return c, errors.New("OASA_WHISPER_THREADS must be between 1 and 256")
 		}
@@ -98,16 +159,31 @@ func settings() (config, error) {
 	if (c.transcribeURL == "") != (c.transcribeKey == "") || (c.transcribeURL == "") != (c.transcribeModel == "") {
 		return c, errors.New("OASA_TRANSCRIBE_API_URL, OASA_TRANSCRIBE_API_KEY and OASA_TRANSCRIBE_API_MODEL must be configured together")
 	}
-	if c.retentionDelete, err = envBool("OASA_RETENTION_DELETE", false); err != nil {
+	if c.transcription, err = parseTranscriptionSettings(get); err != nil {
 		return c, err
 	}
-	if c.minFree, err = server.ParseMinFree(os.Getenv("OASA_DISK_MIN_FREE")); err != nil {
+	if c.llm, err = parseLLMSettings(get); err != nil {
 		return c, err
 	}
-	if c.language, err = i18n.Parse(os.Getenv("OASA_LANGUAGE")); err != nil {
+	if c.retentionDelete, err = envBool(get, "OASA_RETENTION_DELETE", false); err != nil {
+		return c, err
+	}
+	if c.archiveRemoteDelete, err = envBool(get, "OASA_ARCHIVE_REMOTE_DELETE", false); err != nil {
+		return c, err
+	}
+	if c.telegramManage, err = envBool(get, "OASA_TELEGRAM_MANAGE", false); err != nil {
+		return c, err
+	}
+	if c.telegramAllowSecrets, err = envBool(get, "OASA_TELEGRAM_ALLOW_SECRETS", false); err != nil {
+		return c, err
+	}
+	if c.minFree, err = server.ParseMinFree(get("OASA_DISK_MIN_FREE")); err != nil {
+		return c, err
+	}
+	if c.language, err = i18n.Parse(get("OASA_LANGUAGE")); err != nil {
 		return c, errors.New("OASA_LANGUAGE must be en or hu")
 	}
-	c.encoderEffort = strings.ToLower(strings.TrimSpace(os.Getenv("OASA_ENCODER_EFFORT")))
+	c.encoderEffort = strings.ToLower(strings.TrimSpace(get("OASA_ENCODER_EFFORT")))
 	if c.encoderEffort == "" {
 		c.encoderEffort = "auto"
 	}
@@ -122,7 +198,7 @@ func settings() (config, error) {
 	}
 	c.limits.MaxCPUPercent = 80
 	for key, target := range map[string]*int64{"OASA_MAX_RECORDERS": nil, "OASA_MAX_INPUT_KBPS": &c.limits.MaxInputKbps} {
-		value := os.Getenv(key)
+		value := get(key)
 		if value == "" {
 			continue
 		}
@@ -136,26 +212,102 @@ func settings() (config, error) {
 			*target = number
 		}
 	}
-	if value := os.Getenv("OASA_MAX_RECORDER_CPU"); value != "" {
+	if value := get("OASA_MAX_RECORDER_CPU"); value != "" {
 		percent, err := strconv.ParseFloat(value, 64)
 		if err != nil || percent < 0 || percent > 100 {
 			return c, errors.New("OASA_MAX_RECORDER_CPU must be a percentage from 0 (no limit) to 100")
 		}
 		c.limits.MaxCPUPercent = percent
 	}
+	c.archiveCollection = internetarchive.DefaultCollection
+	if value := get("OASA_ARCHIVE_COLLECTION"); value != "" {
+		if !internetarchive.ValidCollection(value) {
+			return c, errors.New("OASA_ARCHIVE_COLLECTION must be an Archive.org collection identifier, e.g. opensource_audio")
+		}
+		c.archiveCollection = value
+	}
 	c.dailyGrace = 2 * time.Hour
-	if value := os.Getenv("OASA_ARCHIVE_DAILY_GRACE"); value != "" {
+	if value := get("OASA_ARCHIVE_DAILY_GRACE"); value != "" {
 		if c.dailyGrace, err = time.ParseDuration(value); err != nil || c.dailyGrace < 0 || c.dailyGrace > 48*time.Hour {
 			return c, errors.New("OASA_ARCHIVE_DAILY_GRACE must be a duration between 0s and 48h, e.g. 2h")
 		}
 	}
-	if c.streamFinder, err = envBool("OASA_STREAM_FINDER", true); err != nil {
+	c.archiveUpdateDays, c.archiveMetadataLimit, c.archiveDailyFileCap, c.archiveMinKbps = 14, 50, 1000, 200
+	for _, n := range []struct {
+		key              string
+		target           *int
+		minimum, maximum int
+	}{{"OASA_ARCHIVE_UPDATE_DAYS", &c.archiveUpdateDays, 0, 365}, {"OASA_ARCHIVE_METADATA_LIMIT", &c.archiveMetadataLimit, 0, 1000},
+		{"OASA_ARCHIVE_DAILY_FILE_CAP", &c.archiveDailyFileCap, 1, 4500}, {"OASA_ARCHIVE_MIN_KBPS", &c.archiveMinKbps, 8, 1000000}} {
+		if value := get(n.key); value != "" {
+			number, err := strconv.Atoi(value)
+			if err != nil || number < n.minimum || number > n.maximum {
+				return c, fmt.Errorf("%s must be a whole number from %d to %d", n.key, n.minimum, n.maximum)
+			}
+			*n.target = number
+		}
+	}
+	c.hourGrace, c.archiveMinInterval, c.archiveItemSpacing = 15*time.Minute, 30*time.Second, 2*time.Minute
+	for _, d := range []struct {
+		key, example string
+		target       *time.Duration
+		maximum      time.Duration
+		limit        string
+	}{{"OASA_ARCHIVE_HOUR_GRACE", "15m", &c.hourGrace, 6 * time.Hour, "6h"},
+		{"OASA_ARCHIVE_MIN_INTERVAL", "30s", &c.archiveMinInterval, time.Hour, "1h"},
+		{"OASA_ARCHIVE_ITEM_SPACING", "2m", &c.archiveItemSpacing, 6 * time.Hour, "6h"}} {
+		if value := get(d.key); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil || parsed < 0 || parsed > d.maximum {
+				return c, fmt.Errorf("%s must be a duration between 0s and %s, e.g. %s", d.key, d.limit, d.example)
+			}
+			*d.target = parsed
+		}
+	}
+	if c.streamFinder, err = envBool(get, "OASA_STREAM_FINDER", true); err != nil {
 		return c, err
 	}
-	if c.streamFinderPrivate, err = envBool("OASA_STREAM_FINDER_ALLOW_PRIVATE", false); err != nil {
+	if c.streamFinderPrivate, err = envBool(get, "OASA_STREAM_FINDER_ALLOW_PRIVATE", false); err != nil {
 		return c, err
 	}
-	if c.streamDirectories, err = directories(os.Getenv("OASA_STREAM_DIRECTORIES")); err != nil {
+	// track-stats: read at request time; only validated here.
+	if _, err = envBool(get, "OASA_TRACK_STATS", false); err != nil {
+		return c, err
+	}
+	if c.streamDirectories, err = directories(get("OASA_STREAM_DIRECTORIES")); err != nil {
+		return c, err
+	}
+	if c.scraperUserAgent, err = useragent.Normalize(get("OASA_SCRAPER_USER_AGENT")); err != nil {
+		return c, errors.New("OASA_SCRAPER_USER_AGENT must be at most 256 printable ASCII characters without line breaks")
+	}
+	if c.epg, err = envBool(get, "OASA_EPG", true); err != nil {
+		return c, err
+	}
+	if c.archiveIndexes, err = envBool(get, "OASA_ARCHIVE_INDEXES", true); err != nil {
+		return c, err
+	}
+	if c.epgPrivate, err = envBool(get, "OASA_EPG_ALLOW_PRIVATE", false); err != nil {
+		return c, err
+	}
+	c.epgRefresh = 6 * time.Hour
+	if value := strings.TrimSpace(get("OASA_EPG_REFRESH")); value != "" {
+		if c.epgRefresh, err = time.ParseDuration(value); err != nil || c.epgRefresh < 15*time.Minute || c.epgRefresh > 168*time.Hour {
+			return c, errors.New("OASA_EPG_REFRESH must be a duration between 15m and 168h, e.g. 6h")
+		}
+	}
+	c.epgDaysAhead = 2
+	if value := strings.TrimSpace(get("OASA_EPG_DAYS_AHEAD")); value != "" {
+		if c.epgDaysAhead, err = strconv.Atoi(value); err != nil || c.epgDaysAhead < 0 || c.epgDaysAhead > 14 {
+			return c, errors.New("OASA_EPG_DAYS_AHEAD must be a whole number from 0 to 14")
+		}
+	}
+	if c.onlinestreamUA, err = useragent.Normalize(get("OASA_ONLINESTREAM_USER_AGENT")); err != nil {
+		return c, errors.New("OASA_ONLINESTREAM_USER_AGENT may contain only printable ASCII characters, at most 256")
+	}
+	if c.rates, err = oasalimits.Parse(get); err != nil {
+		return c, err
+	}
+	if c.usage, err = usage.Parse(get); err != nil {
 		return c, err
 	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
@@ -172,12 +324,206 @@ func settings() (config, error) {
 	if c.backendSecret != "" && !c.secureCookies {
 		return c, errors.New("backend proxy mode requires OASA_SECURE_COOKIES=true")
 	}
+	if c.stations, err = server.ParseStationSpecs(get("OASA_STATIONS")); err != nil {
+		return c, err
+	}
+	if c.observer, err = observerSettings(get); err != nil {
+		return c, err
+	}
+	if c.destinations, err = destination.FromLookup(get); err != nil {
+		return c, err
+	}
+	if err := checkStationDestinations(c); err != nil {
+		return c, err
+	}
+	if err := backupSettings(&c, get); err != nil {
+		return c, err
+	}
+	c.telegramMode = strings.ToLower(strings.TrimSpace(get("OASA_TELEGRAM_MODE")))
+	if c.telegramMode == "" {
+		c.telegramMode = "webhook"
+	}
+	if c.telegramMode != "webhook" && c.telegramMode != "polling" {
+		return c, errors.New("OASA_TELEGRAM_MODE must be polling or webhook")
+	}
+	c.telegramWebhookURL = strings.TrimSpace(get("OASA_TELEGRAM_WEBHOOK_URL"))
+	if c.telegramWebhookURL != "" {
+		u, err := url.Parse(c.telegramWebhookURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return c, errors.New("OASA_TELEGRAM_WEBHOOK_URL must be an HTTPS URL")
+		}
+	}
+	c.telegramDownloads = strings.ToLower(strings.TrimSpace(get("OASA_TELEGRAM_DOWNLOADS")))
+	if c.telegramDownloads == "" {
+		c.telegramDownloads = "admins"
+	}
+	if c.telegramDownloads != "off" && c.telegramDownloads != "admins" && c.telegramDownloads != "users" {
+		return c, errors.New("OASA_TELEGRAM_DOWNLOADS must be off, admins or users")
+	}
+	c.telegramFileLimit = telegram.MaxFileBytes
+	if value := strings.TrimSpace(get("OASA_TELEGRAM_FILE_LIMIT_MB")); value != "" {
+		number, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || number < 1 || number > 50 {
+			return c, errors.New("OASA_TELEGRAM_FILE_LIMIT_MB must be a whole number from 1 to 50")
+		}
+		c.telegramFileLimit = number * 1_000_000
+	}
+	c.telegramDailyFiles = 1000 * 1_000_000
+	if value := strings.TrimSpace(get("OASA_TELEGRAM_DAILY_FILES_MB")); value != "" {
+		number, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || number < 0 || number > 1_000_000 {
+			return c, errors.New("OASA_TELEGRAM_DAILY_FILES_MB must be a whole number from 0 (no limit) to 1000000")
+		}
+		c.telegramDailyFiles = number * 1_000_000
+	}
 	if c.telegramToken == "" && (c.telegramSecret != "" || c.telegramUsers != "" || c.telegramChats != "" ||
 		c.telegramAdmins != "" || c.telegramBot != "" || c.telegramWorkerSecret != "" || c.telegramAlertChats != "") {
 		return c, errors.New("Telegram configuration requires a bot token")
 	}
+	if c.telegramToken != "" {
+		if err := checkTelegram(c); err != nil {
+			return c, err
+		}
+	}
 	return c, nil
 }
+
+// checkTelegram validates the bot settings that startup needs, so a bad
+// combination is refused when it is saved rather than when it is applied.
+func checkTelegram(c config) error {
+	if _, err := telegram.NewClient(c.telegramToken); err != nil {
+		return errors.New("OASA_TELEGRAM_TOKEN is not a valid bot token")
+	}
+	users, err := parseIDs(c.telegramUsers, true)
+	if err != nil || len(users) == 0 {
+		return errors.New("OASA_TELEGRAM_USERS must list at least one numeric user ID")
+	}
+	chats, err := parseIDs(c.telegramChats, false)
+	if err != nil || len(chats) == 0 {
+		return errors.New("OASA_TELEGRAM_CHATS must list at least one numeric chat ID")
+	}
+	admins, err := parseIDs(c.telegramAdmins, true)
+	if err != nil {
+		return errors.New("OASA_TELEGRAM_ADMINS must be numeric user IDs")
+	}
+	for admin := range admins {
+		if !users[admin] {
+			return errors.New("Telegram admins must also be allowed users")
+		}
+	}
+	alertChats, err := parseIDs(c.telegramAlertChats, false)
+	if err != nil {
+		return errors.New("OASA_TELEGRAM_ALERT_CHATS must be numeric chat IDs")
+	}
+	for chat := range alertChats {
+		if !chats[chat] {
+			return errors.New("Telegram alert chats must also be allowed chats")
+		}
+	}
+	if c.telegramMode == "webhook" && !telegramSecret.MatchString(c.telegramSecret) {
+		return errors.New("webhook mode needs OASA_TELEGRAM_SECRET: 16-256 letters, digits, - or _")
+	}
+	if c.telegramWorkerSecret != "" && (len(c.telegramWorkerSecret) < 32 || c.telegramWorkerSecret == c.telegramSecret ||
+		strings.ContainsAny(c.telegramWorkerSecret, " \t\r\n")) {
+		return errors.New("OASA_TELEGRAM_WORKER_SECRET must have at least 32 characters and differ from the webhook secret")
+	}
+	return nil
+}
+
+// checkStationDestinations refuses OASA_STATIONS rules that copy to an
+// unconfigured destination, or that delete files after an FTP copy that is
+// only checked by size.
+func checkStationDestinations(c config) error {
+	for i, spec := range c.stations {
+		if spec.Archive == nil {
+			continue
+		}
+		for _, name := range spec.Archive.Destinations {
+			store := c.destinations[name]
+			if store == nil {
+				return fmt.Errorf("OASA_STATIONS station %d: destination %s is not configured", i+1, name)
+			}
+			if store.Info().Grade == destination.GradeSize && (spec.Archive.DeleteRecordings || !spec.Archive.KeepDayFiles) {
+				return fmt.Errorf("OASA_STATIONS station %d: deleting after a copy to %s needs checksum verification; "+
+					"set \"keep_day_files\": true without delete_recordings, or set OASA_FTP_VERIFY=download", i+1, name)
+			}
+		}
+	}
+	return nil
+}
+
+// backupSettings reads and checks the backup, restore and offload
+// settings. A missing destination is reported at run time instead, so
+// recording never stops because of it.
+func backupSettings(c *config, get func(string) string) error {
+	var err error
+	name := func(key string) (string, error) {
+		value := strings.TrimSpace(get(key))
+		if value != "" && value != destination.NameS3 && value != destination.NameFTP {
+			return "", fmt.Errorf("%s must be s3, ftp or empty", key)
+		}
+		return value, nil
+	}
+	if c.backupDestination, err = name("OASA_BACKUP_DESTINATION"); err != nil {
+		return err
+	}
+	if c.offloadDestination, err = name("OASA_OFFLOAD_DESTINATION"); err != nil {
+		return err
+	}
+	c.backupKey = get("OASA_BACKUP_KEY")
+	if c.backupDestination != "" && (len(c.backupKey) < backup.MinKeyLength || strings.ContainsAny(c.backupKey, " \t\r\n")) {
+		return errors.New("backups need OASA_BACKUP_KEY: at least 32 characters without spaces (the backup holds password hashes and saved credentials)")
+	}
+	c.backupInterval = 6 * time.Hour
+	if value := strings.TrimSpace(get("OASA_BACKUP_INTERVAL")); value != "" {
+		if c.backupInterval, err = time.ParseDuration(value); err != nil || c.backupInterval < 15*time.Minute || c.backupInterval > 168*time.Hour {
+			return errors.New("OASA_BACKUP_INTERVAL must be a duration between 15m and 168h, e.g. 6h")
+		}
+	}
+	c.backupKeep = 7
+	if value := strings.TrimSpace(get("OASA_BACKUP_KEEP")); value != "" {
+		if c.backupKeep, err = strconv.Atoi(value); err != nil || c.backupKeep < 2 || c.backupKeep > 365 {
+			return errors.New("OASA_BACKUP_KEEP must be a whole number from 2 to 365")
+		}
+	}
+	if c.backupOnShutdown, err = envBool(get, "OASA_BACKUP_ON_SHUTDOWN", true); err != nil {
+		return err
+	}
+	if c.restoreFrom = strings.TrimSpace(get("OASA_RESTORE_FROM")); c.restoreFrom != "" {
+		_, key, err := backup.ParseRestoreFrom(c.restoreFrom)
+		if err != nil {
+			return err
+		}
+		// Saved settings are not available before a restore.
+		if key != "config" && !backup.IsConfigKey(key) && len(os.Getenv("OASA_BACKUP_KEY")) < backup.MinKeyLength {
+			return errors.New("OASA_RESTORE_FROM needs OASA_BACKUP_KEY in the environment")
+		}
+	}
+	for key, target := range map[string]*bool{"OASA_OFFLOAD_DELETE_LOCAL": &c.offloadDeleteLocal,
+		"OASA_OFFLOAD_DELETE_REMOTE": &c.offloadDeleteRemote, "OASA_OFFLOAD_BACKFILL": &c.offloadBackfill} {
+		if *target, err = envBool(get, key, false); err != nil {
+			return err
+		}
+		if *target && c.offloadDestination == "" {
+			return fmt.Errorf("%s needs OASA_OFFLOAD_DESTINATION", key)
+		}
+	}
+	c.offloadLocalKeep = time.Hour
+	if value := strings.TrimSpace(get("OASA_OFFLOAD_LOCAL_KEEP")); value != "" {
+		if c.offloadLocalKeep, err = time.ParseDuration(value); err != nil || c.offloadLocalKeep < 0 || c.offloadLocalKeep > 720*time.Hour {
+			return errors.New("OASA_OFFLOAD_LOCAL_KEEP must be a duration between 0s and 720h, e.g. 1h")
+		}
+	}
+	c.offloadCache = 1 << 30
+	if value := strings.TrimSpace(get("OASA_OFFLOAD_CACHE")); value != "" {
+		if c.offloadCache, err = server.ParseSize(value); err != nil {
+			return errors.New("OASA_OFFLOAD_CACHE must be a size of at least 64MiB, e.g. 1GiB")
+		}
+	}
+	return nil
+}
+
+var telegramSecret = regexp.MustCompile(`^[A-Za-z0-9_-]{16,256}$`)
 
 func parseIDs(value string, positive bool) (map[int64]bool, error) {
 	result := make(map[int64]bool)
@@ -200,7 +546,7 @@ func directories(value string) ([]string, error) {
 	value = strings.TrimSpace(strings.ToLower(value))
 	switch value {
 	case "":
-		return []string{"radio-browser", "rcast"}, nil
+		return []string{"radio-browser", "rcast", "onlinestream"}, nil
 	case "none":
 		return nil, nil
 	}
@@ -208,8 +554,8 @@ func directories(value string) ([]string, error) {
 	seen := map[string]bool{}
 	for _, field := range strings.Split(value, ",") {
 		field = strings.TrimSpace(field)
-		if field != "radio-browser" && field != "rcast" {
-			return nil, errors.New("OASA_STREAM_DIRECTORIES accepts radio-browser, rcast or none")
+		if field != "radio-browser" && field != "rcast" && field != "onlinestream" {
+			return nil, errors.New("OASA_STREAM_DIRECTORIES accepts radio-browser, rcast, onlinestream or none")
 		}
 		if !seen[field] {
 			seen[field] = true
@@ -237,8 +583,8 @@ func encoderEffort(ctx context.Context, cfg config) (func(int) recorder.Effort, 
 	return adaptive.For, adaptive.Speed
 }
 
-func envBool(key string, fallback bool) (bool, error) {
-	value := os.Getenv(key)
+func envBool(get func(string) string, key string, fallback bool) (bool, error) {
+	value := get(key)
 	if value == "" {
 		return fallback, nil
 	}
@@ -251,9 +597,17 @@ func envBool(key string, fallback bool) (bool, error) {
 
 func main() {
 	cfg, err := settings()
-	if err == nil && len(os.Args) > 1 {
+	if err == nil && len(os.Args) > 1 && os.Args[1] == "config" {
+		err = configCommand(context.Background(), cfg, os.Args[2:], os.Stdout)
+	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "move-storage" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = moveStorage(ctx, cfg, os.Args[2], os.Stdout)
+	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "delete-old-storage" {
+		err = deleteOldStorage(context.Background(), cfg, os.Args[2], os.Stdin, os.Stdout)
+	} else if err == nil && len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "migrate-user" {
-			err = errors.New("usage: oasa [migrate-user]")
+			err = errors.New("usage: oasa [migrate-user | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
 		} else {
 			err = migrateUser(cfg)
 			if err == nil {
@@ -261,18 +615,74 @@ func main() {
 			}
 		}
 	} else if err == nil {
-		var listener net.Listener
-		listener, err = net.Listen("tcp", cfg.listen)
-		if err == nil {
-			defer listener.Close()
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			err = run(ctx, cfg, listener)
-		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = serve(ctx, cfg)
 	}
 	if err != nil {
 		log.Print(err)
 		os.Exit(1)
+	}
+}
+
+// serve runs the worker with the effective settings (saved in the web
+// interface, then the environment, then defaults) and starts it again when
+// the settings page applies changes. If the saved settings are invalid or
+// fail at startup, it runs with the environment alone and reports why.
+func serve(ctx context.Context, envCfg config) error {
+	if err := restoreIfNeeded(ctx, envCfg); err != nil {
+		return err
+	}
+	var previous *server.Server
+	useSaved := true
+	for {
+		cfg, loadError := envCfg, ""
+		if useSaved {
+			saved, err := server.ReadSettings(ctx, envCfg.storage)
+			switch {
+			case err != nil:
+				loadError = "The saved settings cannot be read; the environment settings are used: " + err.Error()
+			case len(saved) > 0:
+				if c, err := settingsFrom(oasasettings.Lookup(saved, os.Getenv)); err != nil {
+					loadError = "The saved settings are invalid; the environment settings are used: " + err.Error()
+				} else {
+					cfg = c
+				}
+			}
+		} else {
+			loadError = "The saved settings failed at startup; the environment settings are used. Check the server log."
+		}
+		listener, err := net.Listen("tcp", cfg.listen)
+		if err != nil && cfg.listen != envCfg.listen {
+			loadError = "The saved listen address cannot be used (" + err.Error() + "); the environment settings are used"
+			cfg = envCfg
+			listener, err = net.Listen("tcp", cfg.listen)
+		}
+		if err != nil {
+			return err
+		}
+		runCtx, cancel := context.WithCancel(ctx)
+		var restarting atomic.Bool
+		started := time.Now()
+		err = run(runCtx, cfg, listener, runHooks{loadError: loadError, previous: &previous,
+			restart: func() { restarting.Store(true); cancel() }, restarting: restarting.Load})
+		cancel()
+		listener.Close()
+		switch {
+		case ctx.Err() != nil:
+			return err
+		case restarting.Load():
+			if err != nil {
+				log.Printf("stopping for the settings change: %v", err)
+			}
+			log.Printf("applying the saved settings")
+			useSaved = true
+		case err != nil && useSaved && loadError == "" && time.Since(started) < time.Minute:
+			log.Printf("startup with the saved settings failed: %v; starting with the environment settings", err)
+			useSaved = false
+		default:
+			return err
+		}
 	}
 }
 
@@ -291,7 +701,20 @@ func migrateUser(cfg config) (result error) {
 		os.Getenv("OASA_LEGACY_PASSWORD"), os.Getenv("OASA_NEW_PASSWORD"))
 }
 
-func run(ctx context.Context, cfg config, listener net.Listener) (result error) {
+// runHooks connect one run to the settings loop in main.
+type runHooks struct {
+	// restart applies saved settings by ending this run; main starts the
+	// next one.
+	restart   func()
+	loadError string
+	// previous is the server of the last run, whose sessions are kept.
+	previous **server.Server
+	// restarting reports an in-process settings restart, which skips the
+	// shutdown backup.
+	restarting func() bool
+}
+
+func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks) (result error) {
 	addr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok || !addr.IP.IsLoopback() {
 		return errors.New("experimental server only listens on a loopback address")
@@ -306,6 +729,11 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 		return err
 	}
 	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	if to, moved, err := server.MovedTo(cfg.storage); err != nil {
+		return err
+	} else if moved {
+		return fmt.Errorf("this data directory was moved to %s; set OASA_STORAGE to it (or delete .oasa-moved-to.json to keep using this copy)", to)
+	}
 	db, err := server.OpenDatabase(ctx, cfg.storage)
 	if err != nil {
 		return err
@@ -326,19 +754,102 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	var opusSpeed float64
 	manager.Effort, opusSpeed = encoderEffort(workerCtx, cfg)
 	manager.Limits = cfg.limits
+	manager.AllowPrivate = cfg.streamFinderPrivate
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
+	app.Storage = cfg.storage
+	configureBackups(app, cfg)
+	// New segments wake the offload worker; a failing destination never
+	// affects recording.
+	manager.OnIndexed = func(int64) { app.WakeOffload() }
 	app.Language = cfg.language
+	app.Limits = installLimits(cfg)
+	// usage-caps: one meter counts what OASA receives, sends and stores; the
+	// recorders, the destinations, Archive.org uploads, the web fetchers,
+	// the responses and Telegram documents all report to it.
+	app.Usage = server.NewUsageMeter(db, cfg.usage)
+	app.Usage.OnHeld = app.Limits.NoteCapHeld
+	manager.StartGate = app.Usage.StartGate
+	for _, store := range cfg.destinations {
+		if metered, ok := store.(destination.Meterable); ok {
+			metered.SetMeter(app.Usage)
+		}
+	}
+	app.Settings = &server.SettingsHooks{Restart: hooks.restart, LoadError: hooks.loadError,
+		Validate: func(get func(string) string) error { _, err := settingsFrom(get); return err }}
+	if hooks.previous != nil {
+		app.AdoptSessions(*hooks.previous)
+		*hooks.previous = app
+	}
 	app.OpusSpeed = opusSpeed
+	app.DeclaredSlugs = make(map[string]bool, len(cfg.stations))
+	for _, spec := range cfg.stations {
+		app.DeclaredSlugs[spec.Slug] = true
+	}
 	app.DailyGrace = cfg.dailyGrace
+	app.ArchiveUpdates = server.ArchiveUpdatePolicy{Days: cfg.archiveUpdateDays, MetadataPerDay: cfg.archiveMetadataLimit, HourGrace: cfg.hourGrace}
+	app.ArchivePacing = server.ArchivePacing{MinInterval: cfg.archiveMinInterval, ItemSpacing: cfg.archiveItemSpacing, DailyFileCap: cfg.archiveDailyFileCap,
+		MinRateKbps: cfg.archiveMinKbps}
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
+	app.ArchiveIndexes = cfg.archiveIndexes
+	app.ArchiveRemoteDelete, app.TelegramManage = cfg.archiveRemoteDelete, cfg.telegramManage
 	if cfg.streamFinder {
-		app.StreamFinder = streamfind.NewFinder(streamfind.NewFetcher(cfg.streamFinderPrivate), cfg.ffprobe, cfg.streamDirectories)
+		fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
+		// The scraping User-Agent is the finder's default for station pages
+		// and directory APIs; a station form's User-Agent still wins.
+		fetcher.Hosts = app.Limits.Hosts()
+		fetcher.UserAgent = cfg.scraperUserAgent
+		fetcher.OnBytes = app.Usage.InboundCounter("finder")
+		app.StreamFinder = streamfind.NewFinder(fetcher, cfg.ffprobe, cfg.streamDirectories)
+		app.StreamFinder.OnlinestreamUserAgent = cfg.onlinestreamUA
+		app.StreamFinder.Parallel = app.Limits.Config().FinderParallel
+	}
+	if cfg.epg {
+		filesDir := filepath.Join(cfg.storage, "epg")
+		if err := os.MkdirAll(filesDir, 0700); err != nil {
+			return err
+		}
+		// A separate fetcher, so the stream finder's private-network
+		// setting does not apply to programme sources.
+		fetcher := streamfind.NewFetcher(cfg.epgPrivate)
+		fetcher.UserAgent = cfg.scraperUserAgent
+		if fetcher.UserAgent == "" {
+			fetcher.UserAgent = "oasa-epg/1.0"
+		}
+		// The same per-host bucket as the stream finder.
+		fetcher.Hosts = app.Limits.Hosts()
+		fetcher.OnBytes = app.Usage.InboundCounter("epg")
+		app.EPG = &server.EPGConfig{Fetcher: fetcher, Refresh: cfg.epgRefresh, DaysAhead: cfg.epgDaysAhead, FilesDir: filesDir}
 	}
 	if cfg.archiveAccess != "" {
-		app.Archive, err = internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
+		client, err := internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
 		if err != nil {
 			return err
+		}
+		client.Throttle = app.Usage.CountUpload(archiveThrottle(app.Limits))
+		client.Collection = cfg.archiveCollection
+		app.Archive = client
+		// Only a fingerprint of the access key is kept, to end an
+		// authentication pause when the keys change.
+		sum := sha256.Sum256([]byte(cfg.archiveAccess))
+		app.ArchiveKeyFingerprint = hex.EncodeToString(sum[:8])
+	}
+	app.Destinations = make(map[string]server.Destination, len(cfg.destinations))
+	destinationNames := make(map[string]bool, len(cfg.destinations))
+	for name, store := range cfg.destinations {
+		app.Destinations[name] = store
+		// OASA_UPLOAD_KBPS is shared by the parallel uploads to this
+		// destination (OASA_UPLOAD_PARALLEL).
+		if throttle := app.Limits.UploadThrottle(name); throttle != nil {
+			if limited, ok := store.(destination.Limitable); ok {
+				limited.SetUploadLimit(throttle.Reader)
+			}
+		}
+		destinationNames[name] = true
+		info := store.Info()
+		log.Printf("private copies: %s", info.Label)
+		if name == destination.NameFTP && !info.Encrypted {
+			log.Printf("FTP destination without TLS: the password and audio are sent unencrypted")
 		}
 	}
 	app.Transcribers = make(map[string]transcribe.Engine)
@@ -357,8 +868,15 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 		app.Transcribers["cloud"] = engine
 		log.Printf("external transcription is configured: audio of requested ranges is sent to the configured provider")
 	}
+	if err := setupTranscription(app, db, cfg); err != nil {
+		return err
+	}
+	if err := setupLLM(app, cfg); err != nil {
+		return err
+	}
 	var inbox *telegram.Inbox
 	var dispatcher *telegram.Dispatcher
+	var poller *telegram.Poller
 	var alerts server.LivenessNotifier
 	if cfg.telegramToken != "" {
 		users, err := parseIDs(cfg.telegramUsers, true)
@@ -379,13 +897,19 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 			}
 		}
 		inbox = &telegram.Inbox{DB: db, Secret: cfg.telegramSecret, BotName: cfg.telegramBot,
-			AllowedUsers: users, AllowedChats: chats, Admins: admins}
+			AllowedUsers: users, AllowedChats: chats, Admins: admins, Polling: cfg.telegramMode == "polling", Downloads: cfg.telegramDownloads,
+			LLMUsers: cfg.llm.users}
 		if err := inbox.Init(ctx); err != nil {
 			return err
 		}
 		client, err := telegram.NewClient(cfg.telegramToken)
 		if err != nil {
 			return err
+		}
+		client.SetPacer(app.Limits.TelegramPacer())
+		client.OnUpload = app.Usage.OutboundCounter("telegram")
+		if app.LLM != nil {
+			app.LLM.Notify = client.SendMessage
 		}
 		if cfg.telegramAlertChats != "" {
 			alertChats, err := parseIDs(cfg.telegramAlertChats, false)
@@ -396,8 +920,26 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 				return err
 			}
 		}
-		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
-			Transcribers: app.Transcribers}, Sender: client}
+		webhookURL := cfg.telegramWebhookURL
+		if webhookURL == "" && cfg.publicURL != "" {
+			webhookURL = cfg.publicURL + "/telegram/webhook"
+		}
+		app.Telegram = &server.TelegramControl{Client: client, Mode: cfg.telegramMode, WebhookURL: webhookURL, Secret: cfg.telegramSecret}
+		if alerts != nil {
+			app.Telegram.Alerts = alerts
+		}
+		if cfg.telegramMode == "polling" {
+			poller = &telegram.Poller{Inbox: inbox, Client: client}
+			log.Printf("Telegram: polling for updates (no webhook is used)")
+		}
+		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, FileLimit: cfg.telegramFileLimit,
+			RateLimit: app.Limits.Telegram(),
+			Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
+				Transcribers: app.Transcribers, FileLimit: cfg.telegramFileLimit, DailyBudget: cfg.telegramDailyFiles,
+				Downloads: cfg.telegramDownloads, Limits: app.Limits, LLM: app.LLM, Destinations: destinationNames,
+				Backups: func() bool { return app.Backups != nil }, Offload: func() bool { return app.Offload != nil },
+				Manage: cfg.telegramManage, ArchiveRemoteDelete: cfg.archiveRemoteDelete,
+				App: app, AllowSecrets: cfg.telegramAllowSecrets}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {
@@ -408,7 +950,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/", appHandler)
-	if inbox != nil {
+	if inbox != nil && !inbox.Polling {
 		mux.Handle("/telegram/webhook", inbox)
 		if cfg.telegramWorkerSecret != "" {
 			worker, err := telegram.WorkerHandler(inbox, cfg.telegramWorkerSecret)
@@ -418,9 +960,22 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 			mux.Handle("/internal/telegram/enqueue", worker)
 		}
 	}
+	if len(cfg.stations) > 0 {
+		if err := server.SyncStations(ctx, db, cfg.stations, time.Now()); err != nil {
+			return err
+		}
+		log.Printf("%d stations declared in OASA_STATIONS are in place", len(cfg.stations))
+	}
+	observerService, err := startObserver(ctx, cfg, db, app, manager)
+	if err != nil {
+		return err
+	}
+	if err := app.PrepareUsage(ctx); err != nil {
+		log.Printf("usage caps: %v", err)
+	}
 	if cfg.autoStart {
 		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
-			WHERE COALESCE(i.desired,s.auto_start)=1 ORDER BY s.id`)
+			WHERE COALESCE(i.desired,s.auto_start)=1 AND s.id NOT IN (SELECT station_id FROM go_station_maintenance) ORDER BY s.id`)
 		if err != nil {
 			return err
 		}
@@ -446,34 +1001,68 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 			}
 		}
 	}
-	queueErrors := make(chan error, 8)
-	workers := 5
-	go func() { queueErrors <- app.RunDailyArchive(workerCtx, 30*time.Second) }()
-	go func() { queueErrors <- app.RunExports(workerCtx) }()
-	go func() { queueErrors <- app.RunRecorderIntents(workerCtx) }()
-	go func() { queueErrors <- app.RunLiveness(workerCtx, 30*time.Second, alerts) }()
-	go func() { queueErrors <- app.RunRetention(workerCtx, 2*time.Minute, time.Hour) }()
+	// The error channel is sized from the list of workers, so a worker
+	// added later can never block shutdown.
+	workersToRun := []worker{
+		{"daily archive", func() error { return app.RunDailyArchive(workerCtx, 30*time.Second) }},
+		{"exports", func() error { return app.RunExports(workerCtx) }},
+		{"recorder intents", func() error { return app.RunRecorderIntents(workerCtx) }},
+		{"liveness", func() error { return app.RunLiveness(workerCtx, 30*time.Second, alerts) }},
+		{"retention", func() error { return app.RunRetention(workerCtx, 2*time.Minute, time.Hour) }},
+		{"management", func() error { return app.RunManagement(workerCtx) }},
+	}
 	if app.Archive != nil {
-		workers++
-		go func() { queueErrors <- app.RunArchiveUploads(workerCtx) }()
+		workersToRun = append(workersToRun, worker{"archive uploads", func() error { return app.RunArchiveUploads(workerCtx) }})
 	}
 	if len(app.Transcribers) > 0 {
-		workers++
-		go func() { queueErrors <- app.RunTranscripts(workerCtx) }()
+		workersToRun = append(workersToRun, worker{"transcripts", func() error { return app.RunTranscripts(workerCtx) }})
+		workersToRun = append(workersToRun, worker{"transcription planner", func() error { return app.RunTranscriptionPlanner(workerCtx, time.Minute) }})
+	}
+	workersToRun = append(workersToRun, worker{"search index", func() error { return app.RunSearchIndex(workerCtx, 30*time.Second) }})
+	if app.LLM != nil && len(app.LLM.Providers) > 0 {
+		workersToRun = append(workersToRun, worker{"llm", func() error { return app.RunLLM(workerCtx) }})
+		workersToRun = append(workersToRun, worker{"llm planner", func() error { return app.RunLLMPlanner(workerCtx, time.Minute) }})
+	}
+	if poller != nil {
+		workersToRun = append(workersToRun, worker{"telegram poller", func() error { return poller.Run(workerCtx) }})
 	}
 	if dispatcher != nil {
-		workers++
-		go func() { queueErrors <- dispatcher.Run(workerCtx) }()
+		workersToRun = append(workersToRun, worker{"telegram dispatcher", func() error { return dispatcher.Run(workerCtx) }})
+	}
+	if app.EPG != nil {
+		workersToRun = append(workersToRun, worker{"programme guide", func() error { return app.RunEPG(workerCtx, time.Minute) }})
+	}
+	if observerService != nil {
+		workersToRun = append(workersToRun, worker{"server observer", func() error { return observerService.Run(workerCtx) }})
+	}
+	if pending, err := server.DestinationWorkPending(ctx, db); err != nil {
+		return err
+	} else if len(app.Destinations) > 0 || pending {
+		workersToRun = append(workersToRun, worker{"destination uploads", func() error { return app.RunDestinationUploads(workerCtx) }})
+	}
+	if app.Backups != nil {
+		workersToRun = append(workersToRun, worker{"backups", func() error { return app.RunBackups(workerCtx, alerts) }})
+	}
+	if app.Offload != nil {
+		workersToRun = append(workersToRun, worker{"offload", func() error { return app.RunOffload(workerCtx, alerts) }})
+	}
+	workersToRun = append(workersToRun, worker{"usage", func() error { return app.RunUsage(workerCtx, alerts) }})
+	exits := make(chan workerExit, len(workersToRun))
+	pending := make(map[string]bool, len(workersToRun))
+	for _, w := range workersToRun {
+		pending[w.name] = true
+		go func() { exits <- workerExit{name: w.name, err: w.run()} }()
 	}
 	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(listener) }()
 	select {
 	case <-ctx.Done():
-	case result = <-queueErrors:
-		workers--
+	case exit := <-exits:
+		delete(pending, exit.name)
+		result = exit.err
 		if result == nil {
-			result = errors.New("background queue stopped unexpectedly")
+			result = fmt.Errorf("background queue %s stopped unexpectedly", exit.name)
 		}
 	case result = <-serveErrors:
 		if errors.Is(result, http.ErrServerClosed) {
@@ -481,18 +1070,231 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 		}
 	}
 	cancel()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer shutdownCancel()
-	result = errors.Join(result, httpServer.Shutdown(shutdownCtx), manager.StopAll(shutdownCtx))
-	for i := 0; i < workers; i++ {
-		select {
-		case err := <-queueErrors:
-			if !errors.Is(err, context.Canceled) {
-				result = errors.Join(result, err)
+	stopErr := manager.StopAll(shutdownCtx)
+	result = errors.Join(result, httpServer.Shutdown(shutdownCtx), stopErr)
+	slow, workerErr := awaitWorkers(shutdownCtx, exits, pending)
+	result = errors.Join(result, workerErr)
+	if (len(slow) > 0 || stopErr != nil) && hooks.restarting != nil && hooks.restarting() {
+		// An in-process settings restart starts the next run right after
+		// this one returns: it must not overlap workers or recorders of this
+		// run, so the slow ones are waited for (bounded) and named in the
+		// log. A plain shutdown gives up below, as the process exits.
+		if len(slow) > 0 {
+			log.Printf("settings restart: waiting for slow workers: %s", strings.Join(slow, ", "))
+		}
+		if stopErr != nil {
+			log.Printf("settings restart: waiting for slow recorders: %v", stopErr)
+		}
+		restartCtx, restartCancel := context.WithTimeout(context.Background(), restartGrace-shutdownGrace)
+		stopErr = manager.StopAll(restartCtx)
+		slow, workerErr = awaitWorkers(restartCtx, exits, pending)
+		restartCancel()
+		result = errors.Join(result, workerErr)
+		if len(slow) > 0 || stopErr != nil {
+			still := slow
+			if stopErr != nil {
+				still = append(still, stopErr.Error())
 			}
-		case <-shutdownCtx.Done():
-			return errors.Join(result, shutdownCtx.Err())
+			log.Printf("settings restart: still running after %s, starting the next run anyway: %s", restartGrace, strings.Join(still, "; "))
 		}
 	}
+	if len(slow) > 0 {
+		return errors.Join(result, shutdownCtx.Err())
+	}
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := app.FlushUsage(flushCtx); err != nil {
+		log.Printf("usage caps: %v", err)
+	}
+	flushCancel()
+	// A best-effort backup after the recorders and queues stopped; not on an
+	// in-process settings restart.
+	if app.Backups != nil && (hooks.restarting == nil || !hooks.restarting()) {
+		backupCtx, backupCancel := context.WithTimeout(shutdownCtx, 20*time.Second)
+		if err := app.ShutdownBackup(backupCtx); err != nil {
+			log.Printf("shutdown backup: %v", err)
+		}
+		backupCancel()
+	}
 	return result
+}
+
+// configureBackups sets up database backups and segment offload. A
+// destination that is not configured is shown as an error in the status;
+// recording continues.
+func configureBackups(app *server.Server, cfg config) {
+	store := func(name string) (destination.Store, error) {
+		if s := cfg.destinations[name]; s != nil {
+			return s, nil
+		}
+		return nil, fmt.Errorf("the destination %s is not configured", name)
+	}
+	if cfg.backupDestination != "" {
+		s, err := store(cfg.backupDestination)
+		if err != nil {
+			log.Printf("backups: %v", err)
+		}
+		app.Backups = &server.BackupConfig{Store: s, Destination: cfg.backupDestination, Interval: cfg.backupInterval,
+			Keep: cfg.backupKeep, Key: cfg.backupKey, OnShutdown: cfg.backupOnShutdown, Err: err}
+	}
+	if cfg.offloadDestination != "" {
+		s, err := store(cfg.offloadDestination)
+		if err != nil {
+			log.Printf("offload: %v", err)
+		}
+		app.Offload = &server.OffloadConfig{Store: s, Destination: cfg.offloadDestination, DeleteLocal: cfg.offloadDeleteLocal,
+			LocalKeep: cfg.offloadLocalKeep, CacheBytes: cfg.offloadCache, DeleteRemote: cfg.offloadDeleteRemote,
+			Backfill: cfg.offloadBackfill, Err: err}
+	}
+}
+
+// restoreRetry bounds the restore retries: back-off from first to most,
+// for at most total.
+var restoreRetry = struct{ first, most, total time.Duration }{5 * time.Second, time.Minute, 10 * time.Minute}
+
+// restoreIfNeeded restores the database (or only the configuration) from
+// OASA_RESTORE_FROM when the data directory has no database. It never
+// replaces a database, and it never starts with a new, empty database while
+// a restore fails: only a destination without backups allows a fresh start.
+func restoreIfNeeded(ctx context.Context, cfg config) (result error) {
+	if cfg.restoreFrom == "" {
+		return nil
+	}
+	dest, key, err := backup.ParseRestoreFrom(cfg.restoreFrom)
+	if err != nil {
+		return err
+	}
+	lock, err := server.AcquireLock(cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	missing, err := backup.DatabaseMissing(cfg.storage)
+	if err != nil {
+		return fmt.Errorf("restore refused: %w", err)
+	}
+	if !missing {
+		return nil
+	}
+	stores, err := destination.FromLookup(os.Getenv)
+	if err != nil {
+		return fmt.Errorf("restore: %w", err)
+	}
+	store := stores[dest]
+	if store == nil {
+		return fmt.Errorf("OASA_RESTORE_FROM names %s, which is not configured in the environment", dest)
+	}
+	validate := func(get func(string) string) error { _, err := settingsFrom(get); return err }
+	configOnly := key == "config" || backup.IsConfigKey(key)
+	wait := restoreRetry.first
+	deadline := time.Now().Add(restoreRetry.total)
+	for {
+		if configOnly {
+			var raw []byte
+			var used string
+			raw, used, err = backup.FetchConfig(ctx, store, key)
+			if err == nil {
+				err = server.RestoreConfigOnly(ctx, cfg.storage, raw, os.Getenv, validate)
+				if err == nil {
+					log.Printf("restore: configuration imported from %s:%s into a new database", dest, used)
+					return nil
+				}
+				// A configuration that does not validate will not get better.
+				return fmt.Errorf("restore: %w", err)
+			}
+		} else {
+			var restored string
+			restored, err = backup.Restore(ctx, store, key, cfg.storage, os.Getenv("OASA_BACKUP_KEY"))
+			if err == nil {
+				if err := server.RestoreFixup(ctx, cfg.storage, dest, restored); err != nil {
+					return fmt.Errorf("restore: %w", err)
+				}
+				log.Printf("restore: database restored from %s:%s", dest, restored)
+				return nil
+			}
+		}
+		switch {
+		case errors.Is(err, backup.ErrNoBackup):
+			log.Printf("restore: no backup found at %s, starting with a new database", dest)
+			return nil
+		case errors.Is(err, backup.ErrDatabaseExists):
+			return nil
+		}
+		if ctx.Err() != nil || time.Now().Add(wait).After(deadline) {
+			return fmt.Errorf("restore from %s failed; not starting without the database: %w", dest, err)
+		}
+		log.Printf("restore from %s failed, retrying in %s: %v", dest, wait, err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, restoreRetry.most)
+	}
+}
+
+// configCommand runs `oasa config export [--include-secrets]` and `oasa
+// config import FILE [--dry-run]` on the data directory, offline.
+func configCommand(ctx context.Context, cfg config, args []string, out io.Writer) (result error) {
+	usage := errors.New("usage: oasa config export [--include-secrets] | oasa config import FILE [--dry-run]")
+	if len(args) == 0 {
+		return usage
+	}
+	var include, dryRun bool
+	var file string
+	switch {
+	case args[0] == "export" && len(args) <= 2:
+		if len(args) == 2 {
+			if args[1] != "--include-secrets" {
+				return usage
+			}
+			include = true
+		}
+	case args[0] == "import" && (len(args) == 2 || len(args) == 3):
+		file = args[1]
+		if len(args) == 3 {
+			if args[2] != "--dry-run" {
+				return usage
+			}
+			dryRun = true
+		}
+	default:
+		return usage
+	}
+	lock, err := server.AcquireLock(cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	db, err := server.OpenDatabase(ctx, cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, db.Close()) }()
+	if args[0] == "export" {
+		doc, err := server.ExportConfig(ctx, db, include, time.Now())
+		if err != nil {
+			return err
+		}
+		encoder := json.NewEncoder(out)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(doc)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	doc, err := server.ParseConfig(raw)
+	if err != nil {
+		return err
+	}
+	validate := func(get func(string) string) error { _, err := settingsFrom(get); return err }
+	diff, err := server.ImportConfig(ctx, db, doc, dryRun, os.Getenv, validate, time.Now())
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(out)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(diff)
 }

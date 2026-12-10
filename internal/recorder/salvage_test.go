@@ -74,7 +74,7 @@ func TestSalvageIndexesSegmentClosedAfterCheckpoint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "segments.csv"), []byte(list), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil); err != nil {
+	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, db, "SELECT count(*) FROM segments"); n != 1 {
@@ -131,7 +131,7 @@ func TestSalvageRecoversPartialSegmentWithoutTouchingOriginal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "segments.csv"), []byte("segment-000000000.mp3,0,1.0\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil); err != nil {
+	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := salvageRun(context.Background(), db, root, 1, dir, "ffmpeg", "ffprobe"); err != nil {

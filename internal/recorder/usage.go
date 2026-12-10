@@ -31,7 +31,9 @@ type Usage struct {
 	// CPUPercent is the FFmpeg process' CPU use as a share of one core;
 	// -1 when it is not known yet or not measurable on this platform.
 	CPUPercent float64 `json:"cpu_percent"`
-	// InputKbps is the probed source bit rate (nominal); 0 if unknown.
+	// InputKbps is the incoming rate in kbit/s: for a copied (or losslessly
+	// re-encoded) stream the bytes written over the last minute, otherwise
+	// the probed source bit rate (nominal); 0 if unknown.
 	InputKbps int64 `json:"input_kbps"`
 	// OutputKbps is what FFmpeg has written per second since this capture
 	// started; 0 until it has written for a few seconds.
@@ -49,6 +51,58 @@ type processSample struct {
 	outFirstT time.Time
 	outLast   int64
 	outLastT  time.Time
+	// progress is the recent (time, bytes written) reports, about one a
+	// second, for the incoming rate over the last progressWindow.
+	progress []progressSample
+}
+
+// progressSample is one OnProgress report.
+type progressSample struct {
+	at    time.Time
+	bytes int64
+}
+
+// progressWindow is how far back the measured incoming rate looks.
+const progressWindow = 60 * time.Second
+
+// record keeps a progress report for the windowed rate. A report below the
+// previous one is a new capture counting from zero; the window restarts.
+func (p *processSample) record(bytes int64, now time.Time) {
+	if n := len(p.progress); n > 0 && bytes < p.progress[n-1].bytes {
+		p.progress = p.progress[:0]
+	}
+	p.progress = append(p.progress, progressSample{at: now, bytes: bytes})
+	for len(p.progress) > 1 && now.Sub(p.progress[1].at) >= progressWindow {
+		p.progress = p.progress[1:]
+	}
+	if len(p.progress) > 2*int(progressWindow/time.Second) {
+		// Reports came faster than once a second: keep the window's worth.
+		p.progress = append(p.progress[:0], p.progress[len(p.progress)-int(progressWindow/time.Second):]...)
+	}
+}
+
+// measuredKbps is the rate of bytes written over the last progressWindow,
+// in kbit/s; 0 until the window holds at least 5 seconds of reports.
+func (p *processSample) measuredKbps() int64 {
+	n := len(p.progress)
+	if n < 2 {
+		return 0
+	}
+	first, last := p.progress[0], p.progress[n-1]
+	elapsed := last.at.Sub(first.at).Seconds()
+	if elapsed < 5 || last.bytes < first.bytes {
+		return 0
+	}
+	return int64(float64(last.bytes-first.bytes) * 8 / 1000 / elapsed)
+}
+
+// writtenIsReceived reports whether a recorder's written bytes are its
+// received bytes: an unchanged copy, or FLAC re-encoded losslessly to FLAC
+// (about the same size). FFmpeg reads the source itself, so a transcoded
+// stream's received bytes are not observable; its rate stays the probed
+// one.
+func writtenIsReceived(decision string) bool {
+	return decision == "" || decision == "copy" || decision == flacRecode
 }
 
 // sample updates the CPU share since the previous sample (or since the

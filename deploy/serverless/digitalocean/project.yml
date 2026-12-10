@@ -1,0 +1,16 @@
+# DigitalOcean Functions: `doctl serverless deploy deploy/serverless/digitalocean`
+# Put the three settings in deploy/serverless/digitalocean/.env (not in git):
+#   OASA_TELEGRAM_SECRET=...  OASA_TELEGRAM_WORKER_SECRET=...  OASA_WORKER_URL=https://...
+# Webhook URL: the function's web URL, shown by `doctl serverless functions get oasa/telegram --url`.
+environment:
+  OASA_TELEGRAM_SECRET: "${OASA_TELEGRAM_SECRET}"
+  OASA_TELEGRAM_WORKER_SECRET: "${OASA_TELEGRAM_WORKER_SECRET}"
+  OASA_WORKER_URL: "${OASA_WORKER_URL}"
+packages:
+  - name: oasa
+    functions:
+      - name: telegram
+        runtime: nodejs:18
+        web: raw
+        limits:
+          timeout: 20000

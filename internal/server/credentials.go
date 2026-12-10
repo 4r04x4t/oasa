@@ -29,6 +29,17 @@ func (s *Server) changeCredentials(w http.ResponseWriter, r *http.Request, user 
 		failure(w, http.StatusBadRequest, "The new identifier or password is invalid")
 		return
 	}
+	// The current password is checked with the same failure counting as
+	// every other password confirmation: five wrong attempts in a minute
+	// lock the check for that user. A wrong password stays 401 here.
+	if err := s.confirmPassword(r.Context(), user, request.CurrentPassword); err != nil {
+		if errors.Is(err, errConfirmWrong) {
+			failure(w, http.StatusUnauthorized, errConfirmWrong.Error())
+			return
+		}
+		confirmFailure(w, err)
+		return
+	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	var oldHash, oldSalt string
@@ -36,13 +47,16 @@ func (s *Server) changeCredentials(w http.ResponseWriter, r *http.Request, user 
 		failure(w, http.StatusInternalServerError, "The credentials cannot be read")
 		return
 	}
+	// The password was confirmed outside the lock; the UPDATE below is
+	// conditional on the hash and salt read here, so a change in between
+	// is refused rather than overwritten.
 	actual, err := passwordHash(request.CurrentPassword, oldSalt)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The password cannot be verified")
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(actual), []byte(oldHash)) != 1 {
-		failure(w, http.StatusUnauthorized, "Wrong current password")
+		failure(w, http.StatusConflict, "The credentials changed in the meantime")
 		return
 	}
 	saltBytes := make([]byte, 16)

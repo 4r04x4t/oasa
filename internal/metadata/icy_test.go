@@ -53,8 +53,10 @@ func TestReadICYTruncationAndQuotes(t *testing.T) {
 	if !ok || raw != "Guns N' Roses - Song" {
 		t.Fatalf("title %q ok %v", raw, ok)
 	}
-	if _, ok := streamTitle([]byte("StreamTitle='unfinished")); ok {
-		t.Fatal("accepted unterminated metadata")
+	// A missing closing quote keeps the value (metadata-dynamics); only the
+	// title is kept, never the rest of the block.
+	if raw, ok := streamTitle([]byte("StreamTitle='unfinished")); !ok || raw != "unfinished" {
+		t.Fatalf("unterminated metadata: %q %v", raw, ok)
 	}
 	data := []byte("abcd\x02StreamTitle='unfinished")
 	calls := 0

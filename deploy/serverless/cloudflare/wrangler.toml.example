@@ -1,0 +1,11 @@
+# Copy to wrangler.toml, then:
+#   npx wrangler secret put OASA_TELEGRAM_SECRET
+#   npx wrangler secret put OASA_TELEGRAM_WORKER_SECRET
+#   npx wrangler deploy
+# The webhook URL is https://oasa-telegram-relay.<your-subdomain>.workers.dev/
+name = "oasa-telegram-relay"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+
+[vars]
+OASA_WORKER_URL = "https://archive.example.org"

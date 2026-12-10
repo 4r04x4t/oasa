@@ -1,0 +1,46 @@
+# DigitalOcean App Platform: doctl apps create --spec deploy/cloud/do-app.yaml
+# One instance, always on. The container disk is ephemeral: it is lost on
+# every redeploy or restart; archive to Archive.org (OASA_STATIONS) so
+# finished days are kept there. Set the SECRET values in the control panel.
+name: oasa
+services:
+  - name: oasa
+    github:
+      repo: OWNER/oasa
+      branch: main
+      deploy_on_push: false
+    dockerfile_path: Dockerfile.cloud
+    http_port: 8080
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-1gb
+    health_check:
+      http_path: /
+    envs:
+      - {key: OASA_PUBLIC_URL, value: "${APP_URL}"}
+      - {key: OASA_TELEGRAM_MODE, value: polling}
+      - {key: OASA_TELEGRAM_USERS, value: "123456789"}
+      - {key: OASA_TELEGRAM_CHATS, value: "123456789"}
+      - {key: OASA_TELEGRAM_ADMINS, value: "123456789"}
+      - {key: OASA_TELEGRAM_ALERT_CHATS, value: "123456789"}
+      - {key: OASA_RETENTION_DELETE, value: "true"}
+      - key: OASA_STATIONS
+        value: '[{"slug":"vaporwaves","name":"Vaporwaves","url":"https://ice2.somafm.com/vaporwaves-128-aac","archive":{"upload":true,"item_prefix":"my-vaporwaves","rights_confirmed":true,"delete_recordings":true}}]'
+      - {key: OASA_TELEGRAM_TOKEN, type: SECRET, value: "set in the control panel"}
+      - {key: OASA_ARCHIVE_ACCESS_KEY, type: SECRET, value: "set in the control panel"}
+      - {key: OASA_ARCHIVE_SECRET_KEY, type: SECRET, value: "set in the control panel"}
+      - {key: OASA_ADMIN_ID, type: SECRET, value: "16 characters"}
+      - {key: OASA_ADMIN_PASSWORD, type: SECRET, value: "at least 12 characters"}
+      # Disk-less setup (see README "Without a disk"): a private S3
+      # destination, encrypted database backups restored at startup and
+      # segment offload with local deletion.
+      # - {key: OASA_S3_ENDPOINT, value: "https://REGION.digitaloceanspaces.com"}
+      # - {key: OASA_S3_BUCKET, value: "oasa-private"}
+      # - {key: OASA_S3_ACCESS_KEY, type: SECRET, value: "set in the control panel"}
+      # - {key: OASA_S3_SECRET_KEY, type: SECRET, value: "set in the control panel"}
+      # - {key: OASA_BACKUP_DESTINATION, value: s3}
+      # - {key: OASA_BACKUP_KEY, type: SECRET, value: "at least 32 characters"}
+      # - {key: OASA_BACKUP_INTERVAL, value: 1h}
+      # - {key: OASA_RESTORE_FROM, value: s3}
+      # - {key: OASA_OFFLOAD_DESTINATION, value: s3}
+      # - {key: OASA_OFFLOAD_DELETE_LOCAL, value: "true"}
+      # - {key: OASA_OFFLOAD_LOCAL_KEEP, value: 15m}

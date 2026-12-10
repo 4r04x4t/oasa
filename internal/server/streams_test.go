@@ -177,6 +177,7 @@ func TestRecorderCapacityLimit(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	manager := recorder.NewManager(ctx, db, filepath.Join(root, "recordings"), "ffmpeg", "ffprobe")
+	manager.AllowPrivate = true // the test streams are on loopback
 	manager.Limits = recorder.Limits{MaxRecorders: 1}
 	defer func() {
 		cancel()

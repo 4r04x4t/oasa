@@ -207,7 +207,7 @@ if need_build; then
 	say "Building oasa (CGO)"
 	BUILD_DIR=$SOURCE_DIR/build
 	BINARY=$BUILD_DIR/oasa
-	build=(env CGO_ENABLED=1 go build -trimpath -o "$BINARY" ./cmd/oasa)
+	build=(env CGO_ENABLED=1 go build -trimpath -tags sqlite_fts5 -o "$BINARY" ./cmd/oasa)
 	if [[ $DRY_RUN -eq 0 ]]; then
 		mkdir -p "$BUILD_DIR"
 		# Build as the invoking user, so no root-owned Go caches are created.

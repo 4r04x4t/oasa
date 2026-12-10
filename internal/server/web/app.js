@@ -1,6 +1,8 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+// currentUser is the logged-in user (from login or /api/auth/me).
+let currentUser = null;
 let authenticated = false;
 let playback = null;
 let playGeneration = 0;
@@ -9,6 +11,16 @@ let polling = false;
 let dailyRules = [];
 let stationList = [];
 let dailyConfigured = false;
+let dailyIndexes = false;
+let destinationList = [];
+// Times are shown and typed in the station's time zone, or in UTC; the
+// choice is remembered per browser.
+let timeMode = "station";
+try { if (localStorage.getItem("oasa-time-mode") === "utc") timeMode = "utc"; } catch { /* storage unavailable */ }
+let lastTimeline = null;
+let clipOptions = null;
+let inputZone = "UTC";
+const warnedZones = new Set();
 
 // Translations: English is the source text. Other languages are loaded as a
 // dictionary keyed by the English text; keys containing {0}, {1}… also
@@ -82,6 +94,9 @@ function notice(text) {
 
 function showLogin() {
   authenticated = false;
+  stopLiveReload();
+  if (timeline) timeline.clear();
+  $("tl").hidden = true;
   $("app").hidden = true;
   $("login-section").hidden = false;
   $("audio").pause();
@@ -120,15 +135,172 @@ function button(text, fn) {
   return el;
 }
 
-function utcInput(date) {
-  const pad = (n) => String(n).padStart(2, "0");
-  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())}.${String(date.getUTCMilliseconds()).padStart(3, "0")}`;
+// ---- Time zones (helpers in time.js) ----
+
+function zoneOf(stationId) {
+  const station = stationList.find((item) => String(item.id) === String(stationId));
+  return (station && station.timezone) || "UTC";
 }
 
-function dateISO(value) {
-  const date = new Date(value + "Z");
-  if (!value || Number.isNaN(date.getTime())) throw new Error(t("Invalid time."));
-  return date.toISOString();
+// displayZone is the zone times are shown and typed in: UTC in UTC mode or
+// when the browser does not know the station's zone.
+function displayZone(stationZone) {
+  if (timeMode === "utc" || !stationZone || stationZone === "UTC") return "UTC";
+  if (OasaTime.supported(stationZone)) return stationZone;
+  if (!warnedZones.has(stationZone)) {
+    warnedZones.add(stationZone);
+    notice(t("This browser does not know the time zone {zone}; times are shown in UTC.", { zone: stationZone }));
+  }
+  return "UTC";
+}
+
+// zoneInput writes an instant as a datetime-local value in zone.
+function zoneInput(date, zone) {
+  return OasaTime.wall(date.getTime(), zone);
+}
+
+// zoneISO reads a datetime-local value typed in zone as a UTC ISO time.
+function zoneISO(value, zone) {
+  const result = OasaTime.toUTC(value, zone);
+  if (result.ok) return result.iso;
+  if (result.reason === "nonexistent") throw new Error(t("This time does not exist in {zone} because of a clock change.", { zone }));
+  if (result.reason === "ambiguous") throw new Error(t("This time occurs twice in {zone} because of a clock change; switch to UTC to choose one.", { zone }));
+  throw new Error(t("Invalid time."));
+}
+
+// setInstantInput and readInstantInput are the only writers and readers of
+// the time inputs, which are typed in inputZone.
+function setInstantInput(input, ms) {
+  input.value = Number.isFinite(ms) ? OasaTime.wall(ms, inputZone) : "";
+  if (input.id === "clip-start" || input.id === "clip-end") showClipOnTimeline();
+}
+
+function readInstantInput(input) {
+  const result = OasaTime.toUTC(input.value, inputZone);
+  return result.ok ? Date.parse(result.iso) : NaN;
+}
+
+function formatStamp(iso, zone) {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? String(iso) : OasaTime.stamp(ms, zone, true);
+}
+
+const timeInputs = ["play-time", "clip-start", "clip-end", "transcript-start", "transcript-end"];
+
+// ---- Visual timeline (timeline.js) ----
+
+let timeline = null;
+let liveReloadTimer = 0;
+
+function initTimeline() {
+  if (timeline || typeof OasaTimeline === "undefined") return;
+  timeline = OasaTimeline.createTimeline($("tl"), {
+    t, language,
+    onPlay: (ms) => {
+      setInstantInput($("play-time"), ms);
+      playAt(new Date(ms).toISOString()).catch((err) => notice(err.message));
+    },
+    onSelect: fillRangeInputs,
+    onNotice: notice,
+  });
+}
+
+// fillRangeInputs copies a timeline selection into the clip times and the
+// playback start, and into the transcript times when it fits their 4-hour
+// limit (rounded outward to whole seconds, as those inputs require).
+function fillRangeInputs(startMs, endMs) {
+  setInstantInput($("clip-start"), startMs);
+  setInstantInput($("clip-end"), endMs);
+  setInstantInput($("play-time"), startMs);
+  if (endMs - startMs <= 4 * 3600 * 1000) {
+    const range = OasaTimeline.helpers.transcriptRange(startMs, endMs);
+    setInstantInput($("transcript-start"), range.start);
+    setInstantInput($("transcript-end"), range.end);
+  } else {
+    notice(t("The selection is longer than 4 hours; the transcript range was not changed."));
+  }
+}
+
+// showClipOnTimeline draws the clip times on the timeline.
+function showClipOnTimeline() {
+  if (timeline) timeline.setSelection(readInstantInput($("clip-start")), readInstantInput($("clip-end")));
+}
+
+// timelineSelection is the current timeline selection ({start, end} in
+// milliseconds) or null, for other parts of the page.
+function timelineSelection() {
+  return timeline ? timeline.getSelection() : null;
+}
+
+function stopLiveReload() {
+  clearTimeout(liveReloadTimer);
+  liveReloadTimer = 0;
+}
+
+// scheduleLiveReload reloads a timeline whose window reaches into the future
+// every 60 seconds while the page is visible.
+function scheduleLiveReload() {
+  stopLiveReload();
+  if (!timeline || !timeline.wantsLiveReload()) return;
+  const station = $("station-select").value;
+  liveReloadTimer = setTimeout(() => {
+    liveReloadTimer = 0;
+    if (!authenticated || $("station-select").value !== station) return;
+    if (document.visibilityState !== "visible") { scheduleLiveReload(); return; }
+    loadTimeline().catch((err) => notice(err.message));
+  }, 60000);
+}
+
+function updateZoneHints() {
+  const zone = inputZone;
+  let at = Date.now();
+  if (lastTimeline && lastTimeline.segments.length && String(lastTimeline.station.id) === $("station-select").value) {
+    at = Date.parse(lastTimeline.segments[0].start_time);
+  }
+  const offset = OasaTime.offsetLabel(OasaTime.offsetMinutes(at, zone));
+  $("time-zone-note").textContent = zone === "UTC" ? t("Times are shown in UTC.")
+    : t("Times are shown in {zone} ({offset}). The day filter and the daily archive use UTC days.", { zone, offset });
+  for (const hint of document.querySelectorAll(".zone-hint")) hint.textContent = zone === "UTC" ? "UTC" : `${zone} (${offset})`;
+}
+
+// rezoneInputs keeps the same instants in the time inputs when the zone
+// they are typed in changes; a value that cannot be converted is cleared.
+function rezoneInputs(oldZone, newZone) {
+  if (oldZone === newZone) return;
+  for (const id of timeInputs) {
+    const input = $(id);
+    if (!input.value) continue;
+    const result = OasaTime.toUTC(input.value, oldZone);
+    input.value = result.ok ? OasaTime.wall(Date.parse(result.iso), newZone) : "";
+  }
+}
+
+// syncInputZone follows the selected station and the display mode.
+function syncInputZone() {
+  const zone = displayZone(zoneOf($("station-select").value));
+  rezoneInputs(inputZone, zone);
+  const changed = zone !== inputZone;
+  inputZone = zone;
+  updateZoneHints();
+  // A station saved with another zone re-renders its loaded timeline.
+  if (changed && lastTimeline && String(lastTimeline.station.id) === $("station-select").value) {
+    lastTimeline.station.timezone = zoneOf(lastTimeline.station.id);
+    renderTimeline(lastTimeline);
+  }
+}
+
+// canonicalZone sends the browser's spelling of a zone name when it knows
+// it; otherwise the server decides.
+function canonicalZone(value) {
+  const zone = String(value || "").trim();
+  if (zone === "") return "UTC";
+  if (!OasaTime.supported(zone)) return zone;
+  try { return new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone; } catch { return zone; }
+}
+
+function placeText(location) {
+  if (!location) return "";
+  return [location.name, location.country].filter(Boolean).join(", ");
 }
 
 function updateOptions(select, items) {
@@ -146,18 +318,48 @@ function updateOptions(select, items) {
   if (items.some(([value]) => value === before)) select.value = before;
 }
 
+function codecName(codec, profile) {
+  const name = (codec || "").toUpperCase();
+  return profile && profile !== "LC" ? `${name} (${profile})` : name;
+}
+
+// decisionText shows a recorder's encoding decision. "copy" has its own
+// wording; the other decisions are translated through the dictionary's
+// "{0}" templates (for example "opus {0}k (efficient re-encode of {1})").
+function decisionText(decision) {
+  if (!decision) return "";
+  return decision === "copy" ? t("bit-identical copy") : t(decision);
+}
+
 function describeSource(source) {
-  const parts = [source.codec];
+  const parts = [codecName(source.codec, source.profile)];
   if (source.bit_rate) parts.push(`${Math.round(source.bit_rate / 1000)} kbit/s`);
   if (source.channels) parts.push(source.channels === 1 ? t("mono") : t("{n} channels", { n: source.channels }));
   if (source.sample_rate) parts.push(`${(source.sample_rate / 1000).toLocaleString(language === "hu" ? "hu-HU" : "en-GB")} kHz`);
-  const decision = source.decision === "copy" ? t("bit-identical copy") : source.decision;
+  const decision = decisionText(source.decision);
   return `${parts.join(", ")} → ${decision}`;
 }
 
 function formatBytes(bytes) {
   if (!bytes) return "0 MiB";
   return bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} GiB` : `${(bytes / 1048576).toFixed(1)} MiB`;
+}
+
+// formatLength shows seconds as m:ss or h:mm:ss (no words, so no t()).
+function formatLength(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), sec = total % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+}
+
+function formatFileSize(bytes) {
+  if (!bytes) return "";
+  return bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KiB` : formatBytes(bytes);
+}
+
+function formatKHz(rate) {
+  return `${(rate / 1000).toLocaleString(language === "hu" ? "hu-HU" : "en-GB")} kHz`;
 }
 
 function formatDay(value) {
@@ -207,12 +409,63 @@ function groupStreams(stations) {
   return ordered;
 }
 
+// uploadBadgeText is the station list's short form of where and how often
+// a station uploads, e.g. "S3 + Archive.org · hourly"; "" for local only.
+function uploadBadgeText(uploads) {
+  if (!uploads || !uploads.where) return "";
+  let text = uploads.where;
+  if (uploads.frequency) text += " · " + t(uploads.frequency);
+  if (uploads.clips) text += " · " + t("clips");
+  return text;
+}
+
+// copiedUntil keeps "Copied" on a button for 2 s across list refreshes.
+const copiedUntil = new Map();
+
+// copyStreamButton copies the stream address; without the clipboard API
+// (plain HTTP on another host) it shows a selected read-only field.
+function copyStreamButton(station) {
+  const label = () => (Date.now() < (copiedUntil.get(station.id) || 0) ? t("Copied") : t("Copy stream URL"));
+  const el = document.createElement("button");
+  el.type = "button";
+  el.textContent = label();
+  el.setAttribute("aria-label", t("Copy the stream URL of {name}", { name: station.name }));
+  el.addEventListener("click", async () => {
+    try {
+      if (!navigator.clipboard || !window.isSecureContext) throw new Error("no clipboard");
+      await navigator.clipboard.writeText(station.stream_url);
+      copiedUntil.set(station.id, Date.now() + 2000);
+      el.textContent = label();
+      setTimeout(() => { el.textContent = label(); }, 2100);
+    } catch {
+      let field = el.nextElementSibling;
+      if (!field || !field.classList.contains("copy-fallback")) {
+        field = document.createElement("input");
+        field.readOnly = true;
+        field.className = "copy-fallback";
+        field.setAttribute("aria-label", t("Stream URL of {name}", { name: station.name }));
+        el.after(field);
+      }
+      field.value = station.stream_url;
+      field.focus();
+      field.select();
+      notice(t("Copy the selected address with Ctrl+C."));
+    }
+  });
+  return el;
+}
+
 async function loadStations() {
   const data = await request("/api/stations");
   const rows = $("station-rows");
   stationList = data.stations;
   updateOptions($("extra-profile"), profileOptions());
   updateOptions($("station-select"), data.stations.map((station) => [String(station.id), station.name]));
+  // The search section (transcription.js) lists the stations too; its poll
+  // runs alongside this one, so after a page load (for example a language
+  // switch) it would show "All stations" alone until the next poll.
+  if (typeof fillSearchStations === "function") fillSearchStations();
+  syncInputZone();
   if (rows.contains(document.activeElement)) return;
   rows.replaceChildren();
   for (const station of groupStreams(data.stations)) {
@@ -223,21 +476,68 @@ async function loadStations() {
     } else {
       cell(row, station.name);
     }
-    const status = cell(row, t(station.recorder_error || station.recorder_state || "unknown"));
+    const where = [placeText(station.location), station.timezone && station.timezone !== "UTC" ? station.timezone : ""].filter(Boolean);
+    if (where.length) {
+      const zone = document.createElement("small");
+      zone.className = "station-zone";
+      zone.setAttribute("translate", "no");
+      zone.textContent = " · " + where.join(" · ");
+      row.firstChild.appendChild(zone);
+    }
+    const status = cell(row, station.maintenance_op ? t("Maintenance: {phase}", { phase: opPhaseLabel(station.maintenance_phase) })
+      : t(station.recorder_error || station.recorder_state || "unknown"));
     if (station.source) {
       const source = document.createElement("small");
       source.className = "source-format";
       source.textContent = " " + t("Source: {source}", { source: describeSource(station.source) });
       status.appendChild(source);
     }
+    if (station.capture === "metadata") {
+      const badge = document.createElement("small");
+      badge.className = "capture-badge";
+      badge.textContent = " · " + t("Titles only, no audio");
+      status.appendChild(badge);
+    }
+    if (station.metadata_source) {
+      const source = document.createElement("small");
+      source.className = "source-format";
+      source.textContent = " · " + (station.metadata_source === "icy" ? t("titles from ICY")
+        : station.metadata_source === "hls" ? t("titles from HLS tags") : t("titles from in-stream tags (audio discarded)"));
+      status.appendChild(source);
+    }
+    if (station.user_agent) {
+      const custom = document.createElement("small");
+      custom.className = "source-format";
+      custom.textContent = " · " + t("Custom User-Agent");
+      status.appendChild(custom);
+    }
+    const badge = uploadBadgeText(station.uploads);
+    if (badge) {
+      const uploads = document.createElement("small");
+      uploads.className = "upload-badge";
+      uploads.textContent = " · " + badge;
+      status.appendChild(uploads);
+    }
+    if (station.declared) {
+      const declared = document.createElement("small");
+      declared.className = "source-format";
+      declared.textContent = " · " + t("Declared in OASA_STATIONS");
+      status.appendChild(declared);
+    }
     const track = station.current_track && station.current_track.raw_text;
     cell(row, track || (station.metadata_error ? t("Not available: {error}", { error: t(station.metadata_error) }) : t("Unknown")));
     const actions = cell(row, "");
-    actions.appendChild(button(station.is_recording ? t("Stop recording") : t("Start recording"), async () => {
-      await request(`/api/stations/${station.id}/${station.is_recording ? "stop" : "start"}`, "POST", {});
+    const running = station.is_running === undefined ? station.is_recording : station.is_running;
+    const titlesOnly = station.capture === "metadata";
+    const toggle = button(running ? (titlesOnly ? t("Stop collecting titles") : t("Stop recording"))
+      : (titlesOnly ? t("Start collecting titles") : t("Start recording")), async () => {
+      await request(`/api/stations/${station.id}/${running ? "stop" : "start"}`, "POST", {});
       notice(t("Action accepted."));
       await loadStations();
-    }));
+    });
+    toggle.disabled = Boolean(station.maintenance_op);
+    actions.appendChild(toggle);
+    if (station.stream_url) actions.appendChild(copyStreamButton(station));
     const profile = document.createElement("select");
     profile.setAttribute("aria-label", t("{name} recording profile", { name: station.name }));
     for (const [value, label] of profileOptions()) {
@@ -258,14 +558,40 @@ async function loadStations() {
       for (const key of ["name", "slug", "stream_url", "description", "mode", "transcode_codec", "bitrate", "segment_minutes", "retention_days"]) {
         form.elements[key].value = station[key];
       }
+      form.elements.user_agent.value = station.user_agent || "";
+      form.elements.timezone.value = !station.timezone || station.timezone === "UTC" ? "" : station.timezone;
+      const location = station.location || {};
+      form.elements.location.value = location.name || "";
+      form.elements.country.value = location.country || "";
+      form.elements.latitude.value = location.lat == null ? "" : String(location.lat);
+      form.elements.longitude.value = location.lon == null ? "" : String(location.lon);
+      form.elements.capture.value = station.capture || "audio";
+      form.elements.metadata_log.value = station.metadata_log || "timestamps";
+      form.elements.title_order.value = station.title_order || "artist-title";
+      form.elements.title_ignore.value = (station.title_ignore || []).join("\n");
       form.elements.auto_start.checked = station.auto_start;
       form.elements.retention_enabled.checked = station.retention_enabled;
+      $("station-declared-note").hidden = !station.declared;
       form.dataset.retentionWas = station.retention_enabled ? "1" : "";
+      form.dataset.retentionDaysWas = String(station.retention_days);
+      updateStationPassword();
       form.elements.slug.readOnly = true;
       $("extra-stream").hidden = Boolean(station.parent_id);
       $("station-details").open = true;
       form.elements.name.focus();
     }));
+    if (isAdmin()) {
+      const rename = button(t("Rename"), () => renameStation(station));
+      if (station.declared) {
+        rename.disabled = true;
+        rename.title = t("Declared in OASA_STATIONS; change it there");
+      }
+      const remove = button(t("Delete"), () => deleteStation(station));
+      remove.className = "danger";
+      rename.disabled = rename.disabled || Boolean(station.maintenance_op);
+      remove.disabled = Boolean(station.maintenance_op);
+      actions.append(rename, remove);
+    }
     rows.appendChild(row);
   }
 }
@@ -276,47 +602,122 @@ async function loadTimeline() {
   const params = new URLSearchParams({ station_id: station });
   if ($("day").value) params.set("date", $("day").value);
   const data = await request(`/api/timeshift/timeline?${params}`);
-  updateOptions($("publish-segment"), data.segments.filter((segment) => segment.publishable)
-    .map((segment) => [String(segment.id), `${segment.start_time} – ${segment.end_time}`]));
+  if ($("station-select").value !== station) return;
+  data.params = params.toString();
+  lastTimeline = data;
+  renderTimeline(data);
+  scheduleLiveReload();
+  transcriptPaneLoad(station, $("day").value).then(() => llmPaneLoad(station, $("day").value)).catch((err) => notice(err.message));
+}
+
+// renderTimeline draws a loaded timeline in the current display zone; it is
+// called again without refetching when the zone or mode changes.
+function renderTimeline(data) {
+  if (!data) return;
+  const zone = displayZone(data.station.timezone);
+  const params = new URLSearchParams(data.params);
+  const publishable = data.segments.filter((segment) => segment.publishable)
+    .map((segment) => [String(segment.id), OasaTime.range(Date.parse(segment.start_time), Date.parse(segment.end_time), zone)]);
+  updateOptions($("publish-segment"), publishable);
+  updateOptions($("send-segment"), publishable);
   const txtParams = new URLSearchParams(params);
   txtParams.set("format", "txt");
   const csvParams = new URLSearchParams(params);
   csvParams.set("format", "csv");
   $("tracks-txt").href = `/api/timeshift/tracks/export?${txtParams}`;
   $("tracks-csv").href = `/api/timeshift/tracks/export?${csvParams}`;
-  $("timeline-summary").textContent = t("{n} segments; {seconds} seconds.", { n: data.total_segments, seconds: Math.round(data.total_duration_sec) });
+  const jsonParams = new URLSearchParams(params);
+  jsonParams.set("format", "json");
+  $("tracks-json").href = `/api/timeshift/tracks/export?${jsonParams}`;
+  // The title text file is per UTC day: the chosen day, else today.
+  const titleDay = params.get("date") || new Date().toISOString().slice(0, 10);
+  for (const format of ["tracklist", "timestamps"]) {
+    const titleParams = new URLSearchParams({ date: titleDay, format });
+    $(`titles-${format}`).href = `/api/stations/${encodeURIComponent(data.station.id)}/metadata-log?${titleParams}`;
+  }
+  let summary = t("{n} segments; {seconds} seconds.", { n: data.total_segments, seconds: Math.round(data.total_duration_sec) });
+  if (data.remote_segments > 0) summary += " " + t("{n} segments are stored only at the offload destination; playing or exporting them downloads them first.", { n: data.remote_segments });
+  $("timeline-summary").textContent = summary;
   const segmentRows = $("segment-rows");
   segmentRows.replaceChildren();
+  let previousEnd = NaN;
   for (const segment of data.segments) {
     const start = new Date(segment.start_time);
     const end = new Date(segment.end_time);
+    // A clip cannot cross a gap; 50 ms matches the server's join tolerance.
+    if (Number.isFinite(previousEnd) && start.getTime() - previousEnd > 50) {
+      const gap = document.createElement("tr");
+      gap.className = "gap-row";
+      const gapCell = cell(gap, t("No recording for {duration}", { duration: formatLength((start.getTime() - previousEnd) / 1000) }));
+      gapCell.colSpan = 8;
+      segmentRows.appendChild(gap);
+    }
+    if (!Number.isNaN(end.getTime()) && !(end.getTime() <= previousEnd)) previousEnd = end.getTime();
     const row = document.createElement("tr");
-    cell(row, segment.start_time);
-    cell(row, segment.end_time);
+    cell(row, formatStamp(segment.start_time, zone)).title = segment.start_time;
+    cell(row, formatStamp(segment.end_time, zone)).title = segment.end_time;
+    cell(row, formatLength(segment.duration_sec)).className = "num";
+    cell(row, (segment.format || "").toUpperCase());
+    cell(row, formatFileSize(segment.size_bytes)).className = "num";
+    cell(row, segment.salvaged ? t("Salvaged") : segment.publishable ? t("Verified") : "");
+    const stored = { local: t("local"), remote: t("remote"), cached: t("downloaded") }[segment.stored] || "";
+    cell(row, segment.offload === "failed" ? `${stored}, ${t("upload failed")}` : stored);
     const actions = cell(row, "");
     if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
-      actions.append(button(t("Play"), () => { $("play-time").value = utcInput(start); }),
-        button(t("Start"), () => { $("clip-start").value = utcInput(start); }),
-        button(t("End"), () => { $("clip-end").value = utcInput(end); }));
+      actions.append(button(t("Play"), () => { setInstantInput($("play-time"), start.getTime()); if (timeline) timeline.setCursor(start.getTime()); }),
+        button(t("Start"), () => { setInstantInput($("clip-start"), start.getTime()); }),
+        button(t("End"), () => { setInstantInput($("clip-end"), end.getTime()); }));
     }
+    if (segment.download_url) {
+      const link = document.createElement("a");
+      link.href = segment.download_url;
+      link.download = "";
+      link.textContent = t("Download");
+      actions.append(" ", link);
+    }
+    segmentRows.appendChild(row);
+  }
+  // Recorded files the recorder gave up indexing: the audio exists on disk
+  // but cannot be played or exported from here.
+  for (const item of data.unindexable || []) {
+    const row = document.createElement("tr");
+    row.className = "gap-row";
+    const text = cell(row, t("{start} – {end}: recorded file {file} could not be indexed after {attempts} attempts: {reason}", {
+      start: formatStamp(item.start_time, zone), end: formatStamp(item.end_time, zone), file: item.file, attempts: item.attempts, reason: item.reason }));
+    text.colSpan = 8;
     segmentRows.appendChild(row);
   }
   const rows = $("track-rows");
   rows.replaceChildren();
   for (const track of data.tracks) {
+    // "No title" entries only end the title before them; ignored titles
+    // and flapping are kept in the database but not listed.
+    if (track.no_title || track.ignored || track.flap) continue;
     const date = new Date(track.timestamp_epoch * 1000);
     const row = document.createElement("tr");
-    cell(row, Number.isNaN(date.getTime()) ? track.timestamp : date.toISOString());
+    const end = track.end_time ? Date.parse(track.end_time) : NaN;
+    const stampText = Number.isNaN(date.getTime()) ? track.timestamp
+      : Number.isFinite(end) ? OasaTime.range(date.getTime(), end, zone) : OasaTime.stamp(date.getTime(), zone, true);
+    const stampCell = cell(row, stampText);
+    if (!Number.isNaN(date.getTime())) stampCell.title = date.toISOString() + (Number.isFinite(end) ? " – " + new Date(end).toISOString() : "");
     cell(row, track.raw_text || t("Unknown"));
     const actions = cell(row, "");
     if (!Number.isNaN(date.getTime())) {
-      actions.append(button(t("Start"), () => { $("clip-start").value = utcInput(date); }),
-        button(t("End"), () => { $("clip-end").value = utcInput(date); }),
-        button(t("Play"), () => { $("play-time").value = utcInput(date); }));
+      actions.append(button(t("Start"), () => { setInstantInput($("clip-start"), date.getTime()); }),
+        button(t("End"), () => { setInstantInput($("clip-end"), date.getTime()); }),
+        button(t("Play"), () => { setInstantInput($("play-time"), date.getTime()); if (timeline) timeline.setCursor(date.getTime()); }));
     }
     rows.appendChild(row);
   }
   if (data.tracks_truncated) notice(t("The track list is limited to the first 1000 entries shown."));
+  renderProgrammes(data, zone);
+  updateZoneHints();
+  if (timeline) {
+    timeline.setTimeZone(zone);
+    timeline.load(data);
+    showClipOnTimeline();
+  }
+  $("tl").hidden = !data.window || !timeline;
 }
 
 async function playAt(target) {
@@ -343,10 +744,12 @@ function showTrack(result) {
   const raw = result.track && result.track.raw_text;
   const text = raw ? t("Playing: {title}", { title: raw }) : t("The title of the programme being played is unknown.");
   if ($("playing-track").textContent !== text) $("playing-track").textContent = text;
+  showProgramme(result);
 }
 
 async function updatePlayingTrack() {
   if (!playback || !Number.isFinite($("audio").currentTime)) return;
+  if (timeline && playback.station === $("station-select").value) timeline.setPlayhead(playback.start + $("audio").currentTime * 1000);
   const second = Math.floor($("audio").currentTime);
   if (second === lastTrackSecond) return;
   lastTrackSecond = second;
@@ -361,6 +764,60 @@ async function updatePlayingTrack() {
   }
 }
 
+// clipFormatLabel describes a clip's format, e.g. "MP3 128k Mono 22.05 kHz"
+// or "Original (AAC)".
+function clipFormatLabel(job) {
+  if (job.format === "copy") {
+    const ext = (job.extension || "").replace(/^\./, "").toUpperCase();
+    return ext ? `${t("Original")} (${ext})` : t("Original");
+  }
+  const parts = [(job.format || "").toUpperCase()];
+  if (job.bitrate) parts.push(job.bitrate);
+  if (job.channels === "mono") parts.push(t("Mono"));
+  if (job.channels === "stereo") parts.push(t("Stereo"));
+  if (job.sample_rate) parts.push(formatKHz(job.sample_rate));
+  return parts.filter(Boolean).join(" ");
+}
+
+async function loadClipOptions() {
+  if (clipOptions) return;
+  const data = await request("/api/exports/options");
+  clipOptions = {};
+  for (const format of data.formats || []) clipOptions[format.id] = format;
+  updateClipFields();
+}
+
+// updateClipFields shows the settings the chosen clip format offers.
+function updateClipFields() {
+  const format = $("clip-format").value;
+  const info = clipOptions && clipOptions[format];
+  const bitrates = info ? info.bitrates || [] : [];
+  const rates = info ? info.sample_rates || [] : [];
+  const bitrate = $("clip-bitrate");
+  const before = bitrate.dataset.format === format ? bitrate.value : "";
+  updateOptions(bitrate, bitrates.map((value) => [value, value]));
+  if (bitrate.dataset.format !== format) {
+    bitrate.dataset.format = format;
+    if (info && info.default_bitrate) bitrate.value = info.default_bitrate;
+  } else if (before) bitrate.value = before;
+  $("clip-bitrate-field").hidden = bitrates.length === 0;
+  updateOptions($("clip-sample-rate"), [["0", t("Keep")]].concat(rates.map((rate) => [String(rate), formatKHz(rate)])));
+  $("clip-sample-rate-field").hidden = rates.length === 0;
+  if (rates.length === 0) $("clip-sample-rate").value = "0";
+  $("clip-channels-field").hidden = format === "copy";
+  if (format === "copy") $("clip-channels").value = "keep";
+  // MP3 at 24 kHz and below allows at most 160k; the server checks it too.
+  const rate = Number($("clip-sample-rate").value);
+  const limit = info && info.max_low_rate_bitrate ? parseInt(info.max_low_rate_bitrate, 10) : 0;
+  for (const option of bitrate.options) {
+    option.disabled = Boolean(limit && rate > 0 && rate <= 24000 && parseInt(option.value, 10) > limit);
+  }
+  if (bitrate.selectedOptions.length && bitrate.selectedOptions[0].disabled) bitrate.value = info.max_low_rate_bitrate;
+  $("clip-format-hint").textContent = format === "copy"
+    ? t("Cheapest: the recorded audio is cut at frame boundaries without re-encoding, so the clip may start or end a few hundredths of a second off. All selected recordings must have the same format.")
+    : format === "flac" ? t("FLAC of a lossy stream is several times larger than the original and adds no quality.") : "";
+}
+
 async function loadClips() {
   const data = await request("/api/exports");
   const rows = $("clip-rows");
@@ -369,11 +826,27 @@ async function loadClips() {
   if (!preserveRows) rows.replaceChildren();
   for (const job of data.jobs) {
     const row = document.createElement("tr");
+    const label = clipFormatLabel(job);
     cell(row, job.title || job.output_filename || job.id);
+    cell(row, label);
     cell(row, t(job.error_msg || job.status));
     const actions = cell(row, "");
-    if (job.status === "completed") {
-      available.push([job.id, job.title || job.output_filename || job.id]);
+    const moved = (job.copies || []).find((copy) => copy.local_state !== "kept");
+    if (job.status === "completed" && job.stored_locally === false && moved) {
+      const note = document.createElement("small");
+      note.textContent = moved.destination === "ftp" ? t("Stored only at the FTP server") : t("Stored only at S3");
+      actions.append(note, " ");
+      if (moved.local_state === "removed" && moved.status === "verified" && currentUser && currentUser.role === "admin") {
+        actions.append(button(t("Restore"), async () => {
+          await request(`/api/destination-uploads/${encodeURIComponent(moved.id)}/restore`, "POST", {});
+          notice(t("The clip will be restored from the copy."));
+          await Promise.all([loadClips(), loadDestinations()]);
+        }));
+      } else if (moved.local_state === "restoring") {
+        actions.append(t("Restoring…"));
+      }
+    } else if (job.status === "completed") {
+      available.push([job.id, `${job.title || job.output_filename || job.id}${label ? ` (${label})` : ""}`]);
       const link = document.createElement("a");
       link.href = `/api/exports/${encodeURIComponent(job.id)}/download`;
       link.textContent = t("Download");
@@ -385,9 +858,16 @@ async function loadClips() {
         $("share-result").replaceChildren(t("Shareable link:") + " ", link);
       }));
     }
+    if (isAdmin() && job.status !== "deleting" && job.status !== "running") {
+      actions.append(" ", button(t("Rename"), () => renameClip(job)));
+      const remove = button(t("Delete"), () => deleteClip(job));
+      remove.className = "danger";
+      actions.append(remove);
+    }
     if (!preserveRows) rows.appendChild(row);
   }
   updateOptions($("publish-clip"), available);
+  updateOptions($("send-clip"), available);
 }
 
 async function loadTranscripts() {
@@ -396,24 +876,32 @@ async function loadTranscripts() {
   const form = $("transcript-form");
   form.hidden = engines.length === 0;
   $("transcript-engines").textContent = engines.length === 0 ? t("Transcription is not configured.")
-    : t("Available: {engines}.", { engines: engines.map((engine) => engine.external ? t("external provider") : t("local (audio stays on this machine)")).join(", ") });
-  updateOptions($("transcript-engine"), engines.map((engine) => [engine.name, engine.external ? t("External provider") : t("Local")]));
-  $("transcript-warning").hidden = !engines.some((engine) => engine.name === $("transcript-engine").value && engine.external);
+    : t("Available: {engines}.", { engines: engines.map((engine) => engine.external ? engineLabel(engine.name) : t("local (audio stays on this machine)")).join(", ") });
+  const choices = engines.map((engine) => [engine.name, engineLabel(engine.name)]);
+  if (data.auto_available) choices.unshift(["auto", engineLabel("auto")]);
+  updateOptions($("transcript-engine"), choices);
+  const chosen = $("transcript-engine").value;
+  $("transcript-warning").hidden = !engines.some((engine) => engine.external && (engine.name === chosen || chosen === "auto"));
   const rows = $("transcript-rows");
   if (rows.contains(document.activeElement)) return;
   rows.replaceChildren();
   for (const job of data.jobs) {
     const row = document.createElement("tr");
-    cell(row, `${job.start_time.replace("T", " ").slice(0, 19)} – ${job.end_time.replace("T", " ").slice(11, 19)}`);
-    cell(row, job.engine === "local" ? t("Local") : t("External"));
-    const progress = job.status === "completed" ? t("done") : `${t(job.status)} (${job.chunks_done}/${job.chunks_total})`;
+    const start = Date.parse(job.start_time);
+    const end = Date.parse(job.end_time);
+    cell(row, Number.isNaN(start) || Number.isNaN(end) ? `${job.start_time} – ${job.end_time}`
+      : OasaTime.range(start, end, displayZone(zoneOf(job.station_id))));
+    cell(row, engineLabel(job.engine) + (job.origin === "auto" ? ` (${t("automatic")})` : ""));
+    let progress = job.status === "completed" ? t("done") : `${t(job.status)} (${job.chunks_done}/${job.chunks_total})`;
+    if (job.status === "pending" && job.hold_reason === "daily_budget") progress += " – " + t("waiting for the daily Workers AI budget");
+    if (job.status === "pending" && job.hold_reason === "rate_limited") progress += " – " + t("the provider is busy; retrying later");
     cell(row, job.error ? `${progress}: ${t(job.error)}` : progress);
     const actions = cell(row, "");
     if (job.status === "completed") {
-      for (const format of ["txt", "srt", "vtt"]) {
+      for (const format of ["txt", "text", "srt", "vtt", "json"]) {
         const link = document.createElement("a");
         link.href = `/api/transcripts/${encodeURIComponent(job.id)}/download?format=${format}`;
-        link.textContent = format.toUpperCase();
+        link.textContent = format === "text" ? t("text only") : format.toUpperCase();
         actions.append(link, " ");
       }
     }
@@ -469,6 +957,14 @@ async function loadHealth() {
   else if (data.recording_status === "starting") text += " " + t("Recording is starting; no new finalized segment yet.");
   else if (data.recording_status === "ok") text += " " + t("Recording is producing new segments.");
   else if (data.recording_status === "unknown") text += " " + t("Recording progress cannot be checked.");
+  if (data.backup_status === "failing") text += " " + t("Backups are failing.");
+  else if (data.backup_status === "overdue") text += " " + t("No recent backup.");
+  if (data.offload_pending > 0 && data.offload_status !== "ok") text += " " + t("{n} segments wait for offload.", { n: data.offload_pending });
+  // usage-caps: meters at 80 %, 95 % or their cap.
+  for (const m of data.usage_warnings || []) {
+    text += " " + t(m.level >= 100 ? "Data and storage: {what} reached its cap." : "Data and storage: {what} is at {percent}% of its cap.",
+      { what: usageMeterLabel(m), percent: Math.floor(m.percent) });
+  }
   if ($("health").textContent !== text) $("health").textContent = text;
 }
 
@@ -476,10 +972,20 @@ async function loadDaily() {
   const data = await request("/api/daily-archive");
   dailyRules = data.rules;
   dailyConfigured = data.archive_configured;
+  dailyIndexes = Boolean(data.indexes);
   $("daily-state").textContent = t(data.archive_configured
     ? "A day is archived {hours} hours after it ends (UTC). Archive.org uploads are available."
     : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured, so days are kept locally only.", { hours: data.grace_hours });
   $("daily-upload").disabled = !data.archive_configured;
+  const extras = [];
+  if (data.metadata_limit > 0) extras.push(t("Archive.org description updates in the last 24 hours: {count} of {limit}.", { count: data.metadata_writes_24h, limit: data.metadata_limit }));
+  if (data.archive_configured && !data.update_days) extras.push(t("Automatic updates of uploaded days are off (settings)."));
+  const queue = data.archive_queue || {};
+  if (queue.reason === "paused_auth") extras.push(t("The Archive.org queue is paused because the keys were rejected."));
+  else if (queue.reason && queue.reason !== "idle" && queue.next_allowed_at) extras.push(t("Next Archive.org upload: {time} ({reason}).", { time: new Date(queue.next_allowed_at).toLocaleString(), reason: t(queueReasons[queue.reason] || queue.reason) }));
+  if (queue.skipped_duplicates) extras.push(t("Skipped because already on Archive.org: {count} files ({size}).", { count: queue.skipped_duplicates, size: formatBytes(queue.bytes_saved) }));
+  if (extras.length) $("daily-state").textContent += " " + extras.join(" ");
+  renderDailyDestinations(data.destinations || []);
   updateOptions($("daily-station"), Array.from($("station-select").options).map((option) => [option.value, option.textContent]));
   if (!$("daily-form").contains(document.activeElement)) fillDailyForm();
   const rows = $("daily-rows");
@@ -490,17 +996,84 @@ async function loadDaily() {
     cell(row, day.day);
     cell(row, day.station);
     const recorded = new Date(day.recorded_seconds * 1000).toISOString().slice(11, 19);
-    cell(row, day.gap_count ? t("{recorded}, {gaps} gaps", { recorded, gaps: day.gap_count }) : recorded);
-    cell(row, day.error ? `${t(day.status)}: ${t(day.error)}` : t(day.status));
+    if (day.status === "hourly") {
+      const done = (day.parts || []).filter((part) => part.part.startsWith("h") && ["verified", "empty"].includes(part.status)).length;
+      cell(row, t("{done} of 24 hours uploaded", { done }));
+    } else {
+      cell(row, day.gap_count ? t("{recorded}, {gaps} gaps", { recorded, gaps: day.gap_count }) : recorded);
+    }
+    let status = day.error ? `${t(day.status)}: ${t(day.error)}` : t(day.status);
+    if (day.update_error) status += ` – ${t(day.update_error)}`;
+    cell(row, status);
+    const metadata = day.metadata;
+    let described = "—";
+    if (metadata) {
+      described = t(metadataLabels[metadata.status] || metadata.status);
+      if (metadata.error) described += `: ${t(metadata.error)}`;
+    }
+    cell(row, described).className = "muted";
     const actions = cell(row, "");
     for (const file of day.files) {
-      if (file.status === "removed") continue;
+      if (file.status === "superseded") continue;
+      if (file.status === "skipped_duplicate" && file.duplicate_of) {
+        const line = document.createElement("small");
+        const existing = document.createElement("a");
+        existing.href = `https://archive.org/details/${encodeURIComponent(file.duplicate_of)}`;
+        existing.target = "_blank";
+        existing.rel = "noopener noreferrer";
+        existing.textContent = file.duplicate_of;
+        line.append(`${dailyFileLabel(file)}: ${t("already on Archive.org:")} `, existing);
+        actions.append(line, " ");
+        continue;
+      }
+      if (file.status === "conflict" && currentUser && currentUser.role === "admin") {
+        const line = document.createElement("small");
+        line.textContent = `${dailyFileLabel(file)}: ${t(file.error)} `;
+        line.append(button(t("Upload as revision"), async () => {
+          await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/resolve`, "POST", { action: "revision" });
+          await loadDaily();
+        }), " ", button(t("Skip"), async () => {
+          await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/resolve`, "POST", { action: "skip" });
+          await loadDaily();
+        }));
+        actions.append(line, " ");
+        continue;
+      }
+      if (file.status === "removed") {
+        for (const copy of file.copies || []) {
+          const line = document.createElement("small");
+          line.className = "copy-line";
+          line.textContent = `${dailyFileLabel(file)} – ${copy.destination === "ftp" ? "FTP" : "S3"}: ${t(copy.status)}`;
+          actions.append(line, " ");
+        }
+        continue;
+      }
       const link = document.createElement("a");
       link.href = `/api/daily-archive/files/${encodeURIComponent(file.id)}/download`;
-      link.textContent = file.kind === "audio" ? t("Audio") : t("Notes");
+      link.textContent = dailyFileLabel(file);
       actions.append(link, " ");
+      for (const copy of file.copies || []) {
+        const line = document.createElement("small");
+        line.className = "copy-line";
+        const where = copy.destination === "ftp" ? "FTP" : "S3";
+        line.textContent = copy.error && copy.status !== "verified" ? `${where}: ${t(copy.status)} – ${t(copy.error)}` : `${where}: ${t(copy.status)}`;
+        actions.append(line, " ");
+      }
+      if (currentUser && currentUser.role === "admin") {
+        actions.append(button(t("Share (24 hours)"), async () => {
+          try {
+            const share = await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/share`, "POST", { ttl_seconds: 86400 });
+            const shared = document.createElement("a");
+            shared.href = new URL(share.path, location.origin).href;
+            shared.textContent = shared.href;
+            $("daily-share-result").replaceChildren(t("Shareable link:") + " ", shared);
+          } catch (err) {
+            $("daily-share-result").textContent = err.message;
+          }
+        }), " ");
+      }
     }
-    if (day.item_id && day.status === "verified") {
+    if (day.item_id && ["verified", "updating"].includes(day.status)) {
       const link = document.createElement("a");
       link.href = `https://archive.org/details/${encodeURIComponent(day.item_id)}`;
       link.target = "_blank";
@@ -508,17 +1081,37 @@ async function loadDaily() {
       link.textContent = "Archive.org";
       actions.append(link, " ");
     }
-    if (["failed", "empty", "skipped"].includes(day.status)) {
+    const retryable = ["failed", "empty", "skipped", "deleted"].includes(day.status) ||
+      (["verified", "updating", "hourly"].includes(day.status) && (day.files.some((file) => file.status === "failed") ||
+        (day.parts || []).some((part) => part.status === "failed") || (metadata && metadata.status === "failed")));
+    if (currentUser && currentUser.role === "admin" && day.item_id && ["verified", "updating"].includes(day.status)) {
+      actions.append(button(t("Refresh"), async () => {
+        try {
+          await request(`/api/daily-archive/days/${day.station_id}/${day.day}/refresh`, "POST", {});
+          notice(t("Update queued."));
+          await loadDaily();
+        } catch (err) { notice(err.message); }
+      }), " ");
+    }
+    if (retryable) {
       actions.append(button(t("Retry"), async () => {
         await request(`/api/daily-archive/days/${day.station_id}/${day.day}/retry`, "POST", {});
         await loadDaily();
       }));
     }
-    if (["pending", "failed"].includes(day.status)) {
+    if (["pending", "failed", "hourly"].includes(day.status)) {
       actions.append(button(t("Skip"), async () => {
         await request(`/api/daily-archive/days/${day.station_id}/${day.day}/skip`, "POST", {});
         await loadDaily();
       }));
+    }
+    if (isAdmin() && day.status !== "pending") {
+      actions.append(button(t("Rename title"), () => renameDay(day)));
+      if (!["rendering", "uploading", "hourly", "updating"].includes(day.status)) {
+        const remove = button(t("Delete"), () => deleteDay(day, data.remote_delete_enabled));
+        remove.className = "danger";
+        actions.append(remove);
+      }
     }
     rows.appendChild(row);
   }
@@ -528,46 +1121,414 @@ function fillDailyForm() {
   const id = Number($("daily-station").value);
   const rule = dailyRules.find((item) => item.station_id === id);
   $("daily-enabled").checked = rule ? rule.enabled : false;
-  $("daily-format").value = rule ? rule.format : "flac";
+  $("daily-format").value = rule ? rule.format : "auto";
   $("daily-first").value = rule ? rule.first_day : new Date().toISOString().slice(0, 10);
   $("daily-upload").checked = rule ? rule.upload : false;
   $("daily-prefix").value = rule ? rule.item_prefix : "";
   $("daily-delete").checked = rule ? rule.delete_after_verify : false;
+  $("daily-delete-recordings").checked = rule ? rule.delete_recordings : false;
+  $("daily-period").value = rule && rule.period ? rule.period : "day";
+  $("daily-update-metadata").checked = rule ? rule.update_metadata : true;
+  $("daily-late-transcripts").checked = rule ? rule.late_transcripts : false;
+  $("daily-late-audio").checked = rule ? rule.late_audio : false;
+  $("daily-skip-partial").checked = rule ? rule.skip_partial : false;
+  $("daily-upload-clips").checked = rule ? Boolean(rule.upload_clips) : false;
+  $("daily-upload-indexes").checked = rule ? rule.upload_indexes !== false : true;
+  $("daily-index-links").hidden = !dailyIndexes || !id;
+  for (const format of ["html", "json", "csv"]) $(`daily-index-${format}`).href = `/api/stations/${id}/index.${format}`;
   $("daily-rights").checked = false;
+  $("daily-password").value = "";
+  for (const box of $("daily-destinations").querySelectorAll("input[type=checkbox]")) {
+    box.checked = Boolean(rule && (rule.destinations || []).includes(box.value));
+  }
+  updateDailyFields();
+}
+
+// selectedDailyDestinations are the ticked private copy destinations.
+function selectedDailyDestinations() {
+  return Array.from($("daily-destinations").querySelectorAll("input[type=checkbox]:checked")).map((box) => box.value);
+}
+
+// updateDailyFields shows the deletion options when anything is copied,
+// and the password field when a deletion option is newly turned on.
+function updateDailyFields() {
   $("daily-upload-fields").hidden = !$("daily-upload").checked;
+  const copies = $("daily-upload").checked || selectedDailyDestinations().length > 0;
+  $("daily-after-fields").hidden = !copies;
+  const rule = dailyRules.find((item) => item.station_id === Number($("daily-station").value));
+  const newly = copies && (($("daily-delete").checked && !(rule && rule.delete_after_verify)) ||
+    ($("daily-delete-recordings").checked && !(rule && rule.delete_recordings)) ||
+    ($("daily-delete-recordings").checked && $("daily-upload").checked && $("daily-period").value === "hour" && rule && rule.period !== "hour"));
+  $("daily-password-field").hidden = !newly;
+}
+
+// renderDailyDestinations builds one checkbox per destination, once.
+function renderDailyDestinations(destinations) {
+  const box = $("daily-destinations");
+  const key = JSON.stringify(destinations.map((d) => [d.name, d.configured]));
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  for (const old of box.querySelectorAll("div")) old.remove();
+  for (const d of destinations) {
+    const div = document.createElement("div");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.id = `daily-dest-${d.name}`;
+    input.value = d.name;
+    input.disabled = !d.configured;
+    input.addEventListener("change", updateDailyFields);
+    const label = document.createElement("label");
+    label.htmlFor = input.id;
+    label.textContent = (d.name === "ftp" ? t("Copy each day to the FTP server (private)") : t("Copy each day to S3 storage (private)")) +
+      (d.configured ? "" : " " + t("(not configured)"));
+    div.append(input, label);
+    if (d.configured && d.grade === "size") {
+      const small = document.createElement("small");
+      small.textContent = t("Checked by size only, so it never allows deleting local files.");
+      div.appendChild(small);
+    }
+    box.appendChild(div);
+  }
 }
 
 $("daily-station").addEventListener("change", fillDailyForm);
-$("daily-upload").addEventListener("change", () => { $("daily-upload-fields").hidden = !$("daily-upload").checked; });
+for (const id of ["daily-upload", "daily-delete", "daily-delete-recordings", "daily-period"]) $(id).addEventListener("change", updateDailyFields);
+
+// The shown states of a day's Archive.org description and of the upload
+// queue.
+const metadataLabels = { init: "checking", current: "up to date", pending: "update waiting", writing: "updating",
+  failed: "update failed", held: "not updated automatically" };
+const queueReasons = { min_interval: "minimum interval", item_spacing: "spacing per item", slowdown_backoff: "Archive.org asked to slow down",
+  over_limit: "Archive.org is busy", daily_cap: "daily file limit reached", paused_auth: "keys rejected", paused_manual: "paused by an administrator",
+  rate_limited: "waiting to retry", cap_reached: "data cap reached", idle: "idle" };
+
+// dailyFileLabel names a day file by kind and part.
+function dailyFileLabel(file) {
+  if (file.kind === "audio" && /^h\d\d$/.test(file.part || "")) return t("Hour {hour}", { hour: file.part.slice(1) });
+  if (file.kind === "audio" && /^late\d\d$/.test(file.part || "")) return t("Later addition {n}", { n: Number(file.part.slice(4)) });
+  if (file.kind === "meta") {
+    const name = file.filename || "";
+    if (name.endsWith("-tracks.json")) return t("Track list (JSON)");
+    if (name.endsWith("-programmes.json")) return t("Programmes (JSON)");
+    if (name.endsWith("-guide.xmltv")) return t("Programme guide (XMLTV)");
+    if (name.endsWith(".cue")) return t("CUE sheet");
+    return t("Metadata file");
+  }
+  return t({ audio: "Audio", notes: "Notes", transcript: "Transcript", subtitles: "Subtitles" }[file.kind] || "Notes");
+}
 $("daily-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
     const upload = $("daily-upload").checked;
+    const destinations = selectedDailyDestinations();
+    const copies = upload || destinations.length > 0;
     if (upload && !confirm(t("Every archived day of this station will be uploaded to Archive.org and become public. Continue?"))) return;
+    const rule = dailyRules.find((item) => item.station_id === Number($("daily-station").value));
+    const period = upload ? $("daily-period").value : "day";
+    if (period === "hour" && !(rule && rule.period === "hour") &&
+      !confirm(t("Every finished hour of this station will be uploaded to Archive.org and become public. Continue?"))) return;
+    const lateTranscripts = upload && $("daily-late-transcripts").checked;
+    const lateAudio = upload && $("daily-late-audio").checked;
+    if ((lateTranscripts && !(rule && rule.late_transcripts) || lateAudio && !(rule && rule.late_audio)) &&
+      !confirm(t("Transcripts and recovered audio will be added to this station's public Archive.org items. Continue?"))) return;
+    const uploadClips = upload && $("daily-upload-clips").checked;
+    if (uploadClips && !(rule && rule.upload_clips) &&
+      !confirm(t("Every finished clip of this station will be uploaded to Archive.org and become public. Continue?"))) return;
     await request("/api/daily-archive/rules", "POST", {
       station_id: Number($("daily-station").value), enabled: $("daily-enabled").checked, upload,
       item_prefix: $("daily-prefix").value, format: $("daily-format").value, first_day: $("daily-first").value,
-      delete_after_verify: upload && $("daily-delete").checked, rights_confirmed: upload && $("daily-rights").checked
+      delete_after_verify: copies && $("daily-delete").checked, delete_recordings: copies && $("daily-delete-recordings").checked,
+      rights_confirmed: upload && $("daily-rights").checked, destinations,
+      password: $("daily-password-field").hidden ? "" : $("daily-password").value,
+      period, update_metadata: upload && $("daily-update-metadata").checked, late_transcripts: lateTranscripts, late_audio: lateAudio,
+      skip_partial: upload && $("daily-skip-partial").checked, upload_clips: uploadClips,
+      upload_indexes: $("daily-upload-indexes").checked
     });
+    $("daily-password").value = "";
     notice(t("Daily archive settings saved."));
     await loadDaily();
+    fillDailyForm();
+  } catch (err) { notice(err.message); }
+});
+
+function destinationName(name) {
+  if (name === "archiveorg") return "Archive.org";
+  return name === "ftp" ? "FTP" : "S3";
+}
+
+// copySource describes a copy's source for the table.
+function copySource(source) {
+  const [kind, id] = String(source).split(":");
+  if (kind === "export") return t("Clip {id}", { id });
+  if (kind === "segment") return t("Segment {id}", { id });
+  if (kind === "index") return t("Archive index");
+  return t("Day file");
+}
+
+async function deleteRemoteCopy(copy) {
+  let confirmed = false;
+  for (;;) {
+    const answer = await confirmDestructive({
+      message: t("Delete the copy {name} at {destination}? This cannot be undone.", { name: copy.target, destination: destinationName(copy.destination) }),
+      extra: confirmed ? t("This is the only copy left; delete it anyway") : "",
+      password: "always" });
+    if (!answer) return;
+    if (confirmed && !answer.extra) return;
+    try {
+      await request(`/api/destination-uploads/${encodeURIComponent(copy.id)}/delete-remote`, "POST",
+        { password: answer.password, last_copy_confirmed: confirmed && answer.extra });
+      notice(t("The remote copy will be deleted."));
+      await loadDestinations();
+      return;
+    } catch (err) {
+      if (!confirmed && err.message === t("This is the only remaining copy")) { confirmed = true; continue; }
+      throw err;
+    }
+  }
+}
+
+async function loadDestinations() {
+  const [state, uploads] = await Promise.all([request("/api/destinations"), request("/api/uploads")]);
+  destinationList = state.destinations || [];
+  const configured = destinationList.filter((d) => d.configured);
+  $("destinations-state").textContent = configured.length
+    ? t("Configured: {list}.", { list: configured.map((d) => d.label || destinationName(d.name)).join(", ") })
+    : t("No private destination is configured.");
+  updateOptions($("send-destination"), configured.map((d) => [d.name, d.label || destinationName(d.name)]));
+  const admin = currentUser && currentUser.role === "admin";
+  for (const field of $("send-form").querySelectorAll("input,select,button")) field.disabled = !configured.length || !admin;
+  const rows = $("upload-rows");
+  if (rows.contains(document.activeElement)) return;
+  rows.replaceChildren();
+  for (const copy of uploads.uploads || []) {
+    if (copy.destination === "archiveorg") continue;
+    const row = document.createElement("tr");
+    cell(row, destinationName(copy.destination));
+    cell(row, copySource(copy.source));
+    cell(row, copy.target);
+    let status = t(copy.status);
+    if (copy.verify_grade) status += ` (${t(copy.verify_grade)})`;
+    if (copy.local_state && copy.local_state !== "kept") status += ` · ${t("local copy: {state}", { state: t(copy.local_state) })}`;
+    cell(row, copy.error ? `${status}: ${t(copy.error)}` : status);
+    const actions = cell(row, "");
+    if (admin) {
+      const act = (label, action) => button(label, async () => {
+        await request(`/api/destination-uploads/${encodeURIComponent(copy.id)}/${action}`, "POST", {});
+        await loadDestinations();
+      });
+      if (copy.status === "failed") actions.append(act(t("Retry"), "retry"), " ");
+      if (copy.status === "pending" || copy.status === "failed") actions.append(act(t("Cancel"), "cancel"), " ");
+      if (copy.status === "verified" && copy.local_state === "removed" && copy.source.startsWith("export:")) {
+        actions.append(act(t("Restore"), "restore"), " ");
+      }
+      if (["verified", "failed", "uncertain"].includes(copy.status) && !["removing", "restoring"].includes(copy.local_state)) {
+        actions.append(button(t("Delete remote copy"), () => deleteRemoteCopy(copy)));
+      }
+    }
+    rows.appendChild(row);
+  }
+}
+
+$("send-type").addEventListener("change", () => {
+  const segment = $("send-type").value === "segment";
+  $("send-clip-field").hidden = segment;
+  $("send-segment-field").hidden = !segment;
+  $("send-move-field").hidden = segment;
+  if (segment) $("send-move").checked = false;
+  $("send-password-field").hidden = !$("send-move").checked;
+});
+$("send-move").addEventListener("change", () => { $("send-password-field").hidden = !$("send-move").checked; });
+$("send-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const segment = $("send-type").value === "segment";
+    const selected = segment ? $("send-segment").value : $("send-clip").value;
+    if (!selected) throw new Error(segment ? t("Load a timeline and choose a finalized segment.") : t("Choose a finished clip."));
+    const body = { destination: $("send-destination").value };
+    if (!segment) { body.move = $("send-move").checked; body.password = $("send-password").value; }
+    await request(segment ? `/api/segments/${encodeURIComponent(selected)}/send` : `/api/exports/${encodeURIComponent(selected)}/send`, "POST", body);
+    $("send-password").value = "";
+    notice(t("The copy has been queued."));
+    await loadDestinations();
+  } catch (err) { notice(err.message); }
+});
+
+// ---- Uploads and Archive.org ----
+
+const uploadKinds = { clip: "Clip", segment: "Segment", daily: "Day file", index: "Index file", copy: "Private copy" };
+
+function uploadTime(iso) {
+  return iso ? new Date(iso).toLocaleString() : "—";
+}
+
+// openDailyRule shows the daily archive rule form for a station.
+function openDailyRule(stationId) {
+  $("daily-station").value = String(stationId);
+  fillDailyForm();
+  $("daily-form").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("daily-station").focus();
+}
+
+// uploadKindLabels name the kinds of files counted per station in the
+// uploads overview.
+const uploadKindLabels = { audio: "Audio", notes: "Notes", transcript: "Transcript", subtitles: "Subtitles", summary: "Summary",
+  translation: "Translation", meta: "Metadata files", index: "Archive index", titlelog: "Title logs", clip: "Clips", segment: "Segments" };
+
+async function loadUploads() {
+  const data = await request("/api/uploads/overview");
+  const queue = data.queue || {};
+  const account = data.account;
+  const accountLines = [];
+  if (account) {
+    accountLines.push(t(account.keys_set ? "Archive.org keys are set." : "Archive.org keys are not set."));
+    if (account.restart_pending) accountLines.push(t("Saved settings wait to be applied."));
+    if (account.last_check) {
+      const state = account.last_check.failed ? t("the check failed") : account.last_check.over_limit ? t("over the limit") : t("within the limit");
+      accountLines.push(t("Last check_limit: {time}, {state}.", { time: uploadTime(account.last_check.at), state }));
+    }
+    const configured = (data.destinations || []).filter((d) => d.configured).map((d) => d.label || destinationName(d.name));
+    accountLines.push(configured.length ? t("Private copies: {list}.", { list: configured.join(", ") }) : t("No private copy destination is configured."));
+  }
+  if (data.paused) accountLines.push(t(queue.reason === "paused_manual" ? "Archive.org uploads are paused by an administrator." : "The Archive.org queue is paused because the keys were rejected."));
+  $("uploads-account").textContent = accountLines.join(" ");
+  $("uploads-account-actions").hidden = !account || !data.archive_configured;
+  $("uploads-pause").hidden = Boolean(data.paused);
+  $("uploads-resume").hidden = !data.paused;
+  const queueLines = [t("Archive.org queue: {pending} waiting, {uploading} uploading, {verifying} waiting for verification, {unverified} unverified, {failed} failed.",
+    { pending: queue.pending || 0, uploading: queue.uploading || 0, verifying: queue.verifying || 0, unverified: queue.unverified || 0, failed: (queue.failed || 0) + (queue.conflict || 0) })];
+  if (queue.next_allowed_at) queueLines.push(t("Next Archive.org upload: {time} ({reason}).", { time: uploadTime(queue.next_allowed_at), reason: t(queueReasons[queue.reason] || queue.reason) }));
+  if (queue.daily_file_cap) queueLines.push(t("Archive.org files today: {count} of {limit}.", { count: queue.files_today || 0, limit: queue.daily_file_cap }));
+  if (!data.archive_configured) queueLines.push(t("Archive.org is not configured on the server."));
+  $("uploads-queue").textContent = queueLines.join(" ");
+  const bytes = $("uploads-bytes");
+  bytes.replaceChildren();
+  for (const b of data.bytes || []) {
+    const row = document.createElement("tr");
+    cell(row, destinationName(b.destination));
+    cell(row, formatBytes(b.today));
+    cell(row, formatBytes(b.last_30_days));
+    bytes.appendChild(row);
+  }
+  const stations = $("uploads-stations");
+  if (!stations.contains(document.activeElement)) {
+    stations.replaceChildren();
+    for (const u of data.stations || []) {
+      const row = document.createElement("tr");
+      cell(row, u.parent_id ? "↳ " + u.name : u.name);
+      cell(row, u.local_only ? t("local only") : u.destinations.map(destinationName).join(" + "));
+      const frequency = [];
+      if (u.frequency === "day") frequency.push(t("daily, {hours} h after the day ends", { hours: data.grace_hours }));
+      if (u.frequency === "hour") frequency.push(t("hourly, {minutes} min after the hour ends", { minutes: data.hour_grace_minutes }));
+      if (u.clips) frequency.push(t("clips uploaded automatically"));
+      cell(row, frequency.join("; ") || "—");
+      cell(row, u.has_rule ? [t(u.format === "flac" ? "FLAC" : u.format === "original" ? "recorded codec" : "automatic"), u.item_prefix].filter(Boolean).join(" · ") : "—");
+      const extras = cell(row, u.has_rule ? [u.update_metadata ? t("description updates") : "", u.upload_indexes ? t("metadata and index files") : "",
+        u.late_transcripts ? t("transcripts, summaries and translations") : ""].filter(Boolean).join(", ") || t("none") : "—");
+      const files = (u.files || []).filter((f) => f.uploaded > 0 || f.waiting > 0);
+      if (files.length) {
+        const detail = document.createElement("div");
+        detail.className = "muted";
+        detail.textContent = files.map((f) => t("{kind}: {uploaded} uploaded, {waiting} waiting", { kind: t(uploadKindLabels[f.kind] || f.kind), uploaded: f.uploaded, waiting: f.waiting })).join("; ");
+        extras.appendChild(detail);
+      }
+      cell(row, u.delete_recordings ? t("recordings deleted after verification") : u.delete_day_files ? t("day files deleted after verification") : t("everything kept"));
+      cell(row, uploadTime(u.last_upload));
+      const next = cell(row, uploadTime(u.next_upload));
+      if (u.next_reason) next.textContent += ` (${t(u.next_reason === "paused" ? "paused" : u.next_reason === "cap_reached" ? "usage cap reached" : "pacing")})`;
+      cell(row, String(u.failures || 0));
+      const actions = cell(row, "");
+      if (isAdmin()) actions.appendChild(button(t("Edit"), () => openDailyRule(u.station_id)));
+      stations.appendChild(row);
+    }
+  }
+  const recent = $("uploads-recent");
+  recent.replaceChildren();
+  for (const item of data.recent || []) {
+    const li = document.createElement("li");
+    const link = document.createElement("a");
+    link.href = `https://archive.org/details/${encodeURIComponent(item.item_id)}`;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = item.item_id;
+    li.append(link, ` – ${uploadTime(item.at)}`);
+    recent.appendChild(li);
+  }
+  if (!recent.children.length) {
+    const li = document.createElement("li");
+    li.textContent = t("No verified Archive.org upload yet.");
+    recent.appendChild(li);
+  }
+  const failures = $("uploads-failures");
+  if (failures.contains(document.activeElement)) return;
+  failures.replaceChildren();
+  for (const f of data.failures || []) {
+    const row = document.createElement("tr");
+    cell(row, t(uploadKinds[f.kind] || f.kind));
+    cell(row, f.target);
+    cell(row, f.error ? t(f.error) : t(f.status));
+    cell(row, uploadTime(f.updated_at));
+    const actions = cell(row, "");
+    if (isAdmin()) {
+      if (f.retry) actions.append(button(t("Retry"), async () => {
+        await request(`/api/uploads/jobs/${encodeURIComponent(f.id)}/retry`, "POST", {});
+        notice(t("Queued again."));
+        await loadUploads();
+      }), " ");
+      if (f.skip) actions.append(button(t("Skip"), async () => {
+        if (!confirm(t("Skip this upload? Local files are kept."))) return;
+        await request(`/api/uploads/jobs/${encodeURIComponent(f.id)}/skip`, "POST", {});
+        notice(t("Skipped; local files are kept."));
+        await loadUploads();
+      }));
+    }
+    failures.appendChild(row);
+  }
+}
+
+$("uploads-pause").addEventListener("click", async () => {
+  try {
+    if (!confirm(t("Pause all Archive.org uploads until you resume them?"))) return;
+    await request("/api/archiveorg/pause", "POST", {});
+    await loadUploads();
+  } catch (err) { notice(err.message); }
+});
+$("uploads-resume").addEventListener("click", async () => {
+  try {
+    await request("/api/archiveorg/resume", "POST", {});
+    await loadUploads();
   } catch (err) { notice(err.message); }
 });
 
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM(), loadDestinations(), loadUsage()]); await loadDaily(); await loadUploads(); await loadManagement(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
 
+// applyStationLink opens a shared link: ?station=ID, optionally with
+// date=YYYY-MM-DD (the day to load) and t=RFC3339 (the moment to point at,
+// without starting playback).
 async function applyStationLink() {
-  const station = new URLSearchParams(location.search).get("station");
+  const query = new URLSearchParams(location.search);
+  const station = query.get("station");
   if (station && /^[1-9][0-9]*$/.test(station) &&
       Array.from($("station-select").options).some((option) => option.value === station)) {
-    $("station-select").value = station;
+    if ($("station-select").value !== station) {
+      $("station-select").value = station;
+      $("station-select").dispatchEvent(new Event("change"));
+    }
+    const date = query.get("date");
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(`${date}T00:00:00Z`))) $("day").value = date;
     await loadTimeline();
+    const moment = query.get("t");
+    const pattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+    const ms = moment && pattern.test(moment) ? Date.parse(moment) : NaN;
+    if (Number.isFinite(ms)) {
+      setInstantInput($("play-time"), ms);
+      if (timeline) timeline.setCursor(ms);
+    }
   }
 }
 
@@ -577,6 +1538,8 @@ $("login-form").addEventListener("submit", async (event) => {
     const data = await request("/api/auth/login", "POST", { identifier: $("identifier").value, password: $("password").value });
     $("password").value = "";
     $("identity").textContent = t("Logged in: {identifier}", { identifier: data.user.identifier });
+    currentUser = data.user;
+  showSettingsFor(data.user);
     $("login-section").hidden = true;
     $("app").hidden = false;
     authenticated = true;
@@ -602,21 +1565,163 @@ $("credentials-form").addEventListener("submit", async (event) => {
   } catch (err) { notice(err.message); }
 });
 
+// ---- Stream finder ----
+// finderState keeps the last request and everything it found, so "Check
+// more" can continue it. finderHint is the page scanned last for the station
+// being edited, sent with name searches for that station only; the server
+// uses it only when the search is about that site.
+const finderState = { body: null, candidates: [], result: null, busy: false };
+let finderHint = null;
+
+// finderStationKey identifies the station in the form ("" for a new one).
+function finderStationKey() {
+  return $("station-form").dataset.edit || "";
+}
+
+// Where a candidate address came from, as the server names it.
+function finderSource(found) {
+  switch (found) {
+    case "audio tag": return t("audio tag");
+    case "source tag": return t("source tag");
+    case "video tag": return t("video tag");
+    case "player setting": return t("player setting");
+    case "player script": return t("player script");
+    case "embedded player": return t("embedded player");
+    case "link": return t("link");
+    case "page text": return t("page text");
+    case "playlist": return t("playlist");
+    case "given address": return t("given address");
+    case "mount in a status address": return t("mount in a status address");
+    case "player page": return t("player page");
+    case "site script": return t("site script");
+    case "status data": return t("status data");
+    default: return found || "";
+  }
+}
+
+// hlsCodecName names the audio codec of an HLS CODECS attribute.
+function hlsCodecName(codecs) {
+  const first = (codecs || "").split(",")[0].trim().toLowerCase();
+  return { "mp4a.40.2": "AAC", "mp4a.40.5": "HE-AAC", "mp4a.40.29": "HE-AACv2", "mp4a.40.34": "MP3", "mp4a.6b": "MP3", "opus": "Opus", "flac": "FLAC", "ac-3": "AC-3", "ec-3": "E-AC-3" }[first] || first.toUpperCase();
+}
+
+function finderCodec(c) {
+  if (c.kind === "hls") return hlsCodecName(c.codec);
+  return c.codec ? codecName(c.codec, c.profile) : "";
+}
+
+function finderKbit(rate) {
+  return `${Math.round(rate / 1000)} kbit/s`;
+}
+
+// describeCandidate lists format, quality and origin of one candidate.
 function describeCandidate(c) {
   const parts = [];
   parts.push(t({ audio: "audio stream", hls: "HLS", playlist: "playlist", page: "web page" }[c.kind] || "unknown"));
-  if (c.codec) parts.push(c.codec.toUpperCase());
+  if (c.directory) parts.push(...describeChannel(c));
+  let codec = finderCodec(c);
+  if (codec && c.container === "ogg") codec = t("{codec} in Ogg", { codec });
+  if (codec) parts.push(codec);
+  if (/^flac$/i.test(c.codec || "")) parts.push(t("lossless"));
   const rate = c.bit_rate || c.directory_bit_rate;
-  if (rate) parts.push(`${Math.round(rate / 1000)} kbit/s${c.bit_rate ? "" : " " + t("(per directory)")}`);
+  if (rate) parts.push(finderKbit(rate) + (c.bit_rate ? "" : " " + t("(per directory)")));
+  else if (c.verified) parts.push(t("bit rate unknown"));
+  if (c.kind === "hls" && c.variants && c.variants.length > 1) {
+    parts.push(t("{n} variants: {rates}", { n: c.variants.length, rates: c.variants.map((v) => v.bit_rate ? Math.round(v.bit_rate / 1000) : "?").join(" / ") + " kbit/s" }));
+  }
   if (c.channels) parts.push(c.channels === 1 ? t("mono") : c.channels === 2 ? t("stereo") : t("{n} channels", { n: c.channels }));
   if (c.sample_rate) parts.push(`${c.sample_rate / 1000} kHz`);
+  if (c.directory_codec && c.codec && c.kind !== "hls" && c.directory_codec.toLowerCase() !== c.codec.toLowerCase()) {
+    parts.push(t("the directory says {codec}", { codec: c.directory_codec }));
+  }
   if (c.verified) parts.push(c.live ? t("live, verified") : t("verified"));
-  if (c.country) parts.push(c.country);
-  parts.push(t("found in: {where}", { where: t(c.found) }));
+  parts.push(t("found in: {where}", { where: finderSource(c.found) }));
   return parts.join(" · ");
 }
 
-function showFinderResult(data) {
+// finderTitles says whether track titles can be read from the stream.
+function finderTitles(c) {
+  const sample = c.metadata_sample ? ` “${c.metadata_sample}”` : "";
+  switch (c.metadata) {
+    case "icy": return t("Track titles: yes") + sample;
+    case "icy-empty": return t("Track titles: sent, but empty");
+    case "icy-station": return t("Track titles: only the station name or address") + sample;
+    case "icy-unknown": return t("Track titles: announced, none seen during the check");
+    case "ogg": return t("Track titles in Ogg comments; OASA records ICY titles only") + sample;
+    case "hls-daterange": return t("Track titles in the HLS playlist; OASA records ICY titles only");
+    case "hls-id3": return t("Track titles in HLS ID3 tags; OASA records ICY titles only");
+    case "none": return t("Track titles: none");
+    default: return "";
+  }
+}
+
+function finderStream(c) {
+  return c.verified && (c.kind === "audio" || c.kind === "hls");
+}
+
+function finderHost(raw) {
+  try { return new URL(raw).hostname; } catch { return raw; }
+}
+
+function finderVariant(c, groupName) {
+  const item = document.createElement("li");
+  const head = document.createElement("strong");
+  const rate = c.bit_rate || c.directory_bit_rate;
+  head.textContent = [finderCodec(c), rate ? finderKbit(rate) : ""].filter(Boolean).join(" ") || t("stream");
+  const address = document.createElement("code");
+  address.textContent = c.url;
+  const details = document.createElement("small");
+  details.textContent = describeCandidate(c) + (c.problem ? ` · ${t(c.problem)}` : "");
+  item.append(head, " ", address, details);
+  const titles = finderTitles(c);
+  if (titles) {
+    const line = document.createElement("small");
+    line.className = c.metadata === "icy" ? "finder-titles ok" : "finder-titles";
+    line.textContent = titles;
+    item.appendChild(line);
+  }
+  if (c.alternates && c.alternates.length) {
+    const line = document.createElement("small");
+    line.textContent = t("Also reachable as: {list}", { list: c.alternates.join(", ") });
+    item.appendChild(line);
+  }
+  item.appendChild(button(t("Use"), () => {
+    const form = $("station-form");
+    form.elements.stream_url.value = c.url;
+    // Only a real station name is filled in, never an address fragment.
+    if (!form.elements.name.value && groupName) form.elements.name.value = groupName;
+    notice(t("Stream address filled in; save the station."));
+    form.elements.stream_url.focus();
+  }));
+  if (!$("extra-stream").hidden) {
+    item.appendChild(button(t("Add as extra stream"), () => {
+      $("extra-url").value = c.url;
+      $("extra-label").value = [finderCodec(c), rate ? `${Math.round(rate / 1000)}k` : ""].filter(Boolean).join(" ").slice(0, 40) || "extra";
+      $("extra-label").focus();
+    }));
+  }
+  if (c.stream_server && typeof observerMountsButton === "function") item.appendChild(observerMountsButton(c.url));
+  return item;
+}
+
+function finderOther(c) {
+  const item = document.createElement("li");
+  const title = document.createElement("strong");
+  title.textContent = c.name || c.label || finderHost(c.url);
+  const address = document.createElement("code");
+  address.textContent = c.url;
+  const details = document.createElement("small");
+  details.textContent = c.kind === "metadata"
+    ? t("Now-playing or station data (not audio)") + " · " + t("found in: {where}", { where: finderSource(c.found) })
+    : describeCandidate(c) + (c.problem ? ` · ${t(c.problem)}` : "");
+  item.append(title, " ", address, details);
+  return item;
+}
+
+// renderFinder shows working streams grouped by channel, with the bit rate
+// variants of a channel side by side, and everything else folded away.
+function renderFinder() {
+  const data = finderState.result;
   const box = $("finder-results");
   box.replaceChildren();
   for (const text of data.notes || []) {
@@ -624,49 +1729,106 @@ function showFinderResult(data) {
     p.textContent = t(text);
     box.appendChild(p);
   }
-  if (!data.candidates.length) {
+  if (data.query) {
+    const p = document.createElement("p");
+    p.textContent = t("Searched the directories for: {name}", { name: data.query });
+    box.appendChild(p);
+  }
+  if (data.hint) {
+    const p = document.createElement("p");
+    p.textContent = t("Hits related to {site} are ranked first.", { site: data.hint });
+    box.appendChild(p);
+  }
+  const streams = finderState.candidates.filter(finderStream);
+  const others = finderState.candidates.filter((c) => !finderStream(c));
+  if (!finderState.candidates.length) {
     const p = document.createElement("p");
     p.textContent = t("No results.");
     box.appendChild(p);
   }
+  // Stations of different countries may share a name: group by both.
+  const groups = new Map();
+  for (const c of streams) {
+    const name = c.group || c.name || c.label || finderHost(c.url);
+    const key = `${name}\u0000${c.country || ""}`;
+    if (!groups.has(key)) groups.set(key, { name, members: [] });
+    groups.get(key).members.push(c);
+  }
   const list = document.createElement("ul");
   list.className = "finder-list";
-  for (const c of data.candidates) {
+  if (groups.size > 4) {
+    const filter = document.createElement("input");
+    filter.type = "search";
+    filter.className = "finder-filter";
+    filter.placeholder = t("Filter the results");
+    filter.setAttribute("aria-label", t("Filter the results"));
+    filter.addEventListener("input", () => {
+      const query = filter.value.trim().toLowerCase();
+      for (const item of list.children) item.hidden = Boolean(query) && !item.dataset.search.includes(query);
+    });
+    const count = document.createElement("small");
+    count.textContent = t("{n} channels or stations found", { n: groups.size });
+    box.append(filter, count);
+  }
+  for (const { name, members } of groups.values()) {
+    // Channels of one directory station keep the directory's channel order;
+    // other variants go from the highest bit rate down.
+    const channels = members.every((c) => c.directory && c.directory.station_id === members[0].directory.station_id);
+    members.sort((a, b) => channels ? a.directory.channel - b.directory.channel
+      : (b.bit_rate || b.directory_bit_rate || 0) - (a.bit_rate || a.directory_bit_rate || 0));
     const item = document.createElement("li");
+    item.className = "finder-group";
+    item.dataset.search = [name, ...members.map((c) => `${c.name || ""} ${c.url} ${c.country || ""}`)].join(" ").toLowerCase();
     const title = document.createElement("strong");
-    title.textContent = c.name || new URL(c.url).hostname;
-    const address = document.createElement("code");
-    address.textContent = c.url;
-    const details = document.createElement("small");
-    details.textContent = describeCandidate(c) + (c.problem ? ` · ${t(c.problem)}` : "");
-    item.append(title, " ", address, details);
-    if (c.verified) {
-      item.appendChild(button(t("Use"), () => {
-        const form = $("station-form");
-        form.elements.stream_url.value = c.url;
-        if (!form.elements.name.value && c.name) form.elements.name.value = c.name;
-        notice(t("Stream address filled in; save the station."));
-        form.elements.stream_url.focus();
-      }));
-      if (!$("extra-stream").hidden) {
-        item.appendChild(button(t("Add as extra stream"), () => {
-          $("extra-url").value = c.url;
-          $("extra-label").value = [c.codec ? c.codec.toUpperCase() : "", c.bit_rate ? `${Math.round(c.bit_rate / 1000)}k` : ""].filter(Boolean).join(" ") || "extra";
-          $("extra-label").focus();
-        }));
-      }
-    }
-    if (c.homepage) {
+    title.textContent = name;
+    item.appendChild(title);
+    const facts = [];
+    const country = members.find((c) => c.country);
+    if (country) facts.push(country.country);
+    if (members.some((c) => c.same_site)) facts.push(t("served from the station's own domain"));
+    if (members.length > 1) facts.push(t("{n} variants", { n: members.length }));
+    if (members.some((c) => c.directory)) facts.push(t("listed on onlinestream.live"));
+    if (facts.length) item.append(" ", facts.join(" · "));
+    const homepage = members.find((c) => c.homepage);
+    if (homepage) {
       const link = document.createElement("a");
-      link.href = c.homepage;
+      link.href = homepage.homepage;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
       link.textContent = t("Station page");
-      item.appendChild(link);
+      item.append(" ", link);
     }
+    const variants = document.createElement("ul");
+    variants.className = "finder-variants";
+    // The group name fills the station name only when it comes from a
+    // station name, not from an address.
+    const stationName = members.some((c) => c.name) ? name : "";
+    for (const c of members) variants.appendChild(finderVariant(c, stationName));
+    item.appendChild(variants);
     list.appendChild(item);
   }
   box.appendChild(list);
+  if (data.unchecked) {
+    box.appendChild(finderButton(t("Check {n} more addresses", { n: data.unchecked }), () => runFinder("more")));
+  }
+  if (others.length) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = t("{n} other addresses (not audio, or not working)", { n: others.length });
+    const rest = document.createElement("ul");
+    rest.className = "finder-list";
+    for (const c of others) rest.appendChild(finderOther(c));
+    details.append(summary, rest);
+    box.appendChild(details);
+  }
+  if (finderState.body && finderState.body.page_url && !streams.length) {
+    box.appendChild(finderButton(t("Search the directories for this site"), () => {
+      let site = finderState.body.page_url;
+      try { site = new URL(site).origin + "/"; } catch { /* keep the address as typed */ }
+      $("finder-input").value = site;
+      return runFinder("search");
+    }));
+  }
   if (data.links && data.links.length) {
     const p = document.createElement("p");
     p.textContent = t("Manual search in your browser:") + " ";
@@ -683,21 +1845,83 @@ function showFinderResult(data) {
   }
 }
 
+// finderButton is a button of the finder results; like the search buttons,
+// it is disabled while a finder request runs.
+function finderButton(label, action) {
+  const b = button(label, action);
+  b.classList.add("finder-action");
+  b.disabled = finderState.busy;
+  return b;
+}
+
+function setFinderBusy(busy) {
+  finderState.busy = busy;
+  for (const b of [$("finder-page"), $("finder-search"), ...document.querySelectorAll("#finder-results .finder-action")]) b.disabled = busy;
+}
+
+const finderNoStreamNote = "No working stream address was found on the page or on the player pages it links to. Addresses that the page loads later with JavaScript cannot be seen; try the directories.";
+
+function showFinderResult(data, append) {
+  if (!append) finderState.candidates = [];
+  const seen = new Set(finderState.candidates.map((c) => c.url));
+  for (const c of data.candidates || []) {
+    if (!seen.has(c.url)) { seen.add(c.url); finderState.candidates.push(c); }
+  }
+  // A later batch keeps the notes of the earlier ones; the "nothing found"
+  // note goes once any batch found a working stream.
+  if (append && finderState.result) {
+    const notes = [...(finderState.result.notes || [])];
+    for (const note of data.notes || []) if (!notes.includes(note)) notes.push(note);
+    data = { ...finderState.result, ...data, notes };
+  }
+  if (finderState.candidates.some(finderStream)) data = { ...data, notes: (data.notes || []).filter((note) => note !== finderNoStreamNote) };
+  finderState.result = data;
+  renderFinder();
+}
+
+// A custom User-Agent is at most 256 printable ASCII characters; the server
+// checks it again.
+function validUserAgent(value) {
+  return /^[ -~]{0,256}$/.test(value);
+}
+
 async function runFinder(mode) {
-  const value = $("finder-input").value.trim();
-  if (!value) throw new Error(t("Enter a web page or station name."));
-  const asPage = mode === "page" || (mode === "auto" && /^https?:\/\//i.test(value));
-  if (asPage && !/^https?:\/\//i.test(value)) throw new Error(t("The web page address must start with http:// or https://."));
-  const buttons = [$("finder-page"), $("finder-search")];
-  buttons.forEach((b) => { b.disabled = true; });
-  $("finder-results").textContent = t("Searching; this can take up to half a minute…");
+  if (finderState.busy) return;
+  const more = mode === "more";
+  let body;
+  if (more) {
+    if (!finderState.body || !finderState.result) return;
+    body = { ...finderState.body, offset: finderState.result.next_offset };
+  } else {
+    const value = $("finder-input").value.trim();
+    if (!value) throw new Error(t("Enter a web page or station name."));
+    const asPage = mode === "page" || (mode === "auto" && /^https?:\/\//i.test(value));
+    if (!validUserAgent($("station-user-agent").value.trim())) throw new Error(t("The User-Agent may contain only printable ASCII characters, at most 256."));
+    if (asPage && !/^https?:\/\//i.test(value)) throw new Error(t("The web page address must start with http:// or https://."));
+    // The form's User-Agent is used for the page and the candidate streams,
+    // never for the directory services.
+    const ua = $("station-user-agent").value.trim();
+    body = asPage ? { page_url: value } : { query: value };
+    if (!asPage && finderHint && finderHint.station === finderStationKey()) body.hint_url = finderHint.page;
+    if (ua) body.user_agent = ua;
+  }
+  setFinderBusy(true);
+  const status = document.createElement("p");
+  status.textContent = t("Searching; this can take up to half a minute…");
+  if (more) $("finder-results").appendChild(status);
+  else $("finder-results").replaceChildren(status);
   try {
-    showFinderResult(await request("/api/stream-finder", "POST", asPage ? { page_url: value } : { query: value }));
+    const data = await request("/api/stream-finder", "POST", body);
+    if (!more) finderState.body = body;
+    // Only a page that was scanned successfully becomes the hint.
+    if (body.page_url && !more) finderHint = { page: body.page_url, station: finderStationKey() };
+    setFinderBusy(false);
+    showFinderResult(data, more);
   } catch (err) {
-    $("finder-results").textContent = "";
+    status.remove();
     throw err;
   } finally {
-    buttons.forEach((b) => { b.disabled = false; });
+    setFinderBusy(false);
   }
 }
 
@@ -715,28 +1939,315 @@ $("station-form").addEventListener("submit", async (event) => {
   const data = new FormData(form);
   try {
     const editing = form.dataset.edit;
+    const userAgent = String(data.get("user_agent") || "").trim();
+    if (!validUserAgent(userAgent)) throw new Error(t("The User-Agent may contain only printable ASCII characters, at most 256."));
     const retention = data.has("retention_enabled");
     if (retention && !form.dataset.retentionWas &&
         !confirm(t("Recordings older than {days} days can be deleted if the operator has enabled deletion. Deletion cannot be undone. Continue?", { days: data.get("retention_days") }))) return;
-    await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
+    const lat = String(data.get("latitude") || "").trim();
+    const lon = String(data.get("longitude") || "").trim();
+    if ((lat === "") !== (lon === "")) throw new Error(t("Enter both coordinates or neither."));
+    const country = String(data.get("country") || "").trim().toUpperCase();
+    if (country && !/^[A-Z]{2}$/.test(country)) throw new Error(t("The country must be a two-letter ISO code, such as HU."));
+    const location = { name: String(data.get("location") || "").trim(), country,
+      lat: lat === "" ? null : Number(lat), lon: lon === "" ? null : Number(lon) };
+    const titleIgnore = String(data.get("title_ignore") || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (titleIgnore.length > 20) throw new Error(t("At most 20 ignore patterns."));
+    for (const pattern of titleIgnore) {
+      try { new RegExp(pattern, "i"); } catch { throw new Error(t("Not a valid regular expression: {pattern}", { pattern })); }
+    }
+    const saved = await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
       segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
-      auto_start: data.has("auto_start"), retention_enabled: retention
+      password: $("station-password-field").hidden ? "" : $("station-password").value,
+      auto_start: data.has("auto_start"), retention_enabled: retention, user_agent: userAgent,
+      timezone: canonicalZone(data.get("timezone")), location,
+      capture: data.get("capture") || "audio", metadata_log: data.get("metadata_log") || "timestamps",
+      title_order: data.get("title_order") || "artist-title", title_ignore: titleIgnore
     });
+    document.dispatchEvent(new CustomEvent("oasa:station-saved", { detail: { id: editing ? Number(editing) : saved.id, created: !editing } }));
     resetStationForm();
     notice(editing ? t("Station saved; the change takes effect at the next start.") : t("Station saved; recording can be started separately."));
     await loadStations();
   } catch (err) { notice(err.message); }
 });
 
+
+// ---- Settings (admins) ----
+function showSettingsFor(user) {
+  const admin = user && user.role === "admin";
+  $("settings-section").hidden = !admin;
+  $("epg-details").hidden = !admin;
+  $("backup-details").hidden = !admin;
+  $("manage-section").hidden = !admin;
+  $("manage-from-timeline").hidden = !admin;
+  if (admin) loadSettings().catch(() => {});
+}
+
+let settingsData = null;
+
+function settingSourceText(item) {
+  if (item.bootstrap || item.locked) return t("environment only");
+  return { web: t("saved here"), environment: t("from environment"), default: t("default") }[item.source] || item.source;
+}
+
+function settingInput(item) {
+  const id = `setting-${item.key}`;
+  let input;
+  if (item.kind === "bool") {
+    input = document.createElement("select");
+    for (const [value, label] of [["true", t("on")], ["false", t("off")]]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      input.appendChild(option);
+    }
+    input.value = item.value === "true" ? "true" : "false";
+  } else if (item.kind === "choice") {
+    input = document.createElement("select");
+    for (const choice of item.choices) {
+      const option = document.createElement("option");
+      option.value = choice;
+      option.textContent = choice || t("off");
+      input.appendChild(option);
+    }
+    input.value = item.value || item.default;
+  } else {
+    input = document.createElement("input");
+    input.autocomplete = "off";
+    if (item.kind === "secret") {
+      input.type = "password";
+      input.autocomplete = "new-password";
+      input.placeholder = item.is_set ? t("set; type to replace") : t("not set");
+      input.value = "";
+    } else {
+      input.value = item.value || "";
+      if (item.default) input.placeholder = item.default;
+    }
+  }
+  input.id = id;
+  input.dataset.key = item.key;
+  input.dataset.initial = input.value;
+  if (item.bootstrap || item.locked) input.disabled = true;
+  return input;
+}
+
+function renderSettings(data) {
+  settingsData = data;
+  const loadError = $("settings-load-error");
+  loadError.hidden = !data.load_error;
+  loadError.textContent = data.load_error ? t(data.load_error) : "";
+  $("settings-pending").hidden = !data.restart_pending;
+  $("settings-apply").disabled = !data.can_apply;
+  const groups = $("settings-groups");
+  if (groups.contains(document.activeElement)) return;
+  groups.replaceChildren();
+  let fieldset = null;
+  let current = "";
+  for (const item of data.settings) {
+    if (item.group !== current) {
+      current = item.group;
+      fieldset = document.createElement("fieldset");
+      fieldset.className = "settings-group";
+      const legend = document.createElement("legend");
+      legend.textContent = t(item.group);
+      fieldset.appendChild(legend);
+      if (item.group === "Telegram") {
+        const panel = document.createElement("div");
+        panel.id = "telegram-panel";
+        fieldset.appendChild(panel);
+      }
+      if (item.group === "Storage destinations") {
+        const panel = document.createElement("div");
+        panel.id = "destinations-panel";
+        fieldset.appendChild(panel);
+      }
+      groups.appendChild(fieldset);
+    }
+    const row = document.createElement("div");
+    row.className = "setting";
+    const label = document.createElement("label");
+    label.htmlFor = `setting-${item.key}`;
+    label.textContent = (item.sensitive ? "🔒 " : "") + t(item.label);
+    const code = document.createElement("code");
+    code.textContent = item.key;
+    label.append(document.createElement("br"), code);
+    const input = settingInput(item);
+    const side = document.createElement("div");
+    const source = document.createElement("span");
+    source.className = "source";
+    source.textContent = settingSourceText(item);
+    side.appendChild(source);
+    if (item.kind === "secret" && item.is_set && !item.bootstrap && !item.locked) {
+      const clear = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.dataset.clear = item.key;
+      clear.append(box, " " + t("clear"));
+      side.appendChild(clear);
+    }
+    if (item.source === "web" && !item.bootstrap && !item.locked) {
+      side.appendChild(button(item.environment_set ? t("Use environment") : t("Use default"), () => saveSettings({ reset: [item.key] })));
+    }
+    row.append(label, input, side);
+    if (item.help) {
+      const help = document.createElement("small");
+      help.textContent = t(item.help);
+      row.appendChild(help);
+    }
+    fieldset.appendChild(row);
+  }
+  loadTelegramPanel().catch(() => {});
+  loadDestinationsPanel().catch(() => {});
+}
+
+async function loadDestinationsPanel() {
+  const panel = $("destinations-panel");
+  if (!panel) return;
+  const data = await request("/api/destinations");
+  panel.replaceChildren();
+  for (const d of data.destinations || []) {
+    const p = document.createElement("p");
+    if (!d.configured) {
+      p.textContent = d.name === "ftp" ? t("FTP: not configured.") : t("S3: not configured.");
+      panel.appendChild(p);
+      continue;
+    }
+    p.textContent = d.encrypted ? `${d.label} · ${t("Encrypted")}` : d.label;
+    if (d.warning) {
+      const warning = document.createElement("span");
+      warning.className = "warning";
+      warning.textContent = t(d.warning);
+      p.append(" ", warning);
+    }
+    const test = button(t("Test connection"), async () => {
+      $("destination-test-result").textContent = t("Testing…");
+      const result = await request(`/api/destinations/${d.name}/test`, "POST", {});
+      const lines = result.steps.map((step) => `${t(step.step)}: ${step.ok ? t("ok") : t("failed")}${step.error ? ` – ${t(step.error)}` : ""}`);
+      if (result.public_read) lines.push(t("Warning: the bucket allows public reads."));
+      $("destination-test-result").textContent = lines.join(" · ");
+    });
+    test.id = `destination-test-${d.name}`;
+    p.append(" ", test);
+    panel.appendChild(p);
+  }
+  const result = document.createElement("p");
+  result.id = "destination-test-result";
+  result.setAttribute("aria-live", "polite");
+  panel.appendChild(result);
+}
+
+async function loadSettings() {
+  renderSettings(await request("/api/settings"));
+}
+
+async function saveSettings(extra) {
+  const values = {};
+  for (const input of $("settings-groups").querySelectorAll("[data-key]")) {
+    if (input.disabled) continue;
+    if (input.value !== input.dataset.initial) values[input.dataset.key] = input.value;
+  }
+  for (const box of $("settings-groups").querySelectorAll("[data-clear]")) {
+    if (box.checked) values[box.dataset.clear] = "";
+  }
+  const body = { values, reset: (extra && extra.reset) || [], password: $("settings-password").value };
+  if (!Object.keys(values).length && !body.reset.length) throw new Error(t("Nothing was changed."));
+  await request("/api/settings", "POST", body);
+  $("settings-password").value = "";
+  notice(t("Settings saved. Apply them to take effect."));
+  await loadSettings();
+}
+
+async function applySettings() {
+  if (!confirm(t("Applying restarts the worker: recordings pause for a few seconds and resume by themselves. Continue?"))) return;
+  const listen = settingsData && settingsData.settings.find((item) => item.key === "OASA_LISTEN");
+  await request("/api/settings/apply", "POST", {});
+  notice(t("Applying the settings…"));
+  for (let i = 0; i < 60; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      await request("/api/auth/me");
+      location.reload();
+      return;
+    } catch { /* still restarting, or the address changed */ }
+  }
+  notice(t("The worker did not answer here. If you changed the listen address, open it: {address}", { address: listen ? listen.value : "" }));
+}
+
+async function loadTelegramPanel() {
+  const panel = $("telegram-panel");
+  if (!panel) return;
+  const data = await request("/api/telegram");
+  panel.replaceChildren();
+  const status = document.createElement("p");
+  if (!data.configured) {
+    status.textContent = t("The bot is off: set a bot token, allowed users and chats, then save and apply.");
+    panel.appendChild(status);
+    return;
+  }
+  const parts = [data.bot ? t("Bot: @{name}", { name: data.bot }) : t("Bot check failed: {error}", { error: data.bot_error || "" }),
+    t("Mode: {mode}", { mode: data.mode })];
+  if (data.webhook) {
+    parts.push(data.webhook.url ? t("Registered webhook: {url}", { url: data.webhook.url }) : t("No webhook is registered."));
+    if (data.webhook.pending_update_count) parts.push(t("{n} updates waiting", { n: data.webhook.pending_update_count }));
+    if (data.webhook.last_error_message) parts.push(t("Last delivery error: {error}", { error: data.webhook.last_error_message }));
+  }
+  status.textContent = parts.join(" · ");
+  panel.appendChild(status);
+  if (data.mode === "webhook") {
+    panel.appendChild(button(t("Register webhook: {url}", { url: data.webhook_url || "?" }), async () => {
+      await request("/api/telegram/webhook", "POST", {});
+      notice(t("Webhook registered."));
+      await loadTelegramPanel();
+    }));
+  }
+  if (data.alerts) {
+    panel.appendChild(button(t("Send test message"), async () => {
+      await request("/api/telegram/test", "POST", {});
+      notice(t("Test message sent to the alert chats."));
+    }));
+  }
+}
+
+$("settings-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveSettings().catch((err) => notice(err.message));
+});
+$("settings-apply").addEventListener("click", () => applySettings().catch((err) => notice(err.message)));
+$("settings-details").addEventListener("toggle", () => {
+  if ($("settings-details").open) loadSettings().catch((err) => notice(err.message));
+});
+
+// updateStationPassword shows the password field when the station change
+// widens automatic deletion: retention newly turned on, or the retention
+// period shortened while it is on. The server asks for the password only
+// when the operator has enabled deletion.
+function updateStationPassword() {
+  const form = $("station-form");
+  const enabled = form.elements.retention_enabled.checked;
+  const was = form.dataset.retentionDaysWas;
+  const lowered = was !== undefined && Number(form.elements.retention_days.value) < Number(was);
+  const widened = enabled && (!form.dataset.retentionWas || lowered);
+  $("station-password-field").hidden = !widened;
+  if (!widened) $("station-password").value = "";
+}
+
+$("retention-enabled").addEventListener("change", updateStationPassword);
+$("retention-days").addEventListener("input", updateStationPassword);
+
 function resetStationForm() {
   const form = $("station-form");
   form.reset();
+  finderHint = null;
   delete form.dataset.edit;
   delete form.dataset.retentionWas;
+  delete form.dataset.retentionDaysWas;
+  $("station-password").value = "";
+  $("station-password-field").hidden = true;
   form.elements.slug.readOnly = false;
   $("extra-stream").hidden = true;
+  $("station-declared-note").hidden = true;
 }
 
 async function addExtraStream() {
@@ -745,9 +2256,13 @@ async function addExtraStream() {
   const label = $("extra-label").value.trim();
   const url = $("extra-url").value.trim();
   if (!label || !/^https?:\/\//i.test(url)) throw new Error(t("Enter a label and an http:// or https:// stream address."));
-  await request(`/api/stations/${parent}/streams`, "POST", { label, stream_url: url, profile: $("extra-profile").value });
+  const body = { label, stream_url: url, profile: $("extra-profile").value };
+  const slug = $("extra-slug").value.trim();
+  if (slug) body.slug = slug;
+  await request(`/api/stations/${parent}/streams`, "POST", body);
   $("extra-label").value = "";
   $("extra-url").value = "";
+  $("extra-slug").value = "";
   notice(t("Extra stream added; it records in parallel and starts and stops with the station."));
   await loadStations();
 }
@@ -771,12 +2286,13 @@ async function loadCapacity() {
     const row = document.createElement("tr");
     cell(row, recorder.name);
     cell(row, t(recorder.state));
-    cell(row, recorder.decision === "copy" ? t("bit-identical copy") : recorder.decision || "–");
+    cell(row, decisionText(recorder.decision) || "–");
     cell(row, recorder.cpu_percent >= 0 ? `${recorder.cpu_percent.toFixed(1)}%` : "–");
     cell(row, recorder.input_kbps ? `${recorder.input_kbps} kbit/s` : "–");
     cell(row, recorder.output_kbps ? `${recorder.output_kbps} kbit/s` : "–");
     rows.appendChild(row);
   }
+  renderLimits(data);
 }
 $("capacity-details").addEventListener("toggle", () => {
   if ($("capacity-details").open) loadCapacity().catch((err) => notice(err.message));
@@ -788,13 +2304,183 @@ $("retention-details").addEventListener("toggle", () => {
   if ($("retention-details").open) loadRetention().catch((err) => notice(err.message));
 });
 
+// ---- Backups and offload (admins) ----
+function formatDuration(seconds) {
+  if (seconds % 3600 === 0) return `${seconds / 3600} h`;
+  if (seconds % 60 === 0) return `${seconds / 60} min`;
+  return `${seconds} s`;
+}
+
+const backupStatusTexts = { verified: "verified", skipped: "unchanged, not uploaded", failed: "failed", pruned: "removed by retention",
+  restored: "restored from this backup", requested: "queued", running: "running" };
+
+async function loadBackups() {
+  const data = await request("/api/backups");
+  const b = data.backup;
+  let state;
+  if (!b.enabled) state = t("Backups are not configured.");
+  else if (b.state === "failing") state = t("Backups are failing: {error}", { error: t(b.error || "details are in the server log") });
+  else {
+    state = t("Backups to {destination} every {interval}, keeping {keep} copies; last successful backup {time}.", {
+      destination: b.destination, interval: formatDuration(b.interval_sec), keep: b.keep,
+      time: b.last_success_at ? formatStamp(b.last_success_at, "UTC") : t("none") });
+    if (b.state === "overdue") state += " " + t("No recent backup.");
+  }
+  const backupState = $("backup-state");
+  backupState.textContent = state;
+  backupState.className = b.state === "failing" || b.state === "overdue" ? "warning" : "";
+  $("backup-run").disabled = !b.enabled || b.running;
+  const rows = $("backup-rows");
+  rows.replaceChildren();
+  for (const item of b.recent || []) {
+    const row = document.createElement("tr");
+    cell(row, formatStamp(item.created_at, "UTC")).title = item.object_key || "";
+    cell(row, formatFileSize(item.size_bytes)).className = "num";
+    cell(row, t(backupStatusTexts[item.status] || item.status));
+    cell(row, item.error ? t(item.error) : item.requested_by);
+    rows.appendChild(row);
+  }
+  const o = data.offload;
+  let offload;
+  if (!o.enabled) offload = t("Offload is not configured.");
+  else {
+    offload = t("Offload to {destination}: {verified} segments uploaded ({bytes}), {pending} waiting, {failed} failed.", {
+      destination: o.destination, verified: o.verified, bytes: formatBytes(o.remote_bytes), pending: o.pending, failed: o.failed });
+    offload += " " + (o.delete_local ? t("Local copies are deleted {keep} after recording.", { keep: formatDuration(o.local_keep_sec) }) : t("Local copies are kept."));
+    if (o.hydrated) offload += " " + t("Downloaded for playback: {n} ({bytes} of {limit}).", { n: o.hydrated, bytes: formatBytes(o.hydrated_bytes), limit: formatBytes(o.cache_limit_bytes) });
+    const d = o.remote_deletions || {};
+    if (d.kept || d.deleted) offload += " " + t("Remote copies of deleted recordings: {kept} kept, {deleted} deleted.", { kept: d.kept || 0, deleted: d.deleted || 0 });
+    if (o.error) offload += " " + t(o.error);
+    else if (o.last_error && (o.pending || o.failed)) offload += " " + t(o.last_error);
+  }
+  const offloadState = $("offload-state");
+  offloadState.textContent = offload;
+  offloadState.className = o.state === "backlog" || o.state === "failing" ? "warning" : "";
+  $("offload-retry").disabled = !o.enabled;
+  $("offload-reindex").disabled = !o.enabled;
+  const r = data.restore;
+  $("restore-state").hidden = !r.restored_from;
+  if (r.restored_from) {
+    $("restore-state").textContent = t("This database was restored from {source} at {time}; {n} later segments were re-indexed from the destination.", {
+      source: r.restored_from, time: r.restored_at ? formatStamp(r.restored_at, "UTC") : "–", n: r.reindexed_segments || 0 });
+  }
+}
+
+$("backup-details").addEventListener("toggle", () => {
+  if ($("backup-details").open) loadBackups().catch((err) => notice(err.message));
+});
+$("backup-refresh").addEventListener("click", () => loadBackups().catch((err) => notice(err.message)));
+$("backup-run").addEventListener("click", async () => {
+  try {
+    await request("/api/backups/run", "POST", {});
+    notice(t("A backup has been queued."));
+    await loadBackups();
+  } catch (err) { notice(err.message); }
+});
+$("offload-retry").addEventListener("click", async () => {
+  try {
+    const data = await request("/api/offload/retry", "POST", {});
+    notice(t("{n} uploads will be retried.", { n: data.segments }));
+    await loadBackups();
+  } catch (err) { notice(err.message); }
+});
+$("offload-reindex").addEventListener("click", async () => {
+  if (!confirm(t("The destination is listed day by day to find segments missing from this database. This makes requests to the storage provider. Continue?"))) return;
+  try {
+    await request("/api/offload/reindex", "POST", {});
+    notice(t("The re-index has been queued."));
+  } catch (err) { notice(err.message); }
+});
+
+// ---- Configuration export and import (admins) ----
+let configDocument = null;
+
+function saveJSON(name, value) {
+  const blob = new Blob([JSON.stringify(value, null, 2) + "\n"], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+$("config-export").addEventListener("click", async () => {
+  try {
+    const secrets = $("config-secrets").checked;
+    const data = secrets
+      ? await request("/api/config/export", "POST", { include_secrets: true, password: $("config-password").value })
+      : await request("/api/config/export");
+    saveJSON(`oasa-config-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "")}Z.json`, data);
+    $("config-secret-warning").hidden = !data.contains_secrets;
+    if (secrets) $("config-password").value = "";
+  } catch (err) { notice(err.message); }
+});
+
+function showConfigDiff(diff) {
+  const list = $("config-diff");
+  list.replaceChildren();
+  const add = (text) => { const item = document.createElement("li"); item.textContent = text; list.appendChild(item); };
+  for (const change of diff.settings) add(t("Setting {key}: {from} → {to}", { key: change.key, from: change.from || "–", to: change.to || "•••" }));
+  for (const change of diff.stations) {
+    if (change.action === "create") add(t("New station: {slug}", { slug: change.key }));
+    else add(t("Station {slug} changes: {fields}", { slug: change.key, fields: (change.fields || []).join(", ") }));
+  }
+  for (const change of diff.rules) add(t("Daily archive rule of {slug} changes", { slug: change.key }));
+  for (const change of diff.servers || []) {
+    if (change.action === "create") add(t("New observed server: {url}", { url: change.key }));
+    else add(t("Observed server {url} changes", { url: change.key }));
+  }
+  for (const change of diff.options || []) add(t("Options of {slug} change: {fields}", { slug: change.key, fields: (change.fields || []).join(", ") }));
+  if (!list.children.length) add(t("Nothing to change."));
+}
+
+$("config-preview").addEventListener("click", async () => {
+  const file = $("config-file").files[0];
+  if (!file) { notice(t("Choose a configuration file first.")); return; }
+  try {
+    configDocument = JSON.parse(await file.text());
+  } catch { notice(t("The file is not an OASA configuration.")); return; }
+  try {
+    const data = await request("/api/config/import", "POST", { document: configDocument, dry_run: true });
+    showConfigDiff(data.diff);
+    $("config-secret-warning").hidden = !data.contains_secrets;
+    $("config-apply").disabled = false;
+  } catch (err) { configDocument = null; $("config-apply").disabled = true; notice(err.message); }
+});
+
+$("config-apply").addEventListener("click", async () => {
+  if (!configDocument) return;
+  try {
+    const data = await request("/api/config/import", "POST", { document: configDocument, dry_run: false, password: $("config-password").value });
+    $("config-password").value = "";
+    $("config-apply").disabled = true;
+    configDocument = null;
+    showConfigDiff(data.diff);
+    notice(data.restart_required ? t("Configuration imported. Apply the settings to take effect.") : t("Configuration imported."));
+    loadSettings().catch(() => {});
+    loadStations().catch(() => {});
+  } catch (err) { notice(err.message); }
+});
+
 $("load-timeline").addEventListener("click", () => { loadTimeline().catch((err) => notice(err.message)); });
 $("station-select").addEventListener("change", () => {
+  lastTimeline = null;
+  stopLiveReload();
+  if (timeline) { timeline.clear(); timeline.setPlayhead(null); }
+  $("tl").hidden = true;
+  syncInputZone();
   playGeneration++;
   playback = null;
   updateOptions($("publish-segment"), []);
+  updateOptions($("send-segment"), []);
   $("audio").pause();
   $("playing-track").textContent = t("The title of the programme being played is unknown.");
+  $("playing-programme").textContent = "";
+  $("playing-programme").hidden = true;
+  $("programme-rows").replaceChildren();
+  $("programme-empty").hidden = true;
   $("track-rows").replaceChildren();
   $("segment-rows").replaceChildren();
   $("tracks-txt").removeAttribute("href");
@@ -802,7 +2488,7 @@ $("station-select").addEventListener("change", () => {
   $("timeline-summary").textContent = "";
 });
 $("play").addEventListener("click", () => {
-  try { playAt(dateISO($("play-time").value)).catch((err) => notice(err.message)); }
+  try { playAt(zoneISO($("play-time").value, inputZone)).catch((err) => notice(err.message)); }
   catch (err) { notice(err.message); }
 });
 $("audio").addEventListener("timeupdate", updatePlayingTrack);
@@ -814,23 +2500,33 @@ $("audio").addEventListener("ended", () => {
 $("clip-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    const start = dateISO($("clip-start").value);
-    const end = dateISO($("clip-end").value);
+    const start = zoneISO($("clip-start").value, inputZone);
+    const end = zoneISO($("clip-end").value, inputZone);
     if (Date.parse(end) <= Date.parse(start)) throw new Error(t("The end must be later than the start."));
-    await request("/api/exports/slice", "POST", { station_id: Number($("station-select").value), start_time: start,
-      end_time: end, title: $("clip-title").value, format: $("clip-format").value });
+    const clip = { station_id: Number($("station-select").value), start_time: start,
+      end_time: end, title: $("clip-title").value, format: $("clip-format").value,
+      channels: $("clip-channels").value, sample_rate: Number($("clip-sample-rate").value) || 0 };
+    if (!$("clip-bitrate-field").hidden && $("clip-bitrate").value) clip.bitrate = $("clip-bitrate").value;
+    await request("/api/exports/slice", "POST", clip);
     notice(t("The clip has been queued for processing."));
     await loadClips();
   } catch (err) { notice(err.message); }
 });
+
+$("clip-format").addEventListener("change", updateClipFields);
+for (const id of ["clip-start", "clip-end"]) {
+  $(id).addEventListener("input", showClipOnTimeline);
+  $(id).addEventListener("change", showClipOnTimeline);
+}
+$("clip-sample-rate").addEventListener("change", updateClipFields);
 
 $("transcript-engine").addEventListener("change", () => loadTranscripts().catch((err) => notice(err.message)));
 
 $("transcript-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
-    const start = dateISO($("transcript-start").value);
-    const end = dateISO($("transcript-end").value);
+    const start = zoneISO($("transcript-start").value, inputZone);
+    const end = zoneISO($("transcript-end").value, inputZone);
     if (Date.parse(end) <= Date.parse(start)) throw new Error(t("The end must be later than the start."));
     const engine = $("transcript-engine").value;
     const external = !$("transcript-warning").hidden;
@@ -865,12 +2561,843 @@ $("publish-form").addEventListener("submit", async (event) => {
   } catch (err) { notice(err.message); }
 });
 
+// ---- Programme guide (EPG) ----
+
+// confirmDestructive asks for confirmation in #confirm-dialog. opts:
+// message, extra (label of an optional checkbox), password ("never",
+// "always" or "extra": only when the checkbox is ticked) and typed (text the
+// user must type). It resolves to {extra, password} or null when cancelled.
+function confirmDestructive(opts) {
+  const dialog = $("confirm-dialog");
+  const passwordMode = opts.password || "never";
+  if (!dialog || typeof dialog.showModal !== "function") {
+    if (!confirm(opts.message)) return Promise.resolve(null);
+    const extra = Boolean(opts.extra) && confirm(opts.extra);
+    const needsPassword = passwordMode === "always" || (passwordMode === "extra" && extra);
+    const password = needsPassword ? prompt(t("Current password")) || "" : "";
+    return Promise.resolve({ extra, password });
+  }
+  $("confirm-message").textContent = opts.message;
+  $("confirm-extra-field").hidden = !opts.extra;
+  $("confirm-extra").checked = false;
+  $("confirm-extra-label").textContent = opts.extra || "";
+  $("confirm-typed-field").hidden = !opts.typed;
+  $("confirm-typed-label").textContent = opts.typedLabel || t("Type the name to confirm");
+  $("confirm-typed").value = "";
+  $("confirm-ok").textContent = opts.okLabel || t("Confirm");
+  $("confirm-password").value = "";
+  const updatePassword = () => {
+    $("confirm-password-field").hidden = !(passwordMode === "always" || (passwordMode === "extra" && $("confirm-extra").checked));
+  };
+  updatePassword();
+  $("confirm-extra").onchange = updatePassword;
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      const ok = dialog.returnValue === "ok" && (!opts.typed || $("confirm-typed").value === opts.typed);
+      const result = ok ? { extra: $("confirm-extra").checked, password: $("confirm-password").value } : null;
+      $("confirm-password").value = "";
+      resolve(result);
+    };
+    dialog.returnValue = "";
+    dialog.showModal();
+  });
+}
+
+// programmeLane is the visual timeline's view of the programme guide.
+function programmeLane(data) {
+  return ((data && data.programmes) || []).map((p) => {
+    const start = new Date(p.start_time);
+    const end = new Date(p.end_time);
+    const total = (end.getTime() - start.getTime()) / 1000;
+    return { id: p.id, title: p.title, start, end, observed: Boolean(p.observed), estimated: Boolean(p.end_estimated),
+      recordedFraction: total > 0 ? Math.min(1, (Number(p.recorded_seconds) || 0) / total) : 0 };
+  });
+}
+
+function programmeClock(ms, zone) {
+  return OasaTime.wall(ms, zone).slice(11, 16);
+}
+
+function programmeRecorded(p) {
+  const total = (Date.parse(p.end_time) - Date.parse(p.start_time)) / 1000;
+  const recorded = Number(p.recorded_seconds) || 0;
+  if (!(total > 0) || recorded <= 0) return { text: t("Not recorded"), partial: true };
+  if (recorded >= total - 1) return { text: t("Fully recorded"), partial: false };
+  return { text: t("Partly recorded ({percent}%)", { percent: Math.floor((100 * recorded) / total) }), partial: true };
+}
+
+function programmeClipTitle(p) {
+  return `${p.title} – ${p.start_time.slice(0, 16).replace("T", " ")} UTC`;
+}
+
+function fillClipFromProgramme(p, startMs, endMs) {
+  setInstantInput($("clip-start"), startMs);
+  setInstantInput($("clip-end"), endMs);
+  $("clip-title").value = programmeClipTitle(p);
+  showClipOnTimeline();
+  $("clip-form").scrollIntoView({ block: "start" });
+}
+
+// clipProgramme queues a clip of a whole programme; when it is not
+// completely recorded, the clip form gets the recorded part instead.
+async function clipProgramme(p) {
+  const format = ["mp3", "opus", "flac"].includes($("clip-format").value) ? $("clip-format").value : "mp3";
+  const response = await fetch(`/api/epg/programmes/${encodeURIComponent(p.id)}/clip`, {
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ format, pad_before: 0, pad_after: 0 }) });
+  let data;
+  try { data = await response.json(); } catch { data = {}; }
+  if (response.ok) {
+    notice(t("The clip has been queued for processing."));
+    await loadClips();
+    return;
+  }
+  if (response.status === 401) showLogin();
+  if (response.status === 400 && data.detail === "The programme is not completely recorded" && data.first_audio_time) {
+    const start = Date.parse(data.first_audio_time);
+    fillClipFromProgramme(p, start, Math.min(Date.parse(p.end_time), start + (Number(data.recorded_seconds) || 0) * 1000));
+    notice(t("The programme is not completely recorded; the clip form has the first recorded part. Check the times and create the clip."));
+    return;
+  }
+  throw new Error(data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status }));
+}
+
+function renderProgrammes(data, zone) {
+  const rows = $("programme-rows");
+  rows.replaceChildren();
+  const list = (data && data.programmes) || [];
+  $("programme-empty").hidden = !data || !data.window || list.length > 0;
+  const admin = currentUser && currentUser.role === "admin";
+  for (const p of list) {
+    const start = Date.parse(p.start_time);
+    const end = Date.parse(p.end_time);
+    if (Number.isNaN(start) || Number.isNaN(end)) continue;
+    const row = document.createElement("tr");
+    const zoneLabel = zone === "UTC" ? "UTC" : OasaTime.offsetLabel(OasaTime.offsetMinutes(start, zone));
+    const time = cell(row, `${programmeClock(start, zone)}–${p.end_estimated ? "≈" : ""}${programmeClock(end, zone)} ${zoneLabel}`);
+    time.title = `${p.start_time} – ${p.end_time}`;
+    time.setAttribute("translate", "no");
+    const title = cell(row, p.title);
+    if (p.observed) title.classList.add("programme-observed");
+    title.title = p.observed ? t("Observed from stream titles") : t("Announced by {source}", { source: p.source_label || p.source_kind });
+    const extra = [p.subtitle, p.source_label].filter(Boolean).join(" · ");
+    if (extra) {
+      const small = document.createElement("small");
+      small.textContent = " " + extra;
+      title.appendChild(small);
+    }
+    const recorded = programmeRecorded(p);
+    const recordedCell = cell(row, recorded.text);
+    if (recorded.partial) recordedCell.classList.add("programme-partial");
+    const actions = cell(row, "");
+    const play = button(t("Play from start"), () => {
+      const target = p.first_audio_time || p.start_time;
+      setInstantInput($("play-time"), Date.parse(target));
+      if (timeline) timeline.setCursor(Date.parse(target));
+      return playAt(target);
+    });
+    play.disabled = !p.first_audio_time;
+    actions.append(play, button(t("Clip"), () => fillClipFromProgramme(p, start, end)));
+    if (admin) actions.append(button(t("Create clip"), () => clipProgramme(p)));
+    rows.appendChild(row);
+  }
+  if (data && data.programmes_truncated) notice(t("Only the first {n} programmes are shown.", { n: list.length }));
+}
+
+function showProgramme(result) {
+  const element = $("playing-programme");
+  const p = result && result.programme;
+  const text = p && p.title ? t("Programme: {title}", { title: p.title }) : "";
+  element.hidden = !text;
+  if (element.textContent !== text) element.textContent = text;
+}
+
+const epgKindGroups = { xmltv: "epg-xmltv-fields", html: "epg-html-fields", stream: "epg-rule-fields", hls_id3: "epg-hls-fields" };
+let epgSources = [];
+
+function showEPGKindFields(kind) {
+  for (const group of document.querySelectorAll(".epg-kind-fields")) group.hidden = true;
+  if (epgKindGroups[kind]) $(epgKindGroups[kind]).hidden = false;
+  if (kind === "hls_id3") $("epg-rule-fields").hidden = false;
+  $("epg-url-field").hidden = kind === "stream" || kind === "hls_id3";
+}
+
+function epgKindLabel(kind) {
+  const option = [...$("epg-kind").options].find((item) => item.value === kind);
+  return option ? option.textContent : kind;
+}
+
+function epgRuleRows() {
+  return [...document.querySelectorAll("#epg-rules .epg-rule")];
+}
+
+function addEPGRule(rule) {
+  const rows = epgRuleRows();
+  if (rows.length >= 20) throw new Error(t("At most 20 rules."));
+  const copy = rows[0].cloneNode(true);
+  for (const element of copy.querySelectorAll("[id]")) element.removeAttribute("id");
+  for (const label of copy.querySelectorAll("label")) label.removeAttribute("for");
+  for (const input of copy.querySelectorAll("input, select")) {
+    input.setAttribute("aria-label", t("Rule {n}", { n: rows.length + 1 }) + ": " + input.parentElement.querySelector("label").textContent);
+  }
+  fillEPGRule(copy, rule || {});
+  $("epg-rules").appendChild(copy);
+}
+
+function fillEPGRule(row, rule) {
+  row.querySelector(".epg-rule-pattern").value = rule.pattern || "";
+  row.querySelector(".epg-rule-title").value = rule.title || "";
+  row.querySelector(".epg-rule-mode").value = rule.mode === "marker" ? "marker" : "span";
+  row.querySelector(".epg-rule-max").value = rule.max_minutes || 240;
+}
+
+function epgConfigFromForm() {
+  const kind = $("epg-kind").value;
+  const zone = $("epg-timezone").value.trim();
+  const rules = epgRuleRows().map((row) => ({
+    pattern: row.querySelector(".epg-rule-pattern").value,
+    title: row.querySelector(".epg-rule-title").value,
+    mode: row.querySelector(".epg-rule-mode").value,
+    max_minutes: Number(row.querySelector(".epg-rule-max").value) || 240,
+  })).filter((rule) => rule.pattern);
+  switch (kind) {
+    case "jsonld": case "ics": return zone ? { timezone: zone } : {};
+    case "html": {
+      const config = { item: $("epg-item").value, start: $("epg-start").value, title: $("epg-title-rule").value,
+        time_layout: $("epg-time-layout").value || "15:04" };
+      if ($("epg-end").value) config.end = $("epg-end").value;
+      if ($("epg-description-rule").value) config.description = $("epg-description-rule").value;
+      if (zone) config.timezone = zone;
+      return config;
+    }
+    case "xmltv": {
+      const config = {};
+      if ($("epg-channel").value.trim()) config.channel = $("epg-channel").value.trim();
+      if ($("epg-file").value.trim()) config.file = $("epg-file").value.trim();
+      if ($("epg-language").value.trim()) config.language = $("epg-language").value.trim();
+      if (zone) config.timezone = zone;
+      return config;
+    }
+    case "stream": return { rules, backfill_hours: Number($("epg-backfill").value) || 48 };
+    case "hls_id3": return { frame: $("epg-frame").value.trim(), rules};
+  }
+  return {};
+}
+
+function epgBodyFromForm() {
+  const kind = $("epg-kind").value;
+  const hours = Number($("epg-refresh").value);
+  return { station_id: Number($("epg-station").value), kind, label: $("epg-label").value,
+    url: kind === "stream" || kind === "hls_id3" ? "" : $("epg-url").value.trim(), config: epgConfigFromForm(),
+    enabled: $("epg-enabled").checked, priority: Number($("epg-priority").value) || 0,
+    refresh_seconds: hours > 0 ? Math.round(hours * 3600) : 0, user_agent: $("epg-user-agent").value };
+}
+
+function resetEPGForm() {
+  const form = $("epg-source-form");
+  form.reset();
+  delete form.dataset.edit;
+  $("epg-station").disabled = false;
+  for (const row of epgRuleRows().slice(1)) row.remove();
+  fillEPGRule(epgRuleRows()[0], {});
+  showEPGKindFields($("epg-kind").value);
+  $("epg-test-result").replaceChildren();
+}
+
+function fillEPGForm(source) {
+  resetEPGForm();
+  const form = $("epg-source-form");
+  form.dataset.edit = String(source.id);
+  const config = source.config || {};
+  $("epg-station").value = String(source.station_id);
+  $("epg-station").disabled = true;
+  $("epg-kind").value = source.kind;
+  $("epg-label").value = source.label || "";
+  $("epg-url").value = source.url || "";
+  $("epg-timezone").value = config.timezone || "";
+  $("epg-priority").value = source.priority;
+  $("epg-refresh").value = source.refresh_seconds ? String(source.refresh_seconds / 3600) : "";
+  $("epg-user-agent").value = source.user_agent || "";
+  $("epg-enabled").checked = source.enabled;
+  $("epg-channel").value = config.channel || "";
+  $("epg-file").value = config.file || "";
+  $("epg-language").value = config.language || "";
+  $("epg-item").value = config.item || "";
+  $("epg-start").value = config.start || "";
+  $("epg-end").value = config.end || "";
+  $("epg-title-rule").value = config.title || "";
+  $("epg-description-rule").value = config.description || "";
+  $("epg-time-layout").value = config.time_layout || "";
+  $("epg-backfill").value = config.backfill_hours || 48;
+  $("epg-frame").value = config.frame || "";
+  const rules = config.rules || [];
+  if (rules.length) fillEPGRule(epgRuleRows()[0], rules[0]);
+  for (const rule of rules.slice(1)) addEPGRule(rule);
+  showEPGKindFields(source.kind);
+  $("epg-details").open = true;
+  $("epg-label").focus();
+}
+
+function showEPGTestResult(data) {
+  const box = $("epg-test-result");
+  box.replaceChildren();
+  const summary = document.createElement("p");
+  summary.textContent = t("{n} programmes found.", { n: data.count });
+  box.appendChild(summary);
+  if (data.programmes && data.programmes.length) {
+    const list = document.createElement("ul");
+    for (const p of data.programmes) {
+      const item = document.createElement("li");
+      item.textContent = `${OasaTime.range(Date.parse(p.start_time), Date.parse(p.end_time), "UTC")} ${p.title}`;
+      list.appendChild(item);
+    }
+    box.appendChild(list);
+  }
+  for (const warning of data.warnings || []) {
+    const p = document.createElement("p");
+    p.className = "warning";
+    p.textContent = t("Warning: {text}", { text: warning });
+    box.appendChild(p);
+  }
+  if (data.channels && data.channels.length) {
+    const p = document.createElement("p");
+    p.textContent = t("Channels in the guide (choose one):") + " ";
+    for (const channel of data.channels) {
+      p.appendChild(button(channel.name ? `${channel.name} (${channel.id})` : channel.id, () => { $("epg-channel").value = channel.id; }));
+      p.appendChild(document.createTextNode(" "));
+    }
+    box.appendChild(p);
+  }
+}
+
+async function testEPGSource(id) {
+  $("epg-test-result").textContent = t("Testing…");
+  try {
+    const data = id ? await request(`/api/epg/sources/${id}/test`, "POST", {}) : await request("/api/epg/test", "POST", epgBodyFromForm());
+    showEPGTestResult(data);
+  } catch (err) {
+    $("epg-test-result").textContent = err.message;
+  }
+}
+
+async function deleteEPGSource(source) {
+  const n = source.programmes || 0;
+  const answer = await confirmDestructive({
+    message: t("Delete this programme source? Its {n} stored programmes are kept unless you choose otherwise.", { n }),
+    extra: n > 0 ? t("Also delete its {n} stored programmes? This cannot be undone.", { n }) : "",
+    password: "extra" });
+  if (!answer) return;
+  if (answer.extra && !answer.password) throw new Error(t("Enter your current password to delete stored programmes."));
+  await request(`/api/epg/sources/${source.id}`, "DELETE", { delete_programmes: answer.extra, current_password: answer.password });
+  notice(t("The programme source has been deleted."));
+  if ($("epg-source-form").dataset.edit === String(source.id)) resetEPGForm();
+  await loadEPGSources();
+}
+
+async function loadEPGSources() {
+  if (!currentUser || currentUser.role !== "admin") return;
+  const data = await request("/api/epg/sources");
+  epgSources = data.sources || [];
+  $("epg-state").textContent = data.enabled
+    ? t("Web sources are refreshed every {hours} hours by default, {days} days ahead.", { hours: Math.round(data.default_refresh_seconds / 360) / 10, days: data.days_ahead })
+    : t("The programme guide is off (OASA_EPG).");
+  const editing = $("epg-source-form").dataset.edit;
+  updateOptions($("epg-station"), stationList.map((station) => [String(station.id), station.name]));
+  if (editing) $("epg-station").value = String((epgSources.find((s) => String(s.id) === editing) || {}).station_id || "");
+  const rows = $("epg-source-rows");
+  if (rows.contains(document.activeElement)) return;
+  rows.replaceChildren();
+  for (const source of epgSources) {
+    const row = document.createElement("tr");
+    cell(row, source.station);
+    const kind = cell(row, epgKindLabel(source.kind));
+    if (source.label) {
+      const small = document.createElement("small");
+      small.textContent = " " + source.label;
+      kind.appendChild(small);
+    }
+    if (source.declared) {
+      const small = document.createElement("small");
+      small.textContent = " · " + t("Declared in OASA_STATIONS");
+      kind.appendChild(small);
+    }
+    const address = cell(row, source.url || (source.config && source.config.file) || "");
+    address.setAttribute("translate", "no");
+    address.className = "epg-address";
+    cell(row, source.last_success ? formatStamp(source.last_success, displayZone("UTC")) : t("Never"));
+    cell(row, source.programmes).className = "num";
+    let status = source.enabled ? t("Enabled") : t("Disabled");
+    if (source.last_error) status += " · " + t("Error: {error}", { error: source.last_error });
+    if (source.tracker_state) status += " · " + t("Tag reader: {state}", { state: t(source.tracker_state) });
+    cell(row, status);
+    const actions = cell(row, "");
+    actions.append(
+      button(t("Refresh"), async () => { await request(`/api/epg/sources/${source.id}/refresh`, "POST", {}); notice(t("The source will be refreshed within a minute.")); await loadEPGSources(); }),
+      button(t("Test"), () => testEPGSource(source.id)));
+    const edit = button(t("Edit"), () => fillEPGForm(source));
+    edit.disabled = source.declared;
+    const toggle = button(source.enabled ? t("Disable") : t("Enable"), async () => {
+      await request(`/api/epg/sources/${source.id}`, "POST", { kind: source.kind, label: source.label, url: source.url, config: source.config,
+        enabled: !source.enabled, priority: source.priority, refresh_seconds: source.refresh_seconds, user_agent: source.user_agent });
+      await loadEPGSources();
+    });
+    const remove = button(t("Delete"), () => deleteEPGSource(source));
+    remove.disabled = source.declared;
+    actions.append(edit, toggle, remove);
+    rows.appendChild(row);
+  }
+}
+
+$("epg-kind").addEventListener("change", () => showEPGKindFields($("epg-kind").value));
+$("epg-add-rule").addEventListener("click", () => { try { addEPGRule(); } catch (err) { notice(err.message); } });
+$("epg-test").addEventListener("click", () => testEPGSource(0));
+$("epg-cancel").addEventListener("click", resetEPGForm);
+$("epg-details").addEventListener("toggle", () => { if ($("epg-details").open) loadEPGSources().catch((err) => notice(err.message)); });
+$("epg-source-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const body = epgBodyFromForm();
+    const editing = $("epg-source-form").dataset.edit;
+    if (editing) {
+      delete body.station_id;
+      await request(`/api/epg/sources/${editing}`, "POST", body);
+    } else {
+      await request("/api/epg/sources", "POST", body);
+    }
+    notice(t("The programme source has been saved; it is read within a minute."));
+    resetEPGForm();
+    await loadEPGSources();
+  } catch (err) { notice(err.message); }
+});
+showEPGKindFields($("epg-kind").value);
+
+$("time-mode").value = timeMode;
+$("time-mode").addEventListener("change", () => {
+  timeMode = $("time-mode").value === "utc" ? "utc" : "station";
+  try { localStorage.setItem("oasa-time-mode", timeMode); } catch { /* storage unavailable */ }
+  syncInputZone();
+  renderTimeline(lastTimeline);
+  if (authenticated) loadTranscripts().catch((err) => notice(err.message));
+});
+$("station-timezone-browser").addEventListener("click", () => {
+  try { $("station-timezone").value = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { $("station-timezone").value = "UTC"; }
+});
+$("station-details").addEventListener("toggle", () => {
+  const list = $("timezone-list");
+  if (!$("station-details").open || list.childElementCount) return;
+  for (const zone of OasaTime.zones()) {
+    const option = document.createElement("option");
+    option.value = zone;
+    list.appendChild(option);
+  }
+});
+// ---- Archive management ----
+
+function isAdmin() {
+  return Boolean(currentUser && currentUser.role === "admin");
+}
+
+// API keywords are translated through these explicit maps.
+function opKindLabel(kind) {
+  return ({
+    "clip-delete": t("Clip deletion"), "day-delete": t("Daily archive deletion"), "range-delete": t("Recordings deleted"),
+    "range-reassign": t("Recordings moved to another station"), "range-offload": t("Recordings moved to other storage"),
+    "station-rename": t("Station identifier change"), "station-delete": t("Station deletion")
+  })[kind] || kind;
+}
+
+function opStatusLabel(status) {
+  return ({
+    awaiting_confirmation: t("awaiting confirmation"), pending: t("waiting"), running: t("running"), failed: t("failed"),
+    completed: t("completed"), cancelled: t("cancelled")
+  })[status] || status;
+}
+
+function opPhaseLabel(phase) {
+  return ({
+    "": "", maintenance: t("stopping the station"), wait: t("waiting for running work"), segments: t("recordings"), metadata: t("track history"),
+    "recordings-dir": t("recordings folder renamed"), "daily-dir": t("daily archive folder renamed"), children: t("extra streams deleted"),
+    clips: t("clips deleted"), "archive-history": t("upload history recorded"), index: t("index deleted"), files: t("files deleted"),
+    local: t("local files deleted"), remote: t("waiting for Archive.org"), queue: t("queueing copies"), upload: t("waiting for copies"),
+    free: t("freeing local copies"), done: t("done")
+  })[phase] || phase || "";
+}
+
+function auditActionLabel(action) {
+  return ({
+    "clip.rename": t("Clip renamed"), "clip.delete": t("Clip deleted"), "day.delete": t("Daily archive day deleted"),
+    "day.retitle": t("Day title changed"), "range.delete": t("Recordings deleted"), "range.reassign": t("Recordings moved to another station"),
+    "range.offload": t("Recordings moved to other storage"), "station.rename": t("Station renamed"), "station.delete": t("Station deleted"),
+    "storage.move": t("Data directory moved"), "storage.delete_old": t("Old data directory deleted"),
+    "retention.delete": t("Deleted by retention"), "daily.delete_recordings": t("Deleted after daily archiving"),
+    "copy.delete_remote": t("Private copy deleted"), "epg.delete_source": t("Programme source deleted"), "backup.prune": t("Old backups removed")
+  })[action] || action;
+}
+
+function auditOutcomeLabel(outcome) {
+  return ({
+    requested: t("requested"), confirmed: t("confirmed"), completed: t("completed"), failed: t("failed"), cancelled: t("cancelled"),
+    refused: t("refused")
+  })[outcome] || outcome;
+}
+
+function manageReadUTC(input) {
+  const result = OasaTime.toUTC(input.value, "UTC");
+  return result.ok ? result.iso : "";
+}
+
+function manageSetUTC(input, ms) {
+  input.value = Number.isFinite(ms) ? OasaTime.wall(ms, "UTC") : "";
+}
+
+let managePreviewKey = "";
+let manageTimer = 0;
+let auditBefore = null;
+
+function manageBody() {
+  const action = $("manage-action").value;
+  const body = {
+    station_id: Number($("manage-station").value), start: manageReadUTC($("manage-start")), end: manageReadUTC($("manage-end"))
+  };
+  if (action === "delete") body.include_metadata = $("manage-metadata").checked;
+  if (action === "reassign") {
+    body.target_station_id = Number($("manage-target").value);
+    body.move_metadata = $("manage-metadata").checked;
+  }
+  if (action === "offload") {
+    body.destination = $("manage-destination").value;
+    body.free_local = $("manage-free-local").checked;
+  }
+  return { action, body };
+}
+
+function updateManageFields() {
+  const action = $("manage-action").value;
+  $("manage-target-field").hidden = action !== "reassign";
+  $("manage-destination-field").hidden = action !== "offload";
+  $("manage-free-local-field").hidden = action !== "offload";
+  $("manage-metadata-field").hidden = action === "offload";
+  if (JSON.stringify(manageBody()) !== managePreviewKey) $("manage-submit").disabled = true;
+}
+
+function describePreview(data, action) {
+  const parts = [t("{count} segments ({size}) will be changed.", { count: data.candidates, size: formatBytes(data.candidate_bytes) })];
+  if (data.protected) {
+    const by = data.protected_by || {};
+    parts.push(t("{count} are kept because they are still needed (published: {published}, clips: {export}, transcripts: {transcript}, daily archive: {daily}).",
+      { count: data.protected, published: by.published || 0, export: by.export || 0, transcript: by.transcript || 0, daily: by.daily || 0 }));
+  }
+  if (data.partial) parts.push(t("Segments only partly inside the range are kept ({count}).", { count: data.partial }));
+  if (data.missing_files) parts.push(t("{count} segments have no file and are kept.", { count: data.missing_files }));
+  if ((data.archived_days || []).length) parts.push(t("Archived days that will be out of date: {days}.", { days: data.archived_days.join(", ") }));
+  if (action === "reassign" && data.target_overlap) parts.push(t("The target station already has {count} segments in this range.", { count: data.target_overlap }));
+  if (data.metadata_rows) parts.push(t("Track history rows in the range: {count}.", { count: data.metadata_rows }));
+  if (data.under_maintenance) parts.push(t("The station is under maintenance."));
+  return parts.join(" ");
+}
+
+async function previewRange() {
+  const { action, body } = manageBody();
+  if (!body.start || !body.end) throw new Error(t("Invalid time range"));
+  const kind = { delete: "range-delete", reassign: "range-reassign", offload: "range-offload" }[action];
+  const data = await request("/api/manage/preview", "POST", { ...body, kind });
+  $("manage-preview-result").textContent = describePreview(data, action);
+  managePreviewKey = JSON.stringify({ action, body });
+  $("manage-submit").disabled = !(data.candidates > 0 || (action === "delete" && body.include_metadata && data.metadata_rows > 0));
+  $("manage-submit").dataset.count = String(data.candidates);
+  $("manage-submit").dataset.size = formatBytes(data.candidate_bytes);
+}
+
+async function submitRange(event) {
+  event.preventDefault();
+  const { action, body } = manageBody();
+  if (JSON.stringify({ action, body }) !== managePreviewKey) {
+    $("manage-submit").disabled = true;
+    throw new Error(t("Preview the range again before starting."));
+  }
+  const count = $("manage-submit").dataset.count;
+  const size = $("manage-submit").dataset.size;
+  if (action === "delete" && !confirm(t("{count} segments ({size}) will be deleted permanently. Continue?", { count, size }))) return;
+  const password = $("manage-password").value;
+  $("manage-password").value = "";
+  await request(`/api/manage/ranges/${action}`, "POST", { ...body, password });
+  $("manage-submit").disabled = true;
+  managePreviewKey = "";
+  notice(t("The operation is queued."));
+  await loadManagement();
+}
+
+function describeOp(op) {
+  const p = op.progress || {};
+  let text = p.total ? t("{done} of {total}", { done: p.done || 0, total: p.total }) : "";
+  if (p.bytes) text += (text ? ", " : "") + formatBytes(p.bytes);
+  if (p.protected) text += (text ? ", " : "") + t("{count} kept", { count: p.protected });
+  return text;
+}
+
+async function loadManagement() {
+  clearTimeout(manageTimer);
+  if (!isAdmin()) return;
+  updateOptions($("manage-station"), stationList.map((station) => [String(station.id), station.name]));
+  updateOptions($("manage-target"), stationList.map((station) => [String(station.id), station.name]));
+  const data = await request("/api/manage/ops?limit=50");
+  const destinations = data.offload_configured ? [["", t("Offload storage")]] : [];
+  updateOptions($("manage-destination"), destinations);
+  const offloadOption = $("manage-action").querySelector('option[value="offload"]');
+  if (offloadOption) offloadOption.disabled = !data.offload_configured;
+  const rows = $("manage-op-rows");
+  if (!rows.contains(document.activeElement)) {
+    rows.replaceChildren();
+    for (const op of data.ops) {
+      const row = document.createElement("tr");
+      cell(row, opKindLabel(op.kind));
+      cell(row, op.kind === "clip-delete" || op.kind === "day-delete" ? `${op.station || ""} ${op.target}` : (op.station || op.target || ""));
+      let status = opStatusLabel(op.status);
+      if (op.phase && op.status !== "completed") status += ` (${opPhaseLabel(op.phase)})`;
+      if (op.error) status += `: ${t(op.error)}`;
+      cell(row, status);
+      cell(row, describeOp(op));
+      const actions = cell(row, "");
+      if (op.status === "failed") {
+        actions.append(button(t("Retry"), async () => {
+          await request(`/api/manage/ops/${encodeURIComponent(op.id)}/retry`, "POST", {});
+          await loadManagement();
+        }));
+      }
+      if (op.status === "awaiting_confirmation" || op.status === "pending") {
+        actions.append(button(t("Cancel"), async () => {
+          await request(`/api/manage/ops/${encodeURIComponent(op.id)}/cancel`, "POST", {});
+          await loadManagement();
+        }));
+      }
+      rows.appendChild(row);
+    }
+  }
+  if (data.ops.some((op) => op.status === "pending" || op.status === "running")) {
+    manageTimer = setTimeout(() => {
+      loadManagement().catch(() => {});
+      loadStations().catch(() => {});
+    }, 3000);
+  }
+}
+
+async function loadAudit(before) {
+  const query = before ? `?limit=100&before=${encodeURIComponent(before)}` : "?limit=100";
+  const data = await request("/api/audit" + query);
+  const rows = $("audit-rows");
+  if (!before) rows.replaceChildren();
+  for (const entry of data.entries) {
+    const row = document.createElement("tr");
+    cell(row, String(entry.at).slice(0, 19).replace("T", " "));
+    cell(row, entry.actor_kind === "system" ? t("system") : `${entry.actor} (${entry.actor_kind})`);
+    cell(row, auditActionLabel(entry.action));
+    cell(row, `${entry.object_kind} ${entry.object_id}`);
+    cell(row, auditOutcomeLabel(entry.outcome));
+    const details = cell(row, "");
+    details.className = "audit-details";
+    details.textContent = JSON.stringify(entry.details || {});
+    rows.appendChild(row);
+  }
+  auditBefore = data.next_before;
+  $("audit-more").hidden = !auditBefore;
+}
+
+// renameDialog asks for new names in #rename-dialog. opts.fields maps
+// title, filename, name and slug to their current values; it resolves to
+// the edited values or null.
+function renameDialog(opts) {
+  const dialog = $("rename-dialog");
+  const fields = ["title", "filename", "name", "slug"];
+  if (!dialog || typeof dialog.showModal !== "function") {
+    const out = {};
+    for (const field of fields) {
+      if (!(field in opts.fields)) continue;
+      const value = prompt(t("New value"), opts.fields[field]);
+      if (value === null) return Promise.resolve(null);
+      out[field] = value;
+    }
+    return Promise.resolve(out);
+  }
+  for (const field of fields) {
+    $(`rename-${field}-field`).hidden = !(field in opts.fields);
+    $(`rename-${field}`).value = opts.fields[field] || "";
+  }
+  $("rename-note").textContent = opts.note || "";
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      if (dialog.returnValue !== "ok") return resolve(null);
+      const out = {};
+      for (const field of fields) if (field in opts.fields) out[field] = $(`rename-${field}`).value.trim();
+      resolve(out);
+    };
+    dialog.returnValue = "";
+    dialog.showModal();
+  });
+}
+
+async function renameClip(job) {
+  const answer = await renameDialog({ fields: { title: job.title || "", filename: job.output_filename || "" } });
+  if (!answer) return;
+  const body = { title: answer.title };
+  if (answer.filename) body.filename = answer.filename;
+  await request(`/api/exports/${encodeURIComponent(job.id)}/rename`, "POST", body);
+  notice(t("Saved."));
+  await loadClips();
+}
+
+async function deleteClip(job) {
+  const answer = await confirmDestructive({ message: t("The clip, its file and its share links will be deleted. Copies published on Archive.org stay public."),
+    password: "always", okLabel: t("Delete") });
+  if (!answer) return;
+  const result = await request(`/api/exports/${encodeURIComponent(job.id)}/delete`, "POST", { password: answer.password });
+  notice(result.status === "deleted" ? t("The clip was deleted.") : t("The operation is queued."));
+  await Promise.all([loadClips(), loadManagement()]);
+}
+
+async function renameDay(day) {
+  const answer = await renameDialog({ fields: { title: day.title_override ? day.title : "" },
+    note: t("If the day is on Archive.org, its item title is updated there too.") + " " + t("Leave it empty to use the generated title.") });
+  if (!answer) return;
+  await request(`/api/daily-archive/days/${day.station_id}/${day.day}/rename`, "POST", { title: answer.title });
+  notice(t("Saved."));
+  await loadDaily();
+}
+
+async function deleteDay(day, remoteEnabled) {
+  const remote = Boolean(remoteEnabled && day.remote_deletable);
+  const answer = await confirmDestructive({
+    message: t("The local files of {day} ({station}) will be deleted.", { day: day.day, station: day.station }) +
+      (day.uploaded ? " " + t("Copies on Archive.org stay public unless you also delete them.") : ""),
+    extra: remote ? t("Also delete the public copy on Archive.org (the item page remains)") : "",
+    password: "always", okLabel: t("Delete") });
+  if (!answer) return;
+  const result = await request(`/api/daily-archive/days/${day.station_id}/${day.day}/delete`, "POST",
+    { password: answer.password, local: true, remote: answer.extra, confirm_remote: answer.extra });
+  notice(result.status === "deleted" ? t("The day's files were deleted.") : t("The operation is queued."));
+  await Promise.all([loadDaily(), loadManagement()]);
+}
+
+async function renameStation(station) {
+  const answer = await renameDialog({ fields: { name: station.name, slug: station.slug },
+    note: t("Changing the identifier stops recording for a moment, renames the station folder and restarts it.") });
+  if (!answer) return;
+  const result = await request(`/api/stations/${station.id}/rename`, "POST", { name: answer.name, slug: answer.slug });
+  notice(result.op_id ? t("The identifier change is queued.") : t("Saved."));
+  await Promise.all([loadStations(), loadManagement()]);
+}
+
+async function deleteStation(station) {
+  const preview = await request("/api/manage/preview", "POST", { kind: "station-delete", station_id: station.id });
+  const streams = preview.extra_streams || [];
+  let message = t("Delete {name} with {segments} recordings ({size}), {clips} clips, {days} daily archive days and {metadata} track history rows? This cannot be undone.",
+    { name: preview.name, segments: preview.segments, size: formatBytes(preview.segment_bytes), clips: preview.clips, days: preview.daily_days,
+      metadata: preview.metadata_rows });
+  if (preview.published_segments || preview.remote_copies || preview.offloaded_segments) {
+    message += " " + t("Copies on Archive.org and in private storage are kept.");
+  }
+  if (streams.length) message += " " + t("Extra streams: {list}.", { list: streams.map((s) => s.name).join(", ") });
+  const answer = await confirmDestructive({ message, typed: preview.slug, typedLabel: t("Type the station identifier to confirm"),
+    extra: streams.length ? t("Also delete its extra streams") : "", password: "always", okLabel: t("Delete") });
+  if (!answer) return;
+  await request(`/api/stations/${station.id}/delete`, "POST", { password: answer.password, confirm_slug: preview.slug,
+    include_streams: Boolean(answer.extra) });
+  notice(t("The station deletion is queued."));
+  await Promise.all([loadStations(), loadManagement()]);
+}
+
+for (const id of ["manage-action", "manage-station", "manage-start", "manage-end", "manage-target", "manage-destination", "manage-metadata", "manage-free-local"]) {
+  $(id).addEventListener("change", updateManageFields);
+  $(id).addEventListener("input", updateManageFields);
+}
+$("manage-preview").addEventListener("click", () => { previewRange().catch((err) => notice(err.message)); });
+$("manage-form").addEventListener("submit", (event) => { submitRange(event).catch((err) => notice(err.message)); });
+$("audit-details").addEventListener("toggle", () => { if ($("audit-details").open) loadAudit(null).catch((err) => notice(err.message)); });
+$("audit-more").addEventListener("click", () => { loadAudit(auditBefore).catch((err) => notice(err.message)); });
+$("manage-from-timeline").addEventListener("click", () => {
+  $("manage-station").value = $("station-select").value;
+  const selection = timelineSelection();
+  if (selection) {
+    manageSetUTC($("manage-start"), selection.start);
+    manageSetUTC($("manage-end"), selection.end);
+  } else {
+    const day = Date.parse($("day").value + "T00:00:00Z");
+    manageSetUTC($("manage-start"), day);
+    manageSetUTC($("manage-end"), day + 24 * 3600 * 1000);
+  }
+  updateManageFields();
+  $("manage-section").scrollIntoView({ behavior: "smooth" });
+  $("manage-preview").focus();
+});
+updateManageFields();
+
+updateZoneHints();
 $("day").value = new Date().toISOString().slice(0, 10);
-loadLanguage().then(() => request("/api/auth/me")).then((data) => {
+loadLanguage().then(() => { initTimeline(); return request("/api/auth/me"); }).then((data) => {
   authenticated = true;
   $("login-section").hidden = true;
   $("app").hidden = false;
   $("identity").textContent = t("Logged in: {identifier}", { identifier: data.user.identifier });
+  currentUser = data.user;
+  showSettingsFor(data.user);
   return refresh().then(applyStationLink);
 }).catch((err) => { if (err.message !== t("Login required")) notice(err.message); });
 setInterval(refresh, 10000);
+
+// Channels of a multi-channel directory (onlinestream.live): the channel
+// number and label, the directory's own format, sample rate and listeners,
+// so a station's SQ, HQ, LQ and Hi-Fi channels can be compared side by side.
+function describeChannel(c) {
+  const d = c.directory;
+  const parts = [d.label ? `#${d.channel} ${d.label}` : `#${d.channel}`];
+  if (!c.codec && c.directory_codec) parts.push(`${c.directory_codec} ${t("(per directory)")}`);
+  if (!c.sample_rate && d.sample_rate) parts.push(`${d.sample_rate / 1000} kHz ${t("(per directory)")}`);
+  if (d.genre) parts.push(d.genre);
+  if (d.listeners != null) {
+    parts.push(d.listener_peak != null ? t("{n} listeners (peak {peak})", { n: d.listeners, peak: d.listener_peak }) : t("{n} listeners", { n: d.listeners }));
+  }
+  return parts;
+}
+
+// Work pools and rate limits of the capacity panel (threads-and-rate-limits).
+// The names are built on use, so they follow the loaded language.
+function poolName(name) {
+  return ({
+    exports: t("Exports and clips"), renders: t("Daily archive renders"), index: t("Segment indexing"),
+    finder: t("Stream finder searches"), epg: t("Programme guide fetches"), observer: t("Icecast observer fetches"),
+    transcribe: t("Transcription jobs"), llm: t("Language model jobs"),
+  })[name];
+}
+function limitName(name) {
+  return ({
+    login: t("Failed logins per IP address"), api: t("API requests per session"), download: t("Downloads per session"),
+    download_parallel: t("Downloads at once per user"), download_bandwidth: t("Bandwidth per download"),
+    share: t("Shared links per IP address"), telegram_commands: t("Telegram commands per user"),
+    scrape: t("Requests per web host"), telegram_send: t("Telegram sends"), upload_bandwidth: t("Upload bandwidth per destination"),
+    usage_caps: t("Held by data and storage caps"),
+  })[name];
+}
+const limitUnits = { "failures/min": "/min", "requests/min": "/min", "commands/min": "/min", "messages/s": "/s", "kbit/s": " kbit/s", downloads: "" };
+
+function renderLimits(data) {
+  const pools = $("capacity-pools");
+  pools.replaceChildren();
+  for (const pool of data.pools || []) {
+    const row = document.createElement("tr");
+    const upload = pool.name.startsWith("upload:") ? t("Uploads to {destination}", { destination: pool.name.slice(7) }) : "";
+    cell(row, poolName(pool.name) || upload || pool.name);
+    cell(row, pool.busy);
+    cell(row, pool.queued);
+    cell(row, pool.size ? pool.size : t("no limit"));
+    pools.appendChild(row);
+  }
+  const limits = $("capacity-limits");
+  limits.replaceChildren();
+  for (const limit of (data.limits && data.limits.rates) || []) {
+    const row = document.createElement("tr");
+    cell(row, limitName(limit.name) || limit.name);
+    cell(row, limit.name === "usage_caps" ? t("see Data and storage") : limit.rate ? `${limit.rate}${limitUnits[limit.unit] ?? ""}` : t("off"));
+    cell(row, limit.keys || "–");
+    cell(row, limit.limited_last_hour);
+    limits.appendChild(row);
+  }
+}

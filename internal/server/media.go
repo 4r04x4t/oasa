@@ -1,9 +1,13 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"errors"
+	"log"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,13 +18,27 @@ import (
 	"onlineaudiostreamarchiver/internal/metadata"
 )
 
-func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
+func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
+	rules, err := s.dailyRules(r.Context(), s.DB)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The stations cannot be read")
+		return
+	}
+	ruleOf := make(map[int64]dailyRule, len(rules))
+	for _, rule := range rules {
+		ruleOf[rule.StationID] = rule
+	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
 		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
-		src.codec,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,'') FROM stations s
+		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,''),
+		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(o.location,''),COALESCE(o.country,''),o.latitude,o.longitude,
+		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]'),
+		COALESCE(m.op_id,''),COALESCE(mo.phase,'') FROM stations s
+		LEFT JOIN go_station_maintenance m ON m.station_id=s.id LEFT JOIN go_manage_ops mo ON mo.id=m.op_id
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
 		LEFT JOIN go_station_sources src ON src.station_id=s.id
 		LEFT JOIN go_retention_policies rp ON rp.station_id=s.id LEFT JOIN go_station_streams l ON l.station_id=s.id
+		LEFT JOIN go_station_options o ON o.station_id=s.id
 		ORDER BY s.name,s.id`)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The stations cannot be read")
@@ -31,13 +49,17 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id, segmentMinutes, autoStart, retentionDays int64
 		var name, slug, streamURL, mode, codec, bitrate, description, profile, intentError string
-		var sourceCodec, decision, probedAt sql.NullString
+		var sourceCodec, sourceProfile, decision, probedAt sql.NullString
 		var sourceRate, sourceChannels, sourceSampleRate sql.NullInt64
 		var retentionEnabled bool
 		var parentID int64
-		var streamLabel string
+		var streamLabel, userAgent, zone, place, country string
+		var latitude, longitude sql.NullFloat64
+		var capture, logFormat, order, ignore string
+		var maintenanceOp, maintenancePhase string
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
-			&sourceCodec, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel); err != nil {
+			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel, &userAgent,
+			&zone, &place, &country, &latitude, &longitude, &capture, &logFormat, &order, &ignore, &maintenanceOp, &maintenancePhase); err != nil {
 			failure(w, http.StatusInternalServerError, "The stations cannot be read")
 			return
 		}
@@ -51,13 +73,35 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 		if intentError != "" {
 			stateError = intentError
 		}
-		stations = append(stations, map[string]any{"id": id, "name": name, "slug": slug, "stream_url": streamURL, "mode": mode,
+		// An unknown title is null in every endpoint.
+		if currentTrack != nil && currentTrack.Raw == "" {
+			currentTrack = nil
+		}
+		metadataSource := ""
+		if sourcer, ok := s.Recorders.(interface{ MetadataSource(int64) (string, string) }); ok {
+			_, metadataSource = sourcer.MetadataSource(id)
+		}
+		station := map[string]any{"id": id, "name": name, "slug": slug, "stream_url": streamURL, "mode": mode,
 			"transcode_codec": codec, "bitrate": bitrate, "segment_minutes": segmentMinutes, "auto_start": autoStart != 0,
 			"description": description, "retention_days": retentionDays, "retention_enabled": retentionEnabled,
 			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
 			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack,
-			"source":    sourceSummary(sourceCodec, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt),
-			"parent_id": parentID, "stream_label": streamLabel})
+			"source":    sourceSummary(sourceCodec, sourceProfile, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt),
+			"parent_id": parentID, "stream_label": streamLabel, "declared": s.DeclaredSlugs[slug],
+			"timezone": displayZoneName(zone), "location": locationJSON(place, country, latitude, longitude),
+			"capture": capture, "metadata_log": logFormat, "title_order": order, "title_ignore": parseIgnoreList(ignore),
+			"is_running": state != "stopped" && state != "failed" && state != "unavailable", "metadata_source": metadataSource,
+			"maintenance_op": nil, "uploads": uploadBadge(ruleOf[id])}
+		if maintenanceOp != "" {
+			station["maintenance_op"] = maintenanceOp
+			station["maintenance_phase"] = maintenancePhase
+		}
+		// Some providers issue User-Agents that act as access tokens, and
+		// only admins can change the value, so only admins see it.
+		if user.Role == "admin" {
+			station["user_agent"] = userAgent
+		}
+		stations = append(stations, station)
 	}
 	if err := rows.Err(); err != nil {
 		failure(w, http.StatusInternalServerError, "The stations cannot be read")
@@ -80,12 +124,23 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid station")
 		return
 	}
+	windowStart, windowEnd, windowed, err := timelineWindow(r.URL.Query())
+	if err != nil {
+		failure(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	var name, slug string
-	err = s.DB.QueryRowContext(r.Context(), "SELECT name,slug FROM stations WHERE id=?", id).Scan(&name, &slug)
+	var segmentMinutes int64
+	err = s.DB.QueryRowContext(r.Context(), "SELECT name,slug,COALESCE(segment_minutes,5) FROM stations WHERE id=?", id).Scan(&name, &slug, &segmentMinutes)
 	if errors.Is(err, sql.ErrNoRows) {
 		failure(w, http.StatusNotFound, "Station not found")
 		return
 	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be read")
+		return
+	}
+	zone, _, err := loadStationZone(r.Context(), s.DB, id)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The station cannot be read")
 		return
@@ -125,21 +180,21 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The segment status cannot be read")
 		return
 	}
-	var dayStart, dayEnd time.Time
-	if date := r.URL.Query().Get("date"); date != "" {
-		dayStart, err = time.Parse("2006-01-02", date)
-		if err != nil {
-			failure(w, http.StatusBadRequest, "Invalid date")
+	var location map[int64][2]string
+	if windowed {
+		if location, err = s.offloadLocation(r.Context(), id); err != nil {
+			failure(w, http.StatusInternalServerError, "The segment status cannot be read")
 			return
 		}
-		dayEnd = dayStart.Add(24 * time.Hour)
 	}
+	remote := 0
 	result := make([]map[string]any, 0, len(segments))
+	var shown []archive.Segment
 	var earliest, latest any
 	var latestTime time.Time
-	var duration float64
+	var included []archive.Segment
 	for _, segment := range segments {
-		if !dayStart.IsZero() && (!segment.End.After(dayStart) || !segment.Start.Before(dayEnd)) {
+		if windowed && (!segment.End.After(windowStart) || !segment.Start.Before(windowEnd)) {
 			continue
 		}
 		if earliest == nil {
@@ -149,17 +204,29 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 			latestTime = segment.End
 			latest = latestTime.UTC().Format(time.RFC3339Nano)
 		}
-		duration += segment.End.Sub(segment.Start).Seconds()
+		included = append(included, segment)
 		result = append(result, map[string]any{"id": segment.ID, "start_time": segment.Start.UTC().Format(time.RFC3339Nano),
 			"end_time": segment.End.UTC().Format(time.RFC3339Nano), "duration_sec": segment.End.Sub(segment.Start).Seconds(),
-			"publishable": finalized[segment.ID], "salvaged": salvaged[segment.ID]})
+			"publishable": finalized[segment.ID], "salvaged": salvaged[segment.ID],
+			"format": strings.TrimPrefix(strings.ToLower(filepath.Ext(segment.Path)), "."), "size_bytes": segment.Size,
+			"download_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10) + "?download=1"})
+		if windowed {
+			where, ok := location[segment.ID]
+			if !ok {
+				where = [2]string{"local", ""}
+			}
+			if where[0] == "remote" {
+				remote++
+			}
+			result[len(result)-1]["stored"], result[len(result)-1]["offload"] = where[0], where[1]
+		}
+		shown = append(shown, segment)
 	}
-	query := `SELECT id,COALESCE(artist,''),COALESCE(title,''),raw_text,timestamp,timestamp_epoch,COALESCE(duration_sec,0)
-		FROM metadata_logs WHERE station_id=?`
+	query := `SELECT ` + trackColumns + ` FROM metadata_logs WHERE station_id=?`
 	args := []any{id}
-	if !dayStart.IsZero() {
+	if windowed {
 		query += " AND timestamp_epoch>=? AND timestamp_epoch<?"
-		args = append(args, dayStart.Unix(), dayEnd.Unix())
+		args = append(args, epochSeconds(windowStart), epochSeconds(windowEnd))
 	}
 	query += " ORDER BY timestamp_epoch DESC,id DESC LIMIT 1001"
 	rows, err := s.DB.QueryContext(r.Context(), query, args...)
@@ -168,32 +235,222 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
-	tracks := make([]map[string]any, 0)
+	var trackRows []trackRow
 	for rows.Next() {
-		var id int64
-		var artist, title, raw, stamp string
-		var epoch, trackDuration float64
-		if err := rows.Scan(&id, &artist, &title, &raw, &stamp, &epoch, &trackDuration); err != nil {
+		row, err := scanTrack(rows)
+		if err != nil {
 			failure(w, http.StatusInternalServerError, "The track list cannot be read")
 			return
 		}
-		tracks = append(tracks, map[string]any{"id": id, "artist": artist, "title": title, "raw_text": raw,
-			"timestamp": stamp, "timestamp_epoch": epoch, "duration_sec": trackDuration})
+		trackRows = append(trackRows, row)
 	}
 	if err := rows.Err(); err != nil {
 		failure(w, http.StatusInternalServerError, "The track list cannot be read")
 		return
 	}
-	truncated := len(tracks) > 1000
+	if err := rows.Close(); err != nil {
+		failure(w, http.StatusInternalServerError, "The track list cannot be read")
+		return
+	}
+	truncated := len(trackRows) > 1000
 	if truncated {
-		tracks = tracks[:1000]
+		trackRows = trackRows[:1000]
 	}
-	for i, j := 0, len(tracks)-1; i < j; i, j = i+1, j-1 {
-		tracks[i], tracks[j] = tracks[j], tracks[i]
+	for i, j := 0, len(trackRows)-1; i < j; i, j = i+1, j-1 {
+		trackRows[i], trackRows[j] = trackRows[j], trackRows[i]
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"station": map[string]any{"id": id, "name": name, "slug": slug},
+	if err := fillTrackEnds(r.Context(), s.DB, id, trackRows, s.clock()); err != nil {
+		failure(w, http.StatusInternalServerError, "The track list cannot be read")
+		return
+	}
+	tracks := make([]map[string]any, 0, len(trackRows))
+	for _, row := range trackRows {
+		tracks = append(tracks, row.json())
+	}
+	if windowed {
+		segmentTitles(result, shown, trackRows)
+	}
+	response := map[string]any{"station": map[string]any{"id": id, "name": name, "slug": slug, "timezone": zone},
 		"segments": result, "tracks": tracks, "tracks_truncated": truncated, "earliest_time": earliest, "latest_time": latest,
-		"total_segments": len(result), "total_duration_sec": duration})
+		"total_segments": len(result), "total_duration_sec": archive.CoveredDuration(included).Seconds()}
+	unindexable, err := unindexableSegments(r.Context(), s.DB, id, windowStart, windowEnd, windowed)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The segment status cannot be read")
+		return
+	}
+	response["unindexable"] = unindexable
+	if windowed {
+		response["remote_segments"] = remote
+		if err := s.addTimelineWindow(r.Context(), response, id, segments, salvaged, windowStart, windowEnd,
+			time.Duration(segmentMinutes)*time.Minute); err != nil {
+			failure(w, http.StatusInternalServerError, "The track list cannot be read")
+			return
+		}
+	}
+	jsonResponse(w, http.StatusOK, response)
+}
+
+var (
+	errTimelineRange    = errors.New("Invalid time range")
+	errTimelineTooLong  = errors.New("The time range can be at most 49 hours")
+	errTimelineBadDate  = errors.New("Invalid date")
+	timelineWindowLimit = 49 * time.Hour
+)
+
+// timelineWindow reads the optional window of a timeline request: date
+// (a UTC day) or from and to (RFC3339, both together, at most 49 hours so
+// 25-hour days fit). ok is false when neither is given.
+func timelineWindow(q url.Values) (start, end time.Time, ok bool, err error) {
+	date, from, to := q.Get("date"), q.Get("from"), q.Get("to")
+	if from != "" || to != "" {
+		if date != "" || from == "" || to == "" {
+			return time.Time{}, time.Time{}, false, errTimelineRange
+		}
+		start, err1 := time.Parse(time.RFC3339Nano, from)
+		end, err2 := time.Parse(time.RFC3339Nano, to)
+		if err1 != nil || err2 != nil || !end.After(start) {
+			return time.Time{}, time.Time{}, false, errTimelineRange
+		}
+		if end.Sub(start) > timelineWindowLimit {
+			return time.Time{}, time.Time{}, false, errTimelineTooLong
+		}
+		return start.UTC(), end.UTC(), true, nil
+	}
+	if date == "" {
+		return time.Time{}, time.Time{}, false, nil
+	}
+	day, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return time.Time{}, time.Time{}, false, errTimelineBadDate
+	}
+	return day, day.Add(24 * time.Hour), true, nil
+}
+
+// addTimelineWindow adds the visual timeline's fields for [start, end):
+// recorded bands and gaps with the daily archive's gap rules, the part still
+// being recorded, verified metadata coverage and the title playing at start.
+func (s *Server) addTimelineWindow(ctx context.Context, response map[string]any, id int64, segments []archive.Segment,
+	salvaged map[int64]bool, start, end time.Time, segmentLength time.Duration) error {
+	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+	bands, gaps := archive.Coverage(segments, salvaged, start, end)
+	bandList := make([]map[string]any, 0, len(bands))
+	for _, band := range bands {
+		kind := "recorded"
+		if band.Salvaged {
+			kind = "salvaged"
+		}
+		bandList = append(bandList, map[string]any{"start": stamp(band.Start), "end": stamp(band.End), "kind": kind})
+	}
+	gapList := make([]map[string]any, 0, len(gaps))
+	for _, gap := range gaps {
+		gapList = append(gapList, map[string]any{"start": stamp(gap.Start), "end": stamp(gap.End)})
+	}
+	now := s.clock()
+	recording := false
+	if s.Recorders != nil {
+		state, _, _ := s.Recorders.Snapshot(id)
+		recording = state == "recording"
+	}
+	var pending any
+	if recording {
+		if segmentLength <= 0 {
+			segmentLength = 5 * time.Minute
+		}
+		// The part after the last indexed band, but at most two segment
+		// lengths back, so an earlier outage is not shown as in progress.
+		from := start
+		if len(bands) > 0 && bands[len(bands)-1].End.After(from) {
+			from = bands[len(bands)-1].End
+		}
+		if recent := now.Add(-2 * segmentLength); recent.After(from) {
+			from = recent
+		}
+		to := end
+		if now.Before(to) {
+			to = now
+		}
+		if to.After(from) {
+			pending = map[string]any{"start": stamp(from), "end": stamp(to)}
+		}
+	}
+	coverage, coverageTruncated, err := s.timelineCoverage(ctx, id, start, end)
+	if err != nil {
+		return err
+	}
+	var trackBefore any
+	track, err := metadata.AtCovered(ctx, s.DB, id, start, start.Add(-24*time.Hour))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil && track.Raw != "" {
+		trackBefore = map[string]string{"raw_text": track.Raw, "artist": track.Artist, "title": track.Title}
+	}
+	response["window"] = map[string]any{"start": stamp(start), "end": stamp(end)}
+	response["bands"] = bandList
+	response["gaps"] = gapList
+	response["pending"] = pending
+	response["recorded_sec"] = archive.RecordedDuration(bands).Seconds()
+	response["metadata_coverage"] = coverage
+	response["metadata_coverage_truncated"] = coverageTruncated
+	response["track_before"] = trackBefore
+	response["now"] = stamp(now)
+	response["recording"] = recording
+	// Programme guide: merged programmes overlapping the window, with how
+	// much of each is recorded.
+	programmes, programmesTruncated, err := loadProgrammes(ctx, s.DB, id, start, end, true, epgTimelineLimit)
+	if err != nil {
+		return err
+	}
+	programmeList := make([]map[string]any, 0, len(programmes))
+	for _, p := range programmes {
+		programmeList = append(programmeList, programmeJSON(p, segments))
+	}
+	response["programmes"] = programmeList
+	response["programmes_truncated"] = programmesTruncated
+	return nil
+}
+
+// timelineCoverage lists the intervals in which titles were verifiably
+// observed, clipped to [start, end); at most 2000.
+func (s *Server) timelineCoverage(ctx context.Context, stationID int64, start, end time.Time) ([]map[string]any, bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT c.start_epoch,c.end_epoch,COALESCE(m.raw_text,'') FROM go_metadata_coverage c
+		LEFT JOIN metadata_logs m ON m.id=c.carried_id AND m.no_title=0 AND m.ignored=0
+		WHERE c.station_id=? AND c.end_epoch>? AND c.start_epoch<? ORDER BY c.start_epoch,c.id LIMIT 2001`,
+		stationID, epochSeconds(start), epochSeconds(end))
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	result := make([]map[string]any, 0)
+	truncated := false
+	for rows.Next() {
+		var from, to float64
+		var carried string
+		if err := rows.Scan(&from, &to, &carried); err != nil {
+			return nil, false, err
+		}
+		if len(result) == 2000 {
+			truncated = true
+			break
+		}
+		a, b := epochTime(from), epochTime(to)
+		if a.Before(start) {
+			a = start
+		}
+		if b.After(end) {
+			b = end
+		}
+		if !b.After(a) {
+			continue
+		}
+		span := map[string]any{"start": a.UTC().Format(time.RFC3339Nano), "end": b.UTC().Format(time.RFC3339Nano)}
+		if carried != "" && epochTime(from).Equal(a) {
+			// A reconnect confirmed this title as still playing.
+			span["carried"] = carried
+		}
+		result = append(result, span)
+	}
+	return result, truncated, rows.Err()
 }
 
 func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
@@ -244,10 +501,20 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 		currentTrack = map[string]string{"raw_text": track.Raw, "artist": track.Artist, "title": track.Title}
 		trackStatus = "observed"
 	}
+	current, err := programmeAt(r.Context(), s.DB, id, target)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The programmes cannot be read")
+		return
+	}
+	var programme any
+	if current != nil {
+		programme = map[string]any{"id": current.ID, "title": current.Title, "start_time": current.Start.UTC().Format(time.RFC3339Nano),
+			"end_time": current.End.UTC().Format(time.RFC3339Nano), "observed": current.Observed}
+	}
 	jsonResponse(w, http.StatusOK, map[string]any{"segment_id": segment.ID,
 		"start_time": segment.Start.UTC().Format(time.RFC3339Nano), "end_time": segment.End.UTC().Format(time.RFC3339Nano),
 		"offset_seconds": spans[0].Offset.Seconds(), "stream_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10),
-		"track": currentTrack, "track_status": trackStatus})
+		"track": currentTrack, "track_status": trackStatus, "programme": programme})
 }
 
 func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
@@ -257,8 +524,9 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid segment")
 		return
 	}
-	var path string
-	err = s.DB.QueryRowContext(r.Context(), "SELECT filepath FROM segments WHERE id=? AND status='completed'", id).Scan(&path)
+	var path, slug, startText string
+	err = s.DB.QueryRowContext(r.Context(), `SELECT s.filepath,st.slug,s.start_time FROM segments s JOIN stations st ON st.id=s.station_id
+		WHERE s.id=? AND s.status='completed'`, id).Scan(&path, &slug, &startText)
 	if errors.Is(err, sql.ErrNoRows) {
 		failure(w, http.StatusNotFound, "Segment not found")
 		return
@@ -267,6 +535,15 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The segment cannot be read")
 		return
 	}
+	// A segment stored only at the offload destination is downloaded first;
+	// the browser is never sent to the bucket.
+	release, err := s.materialize(r.Context(), []archive.Segment{{ID: id, Path: path}})
+	if err != nil {
+		log.Printf("segment %d: %v", id, err)
+		failure(w, http.StatusNotFound, "The segment is not available")
+		return
+	}
+	defer release()
 	path, err = archive.SafePath(s.Recordings, path)
 	if err != nil {
 		failure(w, http.StatusNotFound, "The segment is not available")
@@ -283,31 +560,66 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusNotFound, "The segment is not available")
 		return
 	}
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".mp3":
-		w.Header().Set("Content-Type", "audio/mpeg")
-	case ".opus", ".ogg":
-		w.Header().Set("Content-Type", "audio/ogg")
-	case ".aac":
-		w.Header().Set("Content-Type", "audio/aac")
-	case ".m4a":
-		w.Header().Set("Content-Type", "audio/mp4")
-	case ".flac":
-		w.Header().Set("Content-Type", "audio/flac")
-	default:
+	ext := strings.ToLower(filepath.Ext(path))
+	if contentType, ok := audioContentType(ext); ok {
+		w.Header().Set("Content-Type", contentType)
+	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	if r.URL.Query().Get("download") == "1" {
+		start, _ := time.Parse(time.RFC3339Nano, startText)
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment",
+			map[string]string{"filename": segmentDownloadName(slug, start, id, ext)}))
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
 }
 
+// audioContentType is the Content-Type of an audio file extension.
+func audioContentType(ext string) (string, bool) {
+	switch strings.ToLower(ext) {
+	case ".mp3":
+		return "audio/mpeg", true
+	case ".opus", ".ogg":
+		return "audio/ogg", true
+	case ".aac":
+		return "audio/aac", true
+	case ".m4a":
+		return "audio/mp4", true
+	case ".flac":
+		return "audio/flac", true
+	case ".wav":
+		return "audio/wav", true
+	}
+	return "", false
+}
+
+// segmentDownloadName is the file name of a downloaded original segment:
+// <slug>_<UTC start>_<id><ext>.
+func segmentDownloadName(slug string, start time.Time, id int64, ext string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, slug)
+	if strings.Trim(clean, "._") == "" {
+		clean = "segment"
+	}
+	stamp := "unknown"
+	if !start.IsZero() {
+		stamp = start.UTC().Format("20060102T150405Z")
+	}
+	return clean + "_" + stamp + "_" + strconv.FormatInt(id, 10) + strings.ToLower(ext)
+}
+
 // sourceSummary reports the last probed source format and the encoding the
 // recorder chose for it; nil when the station has not been probed yet.
-func sourceSummary(codec sql.NullString, rate, channels, sampleRate sql.NullInt64, decision, probedAt sql.NullString) map[string]any {
+func sourceSummary(codec, profile sql.NullString, rate, channels, sampleRate sql.NullInt64, decision, probedAt sql.NullString) map[string]any {
 	if !codec.Valid {
 		return nil
 	}
-	return map[string]any{"codec": codec.String, "bit_rate": rate.Int64, "channels": channels.Int64,
+	return map[string]any{"codec": codec.String, "profile": profile.String, "bit_rate": rate.Int64, "channels": channels.Int64,
 		"sample_rate": sampleRate.Int64, "decision": decision.String, "probed_at": probedAt.String}
 }
 
@@ -327,4 +639,42 @@ func (s *Server) salvagedSegments(r *http.Request, stationID int64) (map[int64]b
 		result[id] = true
 	}
 	return result, rows.Err()
+}
+
+// segmentTitles adds to every segment of a window the titles heard in it,
+// including changes inside the segment. A title that began before the
+// segment is marked continued: it is the same play, not a new one.
+func segmentTitles(result []map[string]any, segments []archive.Segment, rows []trackRow) {
+	for i, segment := range segments {
+		start, end := epochSeconds(segment.Start), epochSeconds(segment.End)
+		titles := make([]map[string]any, 0)
+		for _, row := range rows {
+			if row.NoTitle || row.Raw == "" || row.Ignored || row.Flap || row.Epoch >= end || row.End != 0 && row.End <= start {
+				continue
+			}
+			if row.End == 0 && row.Epoch < start {
+				// Open-ended: only the newest title before the segment can
+				// still be playing in it.
+				newer := false
+				for _, other := range rows {
+					if other.Epoch > row.Epoch && other.Epoch <= start {
+						newer = true
+						break
+					}
+				}
+				if newer {
+					continue
+				}
+			}
+			item := map[string]any{"raw_text": row.Raw, "start_time": row.Stamp, "continued": row.Epoch < start, "end_time": nil}
+			if row.End > row.Epoch {
+				item["end_time"] = epochTime(row.End).UTC().Format(time.RFC3339Nano)
+			}
+			titles = append(titles, item)
+			if len(titles) == 50 {
+				break
+			}
+		}
+		result[i]["titles"] = titles
+	}
 }

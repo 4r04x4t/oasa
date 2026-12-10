@@ -24,7 +24,7 @@ func TestTranscriptCommandParsing(t *testing.T) {
 			t.Errorf("accepted %q", text)
 		}
 	}
-	if !adminCommand("transcribe") || adminCommand("transcript") {
+	if inbox := (&Inbox{}); !inbox.adminOnly("transcribe") || inbox.adminOnly("transcript") {
 		t.Fatal("transcribe must be admin-only and transcript readable")
 	}
 }

@@ -2,6 +2,7 @@ package internetarchive
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestUploadReplayAndRetry(t *testing.T) {
@@ -46,9 +46,14 @@ func TestUploadReplayAndRetry(t *testing.T) {
 	c.endpoint = sender.URL
 	c.http = sender.Client()
 	c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	c.delay = time.Millisecond
 	c.trusted = func(u *url.URL) bool {
 		return u.Scheme == "https" && (u.Host == strings.TrimPrefix(sender.URL, "https://") || u.Host == strings.TrimPrefix(receiver.URL, "https://"))
+	}
+	// A 503 is reported to the queue at once; the client never re-sends the
+	// body within seconds.
+	var retry *RetryError
+	if err := c.Upload(context.Background(), "item", "clip.mp3", path, Metadata{Title: "Títle"}); !errors.As(err, &retry) {
+		t.Fatalf("503: %v", err)
 	}
 	if err := c.Upload(context.Background(), "item", "clip.mp3", path, Metadata{Title: "Títle"}); err != nil {
 		t.Fatal(err)
@@ -102,5 +107,57 @@ func TestTrustedArchiveURL(t *testing.T) {
 		if err != nil || trustedArchiveURL(u) != test.want {
 			t.Fatalf("trusted %s: %v", test.url, err)
 		}
+	}
+}
+
+func TestUploadSendsExtraMetadata(t *testing.T) {
+	headers := make(chan http.Header, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		headers <- r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "day.mp3")
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New("test-access", "test-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.endpoint, c.http = server.URL, server.Client()
+	c.trusted = func(u *url.URL) bool { return u.Host == strings.TrimPrefix(server.URL, "https://") }
+	for _, bad := range []map[string]string{{"title": "x"}, {"Coverage": "x"}, {"coverage": " "}, {"station--x": "x"},
+		{"coverage": strings.Repeat("a", 1025)}} {
+		if err := c.Upload(context.Background(), "item", "day.mp3", path, Metadata{Title: "t", Extra: bad}); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+	extra := map[string]string{"coverage": "Budapest, HU", "station-location": "Budapest", "station-latitude": "47.5"}
+	if err := c.Upload(context.Background(), "item", "day.mp3", path, Metadata{Title: "t", Extra: extra}); err != nil {
+		t.Fatal(err)
+	}
+	h := <-headers
+	if h.Get("x-archive-meta-coverage") != "uri(Budapest%2C%20HU)" || h.Get("x-archive-meta-station-location") != "uri(Budapest)" ||
+		h.Get("x-archive-meta-station-latitude") != "uri(47.5)" {
+		t.Fatalf("headers: %v", h)
+	}
+}
+
+func TestValidIdentifierFollowsArchiveOrgRules(t *testing.T) {
+	for _, ok := range []string{"a", "testradio-20260301", "a.b_c-d", "0abc", strings.Repeat("x", 100)} {
+		if !ValidIdentifier(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, bad := range []string{"", "TestRadio", "-abc", ".abc", "_abc", "a b", "a/b", "é", ".", "..", strings.Repeat("x", 101)} {
+		if ValidIdentifier(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	// File names keep their own rule: uppercase stays allowed there.
+	if !safeName.MatchString("Day.MP3") || safeName.MatchString("a/b") {
+		t.Fatal("file name rule")
 	}
 }

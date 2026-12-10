@@ -68,7 +68,10 @@ func At(ctx context.Context, db *sql.DB, stationID int64, at, notBefore time.Tim
 
 // AtCovered reports only observations whose metadata connection was verified
 // through the requested time. Legacy entries remain available in history but
-// have no recorded coverage and cannot safely imply a current title.
+// have no recorded coverage and cannot safely imply a current title. A title
+// that a reconnect confirmed as still playing (the connection's carried_id)
+// counts as observed from the connection's start. A "no title" entry is
+// returned with an empty Raw.
 func AtCovered(ctx context.Context, db *sql.DB, stationID int64, at, notBefore time.Time) (Track, error) {
 	if stationID <= 0 || db == nil || at.IsZero() || notBefore.IsZero() || at.Before(notBefore) {
 		return Track{}, errors.New("invalid metadata time range")
@@ -80,7 +83,7 @@ func AtCovered(ctx context.Context, db *sql.DB, stationID int64, at, notBefore t
 		FROM metadata_logs m JOIN go_metadata_coverage c ON c.station_id=m.station_id
 		WHERE m.station_id=? AND c.id=(SELECT id FROM go_metadata_coverage
 		  WHERE station_id=? AND start_epoch<=? ORDER BY start_epoch DESC,id DESC LIMIT 1) AND c.end_epoch>=?
-		  AND m.timestamp_epoch>=c.start_epoch AND m.timestamp_epoch>=?
+		  AND (m.id=c.carried_id OR m.timestamp_epoch>=c.start_epoch AND m.timestamp_epoch>=?)
 		  AND m.timestamp_epoch<=? AND m.timestamp_epoch<=c.end_epoch
 		ORDER BY c.start_epoch DESC,c.id DESC,m.timestamp_epoch DESC,m.id DESC LIMIT 1`,
 		stationID, stationID, target, target, epoch(notBefore), target).Scan(&track.Raw, &track.Artist, &track.Title)

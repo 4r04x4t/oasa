@@ -76,7 +76,7 @@ func TestManifestRecoveryTimingAndGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil); err != nil {
+		if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

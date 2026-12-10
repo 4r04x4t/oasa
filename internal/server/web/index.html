@@ -4,11 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OASA - Audio archive</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/time.js" defer></script>
+  <script src="/assets/timeline.js" defer></script>
   <script src="/assets/app.js" defer></script>
+  <script src="/assets/observer.js" defer></script>
+  <script src="/assets/stats.js" defer></script>
+  <script src="/assets/transcription.js" defer></script>
+  <script src="/assets/llm.js" defer></script>
+  <script src="/assets/usage.js" defer></script>
 </head>
 <body>
-<header><div class="wrap toolbar"><div><h1>OASA</h1><p>Audio archive and playback</p></div><div><label for="language">Language / Nyelv</label><select id="language" translate="no"><option value="en">English</option><option value="hu">Magyar</option></select></div></div></header>
+<header><div class="wrap toolbar"><div><h1>OASA</h1><p>Audio archive and playback</p></div><p id="usage-meter" class="usage-meter" role="status" hidden></p><div><label for="language">Language / Nyelv</label><select id="language" translate="no"><option value="en">English</option><option value="hu">Magyar</option></select></div></div></header>
 <main class="wrap" id="main">
   <noscript><p>The interface needs JavaScript. The API can also be used on its own.</p></noscript>
   <p id="notice" role="status" aria-live="polite"></p>
@@ -34,6 +42,41 @@
         <div class="wide"><button>Change login details</button></div>
       </form>
     </details>
+    <section id="settings-section" aria-labelledby="settings-heading" hidden>
+      <h2 id="settings-heading">Settings</h2>
+      <p id="settings-load-error" class="warning" hidden></p>
+      <p id="settings-pending" class="warning" hidden>Saved changes take effect after applying. <button id="settings-apply" type="button">Apply now</button></p>
+      <details id="settings-details">
+        <summary>All settings</summary>
+        <p>Values saved here override the environment (oasa.env); "Use default" removes the saved value. Settings marked 🔒 protect data or hold credentials and need your current password. Secrets are never shown, only whether they are set.</p>
+        <form id="settings-form">
+          <div id="settings-groups"></div>
+          <div class="grid">
+            <div><label for="settings-password">Current password (for 🔒 settings)</label><input id="settings-password" type="password" autocomplete="current-password"></div>
+            <div><button>Save settings</button></div>
+          </div>
+        </form>
+      </details>
+      <details id="config-details">
+        <summary>Export and import the configuration</summary>
+        <p>The export holds the settings saved here and every station with its options, extra streams, daily archive rule, programme sources and retention. Its stations list can be used as OASA_STATIONS. Secrets are left out unless you include them.</p>
+        <div class="grid">
+          <div><label><input id="config-secrets" type="checkbox"> Include secrets (needs your current password)</label></div>
+          <div><button id="config-export" type="button">Export</button></div>
+        </div>
+        <div class="grid">
+          <div><label for="config-file">Configuration file to import</label><input id="config-file" type="file" accept="application/json,.json"></div>
+          <div><button id="config-preview" type="button">Preview import</button></div>
+        </div>
+        <p id="config-secret-warning" class="warning" hidden>This file contains secrets (passwords and keys). Keep it safe and delete it when you no longer need it.</p>
+        <ul id="config-diff"></ul>
+        <div class="grid">
+          <div><label for="config-password">Current password</label><input id="config-password" type="password" autocomplete="current-password"></div>
+          <div><button id="config-apply" type="button" disabled>Apply import</button></div>
+        </div>
+        <p>Import creates and updates stations, rules and settings; it never deletes stations, recordings or files.</p>
+      </details>
+    </section>
     <section aria-labelledby="stations-heading">
       <h2 id="stations-heading">Stations</h2>
       <div class="table-wrap">
@@ -48,28 +91,54 @@
           <div><label for="station-name">Name</label><input id="station-name" name="name" required maxlength="200"></div>
           <div><label for="station-slug">Identifier (letters, digits, hyphen)</label><input id="station-slug" name="slug" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,100}"></div>
           <div class="wide"><label for="station-url">Stream URL</label><input id="station-url" name="stream_url" type="url" required maxlength="2048"></div>
+          <div class="wide"><label for="station-user-agent">User-Agent sent to the stream server</label><input id="station-user-agent" name="user_agent" maxlength="256" autocomplete="off" spellcheck="false" pattern="[ -~]*"><small>Leave empty for the defaults. Set it only if the stream server refuses OASA; it is used for recording, the format check, track titles and the stream finder.</small></div>
           <div class="wide finder">
             <label for="finder-input">Find stream: the station's web page or name</label>
             <input id="finder-input" maxlength="2048" autocomplete="off" placeholder="https://… or station name">
             <button id="finder-page" type="button">Scan web page</button> <button id="finder-search" type="button">Search directories</button>
-            <small>Directory search sends the name you enter to radio-browser.info and rcast.net. Only a few seconds of each candidate are read to check it; nothing is recorded or saved. Whether recording a stream is lawful is for you to judge.</small>
+            <small>Directory search sends the name you enter to the directories turned on in the settings: radio-browser.info, rcast.net and onlinestream.live by default. Only a few seconds of each candidate are read to check it; nothing is recorded or saved. Whether recording a stream is lawful is for you to judge.</small>
             <div id="finder-results" aria-live="polite"></div>
           </div>
           <div id="extra-stream" class="wide grid" hidden>
             <div><label for="extra-label">Extra stream label</label><input id="extra-label" maxlength="40" placeholder="AAC 128k"></div>
             <div class="wide"><label for="extra-url">Extra stream URL</label><input id="extra-url" maxlength="2048" autocomplete="off"></div>
+            <div><label for="extra-slug">Extra stream folder name</label><input id="extra-slug" maxlength="101" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" autocomplete="off" spellcheck="false"><small>Optional. Letters, digits, - and _; empty derives it from the station and the label.</small></div>
             <div><label for="extra-profile">Extra stream profile</label><select id="extra-profile"></select></div>
             <div><button id="extra-add" type="button">Add extra stream</button></div>
             <small class="wide">An extra stream (e.g. another format or a backup server of this station) is recorded in parallel as its own track with its own timeline, and starts and stops with this station.</small>
           </div>
           <div class="wide"><label for="station-description">Description</label><input id="station-description" name="description" maxlength="2000"></div>
+          <div class="wide"><label for="station-timezone">Time zone (IANA name, for display)</label><input id="station-timezone" name="timezone" maxlength="64" list="timezone-list" autocomplete="off" spellcheck="false" placeholder="UTC" translate="no"><datalist id="timezone-list"></datalist> <button id="station-timezone-browser" type="button">Use this browser's time zone</button><small>Times are shown in this zone with the UTC offset. Daily archive days stay UTC midnight to midnight.</small></div>
+          <fieldset class="wide grid station-location">
+            <legend>Location</legend>
+            <div><label for="station-place">Place</label><input id="station-place" name="location" maxlength="200" autocomplete="off"></div>
+            <div><label for="station-country">Country (two-letter ISO code)</label><input id="station-country" name="country" maxlength="2" pattern="[A-Za-z]{2}" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="station-latitude">Latitude (−90 to 90)</label><input id="station-latitude" name="latitude" type="number" min="-90" max="90" step="any"></div>
+            <div><label for="station-longitude">Longitude (−180 to 180)</label><input id="station-longitude" name="longitude" type="number" min="-180" max="180" step="any"></div>
+            <small class="wide">Optional, for example Budapest and HU. Shown in the station list and in Telegram, and written into the daily notes and the Archive.org metadata (coverage). Coordinates need both values.</small>
+          </fieldset>
+          <fieldset class="wide grid station-titles">
+            <legend>Titles</legend>
+            <div class="wide" role="radiogroup" aria-labelledby="capture-legend"><span id="capture-legend">What to save</span>
+              <label><input type="radio" name="capture" value="audio" checked> Audio and titles</label>
+              <label><input type="radio" name="capture" value="metadata"> Titles only, no audio</label>
+              <small>Titles only keeps receiving the stream, because the titles travel inside it, but discards the audio as it arrives: nothing is recorded and no segments are written. The titles go to the database and to a daily text file. A change applies at the next start.</small></div>
+            <div class="wide" role="radiogroup" aria-labelledby="log-legend"><span id="log-legend">Title text file</span>
+              <label><input type="radio" name="metadata_log" value="timestamps" checked> With timestamps</label>
+              <label><input type="radio" name="metadata_log" value="tracklist"> Track list only</label>
+              <small>The format of the daily text file and the default for downloads; every download can still choose either format.</small></div>
+            <div><label for="station-title-order">Artist and title order</label><select id="station-title-order" name="title_order"><option value="artist-title">Artist - Title</option><option value="title-artist">Title - Artist</option><option value="auto">Detect from the stream</option></select></div>
+            <div class="wide"><label for="station-title-ignore">Ignore titles matching (one regular expression per line, at most 20)</label><textarea id="station-title-ignore" name="title_ignore" rows="3" spellcheck="false"></textarea><small>For slogans and station IDs. Ignored titles are kept in the database but left out of track lists and the text file.</small></div>
+          </fieldset>
           <div><label for="station-mode">Recording</label><select id="station-mode" name="mode"><option value="bypass">Copy original (bit-identical)</option><option value="transcode">Transcode</option></select></div>
           <div><label for="station-codec">Transcode format</label><select id="station-codec" name="transcode_codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="aac">AAC</option></select></div>
           <div><label for="station-bitrate">Bit rate</label><input id="station-bitrate" name="bitrate" value="96k" required pattern="[0-9]{2,3}k"></div>
           <div><label for="segment-minutes">Segment length (minutes)</label><input id="segment-minutes" name="segment_minutes" type="number" min="1" max="60" value="5" required></div>
           <div><label for="retention-days">Retention (days)</label><input id="retention-days" name="retention_days" type="number" min="1" max="365" value="30" required><small>On its own this deletes nothing.</small></div>
           <div><input id="retention-enabled" name="retention_enabled" type="checkbox"><label for="retention-enabled">Automatically delete recordings older than the retention period</label><small>Deletes only if the operator has also set <code>OASA_RETENTION_DELETE=true</code>; until then only a preview is made.</small></div>
+          <div id="station-password-field" hidden><label for="station-password">Current password (to delete older recordings)</label><input id="station-password" name="password" type="password" autocomplete="current-password" maxlength="1024"><small>Needed only when the operator has enabled deletion.</small></div>
           <div><input id="auto-start" name="auto_start" type="checkbox"><label for="auto-start">Start when the server starts</label></div>
+          <p id="station-declared-note" class="wide" hidden>This station is declared in OASA_STATIONS: its name, stream URL, description, segment length, profile, User-Agent, time zone, location and title options are reset from there at every start.</p>
           <div class="wide"><button>Save station</button> <button id="station-cancel" type="button">New station</button></div>
         </form>
         <p>Changes take effect the next time recording starts; the profile can override the custom codec settings.</p>
@@ -83,6 +152,19 @@
             <tbody id="capacity-rows"></tbody>
           </table>
         </div>
+        <div class="table-wrap">
+          <table><caption>Work pools</caption>
+            <thead><tr><th scope="col">Work</th><th scope="col">Running</th><th scope="col">Waiting</th><th scope="col">At once</th></tr></thead>
+            <tbody id="capacity-pools"></tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table><caption>Rate limits</caption>
+            <thead><tr><th scope="col">Limit</th><th scope="col">Setting</th><th scope="col">Tracked</th><th scope="col">Limited in the last hour</th></tr></thead>
+            <tbody id="capacity-limits"></tbody>
+          </table>
+        </div>
+        <p>Change these in the settings under Performance, Security and Network.</p>
       </details>
       <details id="retention-details">
         <summary>Retention and storage</summary>
@@ -95,32 +177,195 @@
           </table>
         </div>
       </details>
+      <details id="backup-details" hidden>
+        <summary>Backups and offload</summary>
+        <p id="backup-state"></p>
+        <p><button id="backup-run" type="button">Back up now</button> <button id="backup-refresh" type="button">Refresh</button></p>
+        <div class="table-wrap">
+          <table><caption>Recent backups</caption>
+            <thead><tr><th scope="col">Time</th><th scope="col" class="num">Size</th><th scope="col">Status</th><th scope="col">Note</th></tr></thead>
+            <tbody id="backup-rows"></tbody>
+          </table>
+        </div>
+        <p id="offload-state"></p>
+        <p><button id="offload-retry" type="button">Retry failed uploads</button> <button id="offload-reindex" type="button">Re-index from the destination</button></p>
+        <p id="restore-state" hidden></p>
+        <p>Configure destinations and these options in Settings → Backups and offload.</p>
+      </details>
+      <details id="epg-details" hidden>
+        <summary>Programme guide sources</summary>
+        <p id="epg-state"></p>
+        <p><small>Programmes are announced by the broadcaster or observed from stream titles and ID3 tags; recording times are arrival estimates, so add a few minutes of padding to clips. Only public addresses are read unless OASA_EPG_ALLOW_PRIVATE is set.</small></p>
+        <div class="table-wrap">
+          <table><caption>Programme guide sources</caption>
+            <thead><tr><th scope="col">Station</th><th scope="col">Type</th><th scope="col">Address</th><th scope="col">Last refresh</th><th scope="col" class="num">Programmes</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="epg-source-rows"></tbody>
+          </table>
+        </div>
+        <form id="epg-source-form" class="grid">
+          <div><label for="epg-station">Station</label><select id="epg-station" required></select></div>
+          <div><label for="epg-kind">Type</label><select id="epg-kind"><option value="jsonld">Station web page (schema.org)</option><option value="ics">Calendar feed (iCalendar)</option><option value="html">Web page with extraction rules</option><option value="xmltv">XMLTV guide</option><option value="stream">Stream titles with rules</option><option value="hls_id3">Timed tags of an HLS stream (ID3)</option></select></div>
+          <div><label for="epg-label">Label</label><input id="epg-label" maxlength="100" autocomplete="off"></div>
+          <div class="wide" id="epg-url-field"><label for="epg-url">Address</label><input id="epg-url" maxlength="2048" autocomplete="off" spellcheck="false"><small>{date} is replaced by each day's date, for example {date:20060102}.</small></div>
+          <div><label for="epg-timezone">Time zone of times without an offset</label><input id="epg-timezone" maxlength="64" list="timezone-list" autocomplete="off" spellcheck="false" placeholder="UTC" translate="no"><small>Empty: the station's time zone.</small></div>
+          <div><label for="epg-priority">Priority (1–1000, lower wins)</label><input id="epg-priority" type="number" min="1" max="1000"></div>
+          <div><label for="epg-refresh">Refresh interval in hours (empty: default)</label><input id="epg-refresh" type="number" min="0.25" max="168" step="0.25"></div>
+          <div class="wide"><label for="epg-user-agent">User-Agent for this source</label><input id="epg-user-agent" maxlength="256" autocomplete="off" spellcheck="false" pattern="[ -~]*"><small>Empty: the scraping User-Agent from the settings.</small></div>
+          <div><input id="epg-enabled" type="checkbox" checked><label for="epg-enabled">Enabled</label></div>
+          <div id="epg-xmltv-fields" class="wide grid epg-kind-fields" hidden>
+            <div><label for="epg-channel">Channel ID</label><input id="epg-channel" maxlength="200" autocomplete="off" spellcheck="false"></div>
+            <div><label for="epg-file">File name instead of an address</label><input id="epg-file" maxlength="128" autocomplete="off" spellcheck="false"><small>A file in the epg folder of the data directory.</small></div>
+            <div><label for="epg-language">Preferred language</label><input id="epg-language" maxlength="20" autocomplete="off"></div>
+          </div>
+          <div id="epg-html-fields" class="wide grid epg-kind-fields" hidden>
+            <div class="wide"><label for="epg-item">Rule for one programme block (regular expression)</label><input id="epg-item" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-start">Start time rule</label><input id="epg-start" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-end">End time rule (optional)</label><input id="epg-end" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-title-rule">Title rule</label><input id="epg-title-rule" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-description-rule">Description rule (optional)</label><input id="epg-description-rule" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+            <div><label for="epg-time-layout">Time layout (Go)</label><input id="epg-time-layout" maxlength="64" autocomplete="off" spellcheck="false" placeholder="15:04" translate="no"></div>
+            <small class="wide">Each rule uses its first capture group or the group named v; tags are removed from the captured text.</small>
+          </div>
+          <div id="epg-rule-fields" class="wide grid epg-kind-fields" hidden>
+            <div id="epg-rules" class="wide">
+              <div class="epg-rule grid">
+                <div><label for="epg-pattern">Title pattern (regular expression)</label><input id="epg-pattern" class="epg-rule-pattern" maxlength="1000" autocomplete="off" spellcheck="false" translate="no"></div>
+                <div><label for="epg-title-template">Programme title (e.g. $1; empty: the matched text)</label><input id="epg-title-template" class="epg-rule-title" maxlength="300" autocomplete="off" translate="no"></div>
+                <div><label for="epg-mode">Mode</label><select id="epg-mode" class="epg-rule-mode"><option value="span">While titles match</option><option value="marker">Until the next marker</option></select></div>
+                <div><label for="epg-max-minutes">At most (minutes)</label><input id="epg-max-minutes" class="epg-rule-max" type="number" min="1" max="720" value="240"></div>
+              </div>
+            </div>
+            <div><button id="epg-add-rule" type="button">Add rule</button></div>
+            <div><label for="epg-backfill">Look back (hours)</label><input id="epg-backfill" type="number" min="1" max="168" value="48"></div>
+          </div>
+          <div id="epg-hls-fields" class="wide grid epg-kind-fields" hidden>
+            <div><label for="epg-frame">Tag (TIT2 or TXXX:description)</label><input id="epg-frame" maxlength="69" autocomplete="off" spellcheck="false" translate="no"></div>
+                        <small class="wide">Read only while the station records; only the start of each segment is downloaded.</small>
+          </div>
+          <div class="wide"><button id="epg-test" type="button">Test source</button> <button>Save source</button> <button id="epg-cancel" type="button">New source</button></div>
+        </form>
+        <div id="epg-test-result" aria-live="polite"></div>
+      </details>
+    </section>
+    <section id="observer-section" aria-labelledby="observer-heading">
+      <h2 id="observer-heading">Observed servers</h2>
+      <p>Other Icecast and SHOUTcast servers, read from their public status pages: mounts, listeners and current titles. Admin pages and audio are never read.</p>
+      <details id="observer-details">
+        <summary>Servers and mounts</summary>
+        <p id="observer-state" role="status"></p>
+        <div class="table-wrap">
+          <table><caption>Observed servers</caption>
+            <thead><tr><th scope="col">Server</th><th scope="col">State</th><th scope="col">Mounts</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="observer-rows"></tbody>
+          </table>
+        </div>
+        <form id="observer-form" class="grid" hidden>
+          <div class="wide"><label for="observer-url">Server address</label><input id="observer-url" name="base_url" maxlength="2048" required autocomplete="off" spellcheck="false" translate="no"><small>The server's address, a stream on it or its status page. Only public status pages are read, never <code>/admin/</code>.</small></div>
+          <div><label for="observer-label">Label</label><input id="observer-label" name="label" maxlength="200"></div>
+          <div><label for="observer-interval">Polling interval (seconds, at least 10)</label><input id="observer-interval" name="interval" type="number" min="10" max="86400" value="30" required></div>
+          <div class="wide"><label for="observer-user-agent">User-Agent for this server</label><input id="observer-user-agent" name="user_agent" maxlength="256" pattern="[ -~]*" autocomplete="off" spellcheck="false"><small>Empty: the global User-Agent for web scraping, or <code>oasa-observer/1.0</code>. Some SHOUTcast v1 servers answer only browser-like User-Agents.</small></div>
+          <div><input id="observer-enabled" name="enabled" type="checkbox" checked><label for="observer-enabled">Poll this server</label></div>
+          <div class="wide"><button>Save server</button> <button id="observer-cancel" type="button">New server</button></div>
+        </form>
+        <div id="observer-mounts" hidden>
+          <h3 id="observer-mounts-heading"></h3>
+          <p id="observer-mounts-note"></p>
+          <div class="table-wrap">
+            <table><caption>Mounts</caption>
+              <thead><tr><th scope="col">Mount</th><th scope="col">Listeners (48 hours)</th><th scope="col">Current title</th><th scope="col">Format</th><th scope="col">Actions</th></tr></thead>
+              <tbody id="observer-mount-rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </details>
     </section>
     <section aria-labelledby="archive-heading">
       <h2 id="archive-heading">Archive</h2>
       <div class="grid">
         <div><label for="station-select">Station</label><select id="station-select"></select></div>
         <div><label for="day">Day (UTC)</label><input id="day" type="date"></div>
-        <div><button id="load-timeline" type="button">Load timeline</button></div>
+        <div><label for="time-mode">Show and enter times in</label><select id="time-mode"><option value="station">Station time zone</option><option value="utc">UTC</option></select></div>
+        <div><button id="load-timeline" type="button">Load timeline</button> <button id="manage-from-timeline" type="button" hidden>Delete or move this range…</button></div>
       </div>
       <p>Times are estimated recording times, not the broadcaster's exact times. Missing parts are not joined together.</p>
       <p id="timeline-summary"></p>
-      <p><a id="tracks-txt">Download track list (TXT)</a> · <a id="tracks-csv">Download track list (CSV)</a></p>
-      <div class="table-wrap">
-        <table><caption>Available segments (UTC)</caption>
-          <thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col">Select</th></tr></thead>
-          <tbody id="segment-rows"></tbody>
-        </table>
+      <p id="time-zone-note" aria-live="polite"></p>
+      <p><a id="tracks-txt">Download track list (TXT)</a> · <a id="tracks-csv">Download track list (CSV)</a> · <a id="tracks-json">Download track list (JSON)</a></p>
+      <p>Titles of the day as a text file: <a id="titles-tracklist">track list only</a> · <a id="titles-timestamps">with timestamps</a> <small>(UTC day; also in Telegram with /metalog)</small></p>
+      <div id="tl" class="timeline" hidden>
+        <p id="tl-summary"></p>
+        <div class="tl-controls" role="toolbar" aria-label="Timeline controls">
+          <button id="tl-zoom-out" type="button">Zoom out</button><button id="tl-zoom-in" type="button">Zoom in</button><button id="tl-whole" type="button">Whole day</button><button id="tl-earlier" type="button">Earlier</button><button id="tl-later" type="button">Later</button><button id="tl-prev" type="button">Previous change</button><button id="tl-next" type="button">Next change</button>
+        </div>
+        <svg id="tl-overview" class="tl-overview" aria-hidden="true" focusable="false" hidden></svg>
+        <div id="tl-bar" class="tl-bar" tabindex="0" role="slider" aria-label="Recording timeline" aria-describedby="tl-help" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+          <svg id="tl-svg" aria-hidden="true" focusable="false"></svg>
+          <div id="tl-tip" class="tl-tip" hidden aria-hidden="true"></div>
+        </div>
+        <ul id="tl-legend" class="tl-legend">
+          <li><span class="tl-swatch recorded"></span>Recorded</li>
+          <li><span class="tl-swatch salvaged"></span>Salvaged recording</li>
+          <li><span class="tl-swatch gap"></span>Gap</li>
+          <li><span class="tl-swatch pending"></span>Recording in progress, not yet available</li>
+          <li><span class="tl-swatch title"></span>Titles</li>
+          <li><span class="tl-swatch selection"></span>Selection</li>
+          <li><span class="tl-swatch playhead"></span>Playback position</li>
+        </ul>
+        <p id="tl-help"><small>Click or press Enter to play from a moment. Drag, or press S and E, to select a range; it fills the clip and transcript times. Arrow keys move, Page Up and Page Down move faster, + and − zoom, [ and ] jump between changes, Home and End go to the edges. Hold Shift while dragging to turn off snapping.</small></p>
+        <p id="tl-selection" aria-live="polite"></p>
+        <div class="tl-actions">
+          <button id="tl-play" type="button">Play from here</button><button id="tl-set-start" type="button">Set start here</button><button id="tl-set-end" type="button">Set end here</button><button id="tl-clear" type="button">Clear selection</button>
+        </div>
       </div>
+      <details id="segments-details">
+        <summary>Segment list</summary>
+        <div class="table-wrap">
+          <table><caption>Available segments</caption>
+            <thead><tr><th scope="col">Start</th><th scope="col">End</th><th scope="col" class="num">Length</th><th scope="col">Format</th><th scope="col" class="num">Size</th><th scope="col">Status</th><th scope="col">Stored</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="segment-rows"></tbody>
+          </table>
+        </div>
+      </details>
       <div class="grid">
-        <div><label for="play-time">Playback start (UTC)</label><input id="play-time" type="datetime-local" step="0.001"></div>
+        <div><label for="play-time">Playback start</label><input id="play-time" type="datetime-local" step="0.001" aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
         <div><button id="play" type="button">Play back</button></div>
       </div>
       <audio id="audio" controls preload="none" aria-label="Archived audio playback"></audio>
       <p id="playing-track" aria-live="polite">The title of the programme being played is unknown.</p>
+      <p id="playing-programme" aria-live="polite" hidden></p>
+      <details id="transcript-pane" class="transcript-pane">
+        <summary>Transcript of the day</summary>
+        <p id="transcript-pane-status" aria-live="polite">No transcript for this day.</p>
+        <p id="transcript-pane-downloads" hidden>Download the day's transcript: <a id="transcript-day-txt">text with times</a> · <a id="transcript-day-text">text only</a> · <a id="transcript-day-srt">SRT subtitles</a> · <a id="transcript-day-vtt">WebVTT subtitles</a> · <a id="transcript-day-json">JSON with confidence</a> <small>(subtitle times count from 00:00 UTC, like the daily archive file)</small></p>
+        <div id="llm-pane" class="llm-pane" hidden>
+          <h3>Summary and translation</h3>
+          <p id="llm-providers-note" class="warning"></p>
+          <div class="summary-card">
+            <p id="llm-summary-status" aria-live="polite">No summary for this day.</p>
+            <div id="llm-summary-text" class="summary-text"></div>
+            <p id="llm-summary-downloads" hidden>Download the summary: <a id="llm-summary-txt">plain text</a> · <a id="llm-summary-md">Markdown</a></p>
+          </div>
+          <div class="grid">
+            <div><label for="llm-summary-lang">Summary language</label><select id="llm-summary-lang"></select></div>
+            <div><button type="button" id="llm-summarize">Summarize this day</button></div>
+            <div><label for="llm-transcript-lang">Show the transcript in</label><select id="llm-transcript-lang"><option value="">the original language</option></select></div>
+            <div><button type="button" id="llm-translate">Translate the day's transcript</button></div>
+          </div>
+          <p id="llm-translation-status" aria-live="polite"></p>
+          <p id="llm-translation-downloads" hidden>Download the translated transcript: <a id="llm-translation-srt">SRT subtitles</a> · <a id="llm-translation-vtt">WebVTT subtitles</a> · <a id="llm-translation-txt">text with times</a></p>
+        </div>
+        <ol id="transcript-pane-lines" class="transcript-lines" aria-label="Transcript lines; activate a line to play from it"></ol>
+      </details>
+      <div class="table-wrap">
+        <table><caption>Programmes</caption>
+          <thead><tr><th scope="col">Time</th><th scope="col">Programme</th><th scope="col">Recorded</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="programme-rows"></tbody>
+        </table>
+      </div>
+      <p id="programme-empty" hidden>No programme guide data for this day.</p>
       <div class="table-wrap">
         <table><caption>Observed track changes</caption>
-          <thead><tr><th scope="col">Time</th><th scope="col">Programme</th><th scope="col">Select</th></tr></thead>
+          <thead><tr><th scope="col">Time</th><th scope="col">Title</th><th scope="col">Select</th></tr></thead>
           <tbody id="track-rows"></tbody>
         </table>
       </div>
@@ -128,15 +373,19 @@
     <section aria-labelledby="clips-heading">
       <h2 id="clips-heading">Create an audio clip</h2>
       <form id="clip-form" class="grid">
-        <div><label for="clip-start">Start (UTC)</label><input id="clip-start" name="start" type="datetime-local" step="0.001" required></div>
-        <div><label for="clip-end">End (UTC)</label><input id="clip-end" name="end" type="datetime-local" step="0.001" required></div>
+        <div><label for="clip-start">Start</label><input id="clip-start" name="start" type="datetime-local" step="0.001" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
+        <div><label for="clip-end">End</label><input id="clip-end" name="end" type="datetime-local" step="0.001" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
         <div><label for="clip-title">Title</label><input id="clip-title" name="title" maxlength="256"></div>
-        <div><label for="clip-format">Format</label><select id="clip-format" name="format"><option value="mp3">MP3</option><option value="opus">Opus</option><option value="flac">FLAC (lossless)</option></select></div>
+        <div><label for="clip-format">Format</label><select id="clip-format" name="format"><option value="mp3">MP3</option><option value="opus">Opus</option><option value="flac">FLAC (lossless)</option><option value="copy">Original (no re-encoding)</option></select></div>
+        <div id="clip-bitrate-field" hidden><label for="clip-bitrate">Bit rate</label><select id="clip-bitrate" name="bitrate"></select></div>
+        <div id="clip-channels-field"><label for="clip-channels">Channels</label><select id="clip-channels" name="channels"><option value="keep">Keep</option><option value="mono">Mono</option><option value="stereo">Stereo</option></select></div>
+        <div id="clip-sample-rate-field"><label for="clip-sample-rate">Sample rate</label><select id="clip-sample-rate" name="sample_rate"><option value="0">Keep</option></select></div>
+        <small id="clip-format-hint" class="wide" aria-live="polite"></small>
         <div class="wide"><button>Create clip</button></div>
       </form>
       <div class="table-wrap">
         <table><caption>Finished and in-progress clips</caption>
-          <thead><tr><th scope="col">Title</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+          <thead><tr><th scope="col">Title</th><th scope="col">Format</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
           <tbody id="clip-rows"></tbody>
         </table>
       </div>
@@ -145,9 +394,44 @@
     <section aria-labelledby="transcripts-heading">
       <h2 id="transcripts-heading">Transcript (speech recognition)</h2>
       <p id="transcript-engines">Transcription is not configured.</p>
+      <div id="transcription-status-panel">
+        <h3>Engines, budget and queue</h3>
+        <ul id="transcription-status"></ul>
+        <p id="workers-ai-privacy" class="warning" hidden>Workers AI is enabled: the audio of ranges transcribed with it is sent to Cloudflare. Local whisper.cpp keeps audio on this machine.</p>
+      </div>
+      <div id="llm-status-panel">
+        <h3>Language models (summaries and translations)</h3>
+        <ul id="llm-status"></ul>
+      </div>
+      <details id="llm-auto" hidden>
+        <summary>Automatic summaries and translations of this station</summary>
+        <form id="llm-auto-form" class="grid">
+          <div class="wide"><input id="llm-auto-summarize" type="checkbox"> <label for="llm-auto-summarize">Summarize each finished day (UTC) once its transcripts exist</label></div>
+          <div><label for="llm-auto-language">Summary language</label><select id="llm-auto-language"><option value="">Interface default</option></select></div>
+          <fieldset class="wide"><legend>Translate new transcripts to</legend><div id="llm-auto-targets"></div></fieldset>
+          <div class="wide"><input id="llm-auto-notes" type="checkbox"> <label for="llm-auto-notes">Add the day's summary to the daily archive notes (uploaded notes only with the transcript upload opt-in and the rights confirmation)</label></div>
+          <p id="llm-auto-status" class="wide" aria-live="polite"></p>
+          <div class="wide"><button>Save automatic summaries and translations</button></div>
+        </form>
+      </details>
+      <details id="auto-transcription">
+        <summary>Automatic transcription of this station</summary>
+        <form id="auto-form" class="grid">
+          <div class="wide"><input id="auto-enabled" type="checkbox"> <label for="auto-enabled">Transcribe new recordings of this station automatically</label></div>
+          <div><label for="auto-mode">What to transcribe</label><select id="auto-mode"><option value="speech">Only parts detected as speech</option><option value="programmes">Only matching programmes</option><option value="all">Everything</option></select></div>
+          <div><label for="auto-language">Language</label><select id="auto-language"><option value="auto">Automatic</option><option value="hu">Hungarian</option><option value="en">English</option><option value="de">German</option></select></div>
+          <div><label for="auto-window-start">Daily window from (station time)</label><input id="auto-window-start" type="time" required value="00:00"></div>
+          <div><label for="auto-window-end">until (equal times: all day)</label><input id="auto-window-end" type="time" required value="00:00"></div>
+          <div class="wide"><label for="auto-titles">Programme titles (comma-separated)</label><input id="auto-titles" maxlength="2000"></div>
+          <div class="wide"><label for="auto-categories">Programme categories (comma-separated, e.g. news, talk)</label><input id="auto-categories" maxlength="2000"></div>
+          <small id="auto-help" class="wide">Speech detection is a simple local heuristic (pauses, level changes, spectral flatness, missing titles and the programme category); it can misjudge speech over music. Only new recordings are transcribed, each range once.</small>
+          <p id="auto-status" class="wide" aria-live="polite"></p>
+          <div class="wide"><button>Save automatic transcription</button></div>
+        </form>
+      </details>
       <form id="transcript-form" class="grid">
-        <div><label for="transcript-start">Start (UTC)</label><input id="transcript-start" type="datetime-local" step="1" required></div>
-        <div><label for="transcript-end">End (UTC, at most 4 hours)</label><input id="transcript-end" type="datetime-local" step="1" required></div>
+        <div><label for="transcript-start">Start</label><input id="transcript-start" type="datetime-local" step="1" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
+        <div><label for="transcript-end">End (at most 4 hours)</label><input id="transcript-end" type="datetime-local" step="1" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
         <div><label for="transcript-language">Language</label><select id="transcript-language"><option value="auto">Automatic</option><option value="hu">Hungarian</option><option value="en">English</option><option value="de">German</option></select></div>
         <div><label for="transcript-engine">Engine</label><select id="transcript-engine"></select></div>
         <p id="transcript-warning" class="wide" hidden>Note: the external provider receives the selected audio.</p>
@@ -155,8 +439,26 @@
       </form>
       <div class="table-wrap">
         <table><caption>Transcripts</caption>
-          <thead><tr><th scope="col">Range (UTC)</th><th scope="col">Engine</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+          <thead><tr><th scope="col">Range</th><th scope="col">Engine</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
           <tbody id="transcript-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section aria-labelledby="search-heading">
+      <h2 id="search-heading">Search</h2>
+      <p>Searches transcripts, track titles and programme titles together.</p>
+      <form id="search-form" class="grid" role="search">
+        <div class="wide"><label for="search-text">Words to find</label><input id="search-text" type="search" maxlength="200" required></div>
+        <div><label for="search-station">Station</label><select id="search-station"><option value="">All stations</option></select></div>
+        <div><label for="search-from">From (UTC day)</label><input id="search-from" type="date"></div>
+        <div><label for="search-to">Until (UTC day)</label><input id="search-to" type="date"></div>
+        <div><button>Search</button></div>
+      </form>
+      <p id="search-summary" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table><caption>Search results</caption>
+          <thead><tr><th scope="col">Time</th><th scope="col">Station</th><th scope="col">Found in</th><th scope="col">Text</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="search-rows"></tbody>
         </table>
       </div>
     </section>
@@ -166,23 +468,37 @@
       <p id="daily-state"></p>
       <form id="daily-form" class="grid">
         <div><label for="daily-station">Station</label><select id="daily-station"></select></div>
-        <div><label for="daily-format">Format</label><select id="daily-format"><option value="flac">FLAC (lossless)</option><option value="original">Recorded codec, unchanged</option></select><small>FLAC of a lossy stream is several times larger than the original and adds no quality.</small></div>
+        <div><label for="daily-format">Format</label><select id="daily-format"><option value="auto">Automatic: unchanged if possible (cheapest)</option><option value="original">Recorded codec, unchanged</option><option value="flac">FLAC (lossless)</option></select><small>FLAC of a lossy stream is several times larger than the original and adds no quality.</small></div>
         <div><label for="daily-first">First day (UTC)</label><input id="daily-first" type="date" required></div>
         <div><input id="daily-enabled" type="checkbox"><label for="daily-enabled">Archive each finished day</label></div>
         <div class="wide"><input id="daily-upload" type="checkbox"><label for="daily-upload">Also upload each day to Archive.org (public)</label></div>
         <div id="daily-upload-fields" class="wide grid" hidden>
-          <div><label for="daily-prefix">Archive.org item prefix</label><input id="daily-prefix" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}"><small>Each day becomes the item PREFIX-YYYYMMDD.</small></div>
-          <div><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after Archive.org has verified them (recordings are kept)</label></div>
-          <div class="wide"><input id="daily-rights" type="checkbox"><label for="daily-rights">I confirm that I have the right to publish this station's recordings publicly.</label></div>
+          <div><label for="daily-prefix">Archive.org item prefix</label><input id="daily-prefix" maxlength="80" pattern="[a-z0-9][a-z0-9._-]{0,79}"><small>Each day becomes the item PREFIX-YYYYMMDD. Lowercase letters, digits, - _ and . only.</small></div>
+          <div><label for="daily-period">Upload</label><select id="daily-period"><option value="day">Once a day</option><option value="hour">Every hour into the day's item</option></select><small>Hourly: each finished hour is uploaded about 15 minutes after it ends; the notes and the final description follow at the end of the day.</small></div>
+          <div class="wide"><input id="daily-update-metadata" type="checkbox"><label for="daily-update-metadata">Keep the Archive.org title and description up to date (new titles, transcripts, station name)</label></div>
+          <div class="wide"><input id="daily-late-transcripts" type="checkbox"><label for="daily-late-transcripts">Add transcripts finished later to the day's item (public)</label><small>Transcripts can contain anything said on air, including personal data; they become public like the audio.</small></div>
+          <div class="wide"><input id="daily-late-audio" type="checkbox"><label for="daily-late-audio">Add audio recovered later to the day's item as extra files (public)</label></div>
+          <div class="wide"><input id="daily-upload-clips" type="checkbox"><label for="daily-upload-clips">Also upload every finished clip of this station (public)</label><small>Clips go into the monthly item PREFIX-clips-YYYYMM; audio already uploaded with a day is not uploaded again.</small></div>
+          <div class="wide"><input id="daily-skip-partial" type="checkbox"><label for="daily-skip-partial">Skip a day when Archive.org already holds all but less than 10% of it</label></div>
+          <div class="wide"><input id="daily-rights" type="checkbox"><label for="daily-rights">I confirm that I have the right to publish this station's recordings publicly, including hourly parts, later additions and transcripts.</label></div>
+        </div>
+        <fieldset id="daily-destinations" class="wide"><legend>Private copies</legend></fieldset>
+        <div id="daily-after-fields" class="wide grid" hidden>
+          <div class="wide"><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after every selected destination has verified them (recordings are kept)</label></div>
+          <div class="wide"><input id="daily-delete-recordings" type="checkbox"><label for="daily-delete-recordings">Also delete the day's recordings after every selected destination has verified the upload</label><small>For servers without lasting storage. Works only when deleting recordings is allowed in the settings; cannot be undone.</small></div>
+          <div id="daily-indexes-field" class="wide"><input id="daily-upload-indexes" type="checkbox"><label for="daily-upload-indexes">Also upload the day metadata files (tracks, programmes, CUE sheet) and the station's archive index</label><small>With Archive.org uploading, the index goes into the public item PREFIX-index; on S3 and FTP it is stored under index/.</small></div>
+          <div id="daily-password-field" hidden><label for="daily-password">Current password (to enable deletion)</label><input id="daily-password" type="password" autocomplete="current-password" maxlength="1024"></div>
         </div>
         <div class="wide"><button>Save daily archive settings</button></div>
       </form>
+      <p id="daily-index-links" hidden><span>Archive index of this station:</span> <a id="daily-index-html" target="_blank" rel="noopener">HTML</a> · <a id="daily-index-json">JSON</a> · <a id="daily-index-csv">CSV</a></p>
       <div class="table-wrap">
         <table><caption>Archived days</caption>
-          <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Station</th><th scope="col">Recorded</th><th scope="col">Status</th><th scope="col">Files and actions</th></tr></thead>
+          <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Station</th><th scope="col">Recorded</th><th scope="col">Status</th><th scope="col">Archive.org description</th><th scope="col">Files and actions</th></tr></thead>
           <tbody id="daily-rows"></tbody>
         </table>
       </div>
+      <p id="daily-share-result"></p>
     </section>
     <section aria-labelledby="publish-heading">
       <h2 id="publish-heading">Archive.org publishing</h2>
@@ -192,7 +508,7 @@
         <div><label for="publish-type">Audio type</label><select id="publish-type"><option value="clip">Finished clip</option><option value="segment">Finalized original segment</option></select></div>
         <div id="publish-clip-field"><label for="publish-clip">Finished clip</label><select id="publish-clip"></select></div>
         <div id="publish-segment-field" hidden><label for="publish-segment">Finalized segment on the timeline</label><select id="publish-segment"></select></div>
-        <div><label for="publish-item">Archive.org item identifier</label><input id="publish-item" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,199}" required></div>
+        <div><label for="publish-item">Archive.org item identifier</label><input id="publish-item" maxlength="100" pattern="[a-z0-9][a-z0-9._-]{0,99}" required><small>1 to 100 lowercase letters, digits, - _ and .; 5 to 80 are recommended.</small></div>
         <div><label for="publish-title">Title</label><input id="publish-title" maxlength="1024" required></div>
         <div class="wide"><label for="publish-description">Description</label><textarea id="publish-description" maxlength="8192"></textarea></div>
         <div class="wide"><input id="publish-rights" type="checkbox" required><label for="publish-rights">I confirm that I have the right to publish this publicly.</label></div>
@@ -205,6 +521,220 @@
         </table>
       </div>
     </section>
+    <section id="stats-section" aria-labelledby="stats-heading" hidden>
+      <h2 id="stats-heading">Statistics</h2>
+      <p>How often each track is played, counted from the observed titles. Spelling, accents, case and qualifiers such as "(Radio Edit)" are unified for counting only; the stored titles are unchanged. Days are UTC days; times are shown in the station's time zone.</p>
+      <div class="grid">
+        <div><label for="stats-station">Station</label><select id="stats-station"></select></div>
+        <div><label for="stats-period">Period</label><select id="stats-period"><option value="24h">Last 24 hours</option><option value="7d" selected>Last 7 days</option><option value="30d">Last 30 days</option><option value="all">All</option><option value="custom">Custom (UTC days)</option></select></div>
+        <div id="stats-custom" class="grid" hidden>
+          <div><label for="stats-from">From (UTC day)</label><input id="stats-from" type="date"></div>
+          <div><label for="stats-to">To (UTC day, inclusive)</label><input id="stats-to" type="date"></div>
+        </div>
+        <div><button id="stats-load" type="button">Show statistics</button></div>
+      </div>
+      <p id="stats-off" class="warning" hidden>Statistics are off for this station.</p>
+      <div id="stats-results" hidden>
+        <p id="stats-summary" aria-live="polite"></p>
+        <p><a id="stats-csv">Download (CSV)</a> · <a id="stats-json">Download (JSON)</a></p>
+        <div class="table-wrap">
+          <table><caption>Top tracks</caption>
+            <thead><tr><th scope="col">#</th><th scope="col">Track</th><th scope="col">Plays</th><th scope="col">Last played</th><th scope="col">Average gap</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="stats-track-rows"></tbody>
+          </table>
+        </div>
+        <div id="stats-plays" class="table-wrap" hidden>
+          <table><caption id="stats-plays-caption">Plays</caption>
+            <thead><tr><th scope="col">Start</th><th scope="col">Length</th><th scope="col">Title as broadcast</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="stats-play-rows"></tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table><caption>Top artists</caption>
+            <thead><tr><th scope="col">#</th><th scope="col">Artist</th><th scope="col">Plays</th><th scope="col">Tracks</th></tr></thead>
+            <tbody id="stats-artist-rows"></tbody>
+          </table>
+        </div>
+        <figure class="stats-hours">
+          <figcaption id="stats-hours-caption">Plays by hour of day</figcaption>
+          <div id="stats-hours"></div>
+        </figure>
+        <details>
+          <summary>Plays per day</summary>
+          <div class="table-wrap">
+            <table><caption>Plays per UTC day</caption>
+              <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Plays</th></tr></thead>
+              <tbody id="stats-day-rows"></tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+      <details id="stats-options" hidden>
+        <summary>Statistics settings for this station</summary>
+        <form id="stats-options-form" class="grid">
+          <div class="wide"><input id="stats-enabled" type="checkbox"><label for="stats-enabled">Count track plays for this station</label></div>
+          <div class="wide"><input id="stats-strip" type="checkbox"><label for="stats-strip">Ignore trailing qualifiers such as "(Radio Edit)", "[Clean]" or "- Remastered 2011"</label></div>
+          <div><label for="stats-min">Minimum play length (seconds)</label><input id="stats-min" type="number" min="0" max="3600" step="1" required><small>Shorter plays are not counted; this also filters titles that flap back and forth.</small></div>
+          <div class="wide"><label for="stats-ignore">Ignore list: one regular expression per line, at most 20</label><textarea id="stats-ignore" rows="4" spellcheck="false" translate="no" placeholder="^Station ID"></textarea><small>Used only by the statistics. Matched case-insensitively against the title as broadcast, e.g. for station IDs, jingles, ads or news. Titles matching the station's title ignore list are left out as well.</small></div>
+          <div class="wide"><button>Save statistics settings</button></div>
+        </form>
+      </details>
+    </section>
+    <section aria-labelledby="destinations-heading">
+      <h2 id="destinations-heading">Private copies (S3 and FTP)</h2>
+      <p>Copies are private and are not published. A local file is deleted only after its copy has been verified.</p>
+      <p id="destinations-state"></p>
+      <form id="send-form" class="grid">
+        <div><label for="send-type">Audio type</label><select id="send-type"><option value="clip">Finished clip</option><option value="segment">Finalized original segment</option></select></div>
+        <div id="send-clip-field"><label for="send-clip">Finished clip</label><select id="send-clip"></select></div>
+        <div id="send-segment-field" hidden><label for="send-segment">Finalized segment on the timeline</label><select id="send-segment"></select></div>
+        <div><label for="send-destination">Destination</label><select id="send-destination"></select></div>
+        <div id="send-move-field" class="wide"><input id="send-move" type="checkbox"><label for="send-move">Delete the local clip after the copy is verified</label></div>
+        <div id="send-password-field" hidden><label for="send-password">Current password</label><input id="send-password" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <div class="wide"><button>Send copy</button></div>
+      </form>
+      <div class="table-wrap">
+        <table><caption>Destination copies</caption>
+          <thead><tr><th scope="col">Destination</th><th scope="col">Source</th><th scope="col">Remote name</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="upload-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="usage-section" aria-labelledby="usage-heading">
+      <h2 id="usage-heading">Data and storage</h2>
+      <p>Caps keep OASA inside a free tier or a metered plan. Warnings come at 80%, then at 95%. At a cap uploads wait, downloads larger than 1 MiB are refused, and the storage action runs; held work is never lost.</p>
+      <p id="usage-summary"></p>
+      <div class="table-wrap">
+        <table><caption>Use and caps</caption>
+          <thead><tr><th scope="col">What</th><th scope="col">Used</th><th scope="col">Cap</th><th scope="col">Share of the cap</th></tr></thead>
+          <tbody id="usage-rows"></tbody>
+        </table>
+      </div>
+      <div class="table-wrap" id="usage-categories-wrap" hidden>
+        <table><caption>Local storage by kind</caption>
+          <thead><tr><th scope="col">Kind</th><th scope="col">Size</th></tr></thead>
+          <tbody id="usage-categories"></tbody>
+        </table>
+      </div>
+      <div class="table-wrap" id="usage-stations-wrap" hidden>
+        <table><caption>Stations</caption>
+          <thead><tr><th scope="col">Station</th><th scope="col">Local storage</th><th scope="col">Storage cap</th><th scope="col">At the cap</th><th scope="col">Incoming this month</th><th scope="col">Incoming cap</th></tr></thead>
+          <tbody id="usage-stations"></tbody>
+        </table>
+      </div>
+      <div class="table-wrap" id="usage-destinations-wrap" hidden>
+        <table><caption>Destinations this month</caption>
+          <thead><tr><th scope="col">Destination</th><th scope="col">Stored</th><th scope="col">Class A operations</th><th scope="col">Class B operations</th><th scope="col">Uploaded</th><th scope="col">State</th></tr></thead>
+          <tbody id="usage-destinations"></tbody>
+        </table>
+      </div>
+      <details id="usage-edit" hidden>
+        <summary>Change the caps</summary>
+        <form id="usage-form" class="grid">
+          <div><label for="usage-storage-cap">Local storage cap</label><input id="usage-storage-cap" data-usage-key="OASA_STORAGE_CAP" spellcheck="false"><small>Empty means no cap.</small></div>
+          <div><label for="usage-storage-action">At the storage cap</label><select id="usage-storage-action" data-usage-key="OASA_STORAGE_CAP_ACTION"><option value="stop">Stop: refuse new recordings and clips</option><option value="delete-oldest">Delete the oldest recordings</option><option value="offload">Move the oldest segments to the offload destination</option></select></div>
+          <div><label for="usage-data-in">Monthly incoming data cap</label><input id="usage-data-in" data-usage-key="OASA_DATA_CAP_IN" spellcheck="false"></div>
+          <div><label for="usage-data-out">Monthly outgoing data cap</label><input id="usage-data-out" data-usage-key="OASA_DATA_CAP_OUT" spellcheck="false"></div>
+          <div><label for="usage-reset-day">Day of the month the data caps reset</label><input id="usage-reset-day" data-usage-key="OASA_DATA_CAP_RESET_DAY" type="number" min="1" max="28" step="1"></div>
+          <div><label for="usage-enforce">At the incoming data cap</label><select id="usage-enforce" data-usage-key="OASA_DATA_CAP_ENFORCE"><option value="warn">Warn: no new recorder starts</option><option value="stop">Stop the running recorders too</option></select></div>
+          <div><label for="usage-s3-preset">S3 cap preset</label><select id="usage-s3-preset" data-usage-key="OASA_S3_CAP_PRESET"><option value="">None</option><option value="r2-free">Cloudflare R2 free tier (r2-free)</option></select><button id="usage-s3-suggestion" type="button" hidden>Use the r2-free preset suggested for this R2 address</button></div>
+          <div><label for="usage-s3-stored">S3: most bytes stored</label><input id="usage-s3-stored" data-usage-key="OASA_S3_MAX_STORED_BYTES" spellcheck="false"></div>
+          <div><label for="usage-s3-a">S3: class A operations per month</label><input id="usage-s3-a" data-usage-key="OASA_S3_MAX_CLASS_A_PER_MONTH" inputmode="numeric" spellcheck="false"></div>
+          <div><label for="usage-s3-b">S3: class B operations per month</label><input id="usage-s3-b" data-usage-key="OASA_S3_MAX_CLASS_B_PER_MONTH" inputmode="numeric" spellcheck="false"></div>
+          <div><label for="usage-s3-upload">S3: bytes uploaded per month</label><input id="usage-s3-upload" data-usage-key="OASA_S3_MAX_UPLOAD_BYTES_PER_MONTH" spellcheck="false"></div>
+          <div><input id="usage-s3-reconcile" data-usage-key="OASA_S3_RECONCILE" type="checkbox"><label for="usage-s3-reconcile">S3: count other objects daily</label></div>
+          <div><label for="usage-ftp-stored">FTP: most bytes stored</label><input id="usage-ftp-stored" data-usage-key="OASA_FTP_MAX_STORED_BYTES" spellcheck="false"></div>
+          <div><label for="usage-ftp-upload">FTP: bytes uploaded per month</label><input id="usage-ftp-upload" data-usage-key="OASA_FTP_MAX_UPLOAD_BYTES_PER_MONTH" spellcheck="false"></div>
+          <div><label for="usage-station">Station</label><select id="usage-station"></select></div>
+          <div><label for="usage-station-cap">Station storage cap</label><input id="usage-station-cap" spellcheck="false"><small>Empty means no cap.</small></div>
+          <div><label for="usage-station-action">Station action at its cap</label><select id="usage-station-action"><option value="">Same as the global action</option><option value="stop">Stop: refuse new recordings and clips</option><option value="delete-oldest">Delete the oldest recordings</option><option value="offload">Move the oldest segments to the offload destination</option></select></div>
+          <div><label for="usage-station-in">Station incoming data cap per month</label><input id="usage-station-in" spellcheck="false"></div>
+          <div><label for="usage-password">Current password</label><input id="usage-password" type="password" autocomplete="current-password" maxlength="1024"><small>Needed only to switch on deleting the oldest recordings, or to lower a cap that deletes.</small></div>
+          <div class="wide"><button>Save the caps</button></div>
+        </form>
+        <p>The caps apply at once; raising a cap lets held work continue. The settings page shows the same caps under "Data and storage caps".</p>
+      </details>
+    </section>
+    <section id="uploads-section" aria-labelledby="uploads-heading">
+      <h2 id="uploads-heading">Uploads and Archive.org</h2>
+      <p>Where and how often each station uploads, the Archive.org queue and the failed uploads. Skipping a failed upload never deletes local files.</p>
+      <p id="uploads-account"></p>
+      <p id="uploads-account-actions" hidden><button type="button" id="uploads-pause">Pause Archive.org uploads</button> <button type="button" id="uploads-resume">Resume Archive.org uploads</button></p>
+      <p id="uploads-queue"></p>
+      <div class="table-wrap">
+        <table><caption>Uploaded data</caption>
+          <thead><tr><th scope="col">Destination</th><th scope="col">Today</th><th scope="col">Last 30 days</th></tr></thead>
+          <tbody id="uploads-bytes"></tbody>
+        </table>
+      </div>
+      <div class="table-wrap">
+        <table><caption>Uploads per station</caption>
+          <thead><tr><th scope="col">Station</th><th scope="col">Destinations</th><th scope="col">Frequency</th><th scope="col">Format and item prefix</th><th scope="col">Metadata and indexes</th><th scope="col">Deletion</th><th scope="col">Last upload</th><th scope="col">Next upload</th><th scope="col">Failures</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="uploads-stations"></tbody>
+        </table>
+      </div>
+      <h3>Recent Archive.org items</h3>
+      <ul id="uploads-recent"></ul>
+      <div class="table-wrap">
+        <table><caption>Failed uploads</caption>
+          <thead><tr><th scope="col">Kind</th><th scope="col">Target</th><th scope="col">Error</th><th scope="col">Time</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="uploads-failures"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="manage-section" aria-labelledby="manage-heading" hidden>
+      <h2 id="manage-heading">Archive management</h2>
+      <p>Deleting cannot be undone. Deletions and moves need your current password; segments still needed by clips, transcripts, the daily archive or Archive.org uploads are kept.</p>
+      <form id="manage-form" class="grid">
+        <div><label for="manage-action">Action</label><select id="manage-action"><option value="delete">Delete recordings</option><option value="reassign">Move to another station</option><option value="offload">Move to other storage</option></select></div>
+        <div><label for="manage-station">Station</label><select id="manage-station"></select></div>
+        <div><label for="manage-start">Start (UTC)</label><input id="manage-start" type="datetime-local" step="1" required></div>
+        <div><label for="manage-end">End (UTC)</label><input id="manage-end" type="datetime-local" step="1" required></div>
+        <div id="manage-target-field" hidden><label for="manage-target">Target station</label><select id="manage-target"></select></div>
+        <div id="manage-destination-field" hidden><label for="manage-destination">Storage destination</label><select id="manage-destination"></select></div>
+        <div id="manage-metadata-field" class="wide"><input id="manage-metadata" type="checkbox"><label for="manage-metadata">Also move or delete the track history of this range</label></div>
+        <div id="manage-free-local-field" class="wide" hidden><input id="manage-free-local" type="checkbox"><label for="manage-free-local">Free the local copy after verification</label></div>
+        <div><label for="manage-password">Current password</label><input id="manage-password" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <div class="wide"><button id="manage-preview" type="button">Preview</button> <button id="manage-submit" class="danger" disabled>Start</button></div>
+      </form>
+      <p id="manage-preview-result" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table><caption>Archive management jobs</caption>
+          <thead><tr><th scope="col">Operation</th><th scope="col">Object</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="manage-op-rows"></tbody>
+        </table>
+      </div>
+      <details id="audit-details">
+        <summary>Audit log</summary>
+        <div class="table-wrap">
+          <table><caption>Audit log</caption>
+            <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Who</th><th scope="col">Action</th><th scope="col">Object</th><th scope="col">Outcome</th><th scope="col">Details</th></tr></thead>
+            <tbody id="audit-rows"></tbody>
+          </table>
+        </div>
+        <p><button id="audit-more" type="button" hidden>Older entries</button></p>
+      </details>
+    </section>
+    <dialog id="rename-dialog" aria-labelledby="rename-heading">
+      <form id="rename-form" method="dialog">
+        <p id="rename-heading"><strong>Rename</strong></p>
+        <div id="rename-title-field" hidden><label for="rename-title">Title</label><input id="rename-title" maxlength="256"></div>
+        <div id="rename-filename-field" hidden><label for="rename-filename">Download file name</label><input id="rename-filename" maxlength="200"></div>
+        <div id="rename-name-field" hidden><label for="rename-name">Name</label><input id="rename-name" maxlength="200"></div>
+        <div id="rename-slug-field" hidden><label for="rename-slug">Identifier (letters, digits, hyphen)</label><input id="rename-slug" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,100}" spellcheck="false"></div>
+        <p><small id="rename-note"></small></p>
+        <p><button id="rename-ok" value="ok">Save</button> <button id="rename-cancel" value="cancel" formnovalidate>Cancel</button></p>
+      </form>
+    </dialog>
+    <dialog id="confirm-dialog" aria-labelledby="confirm-message">
+      <form id="confirm-form" method="dialog">
+        <p id="confirm-message"></p>
+        <div id="confirm-typed-field" hidden><label for="confirm-typed" id="confirm-typed-label">Type the name to confirm</label><input id="confirm-typed" autocomplete="off" spellcheck="false"></div>
+        <div id="confirm-extra-field" hidden><input id="confirm-extra" type="checkbox"><label for="confirm-extra" id="confirm-extra-label"></label></div>
+        <div id="confirm-password-field" hidden><label for="confirm-password">Current password</label><input id="confirm-password" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <p><button id="confirm-ok" value="ok">Confirm</button> <button id="confirm-cancel" value="cancel" formnovalidate>Cancel</button></p>
+      </form>
+    </dialog>
   </div>
 </main>
 </body>

@@ -14,6 +14,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 
 	"onlineaudiostreamarchiver/internal/recorder"
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 // An extra stream is recorded as its own station row (own recorder, timeline,
@@ -40,6 +41,12 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 		Label     string `json:"label"`
 		StreamURL string `json:"stream_url"`
 		Profile   string `json:"profile"`
+		// UserAgent omitted copies the main station's value; "" means the
+		// defaults.
+		UserAgent *string `json:"user_agent,omitempty"`
+		// Slug names the stream's recordings folder; "" derives it from
+		// the main station's slug and the label.
+		Slug string `json:"slug,omitempty"`
 	}
 	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
@@ -51,6 +58,19 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 		(u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
 		return
+	}
+	request.Slug = strings.TrimSpace(request.Slug)
+	if request.Slug != "" && !stationSlug.MatchString(request.Slug) {
+		failure(w, http.StatusBadRequest, "Invalid stream folder name")
+		return
+	}
+	if request.UserAgent != nil {
+		ua, err := useragent.Normalize(*request.UserAgent)
+		if err != nil {
+			failure(w, http.StatusBadRequest, "Invalid stream details")
+			return
+		}
+		request.UserAgent = &ua
 	}
 	if request.Profile != "" && request.Profile != "legacy" {
 		if _, _, err := recorder.Profile(request.Profile).Encoding("mp3"); err != nil {
@@ -88,6 +108,9 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	if len(childSlug) > 101 {
 		childSlug = childSlug[:101]
 	}
+	if request.Slug != "" {
+		childSlug = request.Slug
+	}
 	result, err := tx.ExecContext(r.Context(), `INSERT INTO stations
 		(name,slug,stream_url,description,mode,transcode_codec,bitrate,segment_minutes,auto_start,retention_days,is_recording,created_at)
 		SELECT ?,?,?,description,mode,transcode_codec,bitrate,segment_minutes,auto_start,retention_days,0,? FROM stations WHERE id=?`,
@@ -95,7 +118,11 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	if err != nil {
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
-			failure(w, http.StatusConflict, "A stream with this label already exists")
+			if request.Slug != "" {
+				failure(w, http.StatusConflict, "A station or stream with this folder name already exists")
+			} else {
+				failure(w, http.StatusConflict, "A stream with this label already exists")
+			}
 		} else {
 			log.Printf("stream creation failed: %v", err)
 			failure(w, http.StatusInternalServerError, "The stream cannot be saved")
@@ -108,6 +135,17 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	}
 	if err == nil && request.Profile != "" && request.Profile != "legacy" {
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO station_profiles(station_id,profile) VALUES(?,?)`, id, request.Profile)
+	}
+	if err == nil {
+		if request.UserAgent == nil {
+			err = copyStationUserAgent(r.Context(), tx, id, parent, s.clock())
+		} else if *request.UserAgent != "" {
+			err = setStationUserAgent(r.Context(), tx, id, *request.UserAgent, s.clock())
+		}
+	}
+	if err == nil {
+		// An extra stream is the same station: same time zone and location.
+		err = copyStationPlace(r.Context(), tx, id, parent, s.clock())
 	}
 	if err == nil {
 		// A new stream of a station that is recording starts with it.
@@ -173,7 +211,8 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 	if measured || len(usage) == 0 {
 		share = cpu / float64(cores)
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"cores": cores, "opus_speed": s.OpusSpeed,
-		"limits": reporter.RecorderLimits(), "running": len(usage), "cpu_percent_of_all_cores": share,
+	snap := s.limitsSnapshot(r.Context())
+	jsonResponse(w, http.StatusOK, map[string]any{"cores": cores, "opus_speed": s.OpusSpeed, "pools": snap.Pools,
+		"limits": capacityLimits(reporter.RecorderLimits(), snap), "running": len(usage), "cpu_percent_of_all_cores": share,
 		"input_kbps": input, "output_kbps": output, "recorders": recorders})
 }

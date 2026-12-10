@@ -26,9 +26,20 @@ func validBackendSecret(secret string) bool {
 
 // NewFrontendProxy forwards browser traffic over TLS to the always-on worker.
 // Authentication and persistent state remain on the worker.
+// secureOrLocal accepts HTTPS, or plain HTTP to a loopback address, which
+// only occurs when frontend and worker share a host or container.
+func secureOrLocal(u *url.URL) bool {
+	if u.Scheme == "https" {
+		return true
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	return u.Scheme == "http" && (host == "localhost" || ip != nil && ip.IsLoopback())
+}
+
 func NewFrontendProxy(endpoint, secret string) (*httputil.ReverseProxy, error) {
 	target, err := url.Parse(endpoint)
-	if !validBackendSecret(secret) || err != nil || target.Scheme != "https" || target.Hostname() == "" ||
+	if !validBackendSecret(secret) || err != nil || !secureOrLocal(target) || target.Hostname() == "" ||
 		target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") {
 		return nil, errors.New("invalid backend proxy configuration")
 	}
@@ -41,6 +52,7 @@ func NewFrontendProxy(endpoint, secret string) (*httputil.ReverseProxy, error) {
 			req.SetURL(target)
 			req.Out.Host = req.In.Host
 			req.Out.Header.Set(backendSecretHeader, secret)
+			setClientAddress(req.Out, req.In)
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if resp.Header.Get("X-Oasa-Backend-Authenticated") != "1" {
@@ -69,6 +81,7 @@ func BackendHandler(next http.Handler, secret string) (http.Handler, error) {
 			return
 		}
 		r.Header.Del(backendSecretHeader)
+		useClientAddress(r)
 		w.Header().Set("X-Oasa-Backend-Authenticated", "1")
 		next.ServeHTTP(w, r)
 	}), nil

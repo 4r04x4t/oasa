@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE tv [ <!ENTITY lol "lol"> ]>
+<tv generator-info-name="test">
+  <channel id="radiox.hu"><display-name lang="hu">Rádió X</display-name><display-name lang="en">Radio X</display-name></channel>
+  <channel id="other.hu"><display-name>Other</display-name></channel>
+  <programme start="20261210060000 +0100" stop="20261210090000 +0100" channel="radiox.hu">
+    <title lang="en">Morning show</title><title lang="hu">Reggeli műsor</title>
+    <sub-title lang="hu">Hétköznap</sub-title><desc lang="hu">Hírek &amp; zene</desc><category lang="en">Talk</category>
+  </programme>
+  <programme start="20261210090000 +0100" channel="radiox.hu"><title>Music</title></programme>
+  <programme start="20261210120000 +0100" stop="20261210130000 +0100" channel="radiox.hu"><title lang="hu">Déli hírek</title></programme>
+  <programme start="20261210060000 +0100" stop="20261210070000 +0100" channel="other.hu"><title>Other show</title></programme>
+</tv>

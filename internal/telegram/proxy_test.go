@@ -86,3 +86,15 @@ func TestWorkerRejectsWrongCredential(t *testing.T) {
 		t.Fatalf("worker authorization=%d", w.Code)
 	}
 }
+
+func TestRelayAcceptsPlainHTTPOnlyOnLoopback(t *testing.T) {
+	worker := strings.Repeat("w", 40)
+	for endpoint, ok := range map[string]bool{
+		"https://worker.example/internal/telegram/enqueue": true, "http://127.0.0.1:8000/internal/telegram/enqueue": true,
+		"http://worker.example/internal/telegram/enqueue": false,
+	} {
+		if _, err := NewProxy("webhook-secret-12345", worker, endpoint); (err == nil) != ok {
+			t.Errorf("%s: accepted=%v", endpoint, err == nil)
+		}
+	}
+}

@@ -1,0 +1,6 @@
+{
+  "name": "oasa-telegram-relay",
+  "type": "module",
+  "main": "index.mjs",
+  "engines": { "node": ">=20" }
+}

@@ -23,8 +23,9 @@ func TestSegmentsAndResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	_, err = db.Exec(`CREATE TABLE segments (id INTEGER, station_id INTEGER, filepath TEXT, start_time TEXT, end_time TEXT, status TEXT);
-		INSERT INTO segments VALUES
+	_, err = db.Exec(`CREATE TABLE segments (id INTEGER, station_id INTEGER, filepath TEXT, start_time TEXT, end_time TEXT, status TEXT,
+			codec TEXT, size_bytes INTEGER);
+		INSERT INTO segments(id,station_id,filepath,start_time,end_time,status) VALUES
 		(1,1,'first','2026-01-01T01:00:00+01:00','2026-01-01T01:00:02+01:00','completed'),
 		(2,1,'second','2026-01-01T00:00:02Z','2026-01-01T00:00:04Z','completed'),
 		(3,2,'other','2026-01-01T00:00:00Z','2026-01-01T00:00:10Z','completed')`)

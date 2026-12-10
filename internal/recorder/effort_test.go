@@ -43,7 +43,9 @@ func TestEfficientAndLosslessPlans(t *testing.T) {
 		{Efficient, SourceInfo{Codec: "flac", Channels: 2}, ".opus", "128k", "7", "opus 128k (efficient re-encode of flac)"},
 		{Efficient, SourceInfo{Codec: "ac3", BitRate: 192000, Channels: 2}, ".opus", "128k", "7", "opus 128k (source codec ac3 cannot be copied)"},
 		{Lossless, SourceInfo{Codec: "mp3", BitRate: 128000}, ".mp3", "", "", "copy"},
-		{Lossless, SourceInfo{Codec: "flac"}, ".flac", "", "", "copy"},
+		// FLAC is re-encoded losslessly instead of copied (continuous
+		// timestamps for chained Ogg FLAC sources).
+		{Lossless, SourceInfo{Codec: "flac"}, ".flac", "", "7", flacRecode},
 		{Lossless, SourceInfo{Codec: "pcm_s16le", Channels: 2}, ".flac", "", "7", "flac (lossless; source codec pcm_s16le cannot be copied)"},
 	}
 	for _, c := range cases {

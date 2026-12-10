@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/archive"
@@ -42,16 +40,11 @@ func syncDir(dir string) error {
 func probeDuration(ctx context.Context, ffprobe, path string) (time.Duration, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(probeCtx, ffprobe, "-v", "error", "-show_entries", "format=duration",
-		"-of", "default=noprint_wrappers=1:nokey=1", path).Output()
+	duration, err := archive.MeasureDuration(probeCtx, ffprobe, path)
 	if err != nil {
-		return 0, errors.New("salvaged segment cannot be probed")
-	}
-	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(output)), 64)
-	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > (24*time.Hour).Seconds() {
 		return 0, errors.New("salvaged segment has no valid duration")
 	}
-	return time.Duration(seconds * float64(time.Second)), nil
+	return duration, nil
 }
 
 // remuxPartial copies the readable frames of an interrupted segment into a
@@ -80,17 +73,20 @@ func remuxPartial(ctx context.Context, ffmpeg, source, target string, limit time
 }
 
 func indexSalvaged(ctx context.Context, db *sql.DB, root string, stationID int64, path string, start time.Time,
-	duration time.Duration, ffprobe, reason string) error {
+	duration time.Duration, alignEnd bool, ffprobe, reason string) error {
 	if err := syncFile(path); err != nil {
 		return err
 	}
-	if err := archive.IndexFileAtWithProbe(ctx, db, root, stationID, path, start, duration, ffprobe); err != nil {
+	if err := archive.IndexManifestSegment(ctx, db, root, stationID, path, start, duration, alignEnd, ffprobe); err != nil {
 		return err
 	}
 	_, err := db.ExecContext(ctx, `INSERT INTO go_salvaged_segments(segment_id,reason,created_at)
 		SELECT id,?,? FROM segments WHERE station_id=? AND filepath=? ON CONFLICT(segment_id) DO NOTHING`,
 		reason, time.Now().UTC().Format(time.RFC3339Nano), stationID, path)
-	return err
+	if err != nil {
+		return err
+	}
+	return errors.Join(clearIndexFailure(ctx, db, path), resolveDuplicate(ctx, db, stationID, path))
 }
 
 // salvageRun makes the tail of an ended run available after an interruption,
@@ -126,6 +122,7 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 		Salvaged []string `json:"salvaged"`
 		Skipped  string   `json:"skipped,omitempty"`
 	}{Version: 1}
+	finalizer := &segmentFinalizer{ffmpeg: ffmpeg}
 	var failures []error
 	anchor, err := readAnchor(dir)
 	switch {
@@ -136,6 +133,11 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 		return err
 	default:
 		rows, err := readManifest(dir)
+		if err != nil {
+			return err
+		}
+		// Offloaded (or retention-deleted) files are already handled.
+		removed, err := retentionRemoved(ctx, db, dir)
 		if err != nil {
 			return err
 		}
@@ -150,15 +152,26 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 				last = end
 				continue
 			}
+			if removed[row.name] {
+				last = end
+				result.Salvaged = append(result.Salvaged, row.name)
+				continue
+			}
 			if start > trusted || end > limit {
 				result.Skipped = row.name + " extends beyond the trusted media clock"
 				complete = false
 				break
 			}
 			path := filepath.Join(dir, row.name)
-			if err := indexSalvaged(ctx, db, root, stationID, path, anchor.UTC.Add(start), end-start, ffprobe,
+			if knownUnindexable(ctx, db, path) {
+				result.Skipped = row.name + " cannot be indexed"
+				last = end
+				continue
+			}
+			finalizer.finalize(ctx, db, ffprobe, path)
+			if err := indexSalvaged(ctx, db, root, stationID, path, anchor.UTC.Add(start), end-start, manifestStart(row), ffprobe,
 				"closed after the last media checkpoint"); err != nil {
-				failures = append(failures, fmt.Errorf("%s: %w", row.name, err))
+				failures = append(failures, segmentFailure(ctx, db, stationID, path, anchor.UTC.Add(start), anchor.UTC.Add(end), err, nil))
 				complete = false
 				break
 			}
@@ -171,7 +184,10 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 				failures = append(failures, err)
 			} else if name != "" && limit-last >= 500*time.Millisecond {
 				target := filepath.Join(dir, fmt.Sprintf("salvaged-%09d%s", len(rows), filepath.Ext(name)))
-				if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+				if removed[filepath.Base(target)] {
+					// The salvaged copy was offloaded; it is not made again.
+					result.Salvaged = append(result.Salvaged, filepath.Base(target))
+				} else if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
 					err = remuxPartial(ctx, ffmpeg, filepath.Join(dir, name), target, limit-last)
 					if err != nil {
 						failures = append(failures, fmt.Errorf("%s: %w", name, err))
@@ -179,10 +195,11 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 				} else if err != nil {
 					failures = append(failures, err)
 				}
-				if len(failures) == 0 {
+				if len(failures) == 0 && !removed[filepath.Base(target)] {
+					finalizer.finalize(ctx, db, ffprobe, target)
 					duration, err := probeDuration(ctx, ffprobe, target)
 					if err == nil {
-						err = indexSalvaged(ctx, db, root, stationID, target, anchor.UTC.Add(last), duration, ffprobe,
+						err = indexSalvaged(ctx, db, root, stationID, target, anchor.UTC.Add(last), duration, false, ffprobe,
 							"partial segment of an interrupted run")
 					}
 					if err != nil {

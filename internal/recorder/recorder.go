@@ -17,6 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/useragent"
 )
 
 var safeSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$`)
@@ -31,6 +34,18 @@ type Station struct {
 	Bitrate        string
 	SourceCodec    string
 	SegmentSeconds int
+	// UserAgent is sent to the stream server by FFmpeg and ffprobe; ""
+	// keeps FFmpeg's own Lavf/<version>.
+	UserAgent string
+}
+
+// userAgentArgs returns the FFmpeg input option for a custom User-Agent. The
+// value is a separate argv element, so a leading "-" is still a value.
+func userAgentArgs(ua string) []string {
+	if ua == "" {
+		return nil
+	}
+	return []string{"-user_agent", ua}
 }
 
 // Worker supervises a single explicitly started station. It does not own db
@@ -55,6 +70,9 @@ type Worker struct {
 	// OnProgress reports, about once a second, the audio bytes written so
 	// far in this capture (FFmpeg's own size report is N/A for segments).
 	OnProgress func(outputBytes int64)
+	// OnIndexed is called after new segments were indexed (finalized or
+	// salvaged), so the offload worker can copy them right away.
+	OnIndexed func(stationID int64)
 }
 
 func (w *Worker) ffmpeg() string {
@@ -133,6 +151,9 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("station URL must be HTTP or HTTPS")
 	}
+	if !useragent.Valid(station.UserAgent) {
+		return errors.New("station User-Agent is invalid")
+	}
 	codec := station.SourceCodec
 	if codec == "" {
 		codec = "mp3"
@@ -173,7 +194,7 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 		info := SourceInfo{Codec: station.SourceCodec}
 		var runErr error
 		if info.Codec == "" && station.probeUseful() {
-			info, runErr = w.probeSource(ctx, station.URL)
+			info, runErr = w.probeSource(ctx, station.URL, station.UserAgent)
 			if runErr != nil && !station.probeRequired() {
 				w.logf("station %d source probe failed; using the profile without a bit-rate cap", station.ID)
 				info, runErr = SourceInfo{}, nil
@@ -225,12 +246,14 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 	return nil
 }
 
-func (w *Worker) probeSource(ctx context.Context, source string) (SourceInfo, error) {
+func (w *Worker) probeSource(ctx context.Context, source, userAgent string) (SourceInfo, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(probeCtx, w.ffprobe(), "-v", "error", "-rw_timeout", "8000000",
-		"-protocol_whitelist", "http,https,tcp,tls,crypto", "-select_streams", "a:0",
-		"-show_entries", "stream=codec_name,bit_rate,channels,sample_rate:format=bit_rate", "-of", "json", source)
+	args := []string{"-v", "error", "-rw_timeout", "8000000", "-protocol_whitelist", "http,https,tcp,tls,crypto"}
+	args = append(args, userAgentArgs(userAgent)...)
+	args = append(args, "-select_streams", "a:0",
+		"-show_entries", "stream=codec_name,profile,bit_rate,channels,sample_rate:format=bit_rate", "-of", "json", source)
+	cmd := exec.CommandContext(probeCtx, w.ffprobe(), args...)
 	output, err := cmd.Output()
 	if err != nil {
 		return SourceInfo{}, errors.New("source audio probe failed")
@@ -242,12 +265,15 @@ func (w *Worker) probeSource(ctx context.Context, source string) (SourceInfo, er
 // stream=codec_name,bit_rate,channels,sample_rate:format=bit_rate.
 func ParseProbe(data []byte) (SourceInfo, error) { return parseProbe(data) }
 
+var probeProfile = regexp.MustCompile(`^[A-Za-z0-9 ._+-]{1,40}$`)
+
 // parseProbe reads ffprobe JSON output. Implausible numeric values are
 // treated as unknown rather than trusted.
 func parseProbe(data []byte) (SourceInfo, error) {
 	var probe struct {
 		Streams []struct {
 			Codec      string `json:"codec_name"`
+			Profile    string `json:"profile"`
 			BitRate    string `json:"bit_rate"`
 			Channels   int    `json:"channels"`
 			SampleRate string `json:"sample_rate"`
@@ -264,6 +290,9 @@ func parseProbe(data []byte) (SourceInfo, error) {
 		return SourceInfo{}, errors.New("source audio probe returned an invalid codec")
 	}
 	info := SourceInfo{Codec: stream.Codec}
+	if probeProfile.MatchString(stream.Profile) {
+		info.Profile = stream.Profile
+	}
 	for _, value := range []string{stream.BitRate, probe.Format.BitRate} {
 		if rate, err := strconv.ParseInt(value, 10, 64); err == nil && rate >= 8000 && rate <= 10000000 {
 			info.BitRate = rate
@@ -297,6 +326,28 @@ func archiveRoot(root, slug string) (string, error) {
 	return station, nil
 }
 
+// captureArgs builds the FFmpeg arguments of a capture into dir. A custom
+// User-Agent is an input (protocol) option, so it goes before -i; FFmpeg's
+// http protocol keeps it on redirects and the HLS demuxer uses it for the
+// playlist and segment requests.
+func captureArgs(station Station, encoding []string, ext, dir string) []string {
+	list := filepath.Join(dir, "segments.csv")
+	pattern := filepath.Join(dir, "segment-%09d"+ext)
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-stats_period", strconv.FormatFloat(progressPeriod.Seconds(), 'f', -1, 64), "-progress", "pipe:1", "-rw_timeout", "15000000", "-protocol_whitelist", "http,https,tcp,tls,crypto"}
+	args = append(args, userAgentArgs(station.UserAgent)...)
+	// -icy 0: the recorder's own connection asks for no inline ICY titles
+	// (the metadata tracker has its own connection), and -map_metadata -1
+	// keeps the source's tags (ICY headers, Ogg comments) out of the
+	// segments: a title from connect time does not describe a segment. The
+	// archive's own tags can be added after these options.
+	args = append(args, "-icy", "0", "-i", station.URL, "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-map_metadata:s:a", "-1")
+	args = append(args, encoding...)
+	args = append(args, interruptionSafeOutput(ext)...)
+	args = append(args, "-f", "segment", "-segment_time", strconv.Itoa(station.SegmentSeconds), "-reset_timestamps", "1",
+		"-segment_list", list, "-segment_list_type", "csv", pattern)
+	return args
+}
+
 func (w *Worker) capture(ctx context.Context, root string, station Station, binary string, encoding []string, ext string) error {
 	stationDir, err := archiveRoot(root, station.Slug)
 	if err != nil {
@@ -306,14 +357,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	if err != nil {
 		return err
 	}
-	list := filepath.Join(dir, "segments.csv")
-	pattern := filepath.Join(dir, "segment-%09d"+ext)
-	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-stats_period", "0.5", "-progress", "pipe:1", "-rw_timeout", "15000000", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-i", station.URL, "-map", "0:a:0", "-vn"}
-	args = append(args, encoding...)
-	args = append(args, interruptionSafeOutput(ext)...)
-	args = append(args, "-f", "segment", "-segment_time", strconv.Itoa(station.SegmentSeconds), "-reset_timestamps", "1",
-		"-segment_list", list, "-segment_list_type", "csv", pattern)
-	cmd := exec.Command(binary, args...)
+	cmd := exec.Command(binary, captureArgs(station, encoding, ext, dir)...)
 	// FFmpeg diagnostics can contain stream URLs or credentials; do not log them.
 	progress, err := cmd.StdoutPipe()
 	if err != nil {
@@ -378,65 +422,69 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	defer ticker.Stop()
 	lastChange := time.Now()
 	var lastSize int64 = -1
-	indexed := make(map[string]bool)
-	anchorReady := false
-	settled, calm := false, 0
-	var firstReport time.Time
-	var checkpoint runAnchor
+	indexed := newIndexState()
+	var clock runClock
 	saveResult := func(result anchorResult) error {
 		if result.err != nil {
 			return result.err
 		}
-		first := !anchorReady
-		var next runAnchor
-		var err error
-		switch {
-		case first:
-			next, err = advanceCheckpoint(checkpoint, result.at, result.micros)
-			firstReport = result.at
-		case !settled:
-			var drift time.Duration
-			next, drift, err = absorbBurst(checkpoint, result.at, result.micros)
-			if drift <= settleCalm {
-				calm++
-			} else {
-				calm = 0
-			}
-			if calm >= settleReports || result.at.Sub(firstReport) >= settleDeadline {
-				settled = true
-			}
-		default:
-			next, err = advanceCheckpoint(checkpoint, result.at, result.micros)
-		}
-		if err != nil {
+		first := !clock.ready
+		next, changed, err := clock.report(result.at, result.micros)
+		if err != nil || !changed {
 			return err
 		}
 		if err := saveCheckpoint(dir, next, first); err != nil {
 			return fmt.Errorf("save run anchor: %w", err)
 		}
-		checkpoint = next
-		anchorReady = true
+		clock.commit(next)
 		if first && w.OnEvent != nil {
 			w.OnEvent("recording", nil)
 		}
 		return nil
 	}
-	index := func() {
-		if !anchorReady {
+	// index indexes the closed segments. The final pass of a run retries
+	// failed segments regardless of their backoff and keeps trying for
+	// about 15 s while the database is locked, so the last segment of a
+	// stopped station is not left for the next start. While recording,
+	// indexing never waits for a slot of OASA_INDEX_WORKERS, so the loop
+	// keeps reacting to Stop, Apply and stalls; busy segments are indexed at
+	// a later tick. The final pass waits for a slot.
+	index := func(final bool) {
+		if !clock.ready {
 			return
 		}
-		indexCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := indexManifest(indexCtx, w.DB, root, station.ID, dir, w.ffprobe(), indexed); err != nil {
+		indexed.force = final
+		before := len(indexed.done)
+		base := archive.WithoutIndexWait(context.Background())
+		delays := []time.Duration(nil)
+		if final {
+			base = context.Background()
+			delays = finalRetryDelays
+		}
+		err := retryLocked(delays, func() error {
+			indexCtx, cancel := context.WithTimeout(base, 30*time.Second)
+			defer cancel()
+			return indexManifest(indexCtx, w.DB, root, station.ID, dir, w.ffprobe(), indexed, w.finalizer(encoding))
+		})
+		if err != nil {
 			w.logf("station %d indexing finalized segments: %v", station.ID, err)
+		}
+		if len(indexed.done) > before && w.OnIndexed != nil {
+			w.OnIndexed(station.ID)
 		}
 	}
 	// salvage runs only after FFmpeg has exited, so no file is still written.
 	salvage := func() {
-		salvageCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		if err := salvageRun(salvageCtx, w.DB, root, station.ID, dir, binary, w.ffprobe()); err != nil {
+		err := retryLocked(finalRetryDelays, func() error {
+			salvageCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			return salvageRun(salvageCtx, w.DB, root, station.ID, dir, binary, w.ffprobe())
+		})
+		if err != nil {
 			w.logf("station %d salvaging the end of an interrupted run: %v", station.ID, err)
+		}
+		if w.OnIndexed != nil {
+			w.OnIndexed(station.ID)
 		}
 	}
 	drain := func() error {
@@ -468,7 +516,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 				salvage()
 				return anchorErr
 			}
-			index()
+			index(true)
 			salvage()
 			if err == nil {
 				return errors.New("stream ended")
@@ -477,8 +525,8 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		case <-ticker.C:
 			// Segments are indexed only with a settled anchor; at the end
 			// of the run the best anchor so far is used.
-			if settled {
-				index()
+			if clock.settled {
+				index(false)
 			}
 			size, err := totalAudioBytes(dir, ext)
 			if err == nil && w.OnProgress != nil {
@@ -510,7 +558,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			return err
 		}
 	}
-	index()
+	index(true)
 	salvage()
 	return cause
 }
