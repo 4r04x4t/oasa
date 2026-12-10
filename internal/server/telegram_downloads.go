@@ -217,6 +217,11 @@ func (h *TelegramCommands) getClip(ctx context.Context, tx *sql.Tx, u telegram.A
 	if err != nil {
 		return telegram.Reply{}, err
 	}
+	if remote, err := exportStoredRemotely(ctx, tx, id); err != nil {
+		return telegram.Reply{}, err
+	} else if remote {
+		return telegram.Reply{Text: i18n.T(h.Language, storedRemoteDetail)}, nil
+	}
 	from, fromErr := time.Parse(time.RFC3339Nano, start)
 	to, toErr := time.Parse(time.RFC3339Nano, end)
 	if fromErr != nil || toErr != nil {

@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/destination"
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/recorder"
@@ -56,6 +57,9 @@ type config struct {
 	epg, epgPrivate  bool
 	epgRefresh       time.Duration
 	epgDaysAhead     int
+	// destinations are the configured private copy destinations ("s3",
+	// "ftp"), built from OASA_S3_*, OASA_FTP_* and OASA_DESTINATION_KBPS.
+	destinations map[string]destination.Store
 }
 
 func settings() (config, error) {
@@ -216,6 +220,12 @@ func settingsFrom(get func(string) string) (config, error) {
 	if c.stations, err = server.ParseStationSpecs(get("OASA_STATIONS")); err != nil {
 		return c, err
 	}
+	if c.destinations, err = destination.FromLookup(get); err != nil {
+		return c, err
+	}
+	if err := checkStationDestinations(c); err != nil {
+		return c, err
+	}
 	c.telegramMode = strings.ToLower(strings.TrimSpace(get("OASA_TELEGRAM_MODE")))
 	if c.telegramMode == "" {
 		c.telegramMode = "webhook"
@@ -303,6 +313,28 @@ func checkTelegram(c config) error {
 	if c.telegramWorkerSecret != "" && (len(c.telegramWorkerSecret) < 32 || c.telegramWorkerSecret == c.telegramSecret ||
 		strings.ContainsAny(c.telegramWorkerSecret, " \t\r\n")) {
 		return errors.New("OASA_TELEGRAM_WORKER_SECRET must have at least 32 characters and differ from the webhook secret")
+	}
+	return nil
+}
+
+// checkStationDestinations refuses OASA_STATIONS rules that copy to an
+// unconfigured destination, or that delete files after an FTP copy that is
+// only checked by size.
+func checkStationDestinations(c config) error {
+	for i, spec := range c.stations {
+		if spec.Archive == nil {
+			continue
+		}
+		for _, name := range spec.Archive.Destinations {
+			store := c.destinations[name]
+			if store == nil {
+				return fmt.Errorf("OASA_STATIONS station %d: destination %s is not configured", i+1, name)
+			}
+			if store.Info().Grade == destination.GradeSize && (spec.Archive.DeleteRecordings || !spec.Archive.KeepDayFiles) {
+				return fmt.Errorf("OASA_STATIONS station %d: deleting after a copy to %s needs checksum verification; "+
+					"set \"keep_day_files\": true without delete_recordings, or set OASA_FTP_VERIFY=download", i+1, name)
+			}
+		}
 	}
 	return nil
 }
@@ -562,6 +594,17 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			return err
 		}
 	}
+	app.Destinations = make(map[string]server.Destination, len(cfg.destinations))
+	destinationNames := make(map[string]bool, len(cfg.destinations))
+	for name, store := range cfg.destinations {
+		app.Destinations[name] = store
+		destinationNames[name] = true
+		info := store.Info()
+		log.Printf("private copies: %s", info.Label)
+		if name == destination.NameFTP && !info.Encrypted {
+			log.Printf("FTP destination without TLS: the password and audio are sent unencrypted")
+		}
+	}
 	app.Transcribers = make(map[string]transcribe.Engine)
 	if cfg.whisperCLI != "" {
 		engine, err := transcribe.NewWhisperCPP(cfg.whisperCLI, cfg.whisperModel, cfg.whisperThreads)
@@ -633,7 +676,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, FileLimit: cfg.telegramFileLimit,
 			Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
 				Transcribers: app.Transcribers, FileLimit: cfg.telegramFileLimit, DailyBudget: cfg.telegramDailyFiles,
-				Downloads: cfg.telegramDownloads}, Sender: client}
+				Downloads: cfg.telegramDownloads, Destinations: destinationNames}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {
@@ -711,6 +754,11 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	}
 	if app.EPG != nil {
 		workersToRun = append(workersToRun, func() error { return app.RunEPG(workerCtx, time.Minute) })
+	}
+	if pending, err := server.DestinationWorkPending(ctx, db); err != nil {
+		return err
+	} else if len(app.Destinations) > 0 || pending {
+		workersToRun = append(workersToRun, func() error { return app.RunDestinationUploads(workerCtx) })
 	}
 	queueErrors := make(chan error, len(workersToRun))
 	workers := len(workersToRun)

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/destination"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/streamfind"
@@ -47,6 +48,10 @@ type ArchivePublisher interface {
 	Verify(context.Context, string, string, string, int64) (bool, error)
 }
 
+// Destination is a private copy destination (S3 or FTP); an alias, so
+// tests can pass fakes or real clients.
+type Destination = destination.Store
+
 // Server is an authenticated HTTP API backed by the legacy-compatible database.
 type Server struct {
 	DB         *sql.DB
@@ -56,6 +61,10 @@ type Server struct {
 	FFprobe    string
 	Recorders  RecorderManager
 	Archive    ArchivePublisher
+	// Destinations are the configured private destinations by name ("s3",
+	// "ftp").
+	Destinations map[string]Destination
+	destTestBusy atomic.Bool
 	// Transcribers maps "local" and, only when explicitly configured,
 	// "cloud" to speech-to-text engines.
 	Transcribers map[string]transcribe.Engine
@@ -222,7 +231,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/daily-archive" && r.Method == http.MethodGet:
 		s.dailyArchiveState(w, r)
 	case r.URL.Path == "/api/daily-archive/rules" && r.Method == http.MethodPost:
-		s.saveDailyRule(w, r)
+		s.saveDailyRule(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/days/") && r.Method == http.MethodPost:
 		s.dailyDayAction(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/share") && r.Method == http.MethodPost:
@@ -255,6 +264,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.createExport(w, r)
 	case r.URL.Path == "/api/exports/options" && r.Method == http.MethodGet:
 		s.exportOptions(w, r)
+	case r.URL.Path == "/api/destinations" && r.Method == http.MethodGet:
+		s.destinationsState(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/destinations/") && strings.HasSuffix(r.URL.Path, "/test") && r.Method == http.MethodPost:
+		s.testDestination(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/destinations/") && strings.HasSuffix(r.URL.Path, "/objects") && r.Method == http.MethodGet:
+		s.listDestinationObjects(w, r, user)
+	case r.URL.Path == "/api/uploads" && r.Method == http.MethodGet:
+		s.uploadsList(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/send") && r.Method == http.MethodPost:
+		s.sendExport(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/segments/") && strings.HasSuffix(r.URL.Path, "/send") && r.Method == http.MethodPost:
+		s.sendSegment(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/destination-uploads/") && r.Method == http.MethodPost:
+		s.destinationUploadAction(w, r, user)
 	case r.URL.Path == "/api/archiveorg/jobs" && r.Method == http.MethodGet:
 		s.archiveJobs(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/segments/") && strings.HasSuffix(r.URL.Path, "/publish") && r.Method == http.MethodPost:

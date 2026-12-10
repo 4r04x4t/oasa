@@ -73,6 +73,10 @@ systems or architectures has not been verified.
   unchanged) file plus a notes file with every gap and title, kept locally and
   optionally uploaded to a public Archive.org item per day with a rich
   description. Details: [daily archive](docs/experimental-go.md#daily-archive).
+- Private copies to S3-compatible storage (AWS S3, Cloudflare R2,
+  DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) or
+  FTP/FTPS, verified before any local deletion. Details:
+  [private copies](docs/experimental-go.md#private-copies-s3-and-ftp).
 - Expiring, revocable local shares and separately approved, **public**
   Archive.org upload, with processing status tracked separately from
   acceptance.

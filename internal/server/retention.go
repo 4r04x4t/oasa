@@ -107,7 +107,7 @@ func scanRanges(rows *sql.Rows, ranges []timeRange) ([]timeRange, error) {
 }
 
 // loadProtections returns segments retention must keep: segments that have
-// any Archive.org segment job, and time ranges still needed by unfinished
+// any Archive.org segment job or a private copy that is not verified yet, and time ranges still needed by unfinished
 // export or transcript jobs. The transcript table is optional so this works
 // with and without the transcription feature.
 func loadProtections(ctx context.Context, q rowQuerier, stationID int64) (retentionProtections, error) {
@@ -126,6 +126,28 @@ func loadProtections(ctx context.Context, q rowQuerier, stationID int64) (retent
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return p, err
+	}
+	// Segments with an unfinished private copy are kept like published
+	// ones; a verified copy no longer protects the segment.
+	if copies, err := tableExists(ctx, q, "go_destination_uploads"); err != nil {
+		return p, err
+	} else if copies {
+		rows, err = q.QueryContext(ctx, `SELECT CAST(source_id AS INTEGER) FROM go_destination_uploads
+			WHERE source_kind='segment' AND status IN ('pending','uploading','uncertain')`)
+		if err != nil {
+			return p, err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return p, err
+			}
+			p.published[id] = true
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return p, err
+		}
 	}
 	rows, err = q.QueryContext(ctx, `SELECT start_time,end_time FROM export_jobs
 		WHERE station_id=? AND id LIKE 'go-%' AND status IN ('pending','running')`, stationID)

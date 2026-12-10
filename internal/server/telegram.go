@@ -35,6 +35,8 @@ type TelegramCommands struct {
 	// Downloads is who may get files: "off", "admins" (also when empty) or
 	// "users".
 	Downloads string
+	// Destinations are the configured private destinations for /send.
+	Destinations map[string]bool
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -60,6 +62,7 @@ var helpLines = []string{
 	"/transcript JOB - transcript",
 	"/programmes ID [DATE] [PAGE] - programme guide (UTC)",
 	"/programme_clip PROGRAMME - MP3 clip of a programme (admin)",
+	"/send JOB s3|ftp - private copy of a clip (admin)",
 }
 
 func (h *TelegramCommands) help() string {
@@ -115,6 +118,8 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.listProgrammes(ctx, tx, update.Argument)
 	case "programme_clip":
 		return h.queueProgrammeClip(ctx, tx, update.Argument)
+	case "send":
+		return h.queueSend(ctx, tx, update.Argument)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)
@@ -179,6 +184,22 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 			lines = append(lines, fmt.Sprintf("Archive.org %s: %s", item, status))
 		}
 		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		copies, err := tx.QueryContext(ctx, `SELECT destination,remote_key,status FROM go_destination_uploads
+			ORDER BY created_at DESC,id LIMIT 10`)
+		if err != nil {
+			return "", err
+		}
+		defer copies.Close()
+		for copies.Next() {
+			var dest, key, status string
+			if err := copies.Scan(&dest, &key, &status); err != nil {
+				return "", err
+			}
+			lines = append(lines, i18n.Tf(h.Language, "%s copy %s: %s", destinationLabel(dest), key, i18n.T(h.Language, status)))
+		}
+		if err := copies.Err(); err != nil {
 			return "", err
 		}
 		return telegramText(h.Language, i18n.T(h.Language, "Jobs"), lines), nil

@@ -341,8 +341,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   settings; such an upload never includes audio.
 - Retention applies to the title files of stations with retention enabled,
   and deletes them only with `OASA_RETENTION_DELETE`.
+- Private copies to S3-compatible storage (AWS S3, Cloudflare R2,
+  DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage
+  interoperability) and FTP/FTPS servers, next to or instead of Archive.org:
+  per daily archive rule, for clips (copy or move) and for finalized
+  segments. Standard-library SigV4 signing with multipart uploads for large
+  days, explicit TLS for FTP (plain FTP with a warning), verification by
+  checksum, size or download, a durable retrying queue, connection tests that
+  warn about public buckets, and Telegram `/send JOB s3|ftp`. New settings
+  `OASA_S3_*`, `OASA_FTP_*` and `OASA_DESTINATION_KBPS` in the "Storage
+  destinations" group; `OASA_STATIONS` archive rules accept `destinations`.
+- Remote copies can be restored or deleted from the web interface; deleting
+  needs the current password and an extra confirmation for the last copy.
 
 ### Changed
+
+- Daily archive deletion options (day files, recordings) also work with
+  private destinations and wait until every selected destination has
+  verified its copy; turning a deletion option on now needs the current
+  password. A copy verified by size only never allows deletion.
+- Retention keeps segments whose copy to a destination is not yet verified.
 
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a
@@ -424,6 +442,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   older binary ignores the columns: it records audio for a titles-only
   station again, shows "no title" entries as empty titles and no longer
   knows a title that a reconnect carried over; nothing is lost.
+  Private copies add the table `go_destination_uploads` (created at startup)
+  and the column `go_daily_archive_rules.destinations` (added at startup;
+  existing rules keep working with no destinations). An older binary ignores
+  both: it neither uploads nor deletes copies, and a day waiting for a copy
+  is not finished there; the newer version continues the queue.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

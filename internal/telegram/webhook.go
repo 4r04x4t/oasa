@@ -245,6 +245,12 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return "clip", argument, true
 	case "share":
 		return name, argument, len(fields) == 2 && shareIDPattern.MatchString(argument)
+	case "send":
+		// /send JOB s3|ftp; destination names are lower case only.
+		if len(fields) != 3 || !shareIDPattern.MatchString(fields[1]) || fields[2] != "s3" && fields[2] != "ftp" {
+			return "", "", false
+		}
+		return name, fields[1] + " " + fields[2], true
 	case "transcribe":
 		if len(fields) != 4 {
 			return "", "", false
@@ -396,7 +402,7 @@ var callbackExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,56}$`)
 
 // adminCommands are the commands only admins may use.
 var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true,
-	"programme_clip": true}
+	"programme_clip": true, "send": true}
 
 // adminOnly reports whether command needs an admin. /get is admin-only
 // unless the downloads policy is "users"; /day is open to every allowed

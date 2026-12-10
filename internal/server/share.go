@@ -87,6 +87,14 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
+	// No share link may point at a clip that was moved to a destination.
+	if remote, err := exportStoredRemotely(r.Context(), s.DB, id); err != nil {
+		failure(w, http.StatusInternalServerError, "The export cannot be read")
+		return
+	} else if remote {
+		failure(w, http.StatusConflict, storedRemoteDetail)
+		return
+	}
 	shareID, token, expires, err := insertShare(r.Context(), s.DB, "share_tokens", id, ttl, time.Now())
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The share cannot be saved")

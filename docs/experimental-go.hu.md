@@ -1108,16 +1108,33 @@ feltöltés állomásonként választható többlet.
   metaadatokban) megy át, mint a többi feltöltés. Bekapcsolásához
   Archive.org kulcsok és jognyilatkozat kell; ezt a megerősítés idejével
   tároljuk, és minden mentésnél újra meg kell adni, ha a feltöltés be van
-  kapcsolva.
-- **Helyi példányok:** a napi archívum a felvételeket sosem módosítja és nem
-  törli; a megőrzési szabályok továbbra is érvényesek. A megőrzés a nap
-  összeállításáig megtartja a nap felvételeit. Az összeállított napi fájlok az
-  `exports/daily/<állomás>/` könyvtárban maradnak és a webes felületről
-  letölthetők; „A napi fájlok törlése, miután az Archive.org igazolta őket”
-  beállítással mindkét fájl igazolása után törlődnek.
+  kapcsolva. A jognyilatkozat csak ehhez a nyilvános feltöltéshez kell.
+- **Privát másolatok:** minden szabály a napi fájlokat a beállított
+  [S3-tárolóba vagy FTP-kiszolgálóra](#privát-másolatok-s3-és-ftp) is
+  másolhatja („Minden nap másolása az S3-tárolóba (privát)”, „Minden nap
+  másolása az FTP-kiszolgálóra (privát)”), az Archive.org mellett vagy helyett.
+  Egy nap addig `uploading`, amíg az Archive.org (ha be van kapcsolva) és
+  minden kiválasztott célhely igazolta a másolatát.
+- **Helyi példányok:** a napi archívum a felvételeket csak akkor törli, ha a
+  szabály ezt kéri; a megőrzési szabályok továbbra is érvényesek. A megőrzés
+  a nap összeállításáig megtartja a nap felvételeit. Az összeállított napi
+  fájlok az `exports/daily/<állomás>/` könyvtárban maradnak és a webes
+  felületről letölthetők. „A napi fájlok törlése, miután minden kiválasztott
+  célhely igazolta őket” és „A nap felvételeinek törlése is…” csak azután
+  működik, hogy minden kiválasztott célhely (Archive.org és a privát
+  másolatok) igazolta a másolatát, és csak ha minden privát másolatot
+  ellenőrzőösszeggel vagy visszaolvasással igazoltunk; egy csak méret alapján
+  ellenőrzött másolat mindent megtart (a nap ezt mutatja: „Nincs törölve: egy
+  másolatot csak méret alapján igazoltunk”). Bármelyik törlési lehetőség
+  bekapcsolásához a jelenlegi jelszó kell.
 - **Állapotok:** `pending`, `rendering`, `local` (kész, nincs feltöltve),
   `uploading`, `verified`, `empty`, `failed` és `skipped`. A sikertelen, üres
   vagy kihagyott nap újrapróbálható; a várakozó vagy sikertelen nap kihagyható.
+  Az újrapróbálás újra összeállítja a napot; a befejezetlen és sikertelen
+  privát másolatok helyére újak kerülnek, igazolt privát másolatot viszont
+  sosem írunk felül: azonos tartalomnál megmarad, eltérőnél
+  `<név>.r2<kiterjesztés>` (r3, …) néven készül másolat. Amíg a nap egy
+  másolata feltöltés vagy törlés alatt áll, az újrapróbálás nem lehetséges.
 
 Korlátok: egy 128 kbit/s-os MP3 állomás egy napja változatlanul kb. 1,4 GB,
 FLAC-ként viszont nagyjából 8–10 GB, mert a FLAC a dekódolt 44,1 kHz-es
@@ -1128,6 +1145,149 @@ tömörítetlen forráshoz való. Ennek megfelelően tervezze a tárhelyet és a
 feltöltési mennyiséget. Az összeállítás egyszer dekódolja a
 teljes napot. Fejlesztés közben valódi napi Archive.org feltöltés nem
 történt.
+
+## Privát másolatok: S3 és FTP
+
+Az OASA a napi archívum fájljairól, a részletekről és a lezárt szegmensekről
+**privát** másolatot tarthat S3-kompatibilis tárolóban vagy FTP/FTPS
+kiszolgálón, az Archive.org mellett vagy helyett. Az OASA soha semmit nem tesz
+nyilvánossá: nem küld ACL-t, és nyilvános objektumra nincs lehetőség. Egy S3
+(`s3`) és egy FTP (`ftp`) célhely van; mindkettő a beállítások oldalon
+(„Tárolási célhelyek”) vagy a környezetben állítható be.
+
+| Beállítás | Jelentés |
+| --- | --- |
+| `OASA_S3_ENDPOINT` | A szolgáltatás HTTPS-címe útvonal nélkül. `http` csak loopback, privát vagy `localhost` címhez (helyi MinIO). |
+| `OASA_S3_REGION` | Aláírási régió; üresen a címből következik (lásd lent). |
+| `OASA_S3_BUCKET` | A tároló neve (3–63 kisbetű, szám, pont, kötőjel). |
+| `OASA_S3_PREFIX` | Minden objektumnév előtagja, alapból `oasa`. |
+| `OASA_S3_ACCESS_KEY`, `OASA_S3_SECRET_KEY` | Hitelesítő adatok (a felületen csak írhatók). |
+| `OASA_S3_ADDRESSING` | `auto` (pont nélküli tárolónál `*.amazonaws.com` esetén virtuális gazdagép, máshol útvonal stílus), `path` vagy `virtual`. |
+| `OASA_S3_STORAGE_CLASS` | Üresen a tároló alapértéke, vagy pl. `STANDARD_IA`. |
+| `OASA_S3_VERIFY` | `head` (méret és ellenőrzőösszeg a fejlécekből, letöltés nélkül) vagy `download` (minden másolat visszaolvasása). |
+| `OASA_FTP_URL` | `ftp://gép[:port]/mappa`, felhasználónév és jelszó nélkül. Az `ftps://` (implicit TLS) nem engedélyezett. |
+| `OASA_FTP_USER`, `OASA_FTP_PASSWORD` | Bejelentkezés (a jelszó csak írható). |
+| `OASA_FTP_TLS` | `explicit` (AUTH TLS, alapértelmezés) vagy `none` (sima FTP, titkosítatlan). |
+| `OASA_FTP_CERT_SHA256` | Önaláírt kiszolgálótanúsítvány SHA-256 ujjlenyomata (64 hexadecimális számjegy). |
+| `OASA_FTP_VERIFY` | `size` (alapértelmezés; sosem enged helyi törlést) vagy `download`. |
+| `OASA_DESTINATION_KBPS` | Feltöltési sávszélesség-korlát S3-hoz és FTP-hez kbit/s-ban; `0`: nincs korlát. |
+
+Az S3-hoz a cím, a tároló, a hozzáférési és a titkos kulcs együtt kell; az
+FTP-hez a cím, a felhasználó és a jelszó. A hitelesítő adatok az
+Archive.org és Telegram kulcsokhoz hasonlóan az adatbázisban vannak, így a
+`data.db` mentései is tartalmazzák őket.
+
+**Szolgáltatók.** Fejlesztés közben csak a programon belüli utánzatokat
+használtuk; valódi szolgáltatót nem teszteltünk.
+
+| Szolgáltató | Cím | Régió | Címzés |
+| --- | --- | --- | --- |
+| AWS S3 | `https://s3.<régió>.amazonaws.com` | a címből | auto (virtuális gazdagép) |
+| Cloudflare R2 | `https://<fiók>.r2.cloudflarestorage.com` | `auto` | auto (útvonal) |
+| DigitalOcean Spaces | `https://<régió>.digitaloceanspaces.com` | a címből | auto (útvonal) |
+| Backblaze B2 | `https://s3.<régió>.backblazeb2.com` | a címből | auto (útvonal) |
+| MinIO | `http://127.0.0.1:9000` | `us-east-1` | path |
+| Google Cloud Storage (HMAC interoperabilitási kulcsok) | `https://storage.googleapis.com` | `auto` | auto (útvonal) |
+
+A kulcs a lehető legkisebb jogokat kapja: `PutObject`, `GetObject`,
+`DeleteObject`, `ListBucket` és `AbortMultipartUpload`, csak erre a tárolóra
+(és előtagra).
+
+**A tároló maradjon privát.** A beállítások oldal „Kapcsolat tesztelése”
+gombja feltölt egy 1 KiB-os próbafájlt (`<előtag>/.oasa-probe-….txt`),
+ellenőrzi, visszaolvassa, listázza és törli, S3 esetén aláírás nélküli
+olvasással is próbálkozik. Ha ez sikerül, ezt írja: „Figyelem: a tároló
+nyilvános olvasást enged.” Az OASA távolról semmit nem módosít; a
+hozzáférési szabályt a szolgáltatónál kell javítani.
+
+**Nevek.** Minden nevet az OASA képez, a felhasználó sosem írja be:
+`daily/<állomás>/<ÉÉÉÉ>/<fájl>`, `clips/<állomás>/<ÉÉÉÉ-HH-NN>/<részlet-azonosító><kiterjesztés>`
+és `segment-copies/<állomás>/<ÉÉÉÉ-HH-NN>/<szegmensfájl>`, mind az S3-előtag
+vagy az FTP-mappa alatt. Egy igazolt napi fájl második, eltérő változata a
+kiterjesztés elé `.r2`, `.r3` … jelölést kap.
+
+**Másolatok küldése.** A „Privát másolatok (S3 és FTP)” szakasz kész
+részletet vagy lezárt szegmenst másol. Részletnél „A helyi részlet törlése a
+másolat igazolása után” áthelyezést jelent: a helyi fájl csak azután törlődik,
+hogy a másolatot ellenőrzőösszeggel vagy visszaolvasással igazoltuk, és csak
+ha a fájl SHA-256 értéke még a feltöltöttével egyezik. Ehhez a jelenlegi
+jelszó kell. Az áthelyezett részletnél „Csak az S3-ban tárolva” (vagy az
+FTP-kiszolgálón) látszik; letöltése és megosztása ezt válaszolja: „A részlet
+csak egy célhelyen van tárolva; előbb állítsa vissza”, a „Visszaállítás”
+pedig visszatölti, ellenőrzi a méretét és SHA-256 értékét, és a helyére
+teszi. A napi szabályok a célhelyeiket a napi archívum űrlapján választják.
+
+**Ellenőrzés.** `checksum`: az S3-méret egyezik, és az ETag az MD5-tel
+(egyrészes feltöltés) vagy a helyben számolt többrészes ETaggel egyezik,
+vagy az `x-amz-meta-oasa-sha256` metaadat egyezik a SHA-256 értékkel.
+`download`: a másolat visszaolvasása és SHA-256 összevetése. `size` (FTP
+alapértelmezés): csak a méret. Helyi fájl (áthelyezett részlet, napi fájl, a
+nap felvételei) csak akkor törlődik, ha minden szükséges másolat `checksum`
+vagy `download` szinten igazolt; a `size` ellenőrzésű FTP sosem enged
+törlést, és az ezt törlési lehetőséggel együtt kérő napi szabályt a mentés
+elutasítja.
+
+**Sor és újrapróbálás.** A másolatok tartós sorban vannak, amelyet egyetlen
+háttérfolyamat dolgoz fel egyenként, legfeljebb 200 aktív másolattal. A
+128 MiB feletti fájlok S3 többrészes feltöltéssel mennek (64 MiB-os részek);
+az FTP-feltöltés ideiglenes `.oasa-….part` névre kerül, `SIZE` ellenőrzés után
+átnevezzük. Átmeneti hiba után 1 perc, 5 perc, 30 perc, 2 óra és 6 óra múlva
+próbálkozunk újra, 8 próbálkozás után a másolat sikertelen; végleges hiba
+(elutasított hitelesítés, hiányzó tároló, elutasított bejelentkezés) azonnal
+sikertelen. Az újraindítás vagy beállításváltás miatt megszakadt feltöltés
+`uncertain` lesz: előbb ellenőrizzük, és csak hiányzó vagy eltérő másolatnál
+küldjük újra (a maradék többrészes feltöltést megszakítjuk). Nagy feltöltés
+újraindítás után elölről kezdődik. A sikertelen másolat újrapróbálható vagy
+megszakítható; a beállítatlan célhely másolata hibaüzenettel várakozik.
+
+**Távoli másolat törlése.** A „Távoli másolat törlése” a jelenlegi jelszót
+kéri. Ha nem maradna helyi fájl, igazolt Archive.org feltöltés vagy másik
+igazolt másolat, az „Ez az utolsó megmaradt másolat; törlés mégis” megerősítés
+is kell. A törlést küldés előtt elmentjük, így összeomlás után is befejeződik;
+a már nem létező másolat töröltnek számít.
+
+**Megőrzés.** A még nem igazolt másolatú szegmenst a megőrzés megtartja; az
+igazolt másolat már nem védi.
+
+**FTP-biztonság.** Explicit TLS ajánlott: ha az `AUTH TLS` elutasított, a
+kliens sosem vált sima FTP-re, ellenőrzi a tanúsítványt (vagy a beállított
+ujjlenyomatot; az ellenőrzés nem kapcsolható ki), védi az adatcsatornát
+(`PROT P`), és újrahasznosítja hozzá a TLS-munkamenetet, ahogy a
+`require_ssl_reuse` beállítású kiszolgálók kérik. Csak passzív mód van (EPSV,
+majd PASV); a PASV-válasz címét figyelmen kívül hagyjuk, és a vezérlőkapcsolat
+címét használjuk. A sima FTP (`OASA_FTP_TLS=none`) a jelszót és a hangot
+titkosítatlanul küldi; erre a beállítás súgója, az állapot, a napló és a
+felület is figyelmeztet.
+
+**Költségek.** Adjon a tárolóhoz életciklus-szabályt, amely 1 nap után
+megszakítja a befejezetlen többrészes feltöltéseket. Az olcsóbb tárolási
+osztályok archívumhoz valók, de a GLACIER és DEEP_ARCHIVE letöltéses
+ellenőrzéssel nem használható (az olvasáshoz visszaállítás kellene). A
+letöltéses ellenőrzés a legtöbb szolgáltatónál kimenő forgalmi díjjal jár
+(az R2-nél nem). Az `OASA_DESTINATION_KBPS` megakadályozza, hogy a
+feltöltések kis feltöltési sávszélességnél elvegyék a helyet az élő
+felvételtől; az Archive.org feltöltéseket nem korlátozza.
+
+**Telegram.** Adminok a `/send FELADAT s3|ftp` paranccsal kész részlet privát
+másolatát kérhetik; a bot sosem helyez át és nem töröl. A `/jobs` a legutóbbi
+másolatokat is listázza.
+
+**OASA_STATIONS.** Egy deklarált állomás minden napot másolhat:
+
+```json
+[{"slug":"vapor","name":"Vaporwaves","url":"https://ice.example/v-128-mp3",
+  "archive":{"destinations":["s3"],"delete_recordings":true}}]
+```
+
+A `keep_day_files` megtartja a napi fájlokat; különben igazolás után
+törlődnek. Minden felsorolt célhelynek beállítva kell lennie, és `size`
+ellenőrzésű FTP-vel csak a `"keep_day_files": true` beállítás fogadható el
+`delete_recordings` nélkül.
+
+Korlátok: egy S3 és egy FTP célhely; fejlesztés közben valódi S3-szolgáltatót
+vagy FTP-kiszolgálót nem teszteltünk (csak az utánzatokat és a dokumentált
+AWS aláíráspéldákat); az FTP-listázás nem rekurzív; a GLACIER objektumok
+olvasás előtt visszaállítást igényelnek.
 
 ## Hibrid előtér és Telegram
 
@@ -1317,6 +1477,7 @@ időnél. Megmaradnak:
 
 - a szegmensek, amelyekhez bármilyen Archive.org szegmensfeltöltési feladat
   tartozik;
+- a szegmensek, amelyeknek még nem igazolt privát (S3 vagy FTP) másolata van;
 - a még nem kész (`pending`, `running`) részletexportok és a még nem kész
   átiratfeladatok időtartományába eső szegmensek;
 - azok az indexsorok, amelyek fájlja hiányzik (például leválasztott kötet

@@ -220,6 +220,10 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
 	}
+	if err := s.addExportCopies(r.Context(), jobs); err != nil {
+		failure(w, http.StatusInternalServerError, "The export list cannot be read")
+		return
+	}
 	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs})
 }
 
@@ -244,14 +248,21 @@ func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, id string) 
 		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
+	notAvailable := func() {
+		if remote, _ := exportStoredRemotely(r.Context(), s.DB, id); remote {
+			failure(w, http.StatusConflict, storedRemoteDetail)
+			return
+		}
+		failure(w, http.StatusNotFound, "The export is not available")
+	}
 	path, err = archive.SafePath(s.Exports, path)
 	if err != nil {
-		failure(w, http.StatusNotFound, "The export is not available")
+		notAvailable()
 		return
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		failure(w, http.StatusNotFound, "The export is not available")
+		notAvailable()
 		return
 	}
 	defer file.Close()
@@ -467,4 +478,41 @@ func storedExportOptions(format, bitrate, channels string, sampleRate int, sourc
 		ext = sourceExtension
 	}
 	return opts, ext, nil
+}
+
+// addExportCopies adds each clip's private copies and whether the clip is
+// still stored here.
+func (s *Server) addExportCopies(ctx context.Context, jobs []map[string]any) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	byID := make(map[string]map[string]any, len(jobs))
+	args := make([]any, 0, len(jobs))
+	for _, job := range jobs {
+		id := job["id"].(string)
+		byID[id] = job
+		job["copies"] = []map[string]string{}
+		job["stored_locally"] = true
+		args = append(args, id)
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,source_id,destination,status,local_state FROM go_destination_uploads
+		WHERE source_kind='export' AND status NOT IN ('superseded') AND source_id IN (?`+strings.Repeat(",?", len(args)-1)+`)
+		ORDER BY created_at`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, source, dest, status, local string
+		if err := rows.Scan(&id, &source, &dest, &status, &local); err != nil {
+			return err
+		}
+		job := byID[source]
+		job["copies"] = append(job["copies"].([]map[string]string), map[string]string{"id": id, "destination": dest, "status": status,
+			"local_state": local})
+		if local != "kept" {
+			job["stored_locally"] = false
+		}
+	}
+	return rows.Err()
 }

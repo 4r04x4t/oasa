@@ -237,3 +237,35 @@ func TestVerifiedDayDeletesItsRecordings(t *testing.T) {
 		t.Fatal("the previous day's part was deleted")
 	}
 }
+
+func TestStationSpecDestinations(t *testing.T) {
+	specs, err := ParseStationSpecs(`[{"slug":"a","name":"x","url":"https://a.example/","archive":{"destinations":["s3","ftp"],"delete_recordings":true}}]`)
+	if err != nil || len(specs[0].Archive.Destinations) != 2 {
+		t.Fatalf("destinations only with delete_recordings: %v", err)
+	}
+	if used := StationDestinations(specs); !used["s3"] || !used["ftp"] {
+		t.Fatalf("used %v", used)
+	}
+	if !StationDeletesWithDestination(specs, "ftp") {
+		t.Fatal("deletion not detected")
+	}
+	for _, bad := range []string{`["s3","s3"]`, `["gcs"]`, `["S3"]`} {
+		if _, err := ParseStationSpecs(`[{"slug":"a","name":"x","url":"https://a.example/","archive":{"destinations":` + bad + `}}]`); err == nil {
+			t.Errorf("accepted destinations %s", bad)
+		}
+	}
+	db, err := OpenDatabase(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := SyncStations(context.Background(), db, specs, time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	var destinations string
+	var deleteFiles, deleteRecordings int
+	if err := db.QueryRow(`SELECT destinations,delete_after_verify,delete_recordings FROM go_daily_archive_rules`).
+		Scan(&destinations, &deleteFiles, &deleteRecordings); err != nil || destinations != "s3,ftp" || deleteFiles != 1 || deleteRecordings != 1 {
+		t.Fatalf("synced rule: %q %d %d %v", destinations, deleteFiles, deleteRecordings, err)
+	}
+}

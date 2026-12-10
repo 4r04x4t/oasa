@@ -77,6 +77,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   helyben megőrizve, és kérésre naponként nyilvános Archive.org elembe
   feltöltve, részletes leírással. Részletek:
   [napi archívum](docs/experimental-go.hu.md#napi-archívum).
+- Privát másolatok S3-kompatibilis tárolóba (AWS S3, Cloudflare R2,
+  DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) vagy
+  FTP/FTPS kiszolgálóra, bármilyen helyi törlés előtt igazolva. Részletek:
+  [privát másolatok](docs/experimental-go.hu.md#privát-másolatok-s3-és-ftp).
 - Lejáró, visszavonható helyi megosztások és külön jóváhagyott, **nyilvános**
   Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
 - Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot

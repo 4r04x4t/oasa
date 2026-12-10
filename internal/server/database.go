@@ -79,6 +79,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"metadata_logs", "stream_url", "TEXT NOT NULL DEFAULT ''"},
 	{"metadata_logs", "source", "TEXT NOT NULL DEFAULT ''"},
 	{"go_metadata_coverage", "carried_id", "INTEGER NULL"},
+	// storage-destinations: private copies (S3, FTP) chosen per daily rule,
+	// comma-separated.
+	{"go_daily_archive_rules", "destinations", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
@@ -357,4 +360,19 @@ CREATE TABLE IF NOT EXISTS go_epg_observations (
   at_epoch REAL NOT NULL, value TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_go_epg_observations ON go_epg_observations(source_id,at_epoch);
+CREATE TABLE IF NOT EXISTS go_destination_uploads (
+  id TEXT PRIMARY KEY, destination TEXT NOT NULL, source_kind TEXT NOT NULL, source_id TEXT NOT NULL,
+  station_id INTEGER NOT NULL, day TEXT NOT NULL DEFAULT '', remote_key TEXT NOT NULL, path TEXT NOT NULL,
+  sha256 TEXT NOT NULL DEFAULT '', md5 TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
+  expected_etag TEXT NOT NULL DEFAULT '', multipart_id TEXT NOT NULL DEFAULT '', verify_grade TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL, delete_local INTEGER NOT NULL DEFAULT 0 CHECK(delete_local IN (0,1)),
+  local_state TEXT NOT NULL DEFAULT 'kept', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '', requested_by INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, verified_at TEXT NOT NULL DEFAULT '', deleted_at TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_go_destination_active ON go_destination_uploads(destination,remote_key)
+  WHERE status NOT IN ('failed','deleted','superseded');
+CREATE INDEX IF NOT EXISTS idx_go_destination_queue ON go_destination_uploads(status,next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_go_destination_source ON go_destination_uploads(source_kind,source_id);
+CREATE INDEX IF NOT EXISTS idx_go_destination_day ON go_destination_uploads(station_id,day) WHERE day!='';
 `

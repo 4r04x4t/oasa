@@ -209,6 +209,8 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 	}
 	var id, sourceID, item, name, title, description, path, sourceStatus, kind string
 	var attestedSize, attestedModified int64
+	// path and the attested values are read here to keep the query; the
+	// checks themselves are in resolveUploadSource.
 	err := s.DB.QueryRowContext(ctx, `SELECT kind,id,source_id,item_id,filename,title,description,path,source_status,attested_size,attested_modified FROM (
 		SELECT 'export' AS kind,j.id,j.export_id AS source_id,j.item_id,j.filename,j.title,j.description,
 			COALESCE(e.output_path,'') AS path,e.status AS source_status,0 AS attested_size,0 AS attested_modified,j.created_at
@@ -234,58 +236,26 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	table, root := "go_archive_jobs", s.Exports
-	switch kind {
-	case "segment":
-		table, root = "go_archive_segment_jobs", s.Recordings
-	case "daily":
-		table, root = "go_daily_archive_files", filepath.Join(s.Exports, "daily")
-	}
+	table := map[string]string{"export": "go_archive_jobs", "segment": "go_archive_segment_jobs", "daily": "go_daily_archive_files"}[kind]
 	if sourceStatus != "completed" {
 		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio is no longer complete")
 	}
-	path, err = archive.SafePath(root, path)
+	src, message, err := s.resolveUploadSource(ctx, kind, sourceID)
 	if err != nil {
-		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio is not available")
+		return err
 	}
-	before, err := os.Stat(path)
-	if err != nil {
-		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio cannot be read")
+	if message != "" {
+		return s.archiveJobStatus(ctx, table, id, "failed", message)
 	}
-	if kind == "segment" && (before.Size() != attestedSize || before.ModTime().UnixNano() != attestedModified) {
-		return s.archiveJobStatus(ctx, table, id, "failed", "The finalized segment has changed")
-	}
-	checksum, strongHash, size, err := uploadFingerprint(ctx, path)
-	after, statErr := os.Stat(path)
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil || statErr != nil || !os.SameFile(before, after) || before.Size() != size || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
-		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio has changed or cannot be read")
-	}
+	path, before, checksum, size := src.Path, src.Before, src.MD5, src.Size
 	metadata := internetarchive.Metadata{Title: title, Description: description}
 	if kind == "daily" {
-		var recordedHash, day, station string
-		var recordedSize int64
-		if err := s.DB.QueryRowContext(ctx, `SELECT f.sha256,f.size_bytes,f.day,s.name FROM go_daily_archive_files f
-			JOIN stations s ON s.id=f.station_id WHERE f.id=?`, id).Scan(&recordedHash, &recordedSize, &day, &station); err != nil {
+		var day, station string
+		if err := s.DB.QueryRowContext(ctx, `SELECT f.day,s.name FROM go_daily_archive_files f
+			JOIN stations s ON s.id=f.station_id WHERE f.id=?`, id).Scan(&day, &station); err != nil {
 			return err
-		}
-		if strongHash != recordedHash || size != recordedSize {
-			return s.archiveJobStatus(ctx, table, id, "failed", "The local export differs from the original")
 		}
 		metadata = dailyUploadMetadata(title, description, day, station)
-	}
-	if kind == "export" {
-		var publishedHash string
-		var publishedSize int64
-		err = s.DB.QueryRowContext(ctx, "SELECT sha256,size_bytes FROM go_export_artifacts WHERE job_id=?", sourceID).Scan(&publishedHash, &publishedSize)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if err == nil && (strongHash != publishedHash || size != publishedSize) {
-			return s.archiveJobStatus(ctx, table, id, "failed", "The local export differs from the original")
-		}
 	}
 	// Where the station broadcasts from (coverage and station-* fields);
 	// nothing is added when no location is set.
@@ -320,7 +290,7 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 	uploadCtx, cancel := context.WithTimeout(ctx, 6*time.Hour)
 	defer cancel()
 	err = s.Archive.Upload(uploadCtx, item, name, path, metadata)
-	after, statErr = os.Stat(path)
+	after, statErr := os.Stat(path)
 	if err != nil || statErr != nil || !os.SameFile(before, after) || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
 		if err != nil {
 			log.Printf("Archive.org job %s upload: %v", id, err)
@@ -328,6 +298,91 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 		return s.archiveJobStatus(context.Background(), table, id, "uncertain", "The upload state is uncertain; waiting for verification")
 	}
 	return s.archiveJobStatus(context.Background(), table, id, "staged", "Processing and verification are in progress")
+}
+
+// uploadSource is a checked local file to upload, with its fingerprint.
+type uploadSource struct {
+	Path   string
+	Before os.FileInfo
+	// ExpectSHA256 and ExpectSize are the recorded checksum and size, if
+	// any (clip artifacts and daily files).
+	ExpectSHA256 string
+	ExpectSize   int64
+	// Attested is the finalized size and mtime of a segment.
+	Attested *struct{ Size, ModNS int64 }
+	// MD5, SHA256 and Size are the file's fingerprint, taken now.
+	MD5, SHA256 string
+	Size        int64
+}
+
+// resolveUploadSource checks the local file of an upload source ("export",
+// "segment" or "daily") and fingerprints it. A non-empty message means the
+// source cannot be uploaded and is the operator-facing reason. Both the
+// Archive.org and the destination workers use it.
+func (s *Server) resolveUploadSource(ctx context.Context, kind, sourceID string) (uploadSource, string, error) {
+	var src uploadSource
+	var root, path, status string
+	var attestedSize, attestedModified int64
+	var err error
+	switch kind {
+	case "export":
+		root = s.Exports
+		err = s.DB.QueryRowContext(ctx, `SELECT status,COALESCE(output_path,'') FROM export_jobs WHERE id=?`, sourceID).Scan(&status, &path)
+		if err == nil {
+			err = s.DB.QueryRowContext(ctx, "SELECT sha256,size_bytes FROM go_export_artifacts WHERE job_id=?", sourceID).
+				Scan(&src.ExpectSHA256, &src.ExpectSize)
+			if errors.Is(err, sql.ErrNoRows) {
+				err = nil
+			}
+		}
+	case "segment":
+		root = s.Recordings
+		err = s.DB.QueryRowContext(ctx, `SELECT s.filepath,s.status,f.size_bytes,f.mtime_ns FROM segments s
+			JOIN go_finalized_segments f ON f.segment_id=s.id WHERE s.id=?`, sourceID).Scan(&path, &status, &attestedSize, &attestedModified)
+		src.Attested = &struct{ Size, ModNS int64 }{attestedSize, attestedModified}
+	case "daily":
+		root, status = filepath.Join(s.Exports, "daily"), "completed"
+		err = s.DB.QueryRowContext(ctx, `SELECT path,sha256,size_bytes,status FROM go_daily_archive_files WHERE id=?`, sourceID).
+			Scan(&path, &src.ExpectSHA256, &src.ExpectSize, &status)
+		if err == nil && status != "removed" {
+			status = "completed"
+		}
+	default:
+		return src, "", fmt.Errorf("unknown upload source %q", kind)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return src, "The local audio is not available", nil
+	}
+	if err != nil {
+		return src, "", err
+	}
+	if status != "completed" {
+		return src, "The local audio is no longer complete", nil
+	}
+	path, err = archive.SafePath(root, path)
+	if err != nil {
+		return src, "The local audio is not available", nil
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		return src, "The local audio cannot be read", nil
+	}
+	if kind == "segment" && (before.Size() != attestedSize || before.ModTime().UnixNano() != attestedModified) {
+		return src, "The finalized segment has changed", nil
+	}
+	checksum, strongHash, size, err := uploadFingerprint(ctx, path)
+	after, statErr := os.Stat(path)
+	if ctx.Err() != nil {
+		return src, "", ctx.Err()
+	}
+	if err != nil || statErr != nil || !os.SameFile(before, after) || before.Size() != size || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
+		return src, "The local audio has changed or cannot be read", nil
+	}
+	if (kind == "daily" || kind == "export" && src.ExpectSHA256 != "") && (strongHash != src.ExpectSHA256 || size != src.ExpectSize) {
+		return src, "The local export differs from the original", nil
+	}
+	src.Path, src.Before, src.MD5, src.SHA256, src.Size = path, before, checksum, strongHash, size
+	return src, "", nil
 }
 
 func uploadFingerprint(ctx context.Context, path string) (string, string, int64, error) {

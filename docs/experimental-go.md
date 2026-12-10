@@ -1076,16 +1076,32 @@ uploading is an extra, per-station choice.
   through the same queue and verification (size and MD5 in the public
   metadata) as other uploads. Enabling it requires Archive.org keys and a
   rights confirmation, which is stored with the time of confirmation and has
-  to be given again whenever the rule is saved with uploads on.
+  to be given again whenever the rule is saved with uploads on. The rights
+  confirmation is needed only for this public upload.
+- **Private copies:** each rule can also copy every day file to the
+  configured [S3 storage or FTP server](#private-copies-s3-and-ftp) ("Copy
+  each day to S3 storage (private)", "Copy each day to the FTP server
+  (private)"), next to Archive.org or instead of it. A day stays `uploading`
+  until Archive.org (if chosen) and every selected destination have verified
+  their copies.
 - **Local copies:** recordings are never changed or deleted by the daily
-  archive; normal retention still applies. Retention keeps a day's recordings
-  until the day has been rendered. The rendered day files stay in
-  `exports/daily/<station>/` and can be downloaded from the web interface;
-  with "Delete the day files after Archive.org has verified them" they are
-  removed once both are verified.
+  archive unless the rule asks for it; normal retention still applies.
+  Retention keeps a day's recordings until the day has been rendered. The
+  rendered day files stay in `exports/daily/<station>/` and can be downloaded
+  from the web interface. "Delete the day files after every selected
+  destination has verified them" and "Also delete the day's recordings…" act
+  only after every selected destination (Archive.org and the private copies)
+  has verified its copy, and only when every private copy was verified with a
+  checksum or by reading it back; a copy checked by size only keeps
+  everything (the day shows "Not deleted: a copy was verified by size only").
+  Turning either option on needs the current password.
 - **States:** `pending`, `rendering`, `local` (rendered, not uploaded),
   `uploading`, `verified`, `empty`, `failed` and `skipped`. Failed, empty or
-  skipped days can be retried; pending or failed days can be skipped.
+  skipped days can be retried; pending or failed days can be skipped. A
+  retry renders the day again; unfinished and failed private copies are
+  replaced, while a verified private copy is never overwritten: identical
+  content keeps it, different content is copied as `<name>.r2<ext>` (r3, …).
+  A retry is refused while a copy of the day is uploading or being deleted.
 
 Limitations: a day of a 128 kbit/s MP3 station is about 1.4 GB unchanged, but
 roughly 8–10 GB as FLAC, because FLAC stores the decoded 44.1 kHz stereo audio
@@ -1094,6 +1110,142 @@ quality. "Recorded codec, unchanged" is the economical choice for lossy
 stations; FLAC suits lossless or uncompressed sources. Plan storage and upload
 volume accordingly. Rendering decodes the whole day once. No real Archive.org
 upload of a day was made during development.
+
+## Private copies: S3 and FTP
+
+OASA can keep **private** copies of daily archive files, clips and finalized
+segments on S3-compatible storage or on an FTP/FTPS server, next to
+Archive.org or instead of it. OASA never makes anything public: no ACL is
+sent, and there is no option for public objects. There is one S3 destination
+(`s3`) and one FTP destination (`ftp`); both are configured on the settings
+page ("Storage destinations") or in the environment.
+
+| Setting | Meaning |
+| --- | --- |
+| `OASA_S3_ENDPOINT` | HTTPS address of the service, without a path. `http` only for loopback, private or `localhost` addresses (a local MinIO). |
+| `OASA_S3_REGION` | Signing region; empty derives it from the address (see the table below). |
+| `OASA_S3_BUCKET` | Bucket name (3–63 lower-case letters, digits, dots, hyphens). |
+| `OASA_S3_PREFIX` | Prefix of every object name, default `oasa`. |
+| `OASA_S3_ACCESS_KEY`, `OASA_S3_SECRET_KEY` | Credentials (write-only in the interface). |
+| `OASA_S3_ADDRESSING` | `auto` (virtual-host style on `*.amazonaws.com` for buckets without dots, path style elsewhere), `path` or `virtual`. |
+| `OASA_S3_STORAGE_CLASS` | Empty for the bucket default, or e.g. `STANDARD_IA`. |
+| `OASA_S3_VERIFY` | `head` (size and checksum from the headers, no download) or `download` (reads every copy back). |
+| `OASA_FTP_URL` | `ftp://host[:port]/folder`, without user name or password. `ftps://` (implicit TLS) is refused. |
+| `OASA_FTP_USER`, `OASA_FTP_PASSWORD` | Login (the password is write-only). |
+| `OASA_FTP_TLS` | `explicit` (AUTH TLS, default) or `none` (plain FTP, unencrypted). |
+| `OASA_FTP_CERT_SHA256` | SHA-256 fingerprint (64 hex digits) of a self-signed server certificate. |
+| `OASA_FTP_VERIFY` | `size` (default; never allows local deletion) or `download`. |
+| `OASA_DESTINATION_KBPS` | Upload bandwidth limit for S3 and FTP in kbit/s; `0` means no limit. |
+
+S3 needs all four of address, bucket, access key and secret key; FTP needs
+address, user and password. The credentials are stored in the database like
+the Archive.org and Telegram keys, so backups of `data.db` contain them.
+
+**Providers.** Only the in-process fakes were used during development; no
+real provider was tested.
+
+| Provider | Address | Region | Addressing |
+| --- | --- | --- | --- |
+| AWS S3 | `https://s3.<region>.amazonaws.com` | derived | auto (virtual host) |
+| Cloudflare R2 | `https://<account>.r2.cloudflarestorage.com` | `auto` | auto (path) |
+| DigitalOcean Spaces | `https://<region>.digitaloceanspaces.com` | derived | auto (path) |
+| Backblaze B2 | `https://s3.<region>.backblazeb2.com` | derived | auto (path) |
+| MinIO | `http://127.0.0.1:9000` | `us-east-1` | path |
+| Google Cloud Storage (HMAC interoperability keys) | `https://storage.googleapis.com` | `auto` | auto (path) |
+
+Give the key the smallest rights: `PutObject`, `GetObject`, `DeleteObject`,
+`ListBucket` and `AbortMultipartUpload`, on this bucket (and prefix) only.
+
+**Keep the bucket private.** The "Test connection" button on the settings
+page uploads a 1 KiB probe (`<prefix>/.oasa-probe-….txt`), verifies, reads,
+lists and deletes it, and for S3 also tries an unsigned read. If that read
+succeeds, it shows "Warning: the bucket allows public reads." OASA changes
+nothing remotely; fix the bucket policy at the provider.
+
+**Names.** OASA builds every name; users never type them:
+`daily/<station>/<YYYY>/<file>`, `clips/<station>/<YYYY-MM-DD>/<clip-id><ext>`
+and `segment-copies/<station>/<YYYY-MM-DD>/<segment file>`, all under the S3
+prefix or the FTP folder. A second, different version of a verified day file
+gets `.r2`, `.r3` … before its extension.
+
+**Sending copies.** The "Private copies (S3 and FTP)" section copies a
+finished clip or a finalized segment. For a clip, "Delete the local clip
+after the copy is verified" moves it: the local file is removed only after
+the copy is verified with a checksum or by reading it back, and only if the
+file still has the uploaded SHA-256. This needs the current password. A
+moved clip shows "Stored only at S3" (or the FTP server); its download and
+share links answer "The clip is stored only at a destination; restore it
+first", and "Restore" downloads it back, checks size and SHA-256 and puts it
+in its place. Daily rules choose their destinations in the daily archive
+form.
+
+**Verification.** `checksum` means the S3 size matches and the ETag equals
+the MD5 (single upload) or the multipart ETag computed locally, or the
+`x-amz-meta-oasa-sha256` metadata equals the SHA-256. `download` re-reads the
+copy and compares the SHA-256. `size` (FTP default) compares the size only.
+Local files (moved clips, day files, day recordings) are deleted only when
+every required copy is verified as `checksum` or `download`; FTP with `size`
+verification never allows deletion, and a daily rule combining it with a
+deletion option is refused.
+
+**Queue and retries.** Copies are a durable queue worked by one background
+worker, one at a time, at most 200 active copies. Files above 128 MiB use S3
+multipart uploads (64 MiB parts); FTP uploads go to a temporary
+`.oasa-….part` name, are checked with `SIZE` and then renamed. Transient
+errors are retried after 1 min, 5 min, 30 min, 2 h and 6 h, and fail after 8
+attempts; permanent errors (rejected credentials, missing bucket, refused
+login) fail at once. An upload interrupted by a restart or a settings change
+becomes `uncertain`: it is verified first and sent again only if the copy is
+missing or differs (a leftover multipart upload is aborted). Large uploads
+restart from the beginning after a restart. Failed copies can be retried or
+cancelled; a copy of an unconfigured destination waits with an error.
+
+**Deleting remote copies.** "Delete remote copy" needs the current password.
+If no local file, verified Archive.org upload or other verified copy would
+remain, it also needs "This is the only copy left; delete it anyway". The
+deletion is saved before it is sent, so it finishes after a crash; a copy
+that is already gone counts as deleted.
+
+**Retention.** A segment with a copy that is not yet verified is kept by
+retention; a verified copy no longer protects it.
+
+**FTP security.** Use explicit TLS: the client never falls back to plain FTP
+when `AUTH TLS` is refused, verifies the certificate (or the configured
+fingerprint; there is no option to skip verification), protects the data
+channel (`PROT P`) and reuses the TLS session for it, as servers with
+`require_ssl_reuse` demand. Only passive mode is used (EPSV, then PASV); the
+address in a PASV reply is ignored and the control connection's address is
+used. Plain FTP (`OASA_FTP_TLS=none`) sends the password and audio
+unencrypted; the settings help, the status, the log and the interface warn
+about it.
+
+**Costs.** Add a bucket lifecycle rule that aborts incomplete multipart
+uploads after 1 day. Cheaper storage classes suit archives, but GLACIER and
+DEEP_ARCHIVE cannot be used with download verification (a read would need a
+restore). Download verification costs egress at most providers (not on R2).
+`OASA_DESTINATION_KBPS` keeps uploads from starving live recording on a small
+uplink; Archive.org uploads are not limited by it.
+
+**Telegram.** Admins can send `/send JOB s3|ftp` to queue a private copy of a
+finished clip; the bot never moves or deletes. `/jobs` also lists the latest
+copies.
+
+**OASA_STATIONS.** A declared station can copy each day:
+
+```json
+[{"slug":"vapor","name":"Vaporwaves","url":"https://ice.example/v-128-mp3",
+  "archive":{"destinations":["s3"],"delete_recordings":true}}]
+```
+
+`keep_day_files` keeps the day files; otherwise they are deleted after
+verification. Every listed destination must be configured, and with FTP
+`size` verification only `"keep_day_files": true` without
+`delete_recordings` is accepted.
+
+Limitations: one S3 and one FTP destination; no real S3 provider or FTP
+server was tested during development (only the fakes and the documented AWS
+signature examples); FTP listing is not recursive; GLACIER objects need a
+restore before they can be read.
 
 ## Hybrid frontend and Telegram
 
@@ -1282,6 +1434,7 @@ Only finalized segments whose end is older than the retention period are
 deleted. The following are kept:
 
 - segments that have any Archive.org segment upload job;
+- segments with a private copy (S3 or FTP) that is not verified yet;
 - segments that fall within the time range of clip exports that are not yet
   complete (`pending`, `running`) or of transcript jobs that are not yet
   complete;

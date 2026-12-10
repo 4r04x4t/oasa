@@ -1,0 +1,548 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"onlineaudiostreamarchiver/internal/destination"
+	"onlineaudiostreamarchiver/internal/destination/destinationtest"
+)
+
+type destFixture struct {
+	s       *Server
+	s3      *destinationtest.FakeS3
+	ftp     *destinationtest.FakeFTP
+	clip    []byte
+	clipKey string
+	now     *time.Time
+}
+
+// destServer has an admin with adminPassword, a viewer, a station, one
+// finished MP3 clip ("go-clip1") and fake S3 and FTP destinations.
+func destServer(t *testing.T) *destFixture {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := OpenDatabase(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := Bootstrap(context.Background(), db, "abcdefghijklmnop", adminPassword); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,segment_minutes,created_at) VALUES(1,'Radio','radio','https://radio.example/live',5,'x')`); err != nil {
+		t.Fatal(err)
+	}
+	var admin User
+	if err := db.QueryRow(`SELECT id,identifier,role FROM users`).Scan(&admin.ID, &admin.Identifier, &admin.Role); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, filepath.Join(dir, "recordings"), filepath.Join(dir, "exports"), false)
+	for _, d := range []string{s.Recordings, s.Exports} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	s.sessions["admin"] = session{user: admin, expires: time.Now().Add(time.Hour)}
+	s.sessions["viewer"] = session{user: User{ID: 99, Role: "viewer"}, expires: time.Now().Add(time.Hour)}
+	clip := bytes.Repeat([]byte("ID3 clip audio "), 400)
+	path := filepath.Join(s.Exports, "go-clip1.mp3")
+	if err := os.WriteFile(path, clip, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO export_jobs(id,station_id,title,start_time,end_time,format,output_path,output_filename,file_size,status,created_at)
+		VALUES('go-clip1',1,'Clip','2026-03-01T10:00:00Z','2026-03-01T10:05:00Z','mp3',?,'clip.mp3',?,'completed','2026-03-01T11:00:00Z')`,
+		path, len(clip)); err != nil {
+		t.Fatal(err)
+	}
+	f := &destFixture{s: s, clip: clip, clipKey: "clips/radio/2026-03-01/go-clip1.mp3", now: &now}
+	f.s3, f.ftp = fakeDestinations(t, s, "download")
+	return f
+}
+
+// fakeDestinations gives s fake S3 (prefix "oasa") and FTPS (base "oasa")
+// destinations; ftpVerify is size or download.
+func fakeDestinations(t *testing.T, s *Server, ftpVerify string) (*destinationtest.FakeS3, *destinationtest.FakeFTP) {
+	t.Helper()
+	fakeS3 := destinationtest.NewS3(t, destinationtest.S3Options{})
+	o := fakeS3.Options()
+	s3, err := destination.NewS3(destination.S3Config{Endpoint: fakeS3.URL, Bucket: o.Bucket, AccessKey: o.AccessKey, SecretKey: o.SecretKey,
+		Region: o.Region, Prefix: "oasa", Addressing: "path", HTTPClient: fakeS3.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fakeFTP := destinationtest.NewFTP(t, destinationtest.FTPOptions{TLS: true})
+	fo := fakeFTP.Options()
+	ftp, err := destination.NewFTP(destination.FTPConfig{URL: "ftp://" + fakeFTP.Addr + "/oasa", User: fo.User, Password: fo.Password,
+		TLS: "explicit", RootCAs: fakeFTP.CertPool(), Verify: ftpVerify})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Destinations = map[string]Destination{"s3": s3, "ftp": ftp}
+	return fakeS3, fakeFTP
+}
+
+func (f *destFixture) call(t *testing.T, cookie, method, path, body string) (int, map[string]any) {
+	t.Helper()
+	return roleCall(t, f.s, cookie, method, path, body)
+}
+
+func (f *destFixture) pass(t *testing.T) {
+	t.Helper()
+	if err := f.s.destinationPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func copyState(t *testing.T, db *sql.DB, id string) (status, local, grade, message string) {
+	t.Helper()
+	if err := db.QueryRow(`SELECT status,local_state,verify_grade,error FROM go_destination_uploads WHERE id=?`, id).
+		Scan(&status, &local, &grade, &message); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func TestDestinationMigrationKeepsRules(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite3", filepath.Join(dir, "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE stations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL,
+		stream_url TEXT NOT NULL, created_at TEXT NOT NULL);
+		INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'Old','old','https://o.example/','x');
+		CREATE TABLE go_daily_archive_rules (
+		  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+		  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), upload INTEGER NOT NULL CHECK(upload IN (0,1)),
+		  item_prefix TEXT NOT NULL DEFAULT '', format TEXT NOT NULL CHECK(format IN ('flac','original')),
+		  first_day TEXT NOT NULL, delete_after_verify INTEGER NOT NULL DEFAULT 0 CHECK(delete_after_verify IN (0,1)),
+		  rights_confirmed_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL);
+		INSERT INTO go_daily_archive_rules VALUES(1,1,1,'old-prefix','flac','2026-01-01',1,'x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for i := 0; i < 2; i++ {
+		migrated, err := OpenDatabase(context.Background(), dir)
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		var prefix, destinations string
+		var remove int
+		if err := migrated.QueryRow(`SELECT item_prefix,delete_after_verify,destinations FROM go_daily_archive_rules WHERE station_id=1`).
+			Scan(&prefix, &remove, &destinations); err != nil || prefix != "old-prefix" || remove != 1 || destinations != "" {
+			t.Fatalf("rule after migration %d: %q %d %q %v", i, prefix, remove, destinations, err)
+		}
+		var n int
+		if err := migrated.QueryRow(`SELECT count(*) FROM go_destination_uploads`).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("copy table: %d %v", n, err)
+		}
+		migrated.Close()
+	}
+}
+
+func TestSendExportCopy(t *testing.T) {
+	f := destServer(t)
+	if code, _ := f.call(t, "viewer", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`); code != http.StatusForbidden {
+		t.Fatalf("viewer send: %d", code)
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://example.test/api/exports/go-clip1/send", strings.NewReader(`{"destination":"s3"}`))
+	r.Header.Set("Origin", "http://evil.example")
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "admin"})
+	w := httptest.NewRecorder()
+	f.s.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin send: %d", w.Code)
+	}
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	id := out["id"].(string)
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`); code != http.StatusConflict {
+		t.Fatalf("duplicate: %d", code)
+	}
+	f.pass(t)
+	if status, local, grade, message := copyState(t, f.s.DB, id); status != "verified" || local != "kept" || grade != "checksum" {
+		t.Fatalf("copy %s %s %s %s", status, local, grade, message)
+	}
+	if !bytes.Equal(f.s3.Objects()["oasa/"+f.clipKey], f.clip) {
+		t.Fatal("the object differs from the clip")
+	}
+	if _, err := os.Stat(filepath.Join(f.s.Exports, "go-clip1.mp3")); err != nil {
+		t.Fatal("a copy removed the local clip")
+	}
+	code, out = f.call(t, "admin", http.MethodGet, "/api/uploads", "")
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(out["uploads"]), f.clipKey) {
+		t.Fatalf("uploads: %d %v", code, out)
+	}
+	code, out = f.call(t, "viewer", http.MethodGet, "/api/destinations", "")
+	if code != http.StatusOK || strings.Contains(fmt.Sprint(out), "label") {
+		t.Fatalf("viewer destinations: %v", out)
+	}
+	code, out = f.call(t, "admin", http.MethodGet, "/api/destinations", "")
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(out), "S3: test-bucket at") {
+		t.Fatalf("admin destinations: %v", out)
+	}
+	// Segment copies need a finalized segment.
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/segments/5/send", `{"destination":"ftp"}`); code != http.StatusNotFound {
+		t.Fatalf("missing segment: %d", code)
+	}
+	code, out = f.call(t, "admin", http.MethodGet, "/api/destinations/s3/objects?prefix=clips/", "")
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(out["objects"]), f.clipKey) {
+		t.Fatalf("objects: %d %v", code, out)
+	}
+	if code, _ := f.call(t, "admin", http.MethodGet, "/api/destinations/s3/objects?prefix=../x", ""); code != http.StatusBadRequest {
+		t.Fatalf("bad prefix: %d", code)
+	}
+}
+
+func TestSendExportMoveNeedsPasswordAndVerifiedCopy(t *testing.T) {
+	f := destServer(t)
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3","move":true}`); code != http.StatusForbidden {
+		t.Fatalf("move without password: %d", code)
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3","move":true,"password":"wrong"}`); code != http.StatusForbidden {
+		t.Fatalf("move with a wrong password: %d", code)
+	}
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3","move":true,"password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("move: %d %v", code, out)
+	}
+	id := out["id"].(string)
+	f.pass(t)
+	if status, local, _, message := copyState(t, f.s.DB, id); status != "verified" || local != "removed" {
+		t.Fatalf("after move: %s %s %s", status, local, message)
+	}
+	if _, err := os.Stat(filepath.Join(f.s.Exports, "go-clip1.mp3")); !os.IsNotExist(err) {
+		t.Fatal("the moved clip is still here")
+	}
+	if code, out := f.call(t, "admin", http.MethodGet, "/api/exports/go-clip1/download", ""); code != http.StatusConflict ||
+		out["detail"] != storedRemoteDetail {
+		t.Fatalf("download of a moved clip: %d %v", code, out)
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/share", `{"ttl_seconds":3600}`); code != http.StatusConflict {
+		t.Fatalf("share of a moved clip: %d", code)
+	}
+	code, out = f.call(t, "admin", http.MethodGet, "/api/exports", "")
+	if code != http.StatusOK || !strings.Contains(fmt.Sprint(out["jobs"]), "stored_locally:false") {
+		t.Fatalf("export list: %v", out)
+	}
+	// The only copy cannot be deleted without the extra confirmation.
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/delete-remote",
+		`{"password":"`+adminPassword+`"}`); code != http.StatusConflict || out["last_copy"] != true {
+		t.Fatalf("last copy: %d %v", code, out)
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/restore", `{}`); code != http.StatusAccepted {
+		t.Fatalf("restore: %d", code)
+	}
+	f.pass(t)
+	if status, local, _, message := copyState(t, f.s.DB, id); status != "verified" || local != "kept" {
+		t.Fatalf("after restore: %s %s %s", status, local, message)
+	}
+	data, err := os.ReadFile(filepath.Join(f.s.Exports, "go-clip1.mp3"))
+	if err != nil || !bytes.Equal(data, f.clip) {
+		t.Fatalf("restored clip: %v", err)
+	}
+	if code, _ := f.call(t, "admin", http.MethodGet, "/api/exports/go-clip1/download", ""); code != http.StatusOK {
+		t.Fatalf("download after restore: %d", code)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(f.s.Exports, ".restore-*")); len(leftovers) != 0 {
+		t.Fatalf("temporary files left: %v", leftovers)
+	}
+}
+
+func TestInterruptedUploadIsVerifiedNotReplayed(t *testing.T) {
+	f := destServer(t)
+	sum := sha256.Sum256(f.clip)
+	md5sum, _, _, _ := uploadFingerprint(context.Background(), filepath.Join(f.s.Exports, "go-clip1.mp3"))
+	f.s3.Put("oasa/"+f.clipKey, f.clip, hex.EncodeToString(sum[:]))
+	if _, err := f.s.DB.Exec(`INSERT INTO go_destination_uploads(id,destination,source_kind,source_id,station_id,remote_key,path,sha256,md5,
+		size_bytes,status,created_at,updated_at) VALUES('du-a','s3','export','go-clip1',1,?,'x',?,?,?,'uploading','x','x')`,
+		f.clipKey, hex.EncodeToString(sum[:]), md5sum, len(f.clip)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.s.RunDestinationUploads(ctx) }()
+	for i := 0; i < 200; i++ {
+		if status, _, _, _ := copyState(t, f.s.DB, "du-a"); status != "uploading" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _, _ := copyState(t, f.s.DB, "du-a"); status != "uncertain" && status != "verified" {
+		t.Fatalf("after restart: %s", status)
+	}
+	f.pass(t)
+	if status, _, grade, _ := copyState(t, f.s.DB, "du-a"); status != "verified" || grade != "checksum" {
+		t.Fatalf("verified: %s %s", status, grade)
+	}
+	for _, r := range f.s3.Requests() {
+		if strings.HasPrefix(r, "PUT ") {
+			t.Fatalf("the interrupted upload was replayed: %s", r)
+		}
+	}
+}
+
+func TestUncertainMissingIsRequeued(t *testing.T) {
+	f := destServer(t)
+	if _, err := f.s.DB.Exec(`INSERT INTO go_destination_uploads(id,destination,source_kind,source_id,station_id,remote_key,path,sha256,md5,
+		size_bytes,status,multipart_id,created_at,updated_at) VALUES('du-b','s3','export','go-clip1',1,?,'x','ab','cd',10,'uncertain','upload-9','x','x')`,
+		f.clipKey); err != nil {
+		t.Fatal(err)
+	}
+	f.pass(t)
+	var attempts int
+	var next string
+	if err := f.s.DB.QueryRow(`SELECT attempts,next_attempt_at FROM go_destination_uploads WHERE id='du-b'`).Scan(&attempts, &next); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _, _ := copyState(t, f.s.DB, "du-b"); status != "pending" || attempts != 1 || next != copyStamp(f.now.Add(time.Minute)) {
+		t.Fatalf("requeue: %s %d %s", status, attempts, next)
+	}
+	aborted := false
+	for _, r := range f.s3.Requests() {
+		aborted = aborted || strings.HasPrefix(r, "DELETE ") && strings.Contains(r, "uploadId=upload-9")
+	}
+	if !aborted {
+		t.Fatal("the stale multipart upload was not aborted")
+	}
+	*f.now = f.now.Add(2 * time.Minute)
+	f.pass(t)
+	if status, _, _, _ := copyState(t, f.s.DB, "du-b"); status != "verified" {
+		t.Fatalf("after backoff: %s", status)
+	}
+}
+
+func TestChangedSourceFails(t *testing.T) {
+	f := destServer(t)
+	path := filepath.Join(f.s.Recordings, "radio", "seg.mp3")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("segment audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(path)
+	if _, err := f.s.DB.Exec(`INSERT INTO segments(id,station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+		VALUES(7,1,'seg.mp3',?,'2026-03-01T10:00:00Z','2026-03-01T10:05:00Z',300,13,'mp3','completed','x');
+		INSERT INTO go_finalized_segments(segment_id,size_bytes,mtime_ns) VALUES(7,?,?)`, path, info.Size(), info.ModTime().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.call(t, "admin", http.MethodPost, "/api/segments/7/send", `{"destination":"ftp"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("send segment: %d %v", code, out)
+	}
+	id := out["id"].(string)
+	// A pending copy protects the segment from retention.
+	protections, err := loadProtections(context.Background(), f.s.DB, 1)
+	if err != nil || !protections.published[7] {
+		t.Fatalf("protection: %v", err)
+	}
+	later := info.ModTime().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	f.pass(t)
+	if status, _, _, message := copyState(t, f.s.DB, id); status != "failed" || message != "The finalized segment has changed" {
+		t.Fatalf("changed segment: %s %s", status, message)
+	}
+	if protections, _ := loadProtections(context.Background(), f.s.DB, 1); protections.published[7] {
+		t.Fatal("a failed copy still protects the segment")
+	}
+}
+
+func TestSegmentCopyProtectsFromRetention(t *testing.T) {
+	f := destServer(t)
+	path := filepath.Join(f.s.Recordings, "radio", "seg.mp3")
+	_ = os.MkdirAll(filepath.Dir(path), 0700)
+	if err := os.WriteFile(path, []byte("segment audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(path)
+	if _, err := f.s.DB.Exec(`INSERT INTO segments(id,station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+		VALUES(7,1,'seg.mp3',?,'2026-03-01T10:00:00Z','2026-03-01T10:05:00Z',300,13,'mp3','completed','x');
+		INSERT INTO go_finalized_segments(segment_id,size_bytes,mtime_ns) VALUES(7,?,?)`, path, info.Size(), info.ModTime().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.call(t, "admin", http.MethodPost, "/api/segments/7/send", `{"destination":"ftp"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	if p, _ := loadProtections(context.Background(), f.s.DB, 1); !p.published[7] {
+		t.Fatal("a pending copy does not protect the segment")
+	}
+	f.pass(t)
+	if status, _, grade, message := copyState(t, f.s.DB, out["id"].(string)); status != "verified" || grade != "download" {
+		t.Fatalf("segment copy: %s %s %s", status, grade, message)
+	}
+	if !bytes.Equal(f.ftp.Files()["oasa/segment-copies/radio/2026-03-01/seg.mp3"], []byte("segment audio")) {
+		t.Fatalf("FTP files: %v", f.ftp.Files())
+	}
+	if p, _ := loadProtections(context.Background(), f.s.DB, 1); p.published[7] {
+		t.Fatal("a verified copy still protects the segment")
+	}
+}
+
+func TestUnconfiguredDestinationWaits(t *testing.T) {
+	f := destServer(t)
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"ftp"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("send: %d", code)
+	}
+	delete(f.s.Destinations, "ftp")
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"ftp"}`); code != http.StatusServiceUnavailable {
+		t.Fatalf("unconfigured send: %d", code)
+	}
+	f.pass(t)
+	if status, _, _, message := copyState(t, f.s.DB, out["id"].(string)); status != "pending" || message != "The destination ftp is not configured" {
+		t.Fatalf("waiting copy: %s %s", status, message)
+	}
+	if pending, err := DestinationWorkPending(context.Background(), f.s.DB); err != nil || !pending {
+		t.Fatal("pending work not reported")
+	}
+}
+
+func TestRemoteDeleteRequiresPasswordAndLastCopyConfirmation(t *testing.T) {
+	f := destServer(t)
+	_, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)
+	id := out["id"].(string)
+	f.pass(t)
+	path := "/api/destination-uploads/" + id + "/delete-remote"
+	if code, _ := f.call(t, "admin", http.MethodPost, path, `{}`); code != http.StatusForbidden {
+		t.Fatalf("no password: %d", code)
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, path, `{"password":"wrong"}`); code != http.StatusForbidden {
+		t.Fatalf("wrong password: %d", code)
+	}
+	// The local clip still exists, so this is not the last copy.
+	if code, out := f.call(t, "admin", http.MethodPost, path, `{"password":"`+adminPassword+`"}`); code != http.StatusAccepted || out["status"] != "deleting" {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	// A crash before the worker ran: a new server finishes the deletion.
+	restarted := New(f.s.DB, f.s.Recordings, f.s.Exports, false)
+	restarted.Destinations = f.s.Destinations
+	restarted.Now = f.s.Now
+	if err := restarted.destinationPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _, _ := copyState(t, f.s.DB, id); status != "deleted" {
+		t.Fatalf("after restart: %s", status)
+	}
+	if _, ok := f.s3.Objects()["oasa/"+f.clipKey]; ok {
+		t.Fatal("the remote object still exists")
+	}
+	// Without the local file the last copy needs the extra confirmation.
+	_, out = f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)
+	second := out["id"].(string)
+	f.pass(t)
+	if err := os.Remove(filepath.Join(f.s.Exports, "go-clip1.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	path = "/api/destination-uploads/" + second + "/delete-remote"
+	if code, out := f.call(t, "admin", http.MethodPost, path, `{"password":"`+adminPassword+`"}`); code != http.StatusConflict || out["last_copy"] != true {
+		t.Fatalf("last copy: %d %v", code, out)
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, path, `{"password":"`+adminPassword+`","last_copy_confirmed":true}`); code != http.StatusAccepted {
+		t.Fatalf("confirmed: %d", code)
+	}
+}
+
+func TestPermanentErrorFailsImmediately(t *testing.T) {
+	f := destServer(t)
+	_, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)
+	id := out["id"].(string)
+	f.s3.FailNext("PUT", http.StatusForbidden, "InvalidAccessKeyId")
+	f.pass(t)
+	if status, _, _, message := copyState(t, f.s.DB, id); status != "failed" || message != "The storage service rejected the credentials" {
+		t.Fatalf("permanent: %s %s", status, message)
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/retry", `{}`); code != http.StatusAccepted {
+		t.Fatalf("retry: %d", code)
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/retry", `{}`); code != http.StatusConflict {
+		t.Fatalf("retry of a pending copy: %d", code)
+	}
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/cancel", `{}`); code != http.StatusAccepted || out["status"] != "failed" {
+		t.Fatalf("cancel: %d %v", code, out)
+	}
+	if code, _ := f.call(t, "viewer", http.MethodPost, "/api/destination-uploads/"+id+"/retry", `{}`); code != http.StatusForbidden {
+		t.Fatalf("viewer retry: %d", code)
+	}
+}
+
+func TestBackoffAfterTransientError(t *testing.T) {
+	f := destServer(t)
+	_, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"ftp"}`)
+	id := out["id"].(string)
+	f.ftp.FailNext("STOR", 451)
+	f.pass(t)
+	var attempts int
+	var next string
+	if err := f.s.DB.QueryRow(`SELECT attempts,next_attempt_at FROM go_destination_uploads WHERE id=?`, id).Scan(&attempts, &next); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _, _ := copyState(t, f.s.DB, id); status != "pending" || attempts != 1 || next != copyStamp(f.now.Add(time.Minute)) {
+		t.Fatalf("backoff: %s %d %s", status, attempts, next)
+	}
+	f.pass(t)
+	if status, _, _, _ := copyState(t, f.s.DB, id); status != "pending" {
+		t.Fatal("retried before the backoff")
+	}
+	*f.now = f.now.Add(61 * time.Second)
+	f.pass(t)
+	if status, _, grade, message := copyState(t, f.s.DB, id); status != "verified" || grade != "download" {
+		t.Fatalf("after backoff: %s %s %s", status, grade, message)
+	}
+	for name := range f.ftp.Files() {
+		if strings.Contains(name, ".part") {
+			t.Fatalf("partial file left: %s", name)
+		}
+	}
+}
+
+func TestDestinationConnectionTest(t *testing.T) {
+	f := destServer(t)
+	for _, name := range []string{"s3", "ftp"} {
+		code, out := f.call(t, "admin", http.MethodPost, "/api/destinations/"+name+"/test", `{}`)
+		if code != http.StatusOK || out["ok"] != true || out["public_read"] != false || len(out["steps"].([]any)) != 5 {
+			t.Fatalf("%s test: %d %v", name, code, out)
+		}
+	}
+	if len(f.s3.Objects()) != 0 || len(f.ftp.Files()) != 0 {
+		t.Fatal("the probe was not deleted")
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/destinations/gcs/test", `{}`); code != http.StatusNotFound {
+		t.Fatalf("unknown destination: %d", code)
+	}
+	// A public bucket is reported, and nothing is changed remotely.
+	public := destinationtest.NewS3(t, destinationtest.S3Options{PublicRead: true})
+	o := public.Options()
+	store, err := destination.NewS3(destination.S3Config{Endpoint: public.URL, Bucket: o.Bucket, AccessKey: o.AccessKey, SecretKey: o.SecretKey,
+		Addressing: "path", HTTPClient: public.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.Destinations["s3"] = store
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/destinations/s3/test", `{}`); code != http.StatusOK || out["public_read"] != true {
+		t.Fatalf("public bucket: %d %v", code, out)
+	}
+}

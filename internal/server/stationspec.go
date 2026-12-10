@@ -106,6 +106,8 @@ type ArchiveSpec struct {
 	RightsConfirmed  bool   `json:"rights_confirmed"`
 	KeepDayFiles     bool   `json:"keep_day_files,omitempty"`
 	DeleteRecordings bool   `json:"delete_recordings,omitempty"`
+	// Destinations are private copies of every day: "s3" and/or "ftp".
+	Destinations []string `json:"destinations,omitempty"`
 }
 
 // titleOptions are the declared title options.
@@ -188,8 +190,15 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 			if a.Upload && (!itemPrefix.MatchString(a.ItemPrefix) || !a.RightsConfirmed) {
 				return nil, fmt.Errorf("%s: uploading needs item_prefix and \"rights_confirmed\": true (uploads are public)", where)
 			}
-			if a.DeleteRecordings && !a.Upload {
-				return nil, fmt.Errorf("%s: delete_recordings needs upload, so recordings are deleted only after Archive.org has them", where)
+			seen := map[string]bool{}
+			for _, name := range a.Destinations {
+				if !validDestinationName(name) || seen[name] {
+					return nil, fmt.Errorf("%s: archive destinations must be distinct values of s3 and ftp", where)
+				}
+				seen[name] = true
+			}
+			if a.DeleteRecordings && !a.Upload && len(a.Destinations) == 0 {
+				return nil, fmt.Errorf("%s: delete_recordings needs upload or destinations, so recordings are deleted only after a copy is verified", where)
 			}
 		}
 		if len(spec.EPG) > 10 {
@@ -287,7 +296,8 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 			confirmed = "declared in OASA_STATIONS"
 		}
 		rule := dailyRule{StationID: id, Enabled: true, Upload: a.Upload, ItemPrefix: a.ItemPrefix, Format: a.Format, FirstDay: first,
-			DeleteAfterVerify: a.Upload && !a.KeepDayFiles, DeleteRecordings: a.DeleteRecordings, RightsConfirmedAt: confirmed}
+			DeleteAfterVerify: (a.Upload || len(a.Destinations) > 0) && !a.KeepDayFiles, DeleteRecordings: a.DeleteRecordings,
+			RightsConfirmedAt: confirmed, Destinations: append([]string{}, a.Destinations...)}
 		if _, err := saveRule(ctx, tx, rule, now); err != nil {
 			return err
 		}
@@ -368,4 +378,35 @@ func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGS
 		}
 	}
 	return nil
+}
+
+// StationDestinations lists the destinations the declared stations use, so
+// startup can check that each one is configured.
+func StationDestinations(specs []StationSpec) map[string]bool {
+	used := map[string]bool{}
+	for _, spec := range specs {
+		if spec.Archive != nil {
+			for _, name := range spec.Archive.Destinations {
+				used[name] = true
+			}
+		}
+	}
+	return used
+}
+
+// StationDeletesWithDestination reports whether a declared station deletes
+// day files or recordings after copying them to name.
+func StationDeletesWithDestination(specs []StationSpec, name string) bool {
+	for _, spec := range specs {
+		a := spec.Archive
+		if a == nil {
+			continue
+		}
+		for _, d := range a.Destinations {
+			if d == name && (a.DeleteRecordings || !a.KeepDayFiles) {
+				return true
+			}
+		}
+	}
+	return false
 }

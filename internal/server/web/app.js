@@ -11,6 +11,7 @@ let polling = false;
 let dailyRules = [];
 let stationList = [];
 let dailyConfigured = false;
+let destinationList = [];
 // Times are shown and typed in the station's time zone, or in UTC; the
 // choice is remembered per browser.
 let timeMode = "station";
@@ -530,8 +531,10 @@ function renderTimeline(data) {
   if (!data) return;
   const zone = displayZone(data.station.timezone);
   const params = new URLSearchParams(data.params);
-  updateOptions($("publish-segment"), data.segments.filter((segment) => segment.publishable)
-    .map((segment) => [String(segment.id), OasaTime.range(Date.parse(segment.start_time), Date.parse(segment.end_time), zone)]));
+  const publishable = data.segments.filter((segment) => segment.publishable)
+    .map((segment) => [String(segment.id), OasaTime.range(Date.parse(segment.start_time), Date.parse(segment.end_time), zone)]);
+  updateOptions($("publish-segment"), publishable);
+  updateOptions($("send-segment"), publishable);
   const txtParams = new URLSearchParams(params);
   txtParams.set("format", "txt");
   const csvParams = new URLSearchParams(params);
@@ -730,7 +733,21 @@ async function loadClips() {
     cell(row, label);
     cell(row, t(job.error_msg || job.status));
     const actions = cell(row, "");
-    if (job.status === "completed") {
+    const moved = (job.copies || []).find((copy) => copy.local_state !== "kept");
+    if (job.status === "completed" && job.stored_locally === false && moved) {
+      const note = document.createElement("small");
+      note.textContent = moved.destination === "ftp" ? t("Stored only at the FTP server") : t("Stored only at S3");
+      actions.append(note, " ");
+      if (moved.local_state === "removed" && moved.status === "verified" && currentUser && currentUser.role === "admin") {
+        actions.append(button(t("Restore"), async () => {
+          await request(`/api/destination-uploads/${encodeURIComponent(moved.id)}/restore`, "POST", {});
+          notice(t("The clip will be restored from the copy."));
+          await Promise.all([loadClips(), loadDestinations()]);
+        }));
+      } else if (moved.local_state === "restoring") {
+        actions.append(t("Restoring…"));
+      }
+    } else if (job.status === "completed") {
       available.push([job.id, `${job.title || job.output_filename || job.id}${label ? ` (${label})` : ""}`]);
       const link = document.createElement("a");
       link.href = `/api/exports/${encodeURIComponent(job.id)}/download`;
@@ -746,6 +763,7 @@ async function loadClips() {
     if (!preserveRows) rows.appendChild(row);
   }
   updateOptions($("publish-clip"), available);
+  updateOptions($("send-clip"), available);
 }
 
 async function loadTranscripts() {
@@ -841,6 +859,7 @@ async function loadDaily() {
     ? "A day is archived {hours} hours after it ends (UTC). Archive.org uploads are available."
     : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured, so days are kept locally only.", { hours: data.grace_hours });
   $("daily-upload").disabled = !data.archive_configured;
+  renderDailyDestinations(data.destinations || []);
   updateOptions($("daily-station"), Array.from($("station-select").options).map((option) => [option.value, option.textContent]));
   if (!$("daily-form").contains(document.activeElement)) fillDailyForm();
   const rows = $("daily-rows");
@@ -855,11 +874,26 @@ async function loadDaily() {
     cell(row, day.error ? `${t(day.status)}: ${t(day.error)}` : t(day.status));
     const actions = cell(row, "");
     for (const file of day.files) {
-      if (file.status === "removed") continue;
+      if (file.status === "removed") {
+        for (const copy of file.copies || []) {
+          const line = document.createElement("small");
+          line.className = "copy-line";
+          line.textContent = `${file.kind === "audio" ? t("Audio") : t("Notes")} – ${copy.destination === "ftp" ? "FTP" : "S3"}: ${t(copy.status)}`;
+          actions.append(line, " ");
+        }
+        continue;
+      }
       const link = document.createElement("a");
       link.href = `/api/daily-archive/files/${encodeURIComponent(file.id)}/download`;
       link.textContent = file.kind === "audio" ? t("Audio") : t("Notes");
       actions.append(link, " ");
+      for (const copy of file.copies || []) {
+        const line = document.createElement("small");
+        line.className = "copy-line";
+        const where = copy.destination === "ftp" ? "FTP" : "S3";
+        line.textContent = copy.error && copy.status !== "verified" ? `${where}: ${t(copy.status)} – ${t(copy.error)}` : `${where}: ${t(copy.status)}`;
+        actions.append(line, " ");
+      }
       if (currentUser && currentUser.role === "admin") {
         actions.append(button(t("Share (24 hours)"), async () => {
           try {
@@ -909,31 +943,186 @@ function fillDailyForm() {
   $("daily-delete").checked = rule ? rule.delete_after_verify : false;
   $("daily-delete-recordings").checked = rule ? rule.delete_recordings : false;
   $("daily-rights").checked = false;
+  $("daily-password").value = "";
+  for (const box of $("daily-destinations").querySelectorAll("input[type=checkbox]")) {
+    box.checked = Boolean(rule && (rule.destinations || []).includes(box.value));
+  }
+  updateDailyFields();
+}
+
+// selectedDailyDestinations are the ticked private copy destinations.
+function selectedDailyDestinations() {
+  return Array.from($("daily-destinations").querySelectorAll("input[type=checkbox]:checked")).map((box) => box.value);
+}
+
+// updateDailyFields shows the deletion options when anything is copied,
+// and the password field when a deletion option is newly turned on.
+function updateDailyFields() {
   $("daily-upload-fields").hidden = !$("daily-upload").checked;
+  const copies = $("daily-upload").checked || selectedDailyDestinations().length > 0;
+  $("daily-after-fields").hidden = !copies;
+  const rule = dailyRules.find((item) => item.station_id === Number($("daily-station").value));
+  const newly = copies && (($("daily-delete").checked && !(rule && rule.delete_after_verify)) ||
+    ($("daily-delete-recordings").checked && !(rule && rule.delete_recordings)));
+  $("daily-password-field").hidden = !newly;
+}
+
+// renderDailyDestinations builds one checkbox per destination, once.
+function renderDailyDestinations(destinations) {
+  const box = $("daily-destinations");
+  const key = JSON.stringify(destinations.map((d) => [d.name, d.configured]));
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  for (const old of box.querySelectorAll("div")) old.remove();
+  for (const d of destinations) {
+    const div = document.createElement("div");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.id = `daily-dest-${d.name}`;
+    input.value = d.name;
+    input.disabled = !d.configured;
+    input.addEventListener("change", updateDailyFields);
+    const label = document.createElement("label");
+    label.htmlFor = input.id;
+    label.textContent = (d.name === "ftp" ? t("Copy each day to the FTP server (private)") : t("Copy each day to S3 storage (private)")) +
+      (d.configured ? "" : " " + t("(not configured)"));
+    div.append(input, label);
+    if (d.configured && d.grade === "size") {
+      const small = document.createElement("small");
+      small.textContent = t("Checked by size only, so it never allows deleting local files.");
+      div.appendChild(small);
+    }
+    box.appendChild(div);
+  }
 }
 
 $("daily-station").addEventListener("change", fillDailyForm);
-$("daily-upload").addEventListener("change", () => { $("daily-upload-fields").hidden = !$("daily-upload").checked; });
+for (const id of ["daily-upload", "daily-delete", "daily-delete-recordings"]) $(id).addEventListener("change", updateDailyFields);
 $("daily-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
     const upload = $("daily-upload").checked;
+    const destinations = selectedDailyDestinations();
+    const copies = upload || destinations.length > 0;
     if (upload && !confirm(t("Every archived day of this station will be uploaded to Archive.org and become public. Continue?"))) return;
     await request("/api/daily-archive/rules", "POST", {
       station_id: Number($("daily-station").value), enabled: $("daily-enabled").checked, upload,
       item_prefix: $("daily-prefix").value, format: $("daily-format").value, first_day: $("daily-first").value,
-      delete_after_verify: upload && $("daily-delete").checked, delete_recordings: upload && $("daily-delete-recordings").checked,
-      rights_confirmed: upload && $("daily-rights").checked
+      delete_after_verify: copies && $("daily-delete").checked, delete_recordings: copies && $("daily-delete-recordings").checked,
+      rights_confirmed: upload && $("daily-rights").checked, destinations, password: $("daily-password").value
     });
+    $("daily-password").value = "";
     notice(t("Daily archive settings saved."));
     await loadDaily();
+    fillDailyForm();
+  } catch (err) { notice(err.message); }
+});
+
+function destinationName(name) {
+  if (name === "archiveorg") return "Archive.org";
+  return name === "ftp" ? "FTP" : "S3";
+}
+
+// copySource describes a copy's source for the table.
+function copySource(source) {
+  const [kind, id] = String(source).split(":");
+  if (kind === "export") return t("Clip {id}", { id });
+  if (kind === "segment") return t("Segment {id}", { id });
+  return t("Day file");
+}
+
+async function deleteRemoteCopy(copy) {
+  let confirmed = false;
+  for (;;) {
+    const answer = await confirmDestructive({
+      message: t("Delete the copy {name} at {destination}? This cannot be undone.", { name: copy.target, destination: destinationName(copy.destination) }),
+      extra: confirmed ? t("This is the only copy left; delete it anyway") : "",
+      password: "always" });
+    if (!answer) return;
+    if (confirmed && !answer.extra) return;
+    try {
+      await request(`/api/destination-uploads/${encodeURIComponent(copy.id)}/delete-remote`, "POST",
+        { password: answer.password, last_copy_confirmed: confirmed && answer.extra });
+      notice(t("The remote copy will be deleted."));
+      await loadDestinations();
+      return;
+    } catch (err) {
+      if (!confirmed && err.message === t("This is the only remaining copy")) { confirmed = true; continue; }
+      throw err;
+    }
+  }
+}
+
+async function loadDestinations() {
+  const [state, uploads] = await Promise.all([request("/api/destinations"), request("/api/uploads")]);
+  destinationList = state.destinations || [];
+  const configured = destinationList.filter((d) => d.configured);
+  $("destinations-state").textContent = configured.length
+    ? t("Configured: {list}.", { list: configured.map((d) => d.label || destinationName(d.name)).join(", ") })
+    : t("No private destination is configured.");
+  updateOptions($("send-destination"), configured.map((d) => [d.name, d.label || destinationName(d.name)]));
+  const admin = currentUser && currentUser.role === "admin";
+  for (const field of $("send-form").querySelectorAll("input,select,button")) field.disabled = !configured.length || !admin;
+  const rows = $("upload-rows");
+  if (rows.contains(document.activeElement)) return;
+  rows.replaceChildren();
+  for (const copy of uploads.uploads || []) {
+    if (copy.destination === "archiveorg") continue;
+    const row = document.createElement("tr");
+    cell(row, destinationName(copy.destination));
+    cell(row, copySource(copy.source));
+    cell(row, copy.target);
+    let status = t(copy.status);
+    if (copy.verify_grade) status += ` (${t(copy.verify_grade)})`;
+    if (copy.local_state && copy.local_state !== "kept") status += ` · ${t("local copy: {state}", { state: t(copy.local_state) })}`;
+    cell(row, copy.error ? `${status}: ${t(copy.error)}` : status);
+    const actions = cell(row, "");
+    if (admin) {
+      const act = (label, action) => button(label, async () => {
+        await request(`/api/destination-uploads/${encodeURIComponent(copy.id)}/${action}`, "POST", {});
+        await loadDestinations();
+      });
+      if (copy.status === "failed") actions.append(act(t("Retry"), "retry"), " ");
+      if (copy.status === "pending" || copy.status === "failed") actions.append(act(t("Cancel"), "cancel"), " ");
+      if (copy.status === "verified" && copy.local_state === "removed" && copy.source.startsWith("export:")) {
+        actions.append(act(t("Restore"), "restore"), " ");
+      }
+      if (["verified", "failed", "uncertain"].includes(copy.status) && !["removing", "restoring"].includes(copy.local_state)) {
+        actions.append(button(t("Delete remote copy"), () => deleteRemoteCopy(copy)));
+      }
+    }
+    rows.appendChild(row);
+  }
+}
+
+$("send-type").addEventListener("change", () => {
+  const segment = $("send-type").value === "segment";
+  $("send-clip-field").hidden = segment;
+  $("send-segment-field").hidden = !segment;
+  $("send-move-field").hidden = segment;
+  if (segment) $("send-move").checked = false;
+  $("send-password-field").hidden = !$("send-move").checked;
+});
+$("send-move").addEventListener("change", () => { $("send-password-field").hidden = !$("send-move").checked; });
+$("send-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const segment = $("send-type").value === "segment";
+    const selected = segment ? $("send-segment").value : $("send-clip").value;
+    if (!selected) throw new Error(segment ? t("Load a timeline and choose a finalized segment.") : t("Choose a finished clip."));
+    const body = { destination: $("send-destination").value };
+    if (!segment) { body.move = $("send-move").checked; body.password = $("send-password").value; }
+    await request(segment ? `/api/segments/${encodeURIComponent(selected)}/send` : `/api/exports/${encodeURIComponent(selected)}/send`, "POST", body);
+    $("send-password").value = "";
+    notice(t("The copy has been queued."));
+    await loadDestinations();
   } catch (err) { notice(err.message); }
 });
 
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadDestinations()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -1235,6 +1424,11 @@ function renderSettings(data) {
         panel.id = "telegram-panel";
         fieldset.appendChild(panel);
       }
+      if (item.group === "Storage destinations") {
+        const panel = document.createElement("div");
+        panel.id = "destinations-panel";
+        fieldset.appendChild(panel);
+      }
       groups.appendChild(fieldset);
     }
     const row = document.createElement("div");
@@ -1271,6 +1465,43 @@ function renderSettings(data) {
     fieldset.appendChild(row);
   }
   loadTelegramPanel().catch(() => {});
+  loadDestinationsPanel().catch(() => {});
+}
+
+async function loadDestinationsPanel() {
+  const panel = $("destinations-panel");
+  if (!panel) return;
+  const data = await request("/api/destinations");
+  panel.replaceChildren();
+  for (const d of data.destinations || []) {
+    const p = document.createElement("p");
+    if (!d.configured) {
+      p.textContent = d.name === "ftp" ? t("FTP: not configured.") : t("S3: not configured.");
+      panel.appendChild(p);
+      continue;
+    }
+    p.textContent = d.encrypted ? `${d.label} · ${t("Encrypted")}` : d.label;
+    if (d.warning) {
+      const warning = document.createElement("span");
+      warning.className = "warning";
+      warning.textContent = t(d.warning);
+      p.append(" ", warning);
+    }
+    const test = button(t("Test connection"), async () => {
+      $("destination-test-result").textContent = t("Testing…");
+      const result = await request(`/api/destinations/${d.name}/test`, "POST", {});
+      const lines = result.steps.map((step) => `${t(step.step)}: ${step.ok ? t("ok") : t("failed")}${step.error ? ` – ${t(step.error)}` : ""}`);
+      if (result.public_read) lines.push(t("Warning: the bucket allows public reads."));
+      $("destination-test-result").textContent = lines.join(" · ");
+    });
+    test.id = `destination-test-${d.name}`;
+    p.append(" ", test);
+    panel.appendChild(p);
+  }
+  const result = document.createElement("p");
+  result.id = "destination-test-result";
+  result.setAttribute("aria-live", "polite");
+  panel.appendChild(result);
 }
 
 async function loadSettings() {
@@ -1423,6 +1654,7 @@ $("station-select").addEventListener("change", () => {
   playGeneration++;
   playback = null;
   updateOptions($("publish-segment"), []);
+  updateOptions($("send-segment"), []);
   $("audio").pause();
   $("playing-track").textContent = t("The title of the programme being played is unknown.");
   $("playing-programme").textContent = "";

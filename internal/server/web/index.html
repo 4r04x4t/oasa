@@ -312,9 +312,13 @@
         <div class="wide"><input id="daily-upload" type="checkbox"><label for="daily-upload">Also upload each day to Archive.org (public)</label></div>
         <div id="daily-upload-fields" class="wide grid" hidden>
           <div><label for="daily-prefix">Archive.org item prefix</label><input id="daily-prefix" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}"><small>Each day becomes the item PREFIX-YYYYMMDD.</small></div>
-          <div><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after Archive.org has verified them (recordings are kept)</label></div>
-          <div class="wide"><input id="daily-delete-recordings" type="checkbox"><label for="daily-delete-recordings">Also delete the day's recordings after Archive.org has verified the upload</label><small>For servers without lasting storage. Works only when deleting recordings is allowed in the settings; cannot be undone.</small></div>
           <div class="wide"><input id="daily-rights" type="checkbox"><label for="daily-rights">I confirm that I have the right to publish this station's recordings publicly.</label></div>
+        </div>
+        <fieldset id="daily-destinations" class="wide"><legend>Private copies</legend></fieldset>
+        <div id="daily-after-fields" class="wide grid" hidden>
+          <div class="wide"><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after every selected destination has verified them (recordings are kept)</label></div>
+          <div class="wide"><input id="daily-delete-recordings" type="checkbox"><label for="daily-delete-recordings">Also delete the day's recordings after every selected destination has verified the upload</label><small>For servers without lasting storage. Works only when deleting recordings is allowed in the settings; cannot be undone.</small></div>
+          <div id="daily-password-field" hidden><label for="daily-password">Current password (to enable deletion)</label><input id="daily-password" type="password" autocomplete="current-password" maxlength="1024"></div>
         </div>
         <div class="wide"><button>Save daily archive settings</button></div>
       </form>
@@ -344,6 +348,26 @@
         <table><caption>Archive.org uploads</caption>
           <thead><tr><th scope="col">Item</th><th scope="col">Title</th><th scope="col">Status</th></tr></thead>
           <tbody id="publish-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section aria-labelledby="destinations-heading">
+      <h2 id="destinations-heading">Private copies (S3 and FTP)</h2>
+      <p>Copies are private and are not published. A local file is deleted only after its copy has been verified.</p>
+      <p id="destinations-state"></p>
+      <form id="send-form" class="grid">
+        <div><label for="send-type">Audio type</label><select id="send-type"><option value="clip">Finished clip</option><option value="segment">Finalized original segment</option></select></div>
+        <div id="send-clip-field"><label for="send-clip">Finished clip</label><select id="send-clip"></select></div>
+        <div id="send-segment-field" hidden><label for="send-segment">Finalized segment on the timeline</label><select id="send-segment"></select></div>
+        <div><label for="send-destination">Destination</label><select id="send-destination"></select></div>
+        <div id="send-move-field" class="wide"><input id="send-move" type="checkbox"><label for="send-move">Delete the local clip after the copy is verified</label></div>
+        <div id="send-password-field" hidden><label for="send-password">Current password</label><input id="send-password" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <div class="wide"><button>Send copy</button></div>
+      </form>
+      <div class="table-wrap">
+        <table><caption>Destination copies</caption>
+          <thead><tr><th scope="col">Destination</th><th scope="col">Source</th><th scope="col">Remote name</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="upload-rows"></tbody>
         </table>
       </div>
     </section>
