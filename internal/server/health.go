@@ -5,7 +5,7 @@ import (
 	"os/exec"
 )
 
-func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+func (s *Server) health(w http.ResponseWriter, r *http.Request, user User) {
 	if err := s.DB.PingContext(r.Context()); err != nil {
 		failure(w, http.StatusServiceUnavailable, "The database is not available")
 		return
@@ -29,5 +29,6 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		"storage_min_free_bytes": storage.MinFreeBytes, "storage_recorded_bytes_per_day": storage.BytesPerDay,
 		"storage_hours_left": storage.HoursLeft, "storage_warning_hours": storage.WarningHours,
 		"recording_status": recording, "stations": stations,
-		"backup_status": s.cachedBackupState(), "offload_status": offload.State, "offload_pending": offload.Pending})
+		"backup_status": s.cachedBackupState(), "offload_status": offload.State, "offload_pending": offload.Pending,
+		"usage_warnings": s.usageWarnings(user.Role == "admin")})
 }

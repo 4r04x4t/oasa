@@ -95,6 +95,8 @@ func (h *TelegramCommands) queueProgrammeClip(ctx context.Context, tx *sql.Tx, a
 		return i18n.T(h.Language, "The programme is not completely recorded."), nil
 	case errors.Is(err, errExportQueueFull):
 		return i18n.T(h.Language, "The export queue is full."), nil
+	case errors.Is(err, errStorageCap):
+		return i18n.T(h.Language, msgStorageCap), nil
 	case err != nil:
 		return "", err
 	}

@@ -99,7 +99,7 @@ func (c *Client) SendDocument(ctx context.Context, chatID int64, u Upload) (Sent
 	// The part header is followed directly by the content; the closing
 	// boundary starts with CRLF.
 	contentType := form.FormDataContentType()
-	return c.sendFile(ctx, c.upload, func() (io.ReadCloser, int64, string, *exactReader, error) {
+	sent, err := c.sendFile(ctx, c.upload, func() (io.ReadCloser, int64, string, *exactReader, error) {
 		file, err := u.Open()
 		if err != nil {
 			return nil, 0, "", nil, ErrFileChanged
@@ -108,6 +108,11 @@ func (c *Client) SendDocument(ctx context.Context, chatID int64, u Upload) (Sent
 		body := io.MultiReader(bytes.NewReader(prefix), exact, bytes.NewReader(tail))
 		return readCloser{Reader: body, Closer: file}, int64(len(prefix)) + u.Size + int64(len(tail)), contentType, exact, nil
 	})
+	if c.OnUpload != nil && !errors.Is(err, ErrFileChanged) {
+		// The bytes were sent, even when Telegram then refused them.
+		c.OnUpload(u.Size)
+	}
+	return sent, err
 }
 
 type readCloser struct {

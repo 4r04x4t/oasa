@@ -885,6 +885,13 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	if message != "" {
 		return s.setCopy(ctx, c.id, "pending", "status='failed',error=?", message)
 	}
+	// usage-caps: the whole upload and its check must fit the caps;
+	// otherwise it is held, never failed.
+	release, held := s.Usage.PlanUpload(c.dest, src.Size)
+	if held != "" {
+		return s.holdCopy(ctx, c.id, "pending", c.dest)
+	}
+	defer release()
 	result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uploading',md5=?,sha256=?,size_bytes=?,error='',
 		updated_at=? WHERE id=? AND status='pending'`, src.MD5, src.SHA256, src.Size, s.clock().Format(time.RFC3339Nano), c.id)
 	if err != nil {
@@ -903,6 +910,8 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	if err != nil {
 		log.Printf("destination copy %s (%s) upload: %v", c.id, c.dest, err)
 		switch {
+		case destination.CapReached(err):
+			return s.holdCopy(ctx, c.id, "uploading", c.dest)
 		case ctx.Err() != nil:
 			return s.setCopy(ctx, c.id, "uploading", "status='uncertain',error=?,next_attempt_at=''",
 				"The upload was interrupted; waiting for verification")
@@ -1119,4 +1128,11 @@ func restoreTarget(root, path string) (string, error) {
 		return "", errors.New("path is outside the exports directory")
 	}
 	return filepath.Join(dir, base), nil
+}
+
+// holdCopy puts a copy back to pending because a usage cap is reached. It
+// keeps its attempts and an unfinished multipart upload (aborted before the
+// next try) and is checked again in five minutes or at the reset.
+func (s *Server) holdCopy(ctx context.Context, id, from, dest string) error {
+	return s.setCopy(ctx, id, from, "status='pending',error=?,next_attempt_at=?", msgCapHeld, copyStamp(s.Usage.HoldUntil(dest)))
 }

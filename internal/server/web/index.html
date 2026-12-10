@@ -12,9 +12,10 @@
   <script src="/assets/stats.js" defer></script>
   <script src="/assets/transcription.js" defer></script>
   <script src="/assets/llm.js" defer></script>
+  <script src="/assets/usage.js" defer></script>
 </head>
 <body>
-<header><div class="wrap toolbar"><div><h1>OASA</h1><p>Audio archive and playback</p></div><div><label for="language">Language / Nyelv</label><select id="language" translate="no"><option value="en">English</option><option value="hu">Magyar</option></select></div></div></header>
+<header><div class="wrap toolbar"><div><h1>OASA</h1><p>Audio archive and playback</p></div><p id="usage-meter" class="usage-meter" role="status" hidden></p><div><label for="language">Language / Nyelv</label><select id="language" translate="no"><option value="en">English</option><option value="hu">Magyar</option></select></div></div></header>
 <main class="wrap" id="main">
   <noscript><p>The interface needs JavaScript. The API can also be used on its own.</p></noscript>
   <p id="notice" role="status" aria-live="polite"></p>
@@ -597,6 +598,61 @@
           <tbody id="upload-rows"></tbody>
         </table>
       </div>
+    </section>
+    <section id="usage-section" aria-labelledby="usage-heading">
+      <h2 id="usage-heading">Data and storage</h2>
+      <p>Caps keep OASA inside a free tier or a metered plan. Warnings come at 80%, then at 95%. At a cap uploads wait, downloads larger than 1 MiB are refused, and the storage action runs; held work is never lost.</p>
+      <p id="usage-summary"></p>
+      <div class="table-wrap">
+        <table><caption>Use and caps</caption>
+          <thead><tr><th scope="col">What</th><th scope="col">Used</th><th scope="col">Cap</th><th scope="col">Share of the cap</th></tr></thead>
+          <tbody id="usage-rows"></tbody>
+        </table>
+      </div>
+      <div class="table-wrap" id="usage-categories-wrap" hidden>
+        <table><caption>Local storage by kind</caption>
+          <thead><tr><th scope="col">Kind</th><th scope="col">Size</th></tr></thead>
+          <tbody id="usage-categories"></tbody>
+        </table>
+      </div>
+      <div class="table-wrap" id="usage-stations-wrap" hidden>
+        <table><caption>Stations</caption>
+          <thead><tr><th scope="col">Station</th><th scope="col">Local storage</th><th scope="col">Storage cap</th><th scope="col">At the cap</th><th scope="col">Incoming this month</th><th scope="col">Incoming cap</th></tr></thead>
+          <tbody id="usage-stations"></tbody>
+        </table>
+      </div>
+      <div class="table-wrap" id="usage-destinations-wrap" hidden>
+        <table><caption>Destinations this month</caption>
+          <thead><tr><th scope="col">Destination</th><th scope="col">Stored</th><th scope="col">Class A operations</th><th scope="col">Class B operations</th><th scope="col">Uploaded</th><th scope="col">State</th></tr></thead>
+          <tbody id="usage-destinations"></tbody>
+        </table>
+      </div>
+      <details id="usage-edit" hidden>
+        <summary>Change the caps</summary>
+        <form id="usage-form" class="grid">
+          <div><label for="usage-storage-cap">Local storage cap</label><input id="usage-storage-cap" data-usage-key="OASA_STORAGE_CAP" spellcheck="false"><small>Empty means no cap.</small></div>
+          <div><label for="usage-storage-action">At the storage cap</label><select id="usage-storage-action" data-usage-key="OASA_STORAGE_CAP_ACTION"><option value="stop">Stop: refuse new recordings and clips</option><option value="delete-oldest">Delete the oldest recordings</option><option value="offload">Move the oldest segments to the offload destination</option></select></div>
+          <div><label for="usage-data-in">Monthly incoming data cap</label><input id="usage-data-in" data-usage-key="OASA_DATA_CAP_IN" spellcheck="false"></div>
+          <div><label for="usage-data-out">Monthly outgoing data cap</label><input id="usage-data-out" data-usage-key="OASA_DATA_CAP_OUT" spellcheck="false"></div>
+          <div><label for="usage-reset-day">Day of the month the data caps reset</label><input id="usage-reset-day" data-usage-key="OASA_DATA_CAP_RESET_DAY" type="number" min="1" max="28" step="1"></div>
+          <div><label for="usage-enforce">At the incoming data cap</label><select id="usage-enforce" data-usage-key="OASA_DATA_CAP_ENFORCE"><option value="warn">Warn: no new recorder starts</option><option value="stop">Stop the running recorders too</option></select></div>
+          <div><label for="usage-s3-preset">S3 cap preset</label><select id="usage-s3-preset" data-usage-key="OASA_S3_CAP_PRESET"><option value="">None</option><option value="r2-free">Cloudflare R2 free tier (r2-free)</option></select><button id="usage-s3-suggestion" type="button" hidden>Use the r2-free preset suggested for this R2 address</button></div>
+          <div><label for="usage-s3-stored">S3: most bytes stored</label><input id="usage-s3-stored" data-usage-key="OASA_S3_MAX_STORED_BYTES" spellcheck="false"></div>
+          <div><label for="usage-s3-a">S3: class A operations per month</label><input id="usage-s3-a" data-usage-key="OASA_S3_MAX_CLASS_A_PER_MONTH" inputmode="numeric" spellcheck="false"></div>
+          <div><label for="usage-s3-b">S3: class B operations per month</label><input id="usage-s3-b" data-usage-key="OASA_S3_MAX_CLASS_B_PER_MONTH" inputmode="numeric" spellcheck="false"></div>
+          <div><label for="usage-s3-upload">S3: bytes uploaded per month</label><input id="usage-s3-upload" data-usage-key="OASA_S3_MAX_UPLOAD_BYTES_PER_MONTH" spellcheck="false"></div>
+          <div><input id="usage-s3-reconcile" data-usage-key="OASA_S3_RECONCILE" type="checkbox"><label for="usage-s3-reconcile">S3: count other objects daily</label></div>
+          <div><label for="usage-ftp-stored">FTP: most bytes stored</label><input id="usage-ftp-stored" data-usage-key="OASA_FTP_MAX_STORED_BYTES" spellcheck="false"></div>
+          <div><label for="usage-ftp-upload">FTP: bytes uploaded per month</label><input id="usage-ftp-upload" data-usage-key="OASA_FTP_MAX_UPLOAD_BYTES_PER_MONTH" spellcheck="false"></div>
+          <div><label for="usage-station">Station</label><select id="usage-station"></select></div>
+          <div><label for="usage-station-cap">Station storage cap</label><input id="usage-station-cap" spellcheck="false"><small>Empty means no cap.</small></div>
+          <div><label for="usage-station-action">Station action at its cap</label><select id="usage-station-action"><option value="">Same as the global action</option><option value="stop">Stop: refuse new recordings and clips</option><option value="delete-oldest">Delete the oldest recordings</option><option value="offload">Move the oldest segments to the offload destination</option></select></div>
+          <div><label for="usage-station-in">Station incoming data cap per month</label><input id="usage-station-in" spellcheck="false"></div>
+          <div><label for="usage-password">Current password</label><input id="usage-password" type="password" autocomplete="current-password" maxlength="1024"><small>Needed only to switch on deleting the oldest recordings, or to lower a cap that deletes.</small></div>
+          <div class="wide"><button>Save the caps</button></div>
+        </form>
+        <p>The caps apply at once; raising a cap lets held work continue. The settings page shows the same caps under "Data and storage caps".</p>
+      </details>
     </section>
     <section id="uploads-section" aria-labelledby="uploads-heading">
       <h2 id="uploads-heading">Uploads and Archive.org</h2>

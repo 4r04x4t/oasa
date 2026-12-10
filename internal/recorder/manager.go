@@ -57,6 +57,87 @@ type runningStation struct {
 	// titles is set for a metadata-only station whose titles come from an
 	// observed status page.
 	titles *statusTitles
+	// metaBytes counts the bytes of an audio station's separate title
+	// connection; lastOut and lastOutAt are the previous progress report.
+	metaBytes *atomic.Int64
+	lastOut   int64
+	lastOutAt time.Time
+	// folded is set once the run's byte counters were added to the
+	// station's inbound total.
+	folded bool
+}
+
+// ErrCapReached is returned by StartGate when a data or storage cap
+// (usage-caps) refuses new recordings.
+var ErrCapReached = errors.New("a data or storage cap is reached")
+
+// InboundBytes returns, per station, the stream bytes received since the
+// manager started: what the recorder wrote (or, for a transcoding recorder
+// with a known source bit rate, the source rate over the recorded time),
+// plus the title connections. The totals only grow, so callers count
+// differences between two calls.
+func (m *Manager) InboundBytes() map[int64]int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[int64]int64, len(m.inbound)+len(m.runs))
+	for id, n := range m.inbound {
+		out[id] = n
+	}
+	for id, run := range m.runs {
+		if !run.folded {
+			out[id] += run.liveBytes()
+		}
+	}
+	return out
+}
+
+// liveBytes is what the title connections of a run have read so far.
+func (r *runningStation) liveBytes() int64 {
+	var n int64
+	if r.bytes != nil {
+		n += r.bytes.Load()
+	}
+	if r.metaBytes != nil {
+		n += r.metaBytes.Load()
+	}
+	return n
+}
+
+// foldRun adds a finished run's title connection bytes to the station's
+// total. m.mu is held.
+func (m *Manager) foldRun(id int64, run *runningStation) {
+	if run.folded {
+		return
+	}
+	run.folded = true
+	if m.inbound == nil {
+		m.inbound = map[int64]int64{}
+	}
+	m.inbound[id] += run.liveBytes()
+}
+
+// countProgress turns a progress report (the bytes written in this capture)
+// into received bytes. A copying recorder receives what it writes; a
+// transcoding one with a known source bit rate receives that rate over the
+// time since the last report. m.mu is held.
+func (m *Manager) countProgress(id int64, run *runningStation, written int64, now time.Time) {
+	delta := written - run.lastOut
+	if written < run.lastOut {
+		// A new capture started counting from zero.
+		delta = written
+	}
+	if run.status.Decision != "" && run.status.Decision != "copy" && run.status.Source != nil && run.status.Source.BitRate > 0 &&
+		!run.lastOutAt.IsZero() && written >= run.lastOut {
+		delta = int64(float64(run.status.Source.BitRate) / 8 * now.Sub(run.lastOutAt).Seconds())
+	}
+	run.lastOut, run.lastOutAt = written, now
+	if delta <= 0 {
+		return
+	}
+	if m.inbound == nil {
+		m.inbound = map[int64]int64{}
+	}
+	m.inbound[id] += delta
 }
 
 // Manager ensures only one worker is started for each station in this process.
@@ -81,8 +162,14 @@ type Manager struct {
 	// OnIndexed is passed to every worker: it is called after new segments
 	// were indexed.
 	OnIndexed func(stationID int64)
+	// StartGate, when set, may refuse a start with an error wrapping
+	// ErrCapReached (usage-caps). Running recorders are not affected.
+	StartGate func(stationID int64) error
 	mu        sync.Mutex
 	runs      map[int64]*runningStation
+	// inbound is the received bytes of finished runs and recorder
+	// progress, per station (InboundBytes).
+	inbound map[int64]int64
 }
 
 func NewManager(ctx context.Context, db *sql.DB, root, ffmpeg, ffprobe string) *Manager {
@@ -103,6 +190,11 @@ func (m *Manager) Start(id int64) error {
 		case <-current.done:
 		default:
 			return errors.New("station recorder already started")
+		}
+	}
+	if m.StartGate != nil {
+		if err := m.StartGate(id); err != nil {
+			return err
 		}
 	}
 	var station Station
@@ -162,7 +254,11 @@ func (m *Manager) Start(id int64) error {
 		}
 	}
 	runCtx, cancel := context.WithCancel(m.Context)
-	run := &runningStation{cancel: cancel, done: make(chan struct{}), status: Status{State: "recovering"}, rules: rules}
+	run := &runningStation{cancel: cancel, done: make(chan struct{}), status: Status{State: "recovering"}, rules: rules,
+		metaBytes: &atomic.Int64{}}
+	if previous := m.runs[id]; previous != nil {
+		m.foldRun(id, previous)
+	}
 	m.runs[id] = run
 	worker.OnProcess = func(pid int) {
 		m.mu.Lock()
@@ -179,6 +275,7 @@ func (m *Manager) Start(id int64) error {
 				run.proc.outFirst, run.proc.outFirstT = bytes, now
 			}
 			run.proc.outLast, run.proc.outLastT = bytes, now
+			m.countProgress(id, run, bytes, now)
 		}
 		m.mu.Unlock()
 	}
@@ -270,6 +367,7 @@ func (m *Manager) startMetadata(parent context.Context, id int64, source, userAg
 		// An audio station's separate title connection stops reading a
 		// stream that carries no title tags for a while.
 		tracker.GiveUp = 15 * time.Minute
+		tracker.Bytes = run.metaBytes
 	}
 	if err != nil {
 		m.mu.Lock()
@@ -392,6 +490,9 @@ func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat str
 	if source == TitleSourceStatus {
 		run.titles = &statusTitles{ctx: runCtx, observer: observer, newTracker: newTracker}
 		run.status.MetadataState, run.status.MetadataSource = "connected", metadata.SourceStatus
+		if previous := m.runs[id]; previous != nil {
+			m.foldRun(id, previous)
+		}
 		m.runs[id] = run
 		go m.runStatusTitles(runCtx, id, run, textLog, current)
 		return nil
@@ -401,6 +502,9 @@ func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat str
 		cancel()
 		textLog.Close()
 		return err
+	}
+	if previous := m.runs[id]; previous != nil {
+		m.foldRun(id, previous)
 	}
 	m.runs[id] = run
 	tracker.OnStatus = func(state string, track *metadata.Track, cause error) {

@@ -523,6 +523,12 @@ func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 		return fail(msgLocalChanged)
 	}
 	want := destination.Fingerprint{Size: size, MD5: md5Hex, SHA256: sha}
+	// usage-caps: a held upload waits without counting an attempt.
+	release, held := s.Usage.PlanUpload(r.dest, size)
+	if held != "" {
+		return s.holdOffload(ctx, r)
+	}
+	defer release()
 	receipt, err := store.Put(ctx, r.key, path, want, noParts)
 	grade := ""
 	if err == nil {
@@ -532,6 +538,9 @@ func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if destination.CapReached(err) {
+			return s.holdOffload(ctx, r)
 		}
 		var de *destination.Error
 		if errors.As(err, &de) && de.Permanent && strings.Contains(de.Message, "local file") {
@@ -1321,4 +1330,12 @@ func (s *Server) requestReindex(w http.ResponseWriter, r *http.Request) {
 	}
 	s.WakeOffload()
 	jsonResponse(w, http.StatusAccepted, map[string]string{"status": "queued"})
+}
+
+// holdOffload postpones a segment's upload while a usage cap of its
+// destination is reached, without counting an attempt.
+func (s *Server) holdOffload(ctx context.Context, r offloadRow) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET next_attempt_at=?,error=? WHERE segment_id=? AND status='pending'`,
+		stamp(s.Usage.HoldUntil(r.dest)), msgCapHeld, r.id)
+	return err
 }

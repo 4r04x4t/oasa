@@ -174,6 +174,11 @@ type Server struct {
 	// TelegramManage allows archive management from Telegram
 	// (OASA_TELEGRAM_MANAGE); shown in the status only.
 	TelegramManage bool
+	// Usage counts data and storage use and enforces the caps (usage-caps);
+	// nil counts nothing and caps nothing.
+	Usage *UsageMeter
+	// usagePoll overrides the usage worker's one-minute check in tests.
+	usagePoll time.Duration
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
@@ -237,7 +242,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer done()
-		s.sharedDownload(limited, r)
+		s.sharedDownload(s.countResponse(limited, usageOutWeb), r)
 		return
 	}
 	user, ok := s.currentUser(r)
@@ -259,11 +264,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer done()
 	w = limited
+	// usage-caps: every response counts toward the outgoing data cap.
+	w = s.countResponse(w, usageOutWeb)
 	switch {
 	case r.URL.Path == "/api/auth/me" && r.Method == http.MethodGet:
 		jsonResponse(w, http.StatusOK, map[string]any{"status": "authenticated", "user": user})
 	case r.URL.Path == "/api/health" && r.Method == http.MethodGet:
-		s.health(w, r)
+		s.health(w, r, user)
 	case r.URL.Path == "/api/auth/logout" && r.Method == http.MethodPost:
 		s.logout(w, r)
 	case r.URL.Path == "/api/auth/credentials" && r.Method == http.MethodPost:
@@ -406,6 +413,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.exportConfig(w, r, user)
 	case r.URL.Path == "/api/config/import" && r.Method == http.MethodPost:
 		s.importConfig(w, r, user)
+	case r.URL.Path == "/api/usage" || strings.HasPrefix(r.URL.Path, "/api/usage/"):
+		s.usageAPI(w, r, user)
 	default:
 		http.NotFound(w, r)
 	}

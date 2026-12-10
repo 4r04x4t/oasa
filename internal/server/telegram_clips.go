@@ -64,6 +64,9 @@ func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument s
 	if errors.Is(err, errExportQueueFull) {
 		return i18n.T(h.Language, "The export queue is full."), nil
 	}
+	if errors.Is(err, errStorageCap) {
+		return i18n.T(h.Language, msgStorageCap), nil
+	}
 	if err != nil {
 		return "", err
 	}

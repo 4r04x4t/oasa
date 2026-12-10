@@ -99,6 +99,8 @@ func (s *Server) reconcileRecorderIntents(ctx context.Context) error {
 			message := "The recorder action failed; retrying"
 			if errors.Is(err, recorder.ErrCapacity) {
 				message = "Not started: the recorder capacity limit is reached; retrying"
+			} else if errors.Is(err, recorder.ErrCapReached) {
+				message = "Not started: a data or storage cap is reached; retrying"
 			}
 			if _, dbErr := s.DB.ExecContext(ctx, `UPDATE go_station_intents SET last_attempt=?,error=?
 				WHERE station_id=? AND desired=?`, time.Now().Unix(), message, item.id, item.desired); dbErr != nil {

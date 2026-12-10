@@ -33,6 +33,9 @@ const (
 	LimitTelegramSend = "telegram_send"
 	LimitUploadKbps   = "upload_bandwidth"
 	LimitDownloadKbps = "download_bandwidth"
+	// LimitUsageCaps counts the operations and downloads the data and
+	// storage caps (usage-caps) held or refused.
+	LimitUsageCaps = "usage_caps"
 )
 
 // ArchiveOrg is the destination name of Archive.org uploads. Its upload
@@ -54,6 +57,7 @@ type Registry struct {
 	hosts             *Hosts
 	pacer             *TelegramPacer
 	downloadThrottled history
+	capHeld           history
 
 	mu        sync.Mutex
 	uploadBW  map[string]*Throttle
@@ -269,6 +273,7 @@ func (r *Registry) Snapshot() Snapshot {
 		keyed(r.telegram, "commands/min"),
 		keyed(r.hosts.limiter, "requests/min"),
 		LimitStats{Name: LimitTelegramSend, Rate: r.cfg.TelegramSendRate, Unit: "messages/s", LimitedLastHour: r.pacer.Delayed()},
+		LimitStats{Name: LimitUsageCaps, Unit: "operations", LimitedLastHour: r.capHeld.lastHour(timeNow())},
 	)
 	var uploadThrottled int64
 	for _, t := range uploads {
@@ -276,4 +281,13 @@ func (r *Registry) Snapshot() Snapshot {
 	}
 	out.Limits = append(out.Limits, LimitStats{Name: LimitUploadKbps, Rate: r.cfg.UploadKbps, Unit: "kbit/s", Keys: len(uploads), LimitedLastHour: uploadThrottled})
 	return out
+}
+
+// NoteCapHeld counts an operation or download a data or storage cap held
+// or refused; the capacity view shows them under usage_caps.
+func (r *Registry) NoteCapHeld() {
+	if r == nil {
+		return
+	}
+	r.capHeld.add(timeNow())
 }

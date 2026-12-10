@@ -88,6 +88,7 @@ var helpLines = []string{
 	"/top ID [24h|7d|30d] - most played tracks",
 	"/plays ID TEXT - when a track was played (last 10 in the past year)",
 	"/limits - work pools and rate limits (admin)",
+	"/usage - data and storage use and caps (destinations for admins)",
 	"/send JOB s3|ftp - private copy of a clip (admin)",
 	"/refresh ID DATE - update the day on Archive.org (admin)",
 	"/backups - backups and offload",
@@ -176,6 +177,8 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.trackStatsCommand(ctx, tx, update.Command, update.Argument)
 	case "limits":
 		return h.limitsReport(), nil
+	case "usage":
+		return h.usageReport(ctx, tx, update.Admin)
 	case "send":
 		return h.queueSend(ctx, tx, update.Argument)
 	case "refresh":

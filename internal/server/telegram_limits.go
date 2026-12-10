@@ -32,6 +32,7 @@ var limitLabels = map[string]string{
 	limits.LimitScrape:       "Requests per web host",
 	limits.LimitTelegramSend: "Telegram sends",
 	limits.LimitUploadKbps:   "Upload bandwidth per destination",
+	limits.LimitUsageCaps:    "Held by data and storage caps",
 }
 
 // limitUnits translate the units of LimitStats.
@@ -71,6 +72,8 @@ func (h *TelegramCommands) limitsReport() string {
 		rate := i18n.T(lang, "off")
 		if l.Rate > 0 {
 			rate = fmt.Sprintf("%d%s", l.Rate, limitUnits[l.Unit])
+		} else if l.Name == limits.LimitUsageCaps {
+			rate = "/usage"
 		}
 		label := limitLabels[l.Name]
 		if label == "" {

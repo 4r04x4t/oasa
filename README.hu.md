@@ -43,6 +43,15 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   közös, kiszolgálónkénti kéréskorlát a kaparáshoz, feltöltési sávszélesség és
   a Telegram-küldések ütemezése. Részletek:
   [szálak és sebességkorlátok](docs/experimental-go.hu.md#szálak-és-sebességkorlátok).
+- Adatforgalmi és tárhelykorlátok ingyenes keretekhez és forgalomarányos
+  csomagokhoz: helyi tárhelykorlát (állomásonként is), amely leállít, törli a
+  legrégebbi ellenőrzött felvételeket vagy távoli tárolásba helyezi őket;
+  célhelyenkénti korlátok a tárolt bájtokra, az S3 A és B osztályú
+  műveleteire és a feltöltésekre (`r2-free` előbeállítással); havi bejövő és
+  kimenő adatkorlát beállítható nullázási nappal. A korlát fölötti munka
+  visszatartásra kerül, sosem vész el; mérők a webes felületen és a Telegram
+  `/usage` parancsában. Részletek:
+  [adatforgalmi és tárhelykorlátok](docs/experimental-go.hu.md#adatforgalmi-és-tárhelykorlátok).
 - Opcionális egyedi User-Agent állomásonként vagy kiegészítő streamenként az
   ismeretlen klienseket elutasító szerverekhez; üresen az alapértelmezés marad.
   Részletek: [egyedi User-Agent](docs/experimental-go.hu.md#egyedi-user-agent).

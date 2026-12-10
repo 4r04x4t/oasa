@@ -26,6 +26,9 @@ type Client struct {
 	botID  int64
 	// pacer spaces sends (OASA_TELEGRAM_SEND_RATE, OASA_TELEGRAM_CHAT_RATE).
 	pacer Pacer
+	// OnUpload, when set, counts the bytes of every document uploaded
+	// (usage-caps); re-sent files (by file ID) do not count.
+	OnUpload func(bytes int64)
 }
 
 type InlineButton struct {

@@ -59,6 +59,7 @@ func startObserver(ctx context.Context, cfg config, db *sql.DB, app *server.Serv
 	// The same per-host bucket (OASA_SCRAPE_RATE) as the stream finder and
 	// the programme guide.
 	fetcher.Hosts = app.Limits.Hosts()
+	fetcher.OnBytes = app.Usage.InboundCounter("observer")
 	global := func() string { return cfg.scraperUserAgent }
 	control := &server.ObserverControl{GlobalUserAgent: global, CreateTitleOnlyStation: server.CreateTitleOnlyStation}
 	if manager != nil {

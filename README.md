@@ -40,6 +40,13 @@ systems or architectures has not been verified.
   command limits (HTTP 429 with Retry-After); a shared per-host request rate
   for scraping, upload bandwidth and Telegram send pacing. Details:
   [threads and rate limits](docs/experimental-go.md#threads-and-rate-limits).
+- Data and storage caps for free tiers and metered plans: a local storage
+  cap (per station too) that stops, deletes the oldest verified recordings or
+  offloads them; per-destination caps for stored bytes, S3 class A and B
+  operations and uploads (an `r2-free` preset); monthly inbound and outbound
+  data caps with a configurable reset day. Work over a cap is held, never
+  lost; meters in the web interface and Telegram `/usage`. Details:
+  [data and storage caps](docs/experimental-go.md#data-and-storage-caps).
 - An optional custom User-Agent per station or extra stream, for servers that
   refuse unknown clients; empty keeps the defaults. Details:
   [custom User-Agent](docs/experimental-go.md#custom-user-agent).

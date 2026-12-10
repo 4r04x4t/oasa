@@ -946,6 +946,11 @@ async function loadHealth() {
   if (data.backup_status === "failing") text += " " + t("Backups are failing.");
   else if (data.backup_status === "overdue") text += " " + t("No recent backup.");
   if (data.offload_pending > 0 && data.offload_status !== "ok") text += " " + t("{n} segments wait for offload.", { n: data.offload_pending });
+  // usage-caps: meters at 80 %, 95 % or their cap.
+  for (const m of data.usage_warnings || []) {
+    text += " " + t(m.level >= 100 ? "Data and storage: {what} reached its cap." : "Data and storage: {what} is at {percent}% of its cap.",
+      { what: usageMeterLabel(m), percent: Math.floor(m.percent) });
+  }
   if ($("health").textContent !== text) $("health").textContent = text;
 }
 
@@ -1181,7 +1186,7 @@ const metadataLabels = { init: "checking", current: "up to date", pending: "upda
   failed: "update failed", held: "not updated automatically" };
 const queueReasons = { min_interval: "minimum interval", item_spacing: "spacing per item", slowdown_backoff: "Archive.org asked to slow down",
   over_limit: "Archive.org is busy", daily_cap: "daily file limit reached", paused_auth: "keys rejected", paused_manual: "paused by an administrator",
-  rate_limited: "waiting to retry", idle: "idle" };
+  rate_limited: "waiting to retry", cap_reached: "data cap reached", idle: "idle" };
 
 // dailyFileLabel names a day file by kind and part.
 function dailyFileLabel(file) {
@@ -1415,7 +1420,7 @@ async function loadUploads() {
       cell(row, u.delete_recordings ? t("recordings deleted after verification") : u.delete_day_files ? t("day files deleted after verification") : t("everything kept"));
       cell(row, uploadTime(u.last_upload));
       const next = cell(row, uploadTime(u.next_upload));
-      if (u.next_reason) next.textContent += ` (${t(u.next_reason === "paused" ? "paused" : "pacing")})`;
+      if (u.next_reason) next.textContent += ` (${t(u.next_reason === "paused" ? "paused" : u.next_reason === "cap_reached" ? "usage cap reached" : "pacing")})`;
       cell(row, String(u.failures || 0));
       const actions = cell(row, "");
       if (isAdmin()) actions.appendChild(button(t("Edit"), () => openDailyRule(u.station_id)));
@@ -1483,7 +1488,7 @@ $("uploads-resume").addEventListener("click", async () => {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM(), loadDestinations()]); await loadDaily(); await loadUploads(); await loadManagement(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM(), loadDestinations(), loadUsage()]); await loadDaily(); await loadUploads(); await loadManagement(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -3334,6 +3339,7 @@ function limitName(name) {
     download_parallel: t("Downloads at once per user"), download_bandwidth: t("Bandwidth per download"),
     share: t("Shared links per IP address"), telegram_commands: t("Telegram commands per user"),
     scrape: t("Requests per web host"), telegram_send: t("Telegram sends"), upload_bandwidth: t("Upload bandwidth per destination"),
+    usage_caps: t("Held by data and storage caps"),
   })[name];
 }
 const limitUnits = { "failures/min": "/min", "requests/min": "/min", "commands/min": "/min", "messages/s": "/s", "kbit/s": " kbit/s", downloads: "" };
@@ -3355,7 +3361,7 @@ function renderLimits(data) {
   for (const limit of (data.limits && data.limits.rates) || []) {
     const row = document.createElement("tr");
     cell(row, limitName(limit.name) || limit.name);
-    cell(row, limit.rate ? `${limit.rate}${limitUnits[limit.unit] ?? ""}` : t("off"));
+    cell(row, limit.name === "usage_caps" ? t("see Data and storage") : limit.rate ? `${limit.rate}${limitUnits[limit.unit] ?? ""}` : t("off"));
     cell(row, limit.keys || "–");
     cell(row, limit.limited_last_hour);
     limits.appendChild(row);

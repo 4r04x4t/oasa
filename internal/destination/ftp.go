@@ -106,6 +106,8 @@ type FTP struct {
 	sessions tls.ClientSessionCache
 	// shared is the OASA_UPLOAD_KBPS limit shared by all uploads.
 	shared UploadLimit
+	// meter counts uploaded and downloaded bytes against the usage caps.
+	meter Meter
 }
 
 // NewFTP returns a client for a validated configuration.
@@ -235,6 +237,12 @@ func (f *FTP) Put(ctx context.Context, key, localPath string, want Fingerprint, 
 		return Receipt{}, err
 	}
 	defer file.Close()
+	if f.meter != nil {
+		if err := f.meter.Allow(NameFTP, ClassFree, info.Size()); err != nil {
+			return Receipt{}, capError(err)
+		}
+		defer f.meter.Record(NameFTP, ClassFree, info.Size(), 0)
+	}
 	random, err := randomName()
 	if err != nil {
 		return Receipt{}, err
@@ -342,6 +350,9 @@ func (f *FTP) Get(ctx context.Context, key string, w io.Writer) (int64, error) {
 		}
 		return err
 	})
+	if f.meter != nil && n > 0 {
+		f.meter.Record(NameFTP, ClassFree, 0, n)
+	}
 	if errors.Is(err, ErrNotFound) {
 		return 0, ErrNotFound
 	}

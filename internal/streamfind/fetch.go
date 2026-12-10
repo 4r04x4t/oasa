@@ -104,8 +104,11 @@ type Fetcher struct {
 	UserAgent string
 	// Hosts, when set, delays requests to keep within the per-host rate
 	// (OASA_SCRAPE_RATE); see WithoutHostLimit.
-	Hosts  HostWaiter
-	client *http.Client
+	Hosts HostWaiter
+	// OnBytes, when set, counts every byte received (usage-caps). It is set
+	// before the first request.
+	OnBytes func(int64)
+	client  *http.Client
 }
 
 // NewFetcher returns a fetcher with fixed timeouts and at most five redirects.
@@ -134,6 +137,9 @@ func NewFetcher(allowPrivate bool) *Fetcher {
 			conn, err := dialer.DialContext(ctx, network, address)
 			if err != nil {
 				return nil, err
+			}
+			if f.OnBytes != nil {
+				conn = countingConn{Conn: conn, count: f.OnBytes}
 			}
 			return &icyConn{Conn: conn}, nil
 		},
@@ -422,4 +428,18 @@ func unwrapURLError(err error) error {
 		return urlErr.Err
 	}
 	return err
+}
+
+// countingConn reports the bytes read from a connection.
+type countingConn struct {
+	net.Conn
+	count func(int64)
+}
+
+func (c countingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.count(int64(n))
+	}
+	return n, err
 }

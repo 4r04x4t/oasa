@@ -3119,3 +3119,123 @@ Az Archívumkezelésből indított kézi törlések ugyanígy, `manual` okkal
 történnek, és beleszámítanak a felszabadított helybe; a másik állomáshoz
 áthelyezett felvételek nem. Lásd:
 [Az archívum kezelése](#az-archívum-kezelése-átnevezés-törlés-áthelyezés).
+
+### Adatforgalmi és tárhelykorlátok
+
+Kemény korlátok arra, mennyit tárol és mennyi adatot mozgat az OASA, hogy egy
+ingyenes keret (például a Cloudflare R2: 10 GB-hónap tárolás, havi 1 millió A
+osztályú és 10 millió B osztályú művelet), egy forgalomarányos szervercsomag
+vagy egy kis lemez véletlenül se teljen túl. Minden korlát ki van kapcsolva,
+amíg be nem állítja. A beállítások „Adatforgalmi és tárhelykorlátok”
+csoportjában és a webes felület **Adatforgalom és tárhely** paneljén
+találhatók; a panel minden korláthoz mérőt mutat, a fejlécben pedig kis mérő
+jelenik meg, ha bármelyik korlát 80% fölé ér. A panel űrlapja (adminoknak)
+elmenti a korlátokat, és azonnal érvénybe lépteti őket, „Alkalmazás” nélkül.
+Egy korlát emeléséhez nem kell jelszó; a `delete-oldest` bekapcsolásához vagy
+egy `delete-oldest` műveletű korlát csökkentéséhez meg kell adnia a jelenlegi
+jelszavát (a beállítások oldalán a művelet beállítása a többi védett
+beállításhoz hasonlóan védett).
+
+**Helyi tárhely.** Az `OASA_STORAGE_CAP` (pl. `50GiB`) az `OASA_STORAGE`
+alatti összes adatot korlátozza; egy állomásnak saját korlátja is lehet. A
+méretet az adatkönyvtár 10 percenkénti (korlát közelében percenkénti)
+bejárása és a bejárás óta indexelt szegmensek mérete adja, típusonként
+kimutatva: felvételek, címnaplók, részletek és exportok, napi fájlok és
+indexek, biztonsági mentések, Műsorújság, adatbázis és egyéb fájlok. 100%-nál
+lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállítása):
+
+- `stop` (alapértelmezés): az új felvételeket és részleteket a rendszer
+  elutasítja, a korlát fölötti rögzítők szabályosan leállnak; semmi sem
+  törlődik. A rögzítési szándék megmarad, így amint lesz hely, vagy a
+  korlátot megemelik, újraindulnak.
+- `delete-oldest`: a legrégebbi felvételek törlése a szokásos megőrzési úton
+  (sírkövek a `go_retention_deletions` táblában `cap` okkal, auditnapló, a
+  távoli tárolásban lévő másolatok sírkövei), amíg a használat a korlát 99%-a
+  alá nem csökken. Az `OASA_RETENTION_DELETE=true` beállítás szükséges hozzá.
+  Amit a megőrzés megtart, azt ez is megtartja, és napi archiválási szabállyal
+  rendelkező állomásnál csak azoknak a napoknak a szegmensei törlődnek,
+  amelyek archívumát a célhelyeken már ellenőrizték (`verified`). Ha semmi
+  több nem törölhető, `stop`-ként viselkedik.
+- `offload`: a legrégebbi szegmensek a távoli tárolás célhelyére kerülnek a
+  sorba (lásd [Szegmensek távoli tárolása](#szegmensek-távoli-tárolása)), és
+  helyi példányuk akkor törlődik, amikor ott ellenőrzőösszeggel igazolták őket.
+  Beállított távoli tárolás nélkül `stop`-ként viselkedik.
+
+Az `OASA_DISK_MIN_FREE` továbbra is külön szabadhely-védelem.
+
+**Célhelyek.** S3-hoz (R2-höz is) és FTP-hez: `OASA_S3_MAX_STORED_BYTES`,
+`OASA_S3_MAX_CLASS_A_PER_MONTH`, `OASA_S3_MAX_CLASS_B_PER_MONTH`,
+`OASA_S3_MAX_UPLOAD_BYTES_PER_MONTH`, `OASA_FTP_MAX_STORED_BYTES` és
+`OASA_FTP_MAX_UPLOAD_BYTES_PER_MONTH`. A feltöltések, listázások és
+többrészes hívások A osztályúnak, a HEAD és GET kérések B osztályúnak
+számítanak; a törlés ingyenes. Az `OASA_S3_CAP_PRESET=r2-free`
+előbeállítás 9 GB tárolt adatot, 900 000 A és 9 000 000 B osztályú műveletet
+állít be; a panel `*.r2.cloudflarestorage.com` címekhez javasolja, és a
+normál tárolási osztályon kívül mindent elutasít (az Infrequent Access sosem
+használatos). A kifejezetten megadott értékek felülírják.
+
+Az OASA a saját kéréseit és bájtjait célhelyenként és naptári hónaponként
+számolja (UTC, nullázás minden hónap 1-jén), a tárolt bájtokat pedig a saját
+nyilvántartásából (privát másolatok, távoli tárolásba került szegmensek és
+megtartott távoli példányaik, biztonsági mentések). Az
+`OASA_S3_RECONCILE=true` beállítással naponta legfeljebb egyszer kilistázza a
+tárolót a saját névelőtagja alatt, és hozzáadja a nem általa tárolt
+objektumok bájtjait; maga a listázás A osztályú műveletnek számít. Az
+előtagon kívüli objektumokat nem látja.
+
+Minden feltöltés előtt a sor ellenőrzi, hogy a teljes feltöltés (egy PUT,
+vagy 128 MiB fölött a többrészes hívások) és az ellenőrzése belefér-e minden
+korlátba; elküldés előtt minden kérést külön is ellenőriz. A korlátot átlépő
+munka visszatartásra kerül, nem hibásra: a másolatok és a távoli tárolás
+feltöltései „Visszatartva: egy használati korlát elérve” állapotban
+várakoznak (kísérletnek nem számít), és 5 percenként újra ellenőrződnek, így
+egy korlát emelése után folytatódnak, ahogy a következő havi nullázás után
+is. A feltöltési áttekintés okként a „használati korlát elérve” szöveget
+mutatja. A másolatok törlése azonnal helyet szabadít fel. Az
+adatbázis-mentéseket a rendszer kérésenként elutasítja, ha egy korlát már
+betelt, de méretüket előre nem ellenőrzi.
+
+**Adatforgalom.** Az `OASA_DATA_CAP_IN` a havonta fogadott bájtokat
+korlátozza: streamek (a rögzítők haladása, a címkapcsolatok), a
+streamkereső, az Icecast-figyelő, a Műsorújság és a célhelyekről való
+letöltések; az `OASA_DATA_CAP_OUT` a küldött bájtokat: S3-, FTP- és
+Archive.org-feltöltések, minden webes válasz és letöltés, valamint a
+Telegramon küldött dokumentumok. Egy állomásnak saját havi bejövő korlátja
+is lehet. A hónap az `OASA_DATA_CAP_RESET_DAY` napon kezdődik (1–28, 00:00
+UTC), a forgalomarányos szervercsomagokhoz igazodva; a nap módosítása új
+számlálást indít. A számlálók a memóriában vannak, és percenként, valamint
+leálláskor a `go_usage_counters` táblába íródnak.
+
+A bejövő korlát 100%-ánál nem indul új rögzítő; `OASA_DATA_CAP_ENFORCE=stop`
+esetén (alapértelmezés: `warn`) a futó rögzítők is leállnak. A kimenő korlát
+100%-ánál a feltöltések (az Archive.org is, „adatkorlát elérve” sorbeli
+okkal) várakoznak, a Telegram fájl helyett hivatkozást küld, az 1 MiB-nál
+nagyobb válaszokat pedig a rendszer HTTP 507-tel és érthető üzenettel
+elutasítja; a kisebb API-válaszok továbbra is működnek, így a felület
+használható marad. Az ismeretlen hosszúságú válasz 1 MiB után megszakad.
+
+**Figyelmeztetések.** Minden korlát 80, 95 és 100%-ánál figyelmeztetés megy a
+naplóba, a Telegram riasztási chatjeibe (`OASA_TELEGRAM_ALERT_CHATS`) és a
+webes felület állapotsorába, korlátonként, küszöbönként és hónaponként
+egyszer (egy tárhelykorlát akkor figyelmeztet újra, ha előbb 80% alá
+csökkent). A kapacitáspanel „Adatforgalmi és tárhelykorlátok által
+visszatartva” néven mutatja az elmúlt órában visszatartott műveleteket.
+
+**Workers AI Neuronok.** A panel és a `/usage` a Workers AI napi
+Neuron-keretét (`OASA_WORKERS_AI_DAILY_NEURONS`) is mutatja, amelyen az átírás
+és a nyelvi modellek osztoznak.
+
+**API és Telegram.** A `GET /api/usage` minden bejelentkezett felhasználónak
+az összesítéseket, adminoknak az állomásokat, a típusokat és a célhelyek
+részleteit is megadja; a `POST /api/usage/caps` (admin) menti a korlátokat. A
+Telegram `/usage` parancsa az összefoglalót, adminoknak célhelyenként is
+mutatja. A konfigurációs export tartalmazza a beállításokat és
+állomásonként a korlátokat (`station_options.<slug>.caps`).
+
+Korlátok: a számlálás az OASA saját számítása, és kissé eltérhet a
+szolgáltató számlájától (újrapróbált kérések, szolgáltatói életciklus-
+szabályok, az előtagon kívüli objektumok); hagyjon tartalékot, ahogy az
+`r2-free` előbeállítás is teszi. A korlátok csak hamis S3- és FTP-szerverekkel
+vannak tesztelve, valódi Cloudflare R2, AWS vagy forgalomarányos csomag
+ellen nem. Az átkódoló rögzítők bejövő forgalmát a mért forrás-bitrátából
+becsüli.

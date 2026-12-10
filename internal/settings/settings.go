@@ -123,7 +123,7 @@ var Definitions = []Definition{
 	{Key: "OASA_S3_ADDRESSING", Group: "Storage destinations", Label: "S3 addressing", Kind: Choice, Default: "auto", Choices: []string{"auto", "path", "virtual"},
 		Help: "auto: virtual-host style on AWS, path style elsewhere (MinIO needs path style)."},
 	{Key: "OASA_S3_STORAGE_CLASS", Group: "Storage destinations", Label: "S3 storage class", Kind: Text,
-		Help: "Empty: the bucket default. E.g. STANDARD_IA on AWS or R2 for cheaper long-term storage."},
+		Help: "Empty: the bucket default. E.g. STANDARD_IA on AWS for cheaper long-term storage. The r2-free cap preset needs the standard class."},
 	{Key: "OASA_S3_VERIFY", Group: "Storage destinations", Label: "S3 verification", Kind: Choice, Default: "head", Choices: []string{"head", "download"},
 		Help: "head: size and checksum from the object's headers (no download). download: reads every copy back, which may cost egress."},
 	{Key: "OASA_FTP_URL", Group: "Storage destinations", Label: "FTP server address", Kind: Text, Sensitive: true,

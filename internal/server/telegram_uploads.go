@@ -31,7 +31,8 @@ const rightsWindow = 5 * time.Minute
 // queueReasonTexts are the queue states, as in the web interface.
 var queueReasonTexts = map[string]string{"min_interval": "minimum interval", "item_spacing": "spacing per item",
 	"slowdown_backoff": "Archive.org asked to slow down", "over_limit": "Archive.org is busy", "daily_cap": "daily file limit reached",
-	"paused_auth": "keys rejected", "paused_manual": "paused by an administrator", "rate_limited": "waiting to retry", "idle": "idle"}
+	"paused_auth": "keys rejected", "paused_manual": "paused by an administrator", "rate_limited": "waiting to retry",
+	"cap_reached": "data cap reached", "idle": "idle"}
 
 func (h *TelegramCommands) uploadsCommand(ctx context.Context, tx *sql.Tx, update telegram.AcceptedUpdate) (telegram.Reply, error) {
 	text := func(s string, err error) (telegram.Reply, error) { return telegram.Reply{Text: s}, err }

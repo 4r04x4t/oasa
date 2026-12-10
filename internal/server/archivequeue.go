@@ -88,7 +88,8 @@ func (s *Server) setQueueState(next time.Time, reason string) {
 
 // archiveQueueState is the queue state shown in the UI and the dashboard:
 // next_allowed_at and one of the reasons min_interval, item_spacing,
-// slowdown_backoff, over_limit, daily_cap, paused_auth, rate_limited, idle.
+// slowdown_backoff, over_limit, daily_cap, cap_reached (usage-caps),
+// paused_auth, rate_limited, idle.
 func (s *Server) archiveQueueState(ctx context.Context) map[string]any {
 	s.archiveState.mu.Lock()
 	next, reason := s.archiveState.nextAllowed, s.archiveState.reason
@@ -374,6 +375,11 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	now := s.clock()
 	if paused, _ := s.archivePaused(ctx); paused {
 		s.setQueueState(time.Time{}, "paused_auth")
+		return false, nil
+	}
+	// usage-caps: uploads wait while the outgoing data cap is reached.
+	if s.Usage.OutboundBlocked(0) {
+		s.setQueueState(s.Usage.HoldUntil(""), "cap_reached")
 		return false, nil
 	}
 	mem := &s.archiveState

@@ -35,6 +35,7 @@ import (
 	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
+	"onlineaudiostreamarchiver/internal/usage"
 	"onlineaudiostreamarchiver/internal/useragent"
 )
 
@@ -94,6 +95,8 @@ type config struct {
 	// from Telegram.
 	archiveRemoteDelete, telegramManage bool
 	telegramAllowSecrets                bool
+	// usage holds the data and storage caps (usage-caps).
+	usage usage.Config
 }
 
 func settings() (config, error) {
@@ -299,6 +302,9 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, errors.New("OASA_ONLINESTREAM_USER_AGENT may contain only printable ASCII characters, at most 256")
 	}
 	if c.rates, err = oasalimits.Parse(get); err != nil {
+		return c, err
+	}
+	if c.usage, err = usage.Parse(get); err != nil {
 		return c, err
 	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
@@ -754,6 +760,17 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	manager.OnIndexed = func(int64) { app.WakeOffload() }
 	app.Language = cfg.language
 	app.Limits = installLimits(cfg)
+	// usage-caps: one meter counts what OASA receives, sends and stores; the
+	// recorders, the destinations, Archive.org uploads, the web fetchers,
+	// the responses and Telegram documents all report to it.
+	app.Usage = server.NewUsageMeter(db, cfg.usage)
+	app.Usage.OnHeld = app.Limits.NoteCapHeld
+	manager.StartGate = app.Usage.StartGate
+	for _, store := range cfg.destinations {
+		if metered, ok := store.(destination.Meterable); ok {
+			metered.SetMeter(app.Usage)
+		}
+	}
 	app.Settings = &server.SettingsHooks{Restart: hooks.restart, LoadError: hooks.loadError,
 		Validate: func(get func(string) string) error { _, err := settingsFrom(get); return err }}
 	if hooks.previous != nil {
@@ -777,6 +794,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		// and directory APIs; a station form's User-Agent still wins.
 		fetcher.Hosts = app.Limits.Hosts()
 		fetcher.UserAgent = cfg.scraperUserAgent
+		fetcher.OnBytes = app.Usage.InboundCounter("finder")
 		app.StreamFinder = streamfind.NewFinder(fetcher, cfg.ffprobe, cfg.streamDirectories)
 		app.StreamFinder.OnlinestreamUserAgent = cfg.onlinestreamUA
 		app.StreamFinder.Parallel = app.Limits.Config().FinderParallel
@@ -795,6 +813,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 		// The same per-host bucket as the stream finder.
 		fetcher.Hosts = app.Limits.Hosts()
+		fetcher.OnBytes = app.Usage.InboundCounter("epg")
 		app.EPG = &server.EPGConfig{Fetcher: fetcher, Refresh: cfg.epgRefresh, DaysAhead: cfg.epgDaysAhead, FilesDir: filesDir}
 	}
 	if cfg.archiveAccess != "" {
@@ -802,7 +821,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		if err != nil {
 			return err
 		}
-		client.Throttle = archiveThrottle(app.Limits)
+		client.Throttle = app.Usage.CountUpload(archiveThrottle(app.Limits))
 		app.Archive = client
 		// Only a fingerprint of the access key is kept, to end an
 		// authentication pause when the keys change.
@@ -882,6 +901,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			return err
 		}
 		client.SetPacer(app.Limits.TelegramPacer())
+		client.OnUpload = app.Usage.OutboundCounter("telegram")
 		if app.LLM != nil {
 			app.LLM.Notify = client.SendMessage
 		}
@@ -943,6 +963,9 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	observerService, err := startObserver(ctx, cfg, db, app, manager)
 	if err != nil {
 		return err
+	}
+	if err := app.PrepareUsage(ctx); err != nil {
+		log.Printf("usage caps: %v", err)
 	}
 	if cfg.autoStart {
 		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
@@ -1017,6 +1040,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	if app.Offload != nil {
 		workersToRun = append(workersToRun, func() error { return app.RunOffload(workerCtx, alerts) })
 	}
+	workersToRun = append(workersToRun, func() error { return app.RunUsage(workerCtx, alerts) })
 	queueErrors := make(chan error, len(workersToRun))
 	workers := len(workersToRun)
 	for _, worker := range workersToRun {

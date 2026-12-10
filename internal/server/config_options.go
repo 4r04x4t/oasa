@@ -14,22 +14,26 @@ import (
 	"onlineaudiostreamarchiver/internal/llm"
 	"onlineaudiostreamarchiver/internal/observer"
 	"onlineaudiostreamarchiver/internal/transcribe"
+	"onlineaudiostreamarchiver/internal/usage"
 )
 
 // The configuration document also carries what OASA_STATIONS does not:
 // the observed Icecast and SHOUTcast servers ("observed_servers", in
 // OASA_SERVERS form) and, per station slug, the track statistics options,
-// the automatic transcription rule and the automatic summary and
-// translation rule ("station_options"). These are kept outside the stations
-// array, so that array stays usable as OASA_STATIONS as it is. Only options
-// that differ from the defaults (or have a stored rule) are exported; an
-// import creates or updates them and never deletes anything.
+// the automatic transcription rule, the automatic summary and translation
+// rule and the data and storage caps ("station_options"). These are kept
+// outside the stations array, so that array stays usable as OASA_STATIONS as
+// it is. Only options that differ from the defaults (or have a stored rule)
+// are exported; an import creates or updates them and never deletes
+// anything.
 
 // StationOptionsSpec is a station's exported options beyond OASA_STATIONS.
 type StationOptionsSpec struct {
 	TrackStats    *TrackStatsSpec    `json:"track_stats,omitempty"`
 	Transcription *TranscriptionSpec `json:"transcription,omitempty"`
 	LLM           *LLMAutoSpec       `json:"llm,omitempty"`
+	// Caps are the station's data and storage caps (usage-caps).
+	Caps *StationCapsSpec `json:"caps,omitempty"`
 }
 
 // TrackStatsSpec is a station's track statistics options.
@@ -50,6 +54,14 @@ type TranscriptionSpec struct {
 	WindowStart string   `json:"window_start_utc"`
 	WindowEnd   string   `json:"window_end_utc"`
 	Language    string   `json:"language"`
+}
+
+// StationCapsSpec is a station's storage cap, its action ("" uses the
+// global one) and its monthly incoming data cap; 0 means no cap.
+type StationCapsSpec struct {
+	StorageCapBytes  int64  `json:"storage_cap_bytes"`
+	StorageCapAction string `json:"storage_cap_action,omitempty"`
+	DataCapInBytes   int64  `json:"data_cap_in_bytes"`
 }
 
 // LLMAutoSpec is a station's automatic summary and translation rule.
@@ -85,7 +97,7 @@ func exportConfigExtras(ctx context.Context, db rowQuerier, doc *ConfigDocument,
 		if err != nil {
 			return err
 		}
-		if spec.TrackStats != nil || spec.Transcription != nil || spec.LLM != nil {
+		if spec.TrackStats != nil || spec.Transcription != nil || spec.LLM != nil || spec.Caps != nil {
 			options[slug] = spec
 		}
 	}
@@ -140,6 +152,15 @@ func exportStationOptions(ctx context.Context, db rowQuerier, id int64) (Station
 		spec.LLM = &LLMAutoSpec{SummarizeDay: rule.SummarizeDay, TranslateTo: append([]string{}, rule.TranslateTo...),
 			SummaryLanguage: rule.SummaryLanguage, InNotes: rule.InNotes}
 	}
+	var caps StationCapsSpec
+	err = db.QueryRowContext(ctx, `SELECT storage_cap_bytes,storage_cap_action,data_cap_in_bytes FROM go_station_options WHERE station_id=?`, id).
+		Scan(&caps.StorageCapBytes, &caps.StorageCapAction, &caps.DataCapInBytes)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return spec, err
+	}
+	if caps != (StationCapsSpec{}) {
+		spec.Caps = &caps
+	}
 	return spec, nil
 }
 
@@ -177,6 +198,12 @@ func (o StationOptionsSpec) validate() error {
 		targets, err := llm.ParseLanguages(strings.Join(l.TranslateTo, ","))
 		if err != nil || len(targets) > 8 || l.SummaryLanguage != "" && !llm.ValidLanguage(l.SummaryLanguage) {
 			return errors.New("invalid automatic summary settings")
+		}
+	}
+	if c := o.Caps; c != nil {
+		if c.StorageCapBytes < 0 || c.StorageCapBytes > 1<<60 || c.StorageCapBytes > 0 && c.StorageCapBytes < 1<<20 ||
+			c.DataCapInBytes < 0 || c.DataCapInBytes > 1<<60 || !usage.ValidAction(c.StorageCapAction, true) {
+			return errors.New("invalid caps")
 		}
 	}
 	return nil
@@ -244,6 +271,9 @@ func diffConfigExtras(ctx context.Context, db *sql.DB, doc ConfigDocument, curre
 		}
 		if next.LLM != nil && !jsonEqual(normalizedLLM(next.LLM), old.LLM) {
 			fields = append(fields, "llm")
+		}
+		if next.Caps != nil && !jsonEqual(next.Caps, capsOrZero(old.Caps)) {
+			fields = append(fields, "caps")
 		}
 		if len(fields) > 0 {
 			diff.Options = append(diff.Options, ConfigChange{Kind: "options", Key: slug, Action: "update", Fields: fields})
@@ -331,6 +361,12 @@ func applyStationOptions(ctx context.Context, db *sql.DB, id int64, o StationOpt
 			return err
 		}
 	}
+	if c := o.Caps; c != nil {
+		if err := saveStationCaps(ctx, tx, stationCapsRequest{StationID: id, StorageCap: c.StorageCapBytes, Action: c.StorageCapAction,
+			DataCapIn: c.DataCapInBytes}, now.UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -350,4 +386,12 @@ func upsertAutoRule(ctx context.Context, exec sqlExecer, station int64, enabled 
 		last_error='',updated_at=excluded.updated_at`, station, boolInt(enabled), mode, string(titleJSON), string(categoryJSON),
 		start, end, language, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	return err
+}
+
+// capsOrZero is a station's exported caps, or no caps.
+func capsOrZero(c *StationCapsSpec) *StationCapsSpec {
+	if c == nil {
+		return &StationCapsSpec{}
+	}
+	return c
 }

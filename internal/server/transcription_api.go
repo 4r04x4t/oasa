@@ -47,7 +47,8 @@ func (s *Server) transcriptionAPI(w http.ResponseWriter, r *http.Request) {
 
 // NeuronMeter reports today's Workers AI Neuron use against OASA's daily
 // budget; ok is false when Workers AI is not configured.
-// TODO(merge): usage-caps shows this meter in its usage panel.
+// The data and storage panel (GET /api/usage) and Telegram /usage show it
+// too, beside the other caps.
 func (s *Server) NeuronMeter(ctx context.Context) (aibudget.Status, bool, error) {
 	budget := s.workersBudget()
 	if budget == nil {

@@ -245,7 +245,7 @@ func parseCommand(text, botName string) (string, string, bool) {
 	switch name {
 	case "start":
 		return "help", "", len(fields) == 1
-	case "help", "stations", "jobs", "limits", "backup", "backups", "config", "ops", "uploads", "ia", "ia_pause", "ia_resume", "apply":
+	case "help", "stations", "jobs", "limits", "usage", "backup", "backups", "config", "ops", "uploads", "ia", "ia_pause", "ia_resume", "apply":
 		return name, "", len(fields) == 1
 	case "ia_station", "ia_confirm_rights", "stream":
 		if len(fields) != 2 {

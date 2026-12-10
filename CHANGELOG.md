@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Data and storage caps (usage-caps), so a free tier or a metered plan is
+  never exceeded by accident: a local storage cap (`OASA_STORAGE_CAP`, and
+  per station) measured by a periodic walk of the data directory, per kind,
+  with the action `stop` (refuse new recordings and clips, stop the
+  recorders over the cap), `delete-oldest` (through retention, with
+  tombstones; needs `OASA_RETENTION_DELETE=true` and never deletes days a
+  daily archive rule has not verified) or `offload`; per-destination caps for
+  stored bytes, S3 class A and B operations and uploaded bytes per calendar
+  month, with the `r2-free` preset (9 GB, 900,000 A, 9,000,000 B; suggested
+  for R2 addresses; Infrequent Access refused) and an optional daily bucket
+  listing; monthly inbound and outbound data caps (`OASA_DATA_CAP_IN`,
+  `OASA_DATA_CAP_OUT`, per station inbound) with a reset day and
+  `OASA_DATA_CAP_ENFORCE`. OASA counts recorder progress, title connections,
+  the web fetchers, every S3/FTP request, Archive.org uploads, web responses
+  and Telegram documents. Work over a cap is held with the reason
+  `cap_reached` (no attempt counted) and continues next month or after the
+  cap is raised; responses over 1 MiB are refused at the outbound cap while
+  small API answers keep working. Warnings at 80%, 95% and 100% go to the
+  log, the alert chats and the status line once per threshold and month. A
+  "Data and storage" panel with meters, the Workers AI Neuron budget and an
+  edit form that applies at once (the password is needed only to switch
+  `delete-oldest` on or lower a deleting cap), a header meter above 80%,
+  `GET /api/usage`, `POST /api/usage/caps`, Telegram `/usage`, the
+  `usage_caps` line of the capacity limits, and the station caps in the
+  configuration export. Tested with fake S3 and FTP servers only.
+
 - Integration of the side features: the configuration export and import
   now carry the observed Icecast and SHOUTcast servers (`observed_servers`,
   in `OASA_SERVERS` form, imported as not declared) and, per station slug
@@ -940,6 +966,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   rows (it reports "unknown upload source" and retries them) and lists the
   new day files without a label; nothing is lost, and the newer binary
   resumes them.
+  Data and storage caps add the tables `go_usage_counters` (monthly counters
+  per scope), `go_usage_alerts` (the last warning per cap), `go_usage_blocks`
+  (storage caps that refuse new clips) and `go_usage_reconcile` (the daily
+  bucket listing), created at startup, and the columns
+  `go_station_options.storage_cap_bytes`, `storage_cap_action` and
+  `data_cap_in_bytes` (added at startup; 0 and '' mean no cap). Retention
+  tombstones of a storage cap have the reason `cap`. No existing row is
+  changed. An older binary ignores the tables and columns, so after a
+  downgrade nothing is capped or counted any more; copies a cap held stay
+  pending with the "Held" message and are uploaded by the older binary.
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.
 - Telegram bot ID lists and secrets are validated with the other settings,

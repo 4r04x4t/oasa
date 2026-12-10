@@ -159,6 +159,8 @@ type S3 struct {
 	abortTimeout time.Duration
 	// shared is the OASA_UPLOAD_KBPS limit shared by all uploads.
 	shared UploadLimit
+	// meter counts requests against the usage caps; nil counts nothing.
+	meter Meter
 }
 
 // NewS3 returns a client for a validated configuration.
@@ -249,6 +251,15 @@ type s3ErrorBody struct {
 // statuses become operator-safe errors.
 func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
+		class, upload := s3Class(r.method, r.key), int64(0)
+		if r.body != nil {
+			upload = r.length
+		}
+		if c.meter != nil {
+			if err := c.meter.Allow(NameS3, class, upload); err != nil {
+				return nil, capError(err)
+			}
+		}
 		var body io.Reader
 		if r.body != nil {
 			b, err := r.body()
@@ -280,6 +291,13 @@ func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response
 			return nil, &Error{Permanent: true, Message: "The storage service rejected the credentials", Err: err}
 		}
 		resp, err := c.client.Do(req)
+		if c.meter != nil {
+			var download int64
+			if err == nil && r.method == http.MethodGet && resp.StatusCode < 300 && resp.ContentLength > 0 {
+				download = resp.ContentLength
+			}
+			c.meter.Record(NameS3, class, upload, download)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

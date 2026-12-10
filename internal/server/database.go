@@ -80,6 +80,11 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
+	// usage-caps: counters, alert state, storage blocks and reconciliation.
+	if _, err := db.ExecContext(ctx, usageSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize database: %w", err)
+	}
 	return db, nil
 }
 
@@ -166,6 +171,11 @@ var addedColumns = []struct{ table, column, ddl string }{
 	// and in the last 30 days) and the automatic upload of finished clips.
 	{"go_archive_puts", "size_bytes", "INTEGER NOT NULL DEFAULT 0"},
 	{"go_daily_archive_rules", "upload_clips", "INTEGER NOT NULL DEFAULT 0 CHECK(upload_clips IN (0,1))"},
+	// usage-caps: a station's own storage cap and action ("" uses the global
+	// action) and its monthly incoming data cap; 0 means no cap.
+	{"go_station_options", "storage_cap_bytes", "INTEGER NOT NULL DEFAULT 0 CHECK(storage_cap_bytes>=0)"},
+	{"go_station_options", "storage_cap_action", "TEXT NOT NULL DEFAULT '' CHECK(storage_cap_action IN ('','stop','delete-oldest','offload'))"},
+	{"go_station_options", "data_cap_in_bytes", "INTEGER NOT NULL DEFAULT 0 CHECK(data_cap_in_bytes>=0)"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.

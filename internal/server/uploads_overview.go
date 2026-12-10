@@ -226,6 +226,15 @@ func (s *Server) stationUploadList(ctx context.Context, q rowQuerier, queueNext 
 				} else if rule.Upload && next.Equal(queueNext) {
 					u.NextReason = "pacing"
 				}
+				// usage-caps: a destination at its cap holds the uploads.
+				if rule.Upload && s.Usage.OutboundBlocked(0) {
+					u.NextReason = "cap_reached"
+				}
+				for _, dest := range rule.Destinations {
+					if s.Usage.DestinationBlocked(dest) {
+						u.NextReason = "cap_reached"
+					}
+				}
 			}
 		}
 		var daily, clips, segments, copies sql.NullString

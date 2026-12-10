@@ -454,6 +454,10 @@ func (h *TelegramCommands) fileDelivery(ctx context.Context, tx *sql.Tx, u teleg
 			reason = i18n.T(h.Language, "The Telegram file budget for the last 24 hours is used up; a link is sent instead.")
 			break
 		}
+		if !known && h.App != nil && h.App.Usage.OutboundBlocked(f.Size) {
+			reason = i18n.T(h.Language, "The monthly outgoing data cap is reached; a link is sent instead.")
+			break
+		}
 		if !known {
 			state.used += f.Size
 		}

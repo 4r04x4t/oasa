@@ -2970,3 +2970,111 @@ Manual deletions from Archive management are made the same way, with the
 reason `manual`, and count in the freed-space total; recordings moved to
 another station do not count. See
 [Managing the archive](#managing-the-archive-rename-delete-move).
+
+### Data and storage caps
+
+Hard limits on how much OASA stores and transfers, so a free tier (for
+example Cloudflare R2: 10 GB-month, 1 million class A and 10 million class B
+operations a month), a metered server plan or a small disk is never
+exceeded by accident. Every cap is off until it is set. They are in the
+settings group "Data and storage caps" and in the **Data and storage** panel
+of the web interface, which shows a meter for each one; a compact meter
+appears in the header when any cap passes 80%. The panel's form (admins)
+saves the caps and applies them at once, without "Apply". Raising a cap needs
+no password; switching `delete-oldest` on, or lowering a cap whose action is
+`delete-oldest`, needs the current password (on the settings page the
+action setting is protected like other sensitive settings).
+
+**Local storage.** `OASA_STORAGE_CAP` (e.g. `50GiB`) caps everything under
+`OASA_STORAGE`; a station can have its own cap. The size is measured by a
+walk of the data directory every 10 minutes (every minute near a cap), plus
+the sizes of segments indexed since the walk, and is reported per kind:
+recordings, title logs, clips and exports, day files and indexes, backups,
+programme guide, database and other files. At 100% the action
+(`OASA_STORAGE_CAP_ACTION`, or the station's own) runs:
+
+- `stop` (default): new recordings and clips are refused and the recorders
+  over the cap are stopped cleanly; nothing is deleted. Their recording
+  intent stays, so they start again once there is room or the cap is raised.
+- `delete-oldest`: the oldest recordings are deleted through the normal
+  retention path (tombstones in `go_retention_deletions` with the reason
+  `cap`, the audit log, remote offload copies tombstoned) until the use is
+  below 99% of the cap. It needs `OASA_RETENTION_DELETE=true`. Everything
+  retention keeps is kept, and for a station with a daily archive rule only
+  segments of days whose archive is verified at its destinations
+  (`verified`) are deleted. When nothing more may be deleted, it behaves like
+  `stop`.
+- `offload`: the oldest segments are queued for the offload destination (see
+  [Segment offload](#segment-offload)) and their local copies are removed once
+  verified there by checksum. Without a configured offload destination it
+  behaves like `stop`.
+
+`OASA_DISK_MIN_FREE` stays the separate free-space guard.
+
+**Destinations.** For S3 (also R2) and FTP: `OASA_S3_MAX_STORED_BYTES`,
+`OASA_S3_MAX_CLASS_A_PER_MONTH`, `OASA_S3_MAX_CLASS_B_PER_MONTH`,
+`OASA_S3_MAX_UPLOAD_BYTES_PER_MONTH`, `OASA_FTP_MAX_STORED_BYTES` and
+`OASA_FTP_MAX_UPLOAD_BYTES_PER_MONTH`. Uploads, listings and multipart calls
+count as class A; HEAD and GET as class B; deletes are free. The preset
+`OASA_S3_CAP_PRESET=r2-free` sets 9 GB stored, 900,000 class A and 9,000,000
+class B operations; the panel suggests it for `*.r2.cloudflarestorage.com`
+addresses, and it refuses any storage class other than the standard one
+(Infrequent Access is never used). Explicit values override the preset.
+
+OASA counts its own requests and bytes per destination and calendar month
+(UTC, reset on the 1st), and the stored bytes from its own records (private
+copies, offloaded segments and their kept remote copies, backups). With
+`OASA_S3_RECONCILE=true` it lists the bucket under its name prefix at most
+once a day and adds the bytes of objects it did not store; the listing
+itself counts as class A. Objects outside the prefix are not seen.
+
+Before every upload the queue checks that the whole upload (one PUT, or the
+multipart calls above 128 MiB) and its check fit every cap; each request is
+checked again before it is sent. Work that would pass a cap is held, not
+failed: copies and offload uploads wait with "Held: a usage cap is
+reached" (no attempt is counted) and are checked again every 5 minutes, so
+raising a cap lets them continue, and the reset next month does too. The
+uploads dashboard shows "usage cap reached" as the reason. Deleting copies
+frees room at once. Database backups are refused per request when a cap is
+already reached, but their size is not checked in advance.
+
+**Data transfer.** `OASA_DATA_CAP_IN` caps the bytes received per month
+from streams (the recorders' progress, title connections), the stream
+finder, the Icecast observer, the programme guide and downloads from the
+destinations; `OASA_DATA_CAP_OUT` caps the bytes sent: S3, FTP and
+Archive.org uploads, every web response and download, and documents sent in
+Telegram. A station can have its own monthly inbound cap. The month starts on
+`OASA_DATA_CAP_RESET_DAY` (1–28, 00:00 UTC), for metered server plans; changing
+the day starts a new count. The counters are kept in memory and written to
+`go_usage_counters` every minute and at shutdown.
+
+At 100% of the inbound cap no new recorder starts; with
+`OASA_DATA_CAP_ENFORCE=stop` (default `warn`) running recorders are stopped
+too. At 100% of the outbound cap uploads (also Archive.org, with the queue
+reason "data cap reached") wait, Telegram sends links instead of files, and
+responses larger than 1 MiB are refused with HTTP 507 and a clear message;
+smaller API answers keep working, so the interface stays usable. A response of
+unknown length is cut off after 1 MiB.
+
+**Warnings.** At 80%, 95% and 100% of each cap a warning goes to the log,
+the Telegram alert chats (`OASA_TELEGRAM_ALERT_CHATS`) and the status line
+of the web interface, once per cap, threshold and month (a storage cap warns
+again after it dropped below 80%). The capacity panel lists the operations
+held in the last hour as "Held by data and storage caps".
+
+**Workers AI Neurons.** The panel and `/usage` also show the daily Workers AI
+Neuron budget (`OASA_WORKERS_AI_DAILY_NEURONS`) that transcription and the
+language models share.
+
+**API and Telegram.** `GET /api/usage` gives the totals to every signed-in
+user and the stations, kinds and destination details to admins;
+`POST /api/usage/caps` (admin) saves the caps. Telegram `/usage` shows the
+summary, and per destination for admins. The configuration export carries
+the settings and, per station, the caps (`station_options.<slug>.caps`).
+
+Limits: the counting is OASA's own and may differ slightly from the
+provider's bill (retried requests, provider-side lifecycle rules, objects
+outside the prefix); keep a margin, as the `r2-free` preset does. The caps are
+tested with fake S3 and FTP servers only, not against real Cloudflare R2,
+AWS or a metered plan. The receive count of a transcoding recorder is
+estimated from the probed source bit rate.

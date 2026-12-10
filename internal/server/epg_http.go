@@ -679,6 +679,9 @@ func (s *Server) clipProgramme(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errExportQueueFull):
 		failure(w, http.StatusServiceUnavailable, "The export queue is full")
 		return
+	case errors.Is(err, errStorageCap):
+		failure(w, http.StatusInsufficientStorage, msgStorageCap)
+		return
 	case err != nil && (errors.Is(err, archive.ErrMixedFormats) || errors.Is(err, archive.ErrNotCopyable) || errors.Is(err, archive.ErrBitrate)):
 		failure(w, http.StatusBadRequest, exportOptionMessage(err))
 		return

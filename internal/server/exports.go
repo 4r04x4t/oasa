@@ -57,8 +57,14 @@ func exportOptionMessage(err error) string {
 // queueExportJob inserts a pending clip and its options in tx, which the
 // caller commits. opts must be normalized and ext must be the extension
 // opts.Extension returned for the resolved spans. It returns
-// errExportQueueFull when 100 clips are pending or running.
+// errExportQueueFull when 100 clips are pending or running. It returns
+// errStorageCap while a storage cap with the stop action refuses clips.
 func queueExportJob(ctx context.Context, tx *sql.Tx, exportsDir string, stationID int64, start, end time.Time, title string, opts archive.ExportOptions, ext string) (string, error) {
+	if blocked, err := storageBlocked(ctx, tx, stationID); err != nil {
+		return "", err
+	} else if blocked {
+		return "", errStorageCap
+	}
 	id, err := randomID(18)
 	if err != nil {
 		return "", err
@@ -157,6 +163,10 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	id, err := queueExportJob(r.Context(), tx, s.Exports, request.StationID, start, end, request.Title, opts, ext)
 	if errors.Is(err, errExportQueueFull) {
 		failure(w, http.StatusServiceUnavailable, "The export queue is full")
+		return
+	}
+	if errors.Is(err, errStorageCap) {
+		failure(w, http.StatusInsufficientStorage, msgStorageCap)
 		return
 	}
 	if err == nil {
