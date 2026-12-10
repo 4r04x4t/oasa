@@ -17,9 +17,10 @@ import (
 func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
 		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
-		src.codec,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at FROM stations s
+		src.codec,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL FROM stations s
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
-		LEFT JOIN go_station_sources src ON src.station_id=s.id ORDER BY s.name,s.id`)
+		LEFT JOIN go_station_sources src ON src.station_id=s.id
+		LEFT JOIN go_retention_policies rp ON rp.station_id=s.id ORDER BY s.name,s.id`)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
 		return
@@ -31,8 +32,9 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 		var name, slug, streamURL, mode, codec, bitrate, description, profile, intentError string
 		var sourceCodec, decision, probedAt sql.NullString
 		var sourceRate, sourceChannels, sourceSampleRate sql.NullInt64
+		var retentionEnabled bool
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
-			&sourceCodec, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt); err != nil {
+			&sourceCodec, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled); err != nil {
 			failure(w, http.StatusInternalServerError, "Az állomások nem olvashatók")
 			return
 		}
@@ -48,7 +50,7 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 		}
 		stations = append(stations, map[string]any{"id": id, "name": name, "slug": slug, "stream_url": streamURL, "mode": mode,
 			"transcode_codec": codec, "bitrate": bitrate, "segment_minutes": segmentMinutes, "auto_start": autoStart != 0,
-			"description": description, "retention_days": retentionDays,
+			"description": description, "retention_days": retentionDays, "retention_enabled": retentionEnabled,
 			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
 			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack,
 			"source": sourceSummary(sourceCodec, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt)})

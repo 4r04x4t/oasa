@@ -86,6 +86,40 @@ function describeSource(source) {
   return `${parts.join(", ")} → ${decision}`;
 }
 
+function formatBytes(bytes) {
+  if (!bytes) return "0 MiB";
+  return bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} GiB` : `${(bytes / 1048576).toFixed(1)} MiB`;
+}
+
+function formatDay(value) {
+  return value ? value.slice(0, 10) : "–";
+}
+
+async function loadRetention() {
+  const data = await request("/api/retention");
+  let mode = data.delete_enabled
+    ? "Törlés engedélyezve: a bekapcsolt szabályú állomások régebbi felvételei óránként törlődnek."
+    : "Csak előnézet: az üzemeltető nem engedélyezte a törlést (OASA_RETENTION_DELETE), ezért semmi nem törlődik.";
+  if (data.deleted_files) mode += ` Eddig ${data.deleted_files} fájl törölve, ${formatBytes(data.freed_bytes)} felszabadítva.`;
+  if (data.last_pass && data.last_pass.failed) mode += " Az utolsó futás hibával zárult; részletek a szervernaplóban.";
+  $("retention-mode").textContent = mode;
+  const rows = $("retention-rows");
+  rows.replaceChildren();
+  for (const station of data.stations) {
+    const row = document.createElement("tr");
+    cell(row, station.name);
+    cell(row, `${station.keep_days} nap, ${station.enabled ? "bekapcsolva" : "kikapcsolva"}`);
+    cell(row, station.candidates ? `${station.candidates} szegmens, ${formatBytes(station.candidate_bytes)} (${formatDay(station.oldest_start)} – ${formatDay(station.newest_end)})` : "nincs");
+    cell(row, station.protected ? `${station.protected} szegmens, ${formatBytes(station.protected_bytes)}` : "–");
+    const notes = [];
+    if (!station.enabled && station.candidates) notes.push("bekapcsolás esetén törlődne");
+    if (station.missing_files) notes.push(`${station.missing_files} hiányzó fájl (nem törli az indexből)`);
+    if (station.skipped) notes.push(`${station.skipped} kihagyva`);
+    cell(row, notes.join("; ") || "–");
+    rows.appendChild(row);
+  }
+}
+
 async function loadStations() {
   const data = await request("/api/stations");
   const rows = $("station-rows");
@@ -131,6 +165,8 @@ async function loadStations() {
         form.elements[key].value = station[key];
       }
       form.elements.auto_start.checked = station.auto_start;
+      form.elements.retention_enabled.checked = station.retention_enabled;
+      form.dataset.retentionWas = station.retention_enabled ? "1" : "";
       form.elements.slug.readOnly = true;
       $("station-details").open = true;
       form.elements.name.focus();
@@ -259,6 +295,51 @@ async function loadClips() {
   updateOptions($("publish-clip"), available);
 }
 
+async function loadTranscripts() {
+  const data = await request("/api/transcripts");
+  const engines = data.engines || [];
+  const form = $("transcript-form");
+  form.hidden = engines.length === 0;
+  $("transcript-engines").textContent = engines.length === 0 ? "Átírás nincs beállítva."
+    : `Elérhető: ${engines.map((engine) => engine.external ? "külső szolgáltató" : "helyi (a hang nem hagyja el a gépet)").join(", ")}.`;
+  updateOptions($("transcript-engine"), engines.map((engine) => [engine.name, engine.external ? "Külső szolgáltató" : "Helyi"]));
+  $("transcript-warning").hidden = !engines.some((engine) => engine.name === $("transcript-engine").value && engine.external);
+  const rows = $("transcript-rows");
+  if (rows.contains(document.activeElement)) return;
+  rows.replaceChildren();
+  for (const job of data.jobs) {
+    const row = document.createElement("tr");
+    cell(row, `${job.start_time.replace("T", " ").slice(0, 19)} – ${job.end_time.replace("T", " ").slice(11, 19)}`);
+    cell(row, job.engine === "local" ? "Helyi" : "Külső");
+    const progress = job.status === "completed" ? "kész" : `${job.status} (${job.chunks_done}/${job.chunks_total})`;
+    cell(row, job.error ? `${progress}: ${job.error}` : progress);
+    const actions = cell(row, "");
+    if (job.status === "completed") {
+      for (const format of ["txt", "srt", "vtt"]) {
+        const link = document.createElement("a");
+        link.href = `/api/transcripts/${encodeURIComponent(job.id)}/download?format=${format}`;
+        link.textContent = format.toUpperCase();
+        actions.append(link, " ");
+      }
+    }
+    if (job.status === "interrupted" || job.status === "failed") {
+      actions.append(button("Folytatás", async () => {
+        if (job.engine !== "local" && !confirm("A folytatás ismét elküldi a hangot a külső szolgáltatónak. Folytatja?")) return;
+        await request(`/api/transcripts/${encodeURIComponent(job.id)}/resume`, "POST", {});
+        await loadTranscripts();
+      }));
+    }
+    if (job.status !== "running") {
+      actions.append(button("Törlés", async () => {
+        if (!confirm("Törli az átiratot? A hangfelvétel megmarad.")) return;
+        await request(`/api/transcripts/${encodeURIComponent(job.id)}`, "DELETE");
+        await loadTranscripts();
+      }));
+    }
+    rows.appendChild(row);
+  }
+}
+
 async function loadPublishing() {
   const data = await request("/api/archiveorg/jobs");
   $("publish-state").textContent = data.configured ? "A közzététel be van állítva." : "Az Archive.org nincs beállítva a szerveren.";
@@ -278,7 +359,16 @@ async function loadHealth() {
   const data = await request("/api/health");
   let text = "A szolgáltatás elérhető.";
   if (data.storage_status === "unknown") text += " A szabad tárhely nem ellenőrizhető.";
-  else text += ` Szabad tárhely: ${(data.storage_free_bytes / 1073741824).toFixed(2)} GiB${data.storage_status === "low" ? " (kevés tárhely!)" : "."}`;
+  else {
+    text += ` Szabad tárhely: ${formatBytes(data.storage_free_bytes)} (minimum ${formatBytes(data.storage_min_free_bytes)})`;
+    if (data.storage_status === "low") text += " – kevés tárhely!";
+    if (typeof data.storage_hours_left === "number") {
+      const days = data.storage_hours_left / 24;
+      text += `; a jelenlegi ütemmel ${days >= 2 ? `kb. ${Math.floor(days)} nap` : `kb. ${Math.floor(data.storage_hours_left)} óra`} múlva éri el a minimumot`;
+      if (data.storage_status === "warning") text += " – figyelmeztetés!";
+    }
+    text += ".";
+  }
   const stale = (data.stations || []).filter((station) => station.state === "stale");
   if (data.recording_status === "degraded") text += ` Figyelem: nincs új lezárt szegmens: ${stale.map((station) => station.name).join(", ")}.`;
   else if (data.recording_status === "starting") text += " A rögzítés indul, még nincs új lezárt szegmens.";
@@ -290,7 +380,7 @@ async function loadHealth() {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth()]); }
+  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -441,11 +531,14 @@ $("station-form").addEventListener("submit", async (event) => {
   const data = new FormData(form);
   try {
     const editing = form.dataset.edit;
+    const retention = data.has("retention_enabled");
+    if (retention && !form.dataset.retentionWas &&
+        !confirm(`A(z) ${data.get("retention_days")} napnál régebbi felvételek törölhetők lesznek, ha az üzemeltető engedélyezte a törlést. A törlés nem visszavonható. Folytatja?`)) return;
     await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
       segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
-      auto_start: data.has("auto_start")
+      auto_start: data.has("auto_start"), retention_enabled: retention
     });
     resetStationForm();
     notice(editing ? "Az állomás mentve; a módosítás a következő indításkor lép életbe." : "Az állomás mentve; a rögzítés külön indítható.");
@@ -457,9 +550,14 @@ function resetStationForm() {
   const form = $("station-form");
   form.reset();
   delete form.dataset.edit;
+  delete form.dataset.retentionWas;
   form.elements.slug.readOnly = false;
 }
 $("station-cancel").addEventListener("click", resetStationForm);
+$("load-retention").addEventListener("click", () => loadRetention().catch((err) => notice(err.message)));
+$("retention-details").addEventListener("toggle", () => {
+  if ($("retention-details").open) loadRetention().catch((err) => notice(err.message));
+});
 
 $("load-timeline").addEventListener("click", () => { loadTimeline().catch((err) => notice(err.message)); });
 $("station-select").addEventListener("change", () => {
@@ -494,6 +592,24 @@ $("clip-form").addEventListener("submit", async (event) => {
       end_time: end, title: $("clip-title").value, format: $("clip-format").value });
     notice("A részlet bekerült a feldolgozási sorba.");
     await loadClips();
+  } catch (err) { notice(err.message); }
+});
+
+$("transcript-engine").addEventListener("change", () => loadTranscripts().catch((err) => notice(err.message)));
+
+$("transcript-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const start = dateISO($("transcript-start").value);
+    const end = dateISO($("transcript-end").value);
+    if (Date.parse(end) <= Date.parse(start)) throw new Error("A vég legyen később, mint a kezdet.");
+    const engine = $("transcript-engine").value;
+    const external = !$("transcript-warning").hidden;
+    if (external && !confirm("A kijelölt hang a külső szolgáltatóhoz kerül. Folytatja?")) return;
+    await request("/api/transcripts", "POST", { station_id: Number($("station-select").value), start_time: start,
+      end_time: end, language: $("transcript-language").value, engine });
+    notice("Az átirat bekerült a feldolgozási sorba.");
+    await loadTranscripts();
   } catch (err) { notice(err.message); }
 });
 

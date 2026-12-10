@@ -19,6 +19,7 @@ import (
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/streamfind"
+	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
 const sessionCookie = "stream_archiver_session"
@@ -55,16 +56,32 @@ type Server struct {
 	FFprobe    string
 	Recorders  RecorderManager
 	Archive    ArchivePublisher
-	Secure     bool
+	// Transcribers maps "local" and, only when explicitly configured,
+	// "cloud" to speech-to-text engines.
+	Transcribers map[string]transcribe.Engine
+	// transcriptChunk overrides the 10-minute transcription chunk in tests.
+	transcriptChunk time.Duration
+	Secure          bool
+	// MinFree is the free-space threshold for the storage guard.
+	MinFree MinFree
+	// RetentionDelete allows retention to delete recordings; without it,
+	// retention only reports what it would delete.
+	RetentionDelete bool
 	// StreamFinder looks up stream addresses for the station form; nil
 	// disables the feature.
 	StreamFinder *streamfind.Finder
 	finderBusy   atomic.Bool
 	// Now overrides the wall clock in tests.
-	Now           func() time.Time
-	mu            sync.Mutex
-	livenessMu    sync.Mutex
-	watching      map[int64]time.Time
+	Now            func() time.Time
+	mu             sync.Mutex
+	livenessMu     sync.Mutex
+	watching       map[int64]time.Time
+	storageState   string
+	storageAlerted bool
+	retentionMu    sync.Mutex
+	retentionLast  atomic.Pointer[retentionPass]
+	// statfs overrides disk space reporting in tests.
+	statfs        func(string) (uint64, uint64, error)
 	authMu        sync.Mutex
 	loginFailures map[string]loginFailure
 	sessions      map[string]session
@@ -151,6 +168,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.logout(w, r)
 	case r.URL.Path == "/api/auth/credentials" && r.Method == http.MethodPost:
 		s.changeCredentials(w, r, user)
+	case r.URL.Path == "/api/retention" && r.Method == http.MethodGet:
+		s.retentionReport(w, r)
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodGet:
 		s.stations(w, r)
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodPost:
@@ -181,6 +200,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.downloadExport(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/share") && r.Method == http.MethodPost:
 		s.createShare(w, r)
+	case r.URL.Path == "/api/transcripts" && r.Method == http.MethodGet:
+		s.listTranscripts(w, r)
+	case r.URL.Path == "/api/transcripts" && r.Method == http.MethodPost:
+		s.createTranscript(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/transcripts/"):
+		s.transcriptAction(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/shares/") && r.Method == http.MethodDelete:
 		s.revokeShare(w, r)
 	default:

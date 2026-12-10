@@ -196,6 +196,7 @@ func (s *Server) RunLiveness(ctx context.Context, interval time.Duration, notifi
 	defer ticker.Stop()
 	for {
 		s.checkLiveness(ctx, notifier, alerted)
+		s.checkStorage(ctx, notifier)
 		select {
 		case <-ctx.Done():
 			return nil

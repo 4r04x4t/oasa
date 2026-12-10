@@ -77,6 +77,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segments are marked in the timeline, stay within 2 seconds of the last
   durable media checkpoint and are not offered as attested original segments.
 - A format and interruption guide in the operator notes.
+- Experimental on-request transcription of archived ranges of up to 4 hours.
+  Jobs are queued durably and processed in 10-minute chunks whose text is
+  committed as each chunk completes, so interrupted jobs resume after the last
+  completed chunk. Transcripts are stored in SQLite and can be viewed,
+  downloaded as TXT (UTC), SRT or VTT, resumed and deleted from the web UI and
+  API; the bot can queue (`/transcribe`, admin) and show (`/transcript`)
+  them. A local whisper.cpp executable (`OASA_WHISPER_CLI`,
+  `OASA_WHISPER_MODEL`) is the default engine and keeps audio on the machine.
+  An OpenAI-compatible HTTPS API (`OASA_TRANSCRIBE_API_URL`, `_KEY`,
+  `_MODEL`) can be configured explicitly; it must be chosen per job, is never
+  used by the bot, refuses redirects, and is not resumed automatically after
+  a restart because resuming sends the audio again. No real engine or
+  provider was exercised during development.
+- Experimental storage guard: `/api/health` and the web status line report
+  the free space, the effective minimum (`OASA_DISK_MIN_FREE`, e.g. `20GiB` or
+  `10%`; default 1 GiB or 5 %, whichever is larger), the recording rate of the
+  last 24 hours and the projected hours until free space reaches the minimum.
+  The state is `warning` below 72 projected hours and `low` below the minimum,
+  with hysteresis. One Telegram alert is sent per worsening or recovery when
+  alert chats are configured. The guard never stops recording or deletes
+  anything.
+- Experimental per-station retention, off by default. A station opts in
+  explicitly in the station form; the existing `retention_days` value alone
+  never deletes anything. Deletion additionally requires
+  `OASA_RETENTION_DELETE=true`; without it an hourly pass only logs, and
+  `/api/retention` and the web interface preview, what would be deleted.
+  Segments with an Archive.org segment job and time ranges of unfinished
+  clip or transcript jobs are kept, as are index rows whose files are missing
+  or outside the recordings directory. Every deletion is recorded before the
+  file is removed, so an interrupted deletion is completed by the next pass.
 - A stream address finder in the station form. It scans a station web page
   (audio and source tags, links, inline player settings, up to three embedded
   players and four player scripts), expands PLS/M3U playlists, recognizes HLS,
@@ -97,6 +127,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Recovery skips run-manifest entries whose files retention deleted instead
+  of reporting them as missing.
 - Fixed Opus profiles no longer exceed a known source bit rate.
 - FFmpeg hands every packet to the operating system immediately, and Ogg pages
   close every 0.5 seconds, so a killed recorder leaves a readable partial

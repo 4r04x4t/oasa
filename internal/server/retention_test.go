@@ -1,0 +1,393 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type retentionFixture struct {
+	s    *Server
+	root string
+	dir  string
+	now  time.Time
+}
+
+func newRetentionFixture(t *testing.T) *retentionFixture {
+	t.Helper()
+	storage := t.TempDir()
+	db, err := OpenDatabase(context.Background(), storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	root, err := filepath.EvalSymlinks(storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = filepath.Join(root, "recordings")
+	dir := filepath.Join(root, "local", "run-1")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, root, filepath.Join(storage, "exports"), false)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,retention_days,created_at)
+		VALUES (1,'Local','local','http://127.0.0.1/stream',30,'2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	return &retentionFixture{s: s, root: root, dir: dir, now: now}
+}
+
+// segment writes a file and indexes it as a segment that ended ageDays ago.
+func (f *retentionFixture) segment(t *testing.T, name string, ageDays float64) (int64, string) {
+	t.Helper()
+	path := filepath.Join(f.dir, name)
+	if err := os.WriteFile(path, []byte(strings.Repeat("a", 1000)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return f.row(t, path, ageDays), path
+}
+
+func (f *retentionFixture) row(t *testing.T, path string, ageDays float64) int64 {
+	t.Helper()
+	end := f.now.Add(-time.Duration(ageDays * 24 * float64(time.Hour)))
+	start := end.Add(-5 * time.Minute)
+	result, err := f.s.DB.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,status,created_at)
+		VALUES (1,?,?,?,?,300,1000,'completed',?)`, filepath.Base(path), path, start.Format(time.RFC3339Nano),
+		end.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := result.LastInsertId()
+	return id
+}
+
+func (f *retentionFixture) enable(t *testing.T) {
+	t.Helper()
+	if err := setRetentionPolicy(context.Background(), f.s.DB, 1, true, f.now); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *retentionFixture) pass(t *testing.T) retentionPass {
+	t.Helper()
+	pass, err := f.s.RetentionPass(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pass
+}
+
+func (f *retentionFixture) station(t *testing.T) StationRetention {
+	t.Helper()
+	plan, err := f.s.RetentionPlan(context.Background())
+	if err != nil || len(plan) != 1 {
+		t.Fatalf("plan=%v err=%v", plan, err)
+	}
+	return plan[0]
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func rows(t *testing.T, f *retentionFixture, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := f.s.DB.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestRetentionLegacyDaysAloneNeverDeletes(t *testing.T) {
+	f := newRetentionFixture(t)
+	f.s.RetentionDelete = true
+	_, old := f.segment(t, "segment-000000001.mp3", 400)
+	f.pass(t)
+	if !exists(old) || rows(t, f, "SELECT count(*) FROM segments") != 1 {
+		t.Fatal("legacy retention_days deleted a recording without an explicit policy")
+	}
+	if station := f.station(t); station.Enabled || station.Candidates != 1 {
+		t.Fatalf("preview=%+v", station)
+	}
+}
+
+func TestRetentionReportOnlyDeletesNothing(t *testing.T) {
+	f := newRetentionFixture(t)
+	f.enable(t)
+	_, old := f.segment(t, "segment-000000001.mp3", 31)
+	pass := f.pass(t)
+	if pass.Mode != "report" || pass.Deleted != 0 || !exists(old) || rows(t, f, "SELECT count(*) FROM segments") != 1 {
+		t.Fatalf("report-only pass changed data: %+v", pass)
+	}
+	station := f.station(t)
+	if !station.Enabled || station.Candidates != 1 || station.CandidateBytes != 1000 || station.OldestStart == nil {
+		t.Fatalf("preview=%+v", station)
+	}
+}
+
+func TestRetentionDeletesOnlyExpiredSegments(t *testing.T) {
+	f := newRetentionFixture(t)
+	f.enable(t)
+	f.s.RetentionDelete = true
+	oldID, old := f.segment(t, "segment-000000001.mp3", 31)
+	_, recent := f.segment(t, "segment-000000002.mp3", 29)
+	if _, err := f.s.DB.Exec(`INSERT INTO go_finalized_segments(segment_id,size_bytes,mtime_ns) VALUES (?,1000,1)`, oldID); err != nil {
+		t.Fatal(err)
+	}
+	pass := f.pass(t)
+	if pass.Deleted != 1 || pass.FreedBytes != 1000 {
+		t.Fatalf("pass=%+v", pass)
+	}
+	if exists(old) || !exists(recent) {
+		t.Fatal("wrong file deleted")
+	}
+	if rows(t, f, "SELECT count(*) FROM segments WHERE id=?", oldID) != 0 ||
+		rows(t, f, "SELECT count(*) FROM go_finalized_segments") != 0 ||
+		rows(t, f, "SELECT count(*) FROM go_retention_deletions WHERE filepath=? AND file_removed=1", old) != 1 {
+		t.Fatal("index or audit log not updated")
+	}
+	if pass := f.pass(t); pass.Deleted != 0 {
+		t.Fatalf("second pass deleted again: %+v", pass)
+	}
+}
+
+func TestRetentionKeepsProtectedSegments(t *testing.T) {
+	f := newRetentionFixture(t)
+	f.enable(t)
+	f.s.RetentionDelete = true
+	published, publishedPath := f.segment(t, "segment-000000001.mp3", 40)
+	_, exported := f.segment(t, "segment-000000002.mp3", 39)
+	_, transcribed := f.segment(t, "segment-000000003.mp3", 38)
+	_, finished := f.segment(t, "segment-000000004.mp3", 37)
+	if _, err := f.s.DB.Exec(`INSERT INTO go_finalized_segments(segment_id,size_bytes,mtime_ns) VALUES (?,1000,1);
+		INSERT INTO go_archive_segment_jobs(id,segment_id,item_id,filename,title,description,status,created_at,updated_at)
+		VALUES ('a',?,'item','f.mp3','t','d','verified','x','x')`, published, published); err != nil {
+		t.Fatal(err)
+	}
+	span := func(ageDays float64) (string, string) {
+		end := f.now.Add(-time.Duration(ageDays*24) * time.Hour)
+		return end.Add(-time.Minute).Format(time.RFC3339Nano), end.Format(time.RFC3339Nano)
+	}
+	start, end := span(39)
+	if _, err := f.s.DB.Exec(`INSERT INTO export_jobs(id,station_id,start_time,end_time,status,created_at) VALUES ('go-1',1,?,?,'pending','x')`, start, end); err != nil {
+		t.Fatal(err)
+	}
+	start, end = span(37)
+	if _, err := f.s.DB.Exec(`INSERT INTO export_jobs(id,station_id,start_time,end_time,status,created_at) VALUES ('go-2',1,?,?,'completed','x')`, start, end); err != nil {
+		t.Fatal(err)
+	}
+	start, end = span(38)
+	if _, err := f.s.DB.Exec(`INSERT INTO go_transcript_jobs
+		(id,station_id,start_time,end_time,language,engine,status,chunks_total,created_at,updated_at)
+		VALUES ('tr',1,?,?,'auto','local','interrupted',1,'x','x')`, start, end); err != nil {
+		t.Fatal(err)
+	}
+	if station := f.station(t); station.Protected != 3 || station.Candidates != 1 {
+		t.Fatalf("preview=%+v", station)
+	}
+	f.pass(t)
+	if !exists(publishedPath) || !exists(exported) || !exists(transcribed) || exists(finished) {
+		t.Fatal("protection not applied")
+	}
+}
+
+func TestRetentionKeepsRowsOfMissingFilesAndPathsOutsideRoot(t *testing.T) {
+	f := newRetentionFixture(t)
+	f.enable(t)
+	f.s.RetentionDelete = true
+	f.row(t, filepath.Join(f.dir, "segment-000000009.mp3"), 50)
+	outside := filepath.Join(filepath.Dir(f.root), "outside.mp3")
+	if err := os.WriteFile(outside, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.row(t, outside, 50)
+	station := f.station(t)
+	if station.MissingFiles != 1 || station.Skipped != 1 || station.Candidates != 0 {
+		t.Fatalf("preview=%+v", station)
+	}
+	f.pass(t)
+	if !exists(outside) || rows(t, f, "SELECT count(*) FROM segments") != 2 {
+		t.Fatal("a missing or outside file changed the index")
+	}
+}
+
+func TestRetentionFinishesInterruptedDeletions(t *testing.T) {
+	f := newRetentionFixture(t)
+	leftover := filepath.Join(f.dir, "segment-000000001.mp3")
+	reindexed := filepath.Join(f.dir, "segment-000000002.mp3")
+	for _, path := range []string{leftover, reindexed} {
+		if err := os.WriteFile(path, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.DB.Exec(`INSERT INTO go_retention_deletions(station_id,filepath,start_time,end_time,size_bytes,deleted_at)
+			VALUES (1,?,'a','b',1,'c')`, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.row(t, reindexed, 50)
+	f.pass(t)
+	if exists(leftover) || !exists(reindexed) {
+		t.Fatal("interrupted deletion not finished correctly")
+	}
+	if rows(t, f, "SELECT count(*) FROM go_retention_deletions WHERE file_removed=0") != 0 ||
+		rows(t, f, "SELECT count(*) FROM go_retention_deletions WHERE filepath=? AND file_removed=2", reindexed) != 1 {
+		t.Fatal("tombstones not completed")
+	}
+}
+
+func TestRetentionRemovesInterruptedOriginalOfSalvagedSegment(t *testing.T) {
+	f := newRetentionFixture(t)
+	f.enable(t)
+	f.s.RetentionDelete = true
+	id, salvaged := f.segment(t, "salvaged-000000003.mp3", 40)
+	original := filepath.Join(f.dir, "segment-000000003.mp3")
+	if err := os.WriteFile(original, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_salvaged_segments(segment_id,reason,created_at) VALUES (?,'r','x')`, id); err != nil {
+		t.Fatal(err)
+	}
+	pass := f.pass(t)
+	if exists(salvaged) || exists(original) || pass.Deleted != 1 || pass.FreedBytes != 1007 {
+		t.Fatalf("salvaged pair not removed: %+v", pass)
+	}
+}
+
+func TestRetentionPolicyThroughStationSettings(t *testing.T) {
+	f := newRetentionFixture(t)
+	f.s.sessions["admin"] = session{user: User{Role: "admin"}, expires: time.Now().Add(time.Hour)}
+	post := func(path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://example.test"+path, strings.NewReader(body))
+		req.Header.Set("Origin", "http://example.test")
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "admin"})
+		w := httptest.NewRecorder()
+		f.s.ServeHTTP(w, req)
+		return w
+	}
+	base := `{"name":"Local","slug":"local","stream_url":"http://127.0.0.1/stream","description":"","mode":"bypass","transcode_codec":"opus","bitrate":"96k","segment_minutes":5,"auto_start":false,"retention_days":30`
+	enabled := func() int { return rows(t, f, "SELECT count(*) FROM go_retention_policies WHERE station_id=1") }
+	if w := post("/api/stations/1/settings", base+`,"retention_enabled":true}`); w.Code != http.StatusOK || enabled() != 1 {
+		t.Fatalf("enable=%d %s", w.Code, w.Body)
+	}
+	if w := post("/api/stations/1/settings", base+`}`); w.Code != http.StatusOK || enabled() != 1 {
+		t.Fatalf("omitted field changed policy=%d", w.Code)
+	}
+	if w := post("/api/stations/1/settings", base+`,"retention_enabled":false}`); w.Code != http.StatusOK || enabled() != 0 {
+		t.Fatalf("disable=%d", w.Code)
+	}
+	created := strings.Replace(base, `"local"`, `"second"`, 1) + `,"retention_enabled":true}`
+	if w := post("/api/stations", created); w.Code != http.StatusCreated ||
+		rows(t, f, "SELECT count(*) FROM go_retention_policies p JOIN stations s ON s.id=p.station_id WHERE s.slug='second'") != 1 {
+		t.Fatalf("create=%d %s", w.Code, w.Body)
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/api/retention", nil)
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "admin"})
+	w := httptest.NewRecorder()
+	f.s.ServeHTTP(w, req)
+	var report struct {
+		DeleteEnabled bool               `json:"delete_enabled"`
+		Stations      []StationRetention `json:"stations"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&report); err != nil || w.Code != http.StatusOK || report.DeleteEnabled || len(report.Stations) != 2 {
+		t.Fatalf("report=%d %+v %v", w.Code, report, err)
+	}
+}
+
+func TestParseMinFree(t *testing.T) {
+	for value, want := range map[string]MinFree{
+		"": {}, "20GiB": {Bytes: 20 << 30}, "500 MB": {Bytes: 500e6}, "1073741824": {Bytes: 1 << 30},
+		"1.5TiB": {Bytes: 3 << 39}, "10%": {Percent: 10},
+	} {
+		if got, err := ParseMinFree(value); err != nil || got != want {
+			t.Errorf("%q=%+v %v", value, got, err)
+		}
+	}
+	for _, invalid := range []string{"0", "100%", "-5GiB", "abc", "10 apples", "0%", "1KB"} {
+		if _, err := ParseMinFree(invalid); err == nil {
+			t.Errorf("%q accepted", invalid)
+		}
+	}
+	if (MinFree{}).threshold(100<<30) != 5<<30 || (MinFree{}).threshold(4<<30) != 1<<30 || (MinFree{Percent: 10}).threshold(100) != 10 {
+		t.Fatal("thresholds")
+	}
+}
+
+func TestClassifyStorageHysteresis(t *testing.T) {
+	hours := func(h float64) *float64 { return &h }
+	cases := []struct {
+		free     uint64
+		left     *float64
+		previous string
+		want     string
+	}{
+		{100, nil, "", "ok"}, {99, nil, "ok", "low"}, {104, nil, "low", "low"}, {106, nil, "low", "ok"},
+		{200, hours(71), "ok", "warning"}, {200, hours(80), "warning", "warning"}, {200, hours(83), "ok", "ok"},
+		{200, hours(90), "warning", "ok"}, {104, hours(80), "low", "low"},
+	}
+	for _, c := range cases {
+		if got := classifyStorage(c.free, 100, c.left, c.previous); got != c.want {
+			t.Errorf("free=%d previous=%q: %s, want %s", c.free, c.previous, got, c.want)
+		}
+	}
+}
+
+func TestStorageProjectionAndAlerts(t *testing.T) {
+	f := newRetentionFixture(t)
+	free := uint64(100 << 30)
+	f.s.statfs = func(string) (uint64, uint64, error) { return free, 1000 << 30, nil }
+	f.s.MinFree = MinFree{Bytes: 10 << 30}
+	// 2 GiB written over the last 12 hours: 4 GiB per day.
+	for i := 0; i < 12; i++ {
+		created := f.now.Add(-time.Duration(i) * time.Hour).Format(time.RFC3339Nano)
+		if _, err := f.s.DB.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,status,created_at)
+			VALUES (1,'s','/x',?,?,3600,?,'completed',?)`, created, created, int64(2<<30)/12, created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A 40-day-old run indexed just now by recovery is not new audio.
+	old := f.now.Add(-40 * 24 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := f.s.DB.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,status,created_at)
+		VALUES (1,'o','/o',?,?,300,?,'completed',?)`, old, old, int64(50<<30), f.now.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	status := f.s.StorageStatus(context.Background())
+	if status.State != "ok" || status.HoursLeft == nil || *status.HoursLeft < 530 || *status.HoursLeft > 550 ||
+		status.BytesPerDay < 4<<30-1<<20 || status.BytesPerDay > 4<<30+1<<20 {
+		t.Fatalf("status=%+v hours=%v", status, status.HoursLeft)
+	}
+	notifier := &recordedNotifier{}
+	f.s.checkStorage(context.Background(), notifier)
+	free = 20 << 30 // 10 GiB above the minimum: 60 hours left.
+	f.s.checkStorage(context.Background(), notifier)
+	f.s.checkStorage(context.Background(), notifier)
+	free = 9 << 30
+	f.s.checkStorage(context.Background(), notifier)
+	free = 100 << 30
+	f.s.checkStorage(context.Background(), notifier)
+	if len(notifier.messages) != 3 || !strings.HasPrefix(notifier.messages[0], "Tárhely-figyelmeztetés") ||
+		!strings.HasPrefix(notifier.messages[1], "Kevés tárhely") || !strings.HasPrefix(notifier.messages[2], "Tárhely rendben") {
+		t.Fatalf("messages=%q", notifier.messages)
+	}
+	for _, message := range notifier.messages {
+		if strings.Contains(message, "http") || strings.Contains(message, f.root) {
+			t.Fatalf("alert exposes a URL or path: %q", message)
+		}
+	}
+	f.s.statfs = func(string) (uint64, uint64, error) { return 0, 0, errors.New("statfs") }
+	f.s.checkStorage(context.Background(), notifier)
+	if len(notifier.messages) != 3 || f.s.StorageStatus(context.Background()).State != "unknown" {
+		t.Fatal("unknown storage state alerted")
+	}
+}
