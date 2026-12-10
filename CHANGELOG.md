@@ -1084,6 +1084,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `/backups` is admin-only, like `GET /api/backups`: the last backup time
     and size and the last failure text were shown to every allowed Telegram
     user.
+- The validation errors of the "Data and storage caps" form (for example
+  "OASA_STORAGE_CAP must be at least 1MiB") are translated in the Hungarian
+  interface. Before, they reached the page in English.
+- The Hungarian interface and documentation say "átirat" for a transcript
+  everywhere; a few texts (the Archive.org settings, the transcript heading)
+  still said "leirat".
 - The recorder's encoding decision in the station list ("Source") and the
   capacity panel is translated in Hungarian. Before, every decision other
   than an unchanged copy stayed in English, for example "flac (lossless

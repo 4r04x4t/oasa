@@ -14,6 +14,7 @@ import (
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/telegram"
+	"onlineaudiostreamarchiver/internal/usage"
 )
 
 var (
@@ -186,5 +187,36 @@ func TestRecorderDecisionsAreTranslated(t *testing.T) {
 	}
 	if got := webTranslate(hungarian, "opus 48k (efficient re-encode of mp3 128k), level 10"); got != "opus 48k (mp3 128k hatékony újrakódolása), 10. szint" {
 		t.Errorf("template translation: %q", got)
+	}
+}
+
+// Every validation error of the "Data and storage caps" form (usage.Parse,
+// reported as the API detail) must have a Hungarian translation, either by
+// its exact text or, where the text starts with the setting's name, by the
+// "{0} ..." template the interface's t() resolves.
+func TestUsageCapValidationErrorsAreTranslated(t *testing.T) {
+	hungarian := i18n.Dictionary(i18n.Hungarian)
+	invalid := []map[string]string{
+		{"OASA_STORAGE_CAP": "lots"}, {"OASA_STORAGE_CAP": "1KiB"}, {"OASA_STORAGE_CAP_ACTION": "shred"},
+		{"OASA_DATA_CAP_IN": "much"}, {"OASA_DATA_CAP_OUT": "much"}, {"OASA_DATA_CAP_RESET_DAY": "31"},
+		{"OASA_DATA_CAP_ENFORCE": "maybe"}, {"OASA_S3_CAP_PRESET": "r2-free", "OASA_S3_STORAGE_CLASS": "INFREQUENT_ACCESS"},
+		{"OASA_S3_CAP_PRESET": "gold"}, {"OASA_S3_MAX_STORED_BYTES": "x"}, {"OASA_S3_MAX_CLASS_A_PER_MONTH": "1.5"},
+		{"OASA_FTP_MAX_UPLOAD_BYTES_PER_MONTH": "x"}, {"OASA_S3_RECONCILE": "sometimes"},
+	}
+	for _, settings := range invalid {
+		_, err := usage.Parse(func(key string) string { return settings[key] })
+		if err == nil {
+			t.Fatalf("%v: accepted", settings)
+		}
+		text := err.Error()
+		if _, ok := hungarian[text]; ok {
+			continue
+		}
+		if key, rest, found := strings.Cut(text, " "); found && strings.HasPrefix(key, "OASA_") {
+			if _, ok := hungarian["{0} "+rest]; ok {
+				continue
+			}
+		}
+		t.Errorf("no Hungarian translation for %q", text)
 	}
 }

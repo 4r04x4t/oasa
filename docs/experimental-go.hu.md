@@ -468,7 +468,7 @@ tömbön kívül, hogy az változatlanul használható maradjon: `observed_serve
 (a figyelt Icecast- és SHOUTcast-szerverek `OASA_SERVERS` formában) és
 `station_options` állomás-azonosító (slug) szerint, ezekkel: `track_stats`
 (bekapcsolás, `strip_qualifiers`, `min_seconds`, `ignore`), `transcription`
-(az automatikus leiratkészítés szabálya; a napi időablak UTC-ben,
+(az automatikus átiratkészítés szabálya; a napi időablak UTC-ben,
 `window_start_utc` és `window_end_utc`) és `llm` (automatikus napi
 összefoglaló, fordítási célnyelvek, az összefoglaló nyelve, és hogy az
 összefoglaló bekerül-e a jegyzetbe). Csak az alapértéktől eltérő
@@ -2165,7 +2165,7 @@ szabálybeállítás; meglévő szabályoknál kikapcsolva, újaknál előre bej
 mellett az OASA a nemrég feltöltött napok címét és leírását az
 összeállításkor eltárolt felépítésből (részenkénti elrendezés) és az azóta
 történt változásokból építi újra: új vagy javított címek, műsorok, később
-hozzáadott leiratok és előkerült hang, az állomás neve és leírása. A
+hozzáadott átiratok és előkerült hang, az állomás neve és leírása. A
 változást a kívánt cím, leírás, dátum és tárgyszavak SHA-256 értékének és a
 legutóbb közzétettnek az összevetése jelzi; a közzétett állapotot naponként
 egyszer olvassuk be az Archive.org-ról. Változatlan leírású napot sosem
@@ -2187,17 +2187,17 @@ pontos egyezés esetén állítjuk helyre; különben „nem frissül automatiku
 
 #### Utólagos kiegészítések
 
-- **Leiratok** (`late_transcripts`): a nap elkészült leiratai
+- **Átiratok** (`late_transcripts`): a nap elkészült átiratai
   `ELEM-transcript.txt` (UTC idő, fájl, pozíció, szöveg) és hangfájlonként
   egy SRT-felirat formájában kerülnek az elembe, a fájlhoz viszonyított
   időkkel. A hézagokba eső sorok kimaradnak, számukat jelezzük. Ezek a fájlok
-  a hanghoz hasonlóan **nyilvánosak**, és a leirat bármit tartalmazhat, ami
+  a hanghoz hasonlóan **nyilvánosak**, és a átirat bármit tartalmazhat, ami
   adásban elhangzott.
   Ugyanezzel az engedéllyel a nap legutóbbi, gépi úton készült összefoglalója
   `ELEM-summary.txt` néven (az állomás összefoglaló-nyelvén, ha van ilyen),
-  a nap leiratának gépi fordításai pedig `ELEM-transcript.NYELV.txt` néven
+  a nap átiratának gépi fordításai pedig `ELEM-transcript.NYELV.txt` néven
   (UTC idő és szöveg; az egész nap fordítása elsőbbséget élvez az egyes
-  leiratok fordításaival szemben) kerülnek az elembe. A leirathoz hasonlóan
+  átiratok fordításaival szemben) kerülnek az elembe. A átirathoz hasonlóan
   csak tartalmi változáskor készül új változatuk, az ütemezett soron át
   töltődnek fel, és a szabály saját célhelyeire is átmásolódnak; a jegyzet
   felsorolja őket. Ezek is nyilvánosak.
@@ -2209,7 +2209,7 @@ pontos egyezés esetén állítjuk helyre; különben „nem frissül automatiku
   `OASA_ARCHIVE_UPDATE_DAYS` napig), a megőrzés megtartja az ilyen napok
   hézagaiba eső felvételeket.
 - **Változatok:** a jegyzetek LATE ADDITIONS vagy FURTHER FILES résszel
-  bővülnek; a megváltozott jegyzet- vagy leiratfájl ugyanazzal a névvel,
+  bővülnek; a megváltozott jegyzet- vagy átiratfájl ugyanazzal a névvel,
   `x-archive-keep-old-version` fejléccel töltődik fel újra, így az Archive.org
   az elem előzményeiben megtartja a korábbit. Helyben a változatok
   `…-notes.r2.txt` stb. néven állnak. Futó kiegészítésekkel a nap
@@ -2432,9 +2432,9 @@ fiók részleteit is látják, és műveleteket is végezhetnek.
   óránként, az órás késleltetéssel minden óra után; részletek automatikus
   feltöltése), a formátum és az elem-előtag, a leírás-, metaadat- és
   indexfeltöltés, a törlési szabály, az utolsó ellenőrzött feltöltés, a
-  következő ütemezett feltöltés, a hibák száma, az, hogy a nap leiratai,
+  következő ütemezett feltöltés, a hibák száma, az, hogy a nap átiratai,
   összefoglalói és fordításai is feltöltésre kerülnek-e (`late_transcripts`),
-  valamint fajtánként (hang, jegyzet, leirat, felirat, összefoglaló, fordítás,
+  valamint fajtánként (hang, jegyzet, átirat, felirat, összefoglaló, fordítás,
   metaadatfájl, archívumindex, címnapló, részlet, szegmens) a feltöltött
   (Archive.org vagy saját célhely; a mindkét helyre feltöltött fájl kétszer
   számít) és a várakozó fájlok száma. A következő feltöltés a

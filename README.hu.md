@@ -112,7 +112,7 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   változatlan) fájlban és egy minden hézagot és címet felsoroló jegyzetfájlban,
   helyben megőrizve, és kérésre naponként nyilvános Archive.org elembe
   feltöltve, részletes leírással; kérésre óránkénti feltöltéssel, utólagos
-  kiegészítésekkel (leiratok, előkerült hang) és a feltöltött napok leírásának
+  kiegészítésekkel (átiratok, előkerült hang) és a feltöltött napok leírásának
   automatikus frissítésével, az Archive.org-hoz igazított ütemezéssel és a már
   ott lévő tartalom feltöltése nélkül. Minden nap mellé JSON számlista,
   CUE-lap, műsorfájlok (JSON, XMLTV) és FLAC/MP3 címkék, minden állomáshoz
@@ -132,7 +132,7 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
 - Titkosított, ütemezett adatbázis-mentés S3-ra vagy FTP-re, induláskori
   automatikus visszaállítással, a szegmensek folyamatos távoli tárolása
   választható helyi törléssel, valamint a beállítások exportja és importja
-  (a figyelt szerverekkel és az állomásonkénti statisztikai, leirat- és
+  (a figyelt szerverekkel és az állomásonkénti statisztikai, átirat- és
   összefoglaló-szabályokkal együtt).
   Részletek: [biztonsági mentés és távoli tárolás](docs/experimental-go.hu.md#biztonsági-mentés-és-távoli-tárolás).
 - Archívumkezelés: részletek, napi archívumok, időszakok és állomások
