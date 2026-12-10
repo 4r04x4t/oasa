@@ -17,6 +17,9 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	storage := s.StorageStatus(r.Context())
+	// Backup and offload states are cached by their workers: no remote
+	// calls here.
+	offload := s.cachedOffloadStatus()
 	recording, stations := "unknown", []StationLiveness{}
 	if liveness, err := s.RecordingLiveness(r.Context()); err == nil {
 		recording, stations = summarizeLiveness(liveness), liveness
@@ -25,5 +28,6 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		"storage_free_bytes": storage.FreeBytes, "storage_total_bytes": storage.TotalBytes,
 		"storage_min_free_bytes": storage.MinFreeBytes, "storage_recorded_bytes_per_day": storage.BytesPerDay,
 		"storage_hours_left": storage.HoursLeft, "storage_warning_hours": storage.WarningHours,
-		"recording_status": recording, "stations": stations})
+		"recording_status": recording, "stations": stations,
+		"backup_status": s.cachedBackupState(), "offload_status": offload.State, "offload_pending": offload.Pending})
 }

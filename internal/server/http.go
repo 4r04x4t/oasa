@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/destination"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/metadata"
@@ -45,8 +46,17 @@ type RecorderManager interface {
 
 type ArchivePublisher interface {
 	Upload(context.Context, string, string, string, internetarchive.Metadata) error
+	UploadWith(context.Context, string, string, string, internetarchive.Metadata, internetarchive.UploadOptions) error
 	Verify(context.Context, string, string, string, int64) (bool, error)
+	ItemMetadata(context.Context, string) (internetarchive.Item, error)
+	UpdateMetadata(context.Context, string, internetarchive.Metadata) (string, error)
+	CheckLimit(context.Context, string) (bool, error)
+	SearchSource(context.Context, string) ([]internetarchive.SearchHit, error)
 }
+
+// Destination is a private copy destination (S3 or FTP); an alias, so
+// tests can pass fakes or real clients.
+type Destination = destination.Store
 
 // Server is an authenticated HTTP API backed by the legacy-compatible database.
 type Server struct {
@@ -57,6 +67,20 @@ type Server struct {
 	FFprobe    string
 	Recorders  RecorderManager
 	Archive    ArchivePublisher
+	// ArchiveUpdates keeps uploaded days up to date; its zero value turns
+	// automatic updates off.
+	ArchiveUpdates ArchiveUpdatePolicy
+	// ArchivePacing spaces Archive.org uploads; its zero value means no
+	// pacing (tests and embedders).
+	ArchivePacing ArchivePacing
+	// ArchiveKeyFingerprint identifies the configured keys, so an
+	// authentication pause ends when the keys change.
+	ArchiveKeyFingerprint string
+	archiveState          archiveQueueMemory
+	// Destinations are the configured private destinations by name ("s3",
+	// "ftp").
+	Destinations map[string]Destination
+	destTestBusy atomic.Bool
 	// Transcribers maps "local" and, only when explicitly configured,
 	// "cloud" to speech-to-text engines.
 	Transcribers map[string]transcribe.Engine
@@ -110,6 +134,12 @@ type Server struct {
 	authMu        sync.Mutex
 	loginFailures map[string]loginFailure
 	sessions      map[string]session
+	// ArchiveIndexes writes the station archive indexes, the per-day
+	// metadata files and the tags of day files and clips
+	// (OASA_ARCHIVE_INDEXES).
+	ArchiveIndexes bool
+	indexMu        sync.Mutex
+	indexPassAt    time.Time
 	// EPG enables the programme guide; nil turns it off.
 	EPG         *EPGConfig
 	epgBusy     atomic.Bool
@@ -121,6 +151,29 @@ type Server struct {
 	Observer *ObserverControl
 	// Limits holds the pools and rate limiters; nil limits nothing.
 	Limits *limits.Registry
+	// Storage is the data directory (OASA_STORAGE); backups snapshot into
+	// <Storage>/.backup.
+	Storage string
+	// Backups makes encrypted database backups; nil turns them off.
+	Backups   *BackupConfig
+	backupMem backupMemory
+	// backupTick overrides the backup worker's one-minute check in tests.
+	backupTick time.Duration
+	// Offload copies segments to a private destination; nil turns it off.
+	Offload *OffloadConfig
+	offload offloadMemory
+	// offloadPoll overrides the offload worker's 30-second poll in tests.
+	offloadPoll time.Duration
+	// opMu runs one archive management job step at a time.
+	opMu sync.Mutex
+	// managePoll overrides the management worker's 2-second poll in tests.
+	managePoll time.Duration
+	// ArchiveRemoteDelete lets admins delete a day's files on Archive.org
+	// (OASA_ARCHIVE_REMOTE_DELETE).
+	ArchiveRemoteDelete bool
+	// TelegramManage allows archive management from Telegram
+	// (OASA_TELEGRAM_MANAGE); shown in the status only.
+	TelegramManage bool
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
@@ -224,10 +277,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case isTrackStatsPath(r.URL.Path):
 		s.trackStatsRoute(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && r.Method == http.MethodPost:
-		s.stationAction(w, r)
+		s.stationAction(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && strings.HasSuffix(r.URL.Path, "/metadata-log") &&
 		(r.Method == http.MethodGet || r.Method == http.MethodHead):
 		s.metadataLog(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/stations/") && strings.Contains(r.URL.Path, "/index.") &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.stationIndexFile(w, r)
 	case r.URL.Path == "/api/stream-finder" && r.Method == http.MethodPost:
 		s.findStream(w, r)
 	case r.URL.Path == "/api/settings" && r.Method == http.MethodGet:
@@ -247,9 +303,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/daily-archive" && r.Method == http.MethodGet:
 		s.dailyArchiveState(w, r)
 	case r.URL.Path == "/api/daily-archive/rules" && r.Method == http.MethodPost:
-		s.saveDailyRule(w, r)
+		s.saveDailyRule(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/days/") && r.Method == http.MethodPost:
-		s.dailyDayAction(w, r)
+		s.dailyDayAction(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/resolve") && r.Method == http.MethodPost:
+		s.resolveDayFile(w, r)
+	case r.URL.Path == "/api/uploads/overview" && r.Method == http.MethodGet:
+		s.uploadsOverviewRequest(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/uploads/jobs/") && r.Method == http.MethodPost:
+		s.uploadJobRequest(w, r, user)
+	case r.URL.Path == "/api/archiveorg/pause" && r.Method == http.MethodPost:
+		s.pauseArchiveQueueRequest(w, r)
+	case r.URL.Path == "/api/archiveorg/resume" && r.Method == http.MethodPost:
+		s.resumeArchiveQueue(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/archiveorg/jobs/") && r.Method == http.MethodPost:
+		s.archiveJobAction(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/share") && r.Method == http.MethodPost:
 		s.createDayFileShare(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/download") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
@@ -274,12 +342,34 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.exportTracks(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/timeshift/segment/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		s.segment(w, r)
+	case r.URL.Path == "/api/audit" && r.Method == http.MethodGet:
+		s.auditLog(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/manage/") && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		s.manageAction(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/rename") && r.Method == http.MethodPost:
+		s.renameExport(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/delete") && r.Method == http.MethodPost:
+		s.deleteExport(w, r, user)
 	case r.URL.Path == "/api/exports" && r.Method == http.MethodGet:
 		s.listExports(w, r)
 	case r.URL.Path == "/api/exports/slice" && r.Method == http.MethodPost:
 		s.createExport(w, r)
 	case r.URL.Path == "/api/exports/options" && r.Method == http.MethodGet:
 		s.exportOptions(w, r)
+	case r.URL.Path == "/api/destinations" && r.Method == http.MethodGet:
+		s.destinationsState(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/destinations/") && strings.HasSuffix(r.URL.Path, "/test") && r.Method == http.MethodPost:
+		s.testDestination(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/destinations/") && strings.HasSuffix(r.URL.Path, "/objects") && r.Method == http.MethodGet:
+		s.listDestinationObjects(w, r, user)
+	case r.URL.Path == "/api/uploads" && r.Method == http.MethodGet:
+		s.uploadsList(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/send") && r.Method == http.MethodPost:
+		s.sendExport(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/segments/") && strings.HasSuffix(r.URL.Path, "/send") && r.Method == http.MethodPost:
+		s.sendSegment(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/destination-uploads/") && r.Method == http.MethodPost:
+		s.destinationUploadAction(w, r, user)
 	case r.URL.Path == "/api/archiveorg/jobs" && r.Method == http.MethodGet:
 		s.archiveJobs(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/segments/") && strings.HasSuffix(r.URL.Path, "/publish") && r.Method == http.MethodPost:
@@ -304,6 +394,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.revokeShare(w, r)
 	case r.URL.Path == "/api/observer" || strings.HasPrefix(r.URL.Path, "/api/observer/"):
 		s.observerAPI(w, r, user)
+	case r.URL.Path == "/api/backups" && r.Method == http.MethodGet:
+		s.backupsStatus(w, r, user)
+	case r.URL.Path == "/api/backups/run" && r.Method == http.MethodPost:
+		s.requestBackup(w, r, user)
+	case r.URL.Path == "/api/offload/retry" && r.Method == http.MethodPost:
+		s.retryOffload(w, r)
+	case r.URL.Path == "/api/offload/reindex" && r.Method == http.MethodPost:
+		s.requestReindex(w, r)
+	case r.URL.Path == "/api/config/export" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		s.exportConfig(w, r, user)
+	case r.URL.Path == "/api/config/import" && r.Method == http.MethodPost:
+		s.importConfig(w, r, user)
 	default:
 		http.NotFound(w, r)
 	}

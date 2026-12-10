@@ -76,6 +76,10 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
+	if err := migrateDailyArchiveUpdates(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
 	return db, nil
 }
 
@@ -115,6 +119,53 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"go_transcript_jobs", "model", "TEXT NOT NULL DEFAULT ''"},
 	{"go_transcript_jobs", "hold_until", "TEXT NOT NULL DEFAULT ''"},
 	{"go_transcript_jobs", "hold_reason", "TEXT NOT NULL DEFAULT ''"},
+	// storage-destinations: private copies (S3, FTP) chosen per daily rule,
+	// comma-separated.
+	{"go_daily_archive_rules", "destinations", "TEXT NOT NULL DEFAULT ''"},
+	// archiveorg-autoupdate: hourly uploads, later additions, description
+	// updates, revisions and the Archive.org pacing state of every job.
+	{"go_daily_archive_rules", "period", "TEXT NOT NULL DEFAULT 'day' CHECK(period IN ('day','hour'))"},
+	{"go_daily_archive_rules", "update_metadata", "INTEGER NOT NULL DEFAULT 0 CHECK(update_metadata IN (0,1))"},
+	{"go_daily_archive_rules", "late_transcripts", "INTEGER NOT NULL DEFAULT 0 CHECK(late_transcripts IN (0,1))"},
+	{"go_daily_archive_rules", "late_audio", "INTEGER NOT NULL DEFAULT 0 CHECK(late_audio IN (0,1))"},
+	{"go_daily_archive_rules", "skip_partial", "INTEGER NOT NULL DEFAULT 0 CHECK(skip_partial IN (0,1))"},
+	{"go_daily_archive_days", "late_until", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_days", "update_error", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_days", "overlaps", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "part", "TEXT NOT NULL DEFAULT 'day'"},
+	{"go_daily_archive_files", "revision", "INTEGER NOT NULL DEFAULT 1"},
+	{"go_daily_archive_files", "metadata_sha256", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "duplicate_of", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "duplicate_md5", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_daily_archive_files", "derive", "INTEGER NOT NULL DEFAULT 1"},
+	{"go_daily_archive_files", "attempts", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_daily_archive_files", "next_attempt_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "next_check_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "staged_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_jobs", "attempts", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_archive_jobs", "next_attempt_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_jobs", "next_check_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_jobs", "staged_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_jobs", "duplicate_of", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_segment_jobs", "attempts", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_archive_segment_jobs", "next_attempt_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_segment_jobs", "next_check_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_segment_jobs", "staged_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_segment_jobs", "duplicate_of", "TEXT NOT NULL DEFAULT ''"},
+	// archive-indexes: upload the day metadata files and the station index
+	// wherever the rule uploads.
+	{"go_daily_archive_rules", "upload_indexes", "INTEGER NOT NULL DEFAULT 1 CHECK(upload_indexes IN (0,1))"},
+	// backups-offload: why a recording was deleted (retention, daily,
+	// manual, moved, offload) and the operation that deleted it.
+	{"go_retention_deletions", "reason", "TEXT NOT NULL DEFAULT 'retention'"},
+	{"go_retention_deletions", "op_id", "TEXT NOT NULL DEFAULT ''"},
+	// archive-management: a day title set by an admin; renderDay and the
+	// Archive.org metadata use it instead of the generated title.
+	{"go_daily_archive_days", "title_override", "TEXT NOT NULL DEFAULT ''"},
+	// archiveorg-dashboard: bytes sent per Archive.org PUT (uploaded today
+	// and in the last 30 days) and the automatic upload of finished clips.
+	{"go_archive_puts", "size_bytes", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_daily_archive_rules", "upload_clips", "INTEGER NOT NULL DEFAULT 0 CHECK(upload_clips IN (0,1))"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
@@ -127,6 +178,37 @@ func migrateAddedColumns(ctx context.Context, db *sql.DB) error {
 	for _, c := range addedColumns {
 		if err := addColumnIfMissing(ctx, tx, c.table, c.column, c.ddl); err != nil {
 			return fmt.Errorf("add %s.%s: %w", c.table, c.column, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// migrateDailyArchiveUpdates numbers duplicate daily file names as
+// revisions (only once, before the unique index exists) and creates the
+// indexes that use the added columns. No row is deleted.
+func migrateDailyArchiveUpdates(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var indexed int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_go_daily_files_revision'`).Scan(&indexed); err != nil {
+		return err
+	}
+	if indexed == 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_files SET revision=(SELECT count(*) FROM go_daily_archive_files f2
+			WHERE f2.station_id=go_daily_archive_files.station_id AND f2.day=go_daily_archive_files.day AND f2.filename=go_daily_archive_files.filename
+			AND (f2.created_at<go_daily_archive_files.created_at OR (f2.created_at=go_daily_archive_files.created_at AND f2.id<=go_daily_archive_files.id)))`); err != nil {
+			return err
+		}
+	}
+	for _, statement := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_go_daily_files_revision ON go_daily_archive_files(station_id,day,filename,revision)`,
+		`CREATE INDEX IF NOT EXISTS idx_go_daily_files_day ON go_daily_archive_files(station_id,day,status)`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
@@ -331,6 +413,42 @@ CREATE TABLE IF NOT EXISTS go_daily_archive_files (
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   FOREIGN KEY(station_id,day) REFERENCES go_daily_archive_days(station_id,day) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS go_daily_archive_parts (
+  station_id INTEGER NOT NULL, day TEXT NOT NULL, part TEXT NOT NULL,
+  window_start TEXT NOT NULL, window_end TEXT NOT NULL, status TEXT NOT NULL,
+  layout TEXT NOT NULL DEFAULT '', recorded_seconds REAL NOT NULL DEFAULT 0, gap_count INTEGER NOT NULL DEFAULT 0,
+  gap_seconds REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', detected_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(station_id,day,part),
+  FOREIGN KEY(station_id,day) REFERENCES go_daily_archive_days(station_id,day) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_go_daily_parts_status ON go_daily_archive_parts(status,station_id,day);
+CREATE TABLE IF NOT EXISTS go_daily_archive_metadata (
+  station_id INTEGER NOT NULL, day TEXT NOT NULL, item_id TEXT NOT NULL,
+  desired_json TEXT NOT NULL DEFAULT '', desired_sha256 TEXT NOT NULL DEFAULT '', desired_at TEXT NOT NULL DEFAULT '',
+  published_sha256 TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('init','current','pending','writing','failed','held')),
+  forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1)), refresh_requested_at TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '', task_id TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, PRIMARY KEY(station_id,day),
+  FOREIGN KEY(station_id,day) REFERENCES go_daily_archive_days(station_id,day) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_go_daily_metadata_status ON go_daily_archive_metadata(status,next_attempt_at);
+CREATE TABLE IF NOT EXISTS go_archive_metadata_writes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, sha256 TEXT NOT NULL, written_at TEXT NOT NULL, outcome TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_archive_metadata_writes_at ON go_archive_metadata_writes(written_at);
+CREATE TABLE IF NOT EXISTS go_archive_puts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, filename TEXT NOT NULL, sent_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_archive_puts_at ON go_archive_puts(sent_at);
+CREATE TABLE IF NOT EXISTS go_archive_queue_state (
+  id INTEGER PRIMARY KEY CHECK(id=1), paused_reason TEXT NOT NULL DEFAULT '', paused_at TEXT NOT NULL DEFAULT '',
+  key_fingerprint TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_telegram_rights_requests (
+  station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE, user_id INTEGER NOT NULL,
+  chat_id INTEGER NOT NULL, requested_at TEXT NOT NULL, PRIMARY KEY(station_id,user_id)
+);
 CREATE TABLE IF NOT EXISTS go_station_streams (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   parent_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
@@ -399,4 +517,80 @@ CREATE TABLE IF NOT EXISTS go_epg_observations (
   at_epoch REAL NOT NULL, value TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_go_epg_observations ON go_epg_observations(source_id,at_epoch);
+CREATE TABLE IF NOT EXISTS go_destination_uploads (
+  id TEXT PRIMARY KEY, destination TEXT NOT NULL, source_kind TEXT NOT NULL, source_id TEXT NOT NULL,
+  station_id INTEGER NOT NULL, day TEXT NOT NULL DEFAULT '', remote_key TEXT NOT NULL, path TEXT NOT NULL,
+  sha256 TEXT NOT NULL DEFAULT '', md5 TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL DEFAULT 0,
+  expected_etag TEXT NOT NULL DEFAULT '', multipart_id TEXT NOT NULL DEFAULT '', verify_grade TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL, delete_local INTEGER NOT NULL DEFAULT 0 CHECK(delete_local IN (0,1)),
+  local_state TEXT NOT NULL DEFAULT 'kept', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '', requested_by INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, verified_at TEXT NOT NULL DEFAULT '', deleted_at TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_go_destination_active ON go_destination_uploads(destination,remote_key)
+  WHERE status NOT IN ('failed','deleted','superseded');
+CREATE INDEX IF NOT EXISTS idx_go_destination_queue ON go_destination_uploads(status,next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_go_destination_source ON go_destination_uploads(source_kind,source_id);
+CREATE INDEX IF NOT EXISTS idx_go_destination_day ON go_destination_uploads(station_id,day) WHERE day!='';
+CREATE TABLE IF NOT EXISTS go_archive_indexes (
+  station_id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL DEFAULT '', changed_at TEXT NOT NULL DEFAULT '',
+  written_at TEXT NOT NULL DEFAULT '', uploaded_day TEXT NOT NULL DEFAULT '', uploaded_sha256 TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS go_archive_index_files (
+  id TEXT PRIMARY KEY, station_id INTEGER NOT NULL, item_id TEXT NOT NULL DEFAULT '', filename TEXT NOT NULL, path TEXT NOT NULL,
+  sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, md5 TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1,
+  attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '', next_check_at TEXT NOT NULL DEFAULT '',
+  staged_at TEXT NOT NULL DEFAULT '', duplicate_of TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(station_id,filename,revision)
+);
+CREATE INDEX IF NOT EXISTS idx_go_archive_index_files_status ON go_archive_index_files(status,next_attempt_at);
+CREATE TABLE IF NOT EXISTS go_backups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, destination TEXT NOT NULL, object_key TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('requested','running','verified','skipped','failed','pruned','restored')),
+  size_bytes INTEGER NOT NULL DEFAULT 0, db_bytes INTEGER NOT NULL DEFAULT 0, db_sha256 TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '', requested_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_backups_status ON go_backups(status,created_at);
+CREATE TABLE IF NOT EXISTS go_segment_offloads (
+  segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+  destination TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('pending','verified','failed')),
+  local_state TEXT NOT NULL DEFAULT 'present' CHECK(local_state IN ('present','removing','removed','hydrated')),
+  verify_grade TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, uploaded_at TEXT NOT NULL DEFAULT '', local_changed_at TEXT NOT NULL DEFAULT '',
+  UNIQUE(destination,object_key)
+);
+CREATE INDEX IF NOT EXISTS idx_go_offload_status ON go_segment_offloads(status,next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_go_offload_local ON go_segment_offloads(local_state,local_changed_at);
+CREATE TABLE IF NOT EXISTS go_offload_remote_deletions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, destination TEXT NOT NULL, object_key TEXT NOT NULL, station_id INTEGER NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','kept','deleted','failed')),
+  attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_offload_remote_pending ON go_offload_remote_deletions(state);
+CREATE TABLE IF NOT EXISTS go_offload_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS go_manage_ops (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('clip-delete','day-delete','range-delete','range-reassign','range-offload','station-rename','station-delete')),
+  station_id INTEGER, target TEXT NOT NULL DEFAULT '', params TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL CHECK(status IN ('awaiting_confirmation','pending','running','failed','completed','cancelled')),
+  phase TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '',
+  actor_kind TEXT NOT NULL CHECK(actor_kind IN ('web','telegram','cli','system')), actor TEXT NOT NULL,
+  chat_id INTEGER NOT NULL DEFAULT 0, after TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '',
+  not_before TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_manage_ops_status ON go_manage_ops(status,created_at);
+CREATE TABLE IF NOT EXISTS go_station_maintenance (
+  station_id INTEGER PRIMARY KEY, op_id TEXT NOT NULL, since TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL,
+  actor_kind TEXT NOT NULL CHECK(actor_kind IN ('web','telegram','cli','system')), actor TEXT NOT NULL,
+  action TEXT NOT NULL, object_kind TEXT NOT NULL, object_id TEXT NOT NULL, op_id TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL CHECK(outcome IN ('requested','confirmed','completed','failed','cancelled','refused')),
+  details TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_go_audit_at ON go_audit_log(at);
 `

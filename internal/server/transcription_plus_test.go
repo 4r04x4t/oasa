@@ -607,17 +607,13 @@ func TestDayTranscriptOutputsAndUploadGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if gate() {
-		t.Fatal("published without the late_transcripts column")
+		t.Fatal("published without the late_transcripts opt-in")
 	}
 	if notes, _ := s.notesTranscript(ctx, 1, day, day.AddDate(0, 0, 1), true); notes != nil {
 		t.Fatal("uploaded notes include the transcript without the opt-in")
 	}
 	if notes, _ := s.notesTranscript(ctx, 1, day, day.AddDate(0, 0, 1), false); len(notes) != 2 {
 		t.Fatal("local notes lack the transcript")
-	}
-	// The column as archiveorg-autoupdate adds it.
-	if _, err := s.DB.Exec(`ALTER TABLE go_daily_archive_rules ADD COLUMN late_transcripts INTEGER NOT NULL DEFAULT 0`); err != nil {
-		t.Fatal(err)
 	}
 	if gate() {
 		t.Fatal("published without the opt-in")

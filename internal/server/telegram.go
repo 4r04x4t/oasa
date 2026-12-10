@@ -40,6 +40,25 @@ type TelegramCommands struct {
 	Limits *limits.Registry
 	// LLM enables /summary, /translate and /ask; nil means off.
 	LLM *LLMConfig
+	// Destinations are the configured private destinations for /send.
+	Destinations map[string]bool
+	// Backups and Offload report whether database backups and segment
+	// offload are configured (/backup, /backups).
+	Backups func() bool
+	Offload func() bool
+	// Manage allows /delete_clip, /delete_day and /delete_range with
+	// /confirm (OASA_TELEGRAM_MANAGE); ArchiveRemoteDelete allows
+	// /delete_day … remote (OASA_ARCHIVE_REMOTE_DELETE).
+	Manage              bool
+	ArchiveRemoteDelete bool
+	// App is the running server, for the upload overview and the
+	// Archive.org queue (/uploads, /ia…, /apply); nil turns them off.
+	App *Server
+	// AllowSecrets lets admins save the Archive.org keys with /ia_keys in
+	// a private chat (OASA_TELEGRAM_ALLOW_SECRETS).
+	AllowSecrets bool
+	// ApplyDelay is the wait before /apply restarts; 0 means 3 seconds.
+	ApplyDelay time.Duration
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -69,6 +88,20 @@ var helpLines = []string{
 	"/top ID [24h|7d|30d] - most played tracks",
 	"/plays ID TEXT - when a track was played (last 10 in the past year)",
 	"/limits - work pools and rate limits (admin)",
+	"/send JOB s3|ftp - private copy of a clip (admin)",
+	"/refresh ID DATE - update the day on Archive.org (admin)",
+	"/backups - backups and offload",
+	"/backup - back up the database now (admin)",
+	"/config - configuration export without secrets (admin, private chat)",
+	"/ops - archive management jobs (admin)",
+	"/delete_clip JOB, /delete_day ID DAY [remote], /delete_range ID START END - delete after /confirm (admin, when enabled)",
+	"/uploads - where and how often each station uploads",
+	"/stream ID - the station's stream URL",
+	"/ia, /ia_station ID - Archive.org account and queue, a station's upload rule (admin)",
+	"/ia_set ID KEY VALUE - change an upload rule: upload, period, format, prefix, destinations, indexes, clips (admin)",
+	"/ia_confirm_rights ID - confirm the right to publish before uploads start (admin)",
+	"/ia_pause, /ia_resume, /ia_retry JOB, /ia_skip JOB - Archive.org queue (admin)",
+	"/ia_keys ACCESS SECRET - save Archive.org keys (admin, private chat, when allowed); /apply - apply saved settings (admin)",
 }
 
 func (h *TelegramCommands) help() string {
@@ -99,6 +132,11 @@ func (h *TelegramCommands) HandleReply(ctx context.Context, tx *sql.Tx, update t
 		return h.searchReply(ctx, tx, update.Argument)
 	case "summary", "translate", "ask":
 		return h.llmReply(ctx, tx, update)
+	case "config":
+		return h.configExport(ctx, tx, update)
+	case "uploads", "stream", "ia", "ia_station", "ia_set", "ia_confirm_rights", "ia_rights", "ia_pause", "ia_resume",
+		"ia_retry", "ia_skip", "ia_keys", "apply":
+		return h.uploadsCommand(ctx, tx, update)
 	}
 	text, err := h.handleText(ctx, tx, update)
 	return telegram.Reply{Text: text}, err
@@ -138,6 +176,16 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.trackStatsCommand(ctx, tx, update.Command, update.Argument)
 	case "limits":
 		return h.limitsReport(), nil
+	case "send":
+		return h.queueSend(ctx, tx, update.Argument)
+	case "refresh":
+		return h.refreshDay(ctx, tx, update.Argument)
+	case "backup":
+		return h.queueBackup(ctx, tx, update)
+	case "backups":
+		return h.backupsReport(ctx, tx)
+	case "ops", "confirm", "cancel_op", "delete_clip", "delete_day", "delete_range":
+		return h.manage(ctx, tx, update)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)
@@ -166,7 +214,7 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		}
 		return telegramText(h.Language, i18n.T(h.Language, "Stations"), lines), nil
 	case "jobs":
-		rows, err := tx.QueryContext(ctx, `SELECT id,status FROM export_jobs ORDER BY created_at DESC LIMIT 10`)
+		rows, err := tx.QueryContext(ctx, `SELECT id,status FROM export_jobs WHERE status!='deleted' ORDER BY created_at DESC LIMIT 10`)
 		if err != nil {
 			return "", err
 		}
@@ -202,6 +250,22 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 			lines = append(lines, fmt.Sprintf("Archive.org %s: %s", item, status))
 		}
 		if err := rows.Err(); err != nil {
+			return "", err
+		}
+		copies, err := tx.QueryContext(ctx, `SELECT destination,remote_key,status FROM go_destination_uploads
+			ORDER BY created_at DESC,id LIMIT 10`)
+		if err != nil {
+			return "", err
+		}
+		defer copies.Close()
+		for copies.Next() {
+			var dest, key, status string
+			if err := copies.Scan(&dest, &key, &status); err != nil {
+				return "", err
+			}
+			lines = append(lines, i18n.Tf(h.Language, "%s copy %s: %s", destinationLabel(dest), key, i18n.T(h.Language, status)))
+		}
+		if err := copies.Err(); err != nil {
 			return "", err
 		}
 		return telegramText(h.Language, i18n.T(h.Language, "Jobs"), lines), nil
@@ -358,3 +422,72 @@ func formatPlayLength(seconds float64) string {
 	}
 	return fmt.Sprintf("%d:%02d", total/60, total%60)
 }
+
+// refreshDay queues an update of an uploaded day on Archive.org (a durable
+// request inside the dispatcher transaction; no network here).
+func (h *TelegramCommands) refreshDay(ctx context.Context, tx *sql.Tx, argument string) (string, error) {
+	id, day, ok := telegram.ParseStationDay(argument)
+	if !ok || day == "" {
+		return i18n.T(h.Language, "Invalid station or day."), nil
+	}
+	queued, err := requestDayRefresh(ctx, tx, id, day, time.Now().UTC())
+	if err != nil {
+		return "", err
+	}
+	if !queued {
+		return i18n.T(h.Language, "This day has not been uploaded to Archive.org."), nil
+	}
+	return i18n.T(h.Language, "The update of this day on Archive.org has been queued."), nil
+}
+
+// dayUpdateLines are the /day lines about hourly progress, files by their
+// latest revision and the Archive.org description.
+func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station int64, day, status string) ([]string, error) {
+	var lines []string
+	if status == "hourly" {
+		var verified, failed, waiting int
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(status IN ('verified','empty')),0),COALESCE(sum(status='failed'),0),
+			COALESCE(sum(status NOT IN ('verified','empty','failed')),0) FROM go_daily_archive_parts WHERE station_id=? AND day=? AND part LIKE 'h%'`,
+			station, day).Scan(&verified, &failed, &waiting); err != nil {
+			return nil, err
+		}
+		lines = append(lines, i18n.Tf(language, "Hours: %d done, %d failed, %d waiting", verified, failed, waiting))
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT kind,part,status FROM go_daily_archive_files f WHERE station_id=? AND day=? AND status!='superseded'
+		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename
+		AND n.revision>f.revision) AND (kind!='audio' OR part NOT LIKE 'h%') AND kind!='meta' ORDER BY kind,part LIMIT 20`, station, day)
+	if err != nil {
+		return nil, err
+	}
+	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles"}
+	for rows.Next() {
+		var kind, part, fileStatus string
+		if err := rows.Scan(&kind, &part, &fileStatus); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		label := i18n.T(language, labels[kind])
+		if labels[kind] == "" {
+			label = kind
+		}
+		if strings.HasPrefix(part, "late") {
+			label = i18n.Tf(language, "Later addition %s", strings.TrimLeft(strings.TrimPrefix(part, "late"), "0"))
+		}
+		lines = append(lines, label+": "+i18n.T(language, fileStatus))
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	var metadata string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM go_daily_archive_metadata WHERE station_id=? AND day=?`, station, day).Scan(&metadata)
+	if err == nil {
+		lines = append(lines, i18n.T(language, "Archive.org description")+": "+i18n.T(language, metadataStatusLabels[metadata]))
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return lines, nil
+}
+
+// metadataStatusLabels are the shown states of a day's description.
+var metadataStatusLabels = map[string]string{"init": "checking", "current": "up to date", "pending": "update waiting",
+	"writing": "updating", "failed": "update failed", "held": "not updated automatically"}

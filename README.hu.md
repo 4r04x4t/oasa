@@ -102,8 +102,32 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
 - Napi archívum: az állomás minden lezárult UTC-napja egy FLAC (vagy
   változatlan) fájlban és egy minden hézagot és címet felsoroló jegyzetfájlban,
   helyben megőrizve, és kérésre naponként nyilvános Archive.org elembe
-  feltöltve, részletes leírással. Részletek:
-  [napi archívum](docs/experimental-go.hu.md#napi-archívum).
+  feltöltve, részletes leírással; kérésre óránkénti feltöltéssel, utólagos
+  kiegészítésekkel (leiratok, előkerült hang) és a feltöltött napok leírásának
+  automatikus frissítésével, az Archive.org-hoz igazított ütemezéssel és a már
+  ott lévő tartalom feltöltése nélkül. Minden nap mellé JSON számlista,
+  CUE-lap, műsorfájlok (JSON, XMLTV) és FLAC/MP3 címkék, minden állomáshoz
+  archívumindex (JSON, CSV, HTML) is készül. Részletek:
+  [napi archívum](docs/experimental-go.hu.md#napi-archívum) és
+  [archívumindexek](docs/experimental-go.hu.md#archívumindexek).
+- Feltöltési áttekintés: hová (Archive.org, S3, FTP vagy csak helyben) és
+  milyen gyakran tölt fel az egyes állomás, az Archive.org sor és ütemezés,
+  az elküldött adatmennyiség, a legutóbbi elemek és a hibák Újra és Kihagyás
+  gombbal, a részletek automatikus feltöltése, „Stream URL másolása” gomb,
+  valamint Telegram `/uploads`, `/stream` és `/ia…` parancsok. Részletek:
+  [feltöltési áttekintés](docs/experimental-go.hu.md#feltöltési-áttekintés).
+- Privát másolatok S3-kompatibilis tárolóba (AWS S3, Cloudflare R2,
+  DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) vagy
+  FTP/FTPS kiszolgálóra, bármilyen helyi törlés előtt igazolva. Részletek:
+  [privát másolatok](docs/experimental-go.hu.md#privát-másolatok-s3-és-ftp).
+- Titkosított, ütemezett adatbázis-mentés S3-ra vagy FTP-re, induláskori
+  automatikus visszaállítással, a szegmensek folyamatos távoli tárolása
+  választható helyi törléssel, valamint a beállítások exportja és importja.
+  Részletek: [biztonsági mentés és távoli tárolás](docs/experimental-go.hu.md#biztonsági-mentés-és-távoli-tárolás).
+- Archívumkezelés: részletek, napi archívumok, időszakok és állomások
+  átnevezése, törlése (jelszóval megerősítve, összeomlásbiztosan) és
+  áthelyezése; az adatkönyvtár offline áthelyezése; műveleti napló.
+  Részletek: [az archívum kezelése](docs/experimental-go.hu.md#az-archívum-kezelése-átnevezés-törlés-áthelyezés).
 - Lejáró, visszavonható helyi megosztások és külön jóváhagyott, **nyilvános**
   Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
 - Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot

@@ -329,3 +329,87 @@ func TestTelegramDownloadSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestDestinationSettings(t *testing.T) {
+	base := func() map[string]string {
+		return map[string]string{"OASA_STORAGE": t.TempDir(),
+			"OASA_S3_ENDPOINT": "https://s3.eu-central-1.amazonaws.com", "OASA_S3_BUCKET": "my-bucket",
+			"OASA_S3_ACCESS_KEY": "test-access", "OASA_S3_SECRET_KEY": "test-secret",
+			"OASA_FTP_URL": "ftp://ftp.example.test/archive", "OASA_FTP_USER": "u", "OASA_FTP_PASSWORD": "test-password"}
+	}
+	load := func(env map[string]string) (config, error) {
+		return settingsFrom(func(k string) string { return env[k] })
+	}
+	cfg, err := load(base())
+	if err != nil || cfg.destinations["s3"] == nil || cfg.destinations["ftp"] == nil {
+		t.Fatalf("full configuration: %v", err)
+	}
+	if info := cfg.destinations["ftp"].Info(); !info.Encrypted || info.Grade != "size" {
+		t.Fatalf("FTP defaults: %+v", info)
+	}
+	station := `[{"slug":"a","name":"A","url":"https://a.example/","archive":{"destinations":["ftp"]%s}}]`
+	for name, change := range map[string]map[string]string{
+		"partial S3":          {"OASA_S3_SECRET_KEY": ""},
+		"public http":         {"OASA_S3_ENDPOINT": "http://s3.example.com"},
+		"partial FTP":         {"OASA_FTP_PASSWORD": ""},
+		"implicit FTPS":       {"OASA_FTP_URL": "ftps://ftp.example.test/"},
+		"bandwidth":           {"OASA_DESTINATION_KBPS": "x"},
+		"unconfigured s3":     {"OASA_S3_ENDPOINT": "", "OASA_S3_BUCKET": "", "OASA_S3_ACCESS_KEY": "", "OASA_S3_SECRET_KEY": "", "OASA_STATIONS": `[{"slug":"a","name":"A","url":"https://a.example/","archive":{"destinations":["s3"]}}]`},
+		"FTP size and delete": {"OASA_STATIONS": strings.Replace(station, "%s", "", 1)},
+	} {
+		env := base()
+		for k, v := range change {
+			env[k] = v
+		}
+		_, err := load(env)
+		if err == nil {
+			t.Errorf("%s accepted", name)
+			continue
+		}
+		if name == "unconfigured s3" && !strings.Contains(err.Error(), "OASA_STATIONS station 1: destination s3 is not configured") ||
+			name == "FTP size and delete" && !strings.Contains(err.Error(), "keep_day_files") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	env := base()
+	env["OASA_FTP_TLS"] = "none"
+	env["OASA_STATIONS"] = strings.Replace(station, "%s", `,"keep_day_files":true`, 1)
+	if cfg, err := load(env); err != nil || cfg.destinations["ftp"].Info().Encrypted {
+		t.Fatalf("plain FTP with kept day files: %v", err)
+	}
+	env["OASA_FTP_VERIFY"] = "download"
+	env["OASA_STATIONS"] = strings.Replace(station, "%s", `,"delete_recordings":true`, 1)
+	if _, err := load(env); err != nil {
+		t.Fatalf("FTP download verification with deletion: %v", err)
+	}
+}
+
+func TestArchiveUpdateSettings(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	c, err := settings()
+	if err != nil || c.archiveUpdateDays != 14 || c.archiveMetadataLimit != 50 || c.hourGrace != 15*time.Minute ||
+		c.archiveMinInterval != 30*time.Second || c.archiveItemSpacing != 2*time.Minute || c.archiveDailyFileCap != 1000 {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	for key, values := range map[string][]string{
+		"OASA_ARCHIVE_UPDATE_DAYS":    {"-1", "400", "x"},
+		"OASA_ARCHIVE_METADATA_LIMIT": {"abc", "1001"},
+		"OASA_ARCHIVE_HOUR_GRACE":     {"7h", "-1m"},
+		"OASA_ARCHIVE_MIN_INTERVAL":   {"2h"},
+		"OASA_ARCHIVE_ITEM_SPACING":   {"x"},
+		"OASA_ARCHIVE_DAILY_FILE_CAP": {"0", "4501"},
+	} {
+		for _, value := range values {
+			t.Setenv(key, value)
+			if _, err := settings(); err == nil {
+				t.Errorf("%s=%q accepted", key, value)
+			}
+		}
+		t.Setenv(key, "")
+	}
+	t.Setenv("OASA_ARCHIVE_UPDATE_DAYS", "0")
+	t.Setenv("OASA_ARCHIVE_DAILY_FILE_CAP", "4500")
+	if c, err = settings(); err != nil || c.archiveUpdateDays != 0 || c.archiveDailyFileCap != 4500 {
+		t.Fatalf("explicit: %v", err)
+	}
+}

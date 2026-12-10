@@ -47,6 +47,20 @@ type StationSpec struct {
 	// EPG declares programme sources. Sources removed from the list are
 	// disabled, never deleted.
 	EPG []EPGSpec `json:"epg,omitempty"`
+	// Retention is the station's retention policy; omitted leaves it as it
+	// is.
+	Retention *RetentionSpec `json:"retention,omitempty"`
+	// Parent and StreamLabel make this station an extra stream of the
+	// station with slug Parent (declared earlier in the same list).
+	Parent      string `json:"parent,omitempty"`
+	StreamLabel string `json:"stream_label,omitempty"`
+}
+
+// RetentionSpec is a station's retention policy: keep Days days, applied
+// only when Enabled.
+type RetentionSpec struct {
+	Days    int  `json:"days"`
+	Enabled bool `json:"enabled"`
 }
 
 // EPGSpec is a declared programme source (see the programme guide API).
@@ -106,6 +120,26 @@ type ArchiveSpec struct {
 	RightsConfirmed  bool   `json:"rights_confirmed"`
 	KeepDayFiles     bool   `json:"keep_day_files,omitempty"`
 	DeleteRecordings bool   `json:"delete_recordings,omitempty"`
+	// Destinations are private copies of every day: "s3" and/or "ftp".
+	Destinations []string `json:"destinations,omitempty"`
+	// Period is "day" (default) or "hour"; UpdateMetadata, LateTranscripts,
+	// LateAudio and SkipPartial are the Archive.org update options. All
+	// need upload.
+	Period          string `json:"period,omitempty"`
+	UpdateMetadata  bool   `json:"update_metadata,omitempty"`
+	LateTranscripts bool   `json:"late_transcripts,omitempty"`
+	LateAudio       bool   `json:"late_audio,omitempty"`
+	SkipPartial     bool   `json:"skip_partial,omitempty"`
+	// UploadClips uploads finished clips to PREFIX-clips-YYYYMM; it needs
+	// upload.
+	UploadClips bool `json:"upload_clips,omitempty"`
+	// Disabled keeps the rule but turns it off; UploadIndexes (default
+	// true) uploads the day metadata files and the station index;
+	// RightsConfirmedAt keeps the recorded rights confirmation of an
+	// exported rule.
+	Disabled          bool   `json:"disabled,omitempty"`
+	UploadIndexes     *bool  `json:"upload_indexes,omitempty"`
+	RightsConfirmedAt string `json:"rights_confirmed_at,omitempty"`
 }
 
 // titleOptions are the declared title options.
@@ -127,6 +161,7 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 		return nil, fmt.Errorf("OASA_STATIONS must be a JSON array of stations: %v", err)
 	}
 	seen := map[string]bool{}
+	parents := map[string]string{}
 	for i := range specs {
 		spec := &specs[i]
 		where := fmt.Sprintf("OASA_STATIONS station %d", i+1)
@@ -164,7 +199,20 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 		if spec.Profile == "" {
 			spec.Profile = "copy"
 		}
-		if _, _, err := recorder.Profile(spec.Profile).Encoding("mp3"); err != nil {
+		if spec.Retention != nil && (spec.Retention.Days < 1 || spec.Retention.Days > 3650) {
+			return nil, fmt.Errorf("%s: retention days must be 1 to 3650", where)
+		}
+		if spec.Parent != "" {
+			if spec.Parent == spec.Slug || !seen[spec.Parent] || parents[spec.Parent] != "" || !streamLabel.MatchString(spec.StreamLabel) {
+				return nil, fmt.Errorf("%s: parent must be a main station declared earlier in the list, with a stream_label", where)
+			}
+		} else if spec.StreamLabel != "" {
+			return nil, fmt.Errorf("%s: stream_label needs parent", where)
+		}
+		parents[spec.Slug] = spec.Parent
+		if spec.Profile == "legacy" {
+			// The legacy settings of an existing station are kept.
+		} else if _, _, err := recorder.Profile(spec.Profile).Encoding("mp3"); err != nil {
 			return nil, fmt.Errorf("%s: unknown profile %q", where, spec.Profile)
 		}
 		if spec.SegmentMinutes == 0 {
@@ -188,8 +236,21 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 			if a.Upload && (!itemPrefix.MatchString(a.ItemPrefix) || !a.RightsConfirmed) {
 				return nil, fmt.Errorf("%s: uploading needs item_prefix and \"rights_confirmed\": true (uploads are public)", where)
 			}
-			if a.DeleteRecordings && !a.Upload {
-				return nil, fmt.Errorf("%s: delete_recordings needs upload, so recordings are deleted only after Archive.org has them", where)
+			seen := map[string]bool{}
+			for _, name := range a.Destinations {
+				if !validDestinationName(name) || seen[name] {
+					return nil, fmt.Errorf("%s: archive destinations must be distinct values of s3 and ftp", where)
+				}
+				seen[name] = true
+			}
+			if a.Period != "" && a.Period != "day" && a.Period != "hour" {
+				return nil, fmt.Errorf("%s: archive period must be day or hour", where)
+			}
+			if !a.Upload && (a.Period == "hour" || a.UpdateMetadata || a.LateTranscripts || a.LateAudio || a.SkipPartial) {
+				return nil, fmt.Errorf("%s: period hour, update_metadata and late_* need upload", where)
+			}
+			if a.DeleteRecordings && !a.Upload && len(a.Destinations) == 0 {
+				return nil, fmt.Errorf("%s: delete_recordings needs upload or destinations, so recordings are deleted only after a copy is verified", where)
 			}
 		}
 		if len(spec.EPG) > 10 {
@@ -210,15 +271,22 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 // daily archive rules and start requests. Stations not declared are left
 // alone. It never deletes stations or recordings.
 func SyncStations(ctx context.Context, db *sql.DB, specs []StationSpec, now time.Time) error {
+	return syncStations(ctx, db, specs, now, true)
+}
+
+// syncStations applies specs. declared is true for OASA_STATIONS (the
+// stations are reset from the environment at every start) and false for an
+// imported configuration.
+func syncStations(ctx context.Context, db *sql.DB, specs []StationSpec, now time.Time, declared bool) error {
 	for _, spec := range specs {
-		if err := syncStation(ctx, db, spec, now); err != nil {
+		if err := syncStation(ctx, db, spec, now, declared); err != nil {
 			return fmt.Errorf("station %s: %w", spec.Slug, err)
 		}
 	}
 	return nil
 }
 
-func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Time) error {
+func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Time, declared bool) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -270,6 +338,25 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		if err := recordIntent(ctx, tx, id, true); err != nil {
 			return err
 		}
+	} else if !declared {
+		if err := recordIntent(ctx, tx, id, false); err != nil {
+			return err
+		}
+	}
+	if spec.Retention != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE stations SET retention_days=? WHERE id=?`, spec.Retention.Days, id); err != nil {
+			return err
+		}
+		if err := setRetentionPolicy(ctx, tx, id, spec.Retention.Enabled, now); err != nil {
+			return err
+		}
+	}
+	if spec.Parent != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO go_station_streams(station_id,parent_id,label)
+			SELECT ?,id,? FROM stations WHERE slug=? AND id!=? ON CONFLICT(station_id) DO UPDATE SET label=excluded.label`,
+			id, spec.StreamLabel, spec.Parent, id); err != nil {
+			return err
+		}
 	}
 	if a := spec.Archive; a != nil {
 		first := a.FirstDay
@@ -285,14 +372,21 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		confirmed := ""
 		if a.Upload {
 			confirmed = "declared in OASA_STATIONS"
+			if a.RightsConfirmedAt != "" {
+				confirmed = a.RightsConfirmedAt
+			}
 		}
-		rule := dailyRule{StationID: id, Enabled: true, Upload: a.Upload, ItemPrefix: a.ItemPrefix, Format: a.Format, FirstDay: first,
-			DeleteAfterVerify: a.Upload && !a.KeepDayFiles, DeleteRecordings: a.DeleteRecordings, RightsConfirmedAt: confirmed}
+		indexes := a.UploadIndexes == nil || *a.UploadIndexes
+		rule := dailyRule{StationID: id, Enabled: !a.Disabled, Upload: a.Upload, ItemPrefix: a.ItemPrefix, Format: a.Format, FirstDay: first,
+			DeleteAfterVerify: (a.Upload || len(a.Destinations) > 0) && !a.KeepDayFiles, DeleteRecordings: a.DeleteRecordings,
+			RightsConfirmedAt: confirmed, Destinations: append([]string{}, a.Destinations...), Period: a.Period, UpdateMetadata: a.UpdateMetadata,
+			UploadIndexes:   indexes,
+			LateTranscripts: a.LateTranscripts, LateAudio: a.LateAudio, SkipPartial: a.SkipPartial, UploadClips: a.UploadClips}
 		if _, err := saveRule(ctx, tx, rule, now); err != nil {
 			return err
 		}
 	}
-	if err := syncEPGSources(ctx, tx, id, spec.EPG, now); err != nil {
+	if err := syncEPGSources(ctx, tx, id, spec.EPG, now, declared); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -301,7 +395,7 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 // syncEPGSources creates or updates the declared programme sources of a
 // station, matched on kind, address and label, and disables declared
 // sources that are no longer listed. Nothing is deleted.
-func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGSpec, now time.Time) error {
+func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGSpec, now time.Time, declared bool) error {
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	keep := map[int64]bool{}
 	for _, e := range specs {
@@ -316,9 +410,9 @@ func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGS
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			result, err := tx.ExecContext(ctx, `INSERT INTO go_epg_sources(station_id,kind,label,url,config,user_agent,enabled,priority,
-				refresh_seconds,declared,next_due,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)`,
+				refresh_seconds,declared,next_due,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				station, src.Kind, src.Label, src.URL, string(src.Config), src.UserAgent, src.Enabled, src.Priority, src.RefreshSeconds,
-				epgStamp(now), stamp, stamp)
+				declared, epgStamp(now), stamp, stamp)
 			if err != nil {
 				return err
 			}
@@ -333,8 +427,8 @@ func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGS
 				reset = `,etag='',last_modified='',content_sha256='',next_due='` + epgStamp(now) + `'`
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE go_epg_sources SET config=?,user_agent=?,enabled=?,priority=?,refresh_seconds=?,
-				declared=1,updated_at=?`+reset+` WHERE id=?`, string(src.Config), src.UserAgent, src.Enabled, src.Priority, src.RefreshSeconds,
-				stamp, id); err != nil {
+				declared=MAX(declared,?),updated_at=?`+reset+` WHERE id=?`, string(src.Config), src.UserAgent, src.Enabled, src.Priority, src.RefreshSeconds,
+				declared, stamp, id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE go_epg_programmes SET source_label=?,priority=? WHERE source_id=?`,
@@ -343,6 +437,10 @@ func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGS
 			}
 		}
 		keep[id] = true
+	}
+	if !declared {
+		// An import adds and updates sources but disables none.
+		return nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM go_epg_sources WHERE station_id=? AND declared=1`, station)
 	if err != nil {
@@ -368,4 +466,35 @@ func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGS
 		}
 	}
 	return nil
+}
+
+// StationDestinations lists the destinations the declared stations use, so
+// startup can check that each one is configured.
+func StationDestinations(specs []StationSpec) map[string]bool {
+	used := map[string]bool{}
+	for _, spec := range specs {
+		if spec.Archive != nil {
+			for _, name := range spec.Archive.Destinations {
+				used[name] = true
+			}
+		}
+	}
+	return used
+}
+
+// StationDeletesWithDestination reports whether a declared station deletes
+// day files or recordings after copying them to name.
+func StationDeletesWithDestination(specs []StationSpec, name string) bool {
+	for _, spec := range specs {
+		a := spec.Archive
+		if a == nil {
+			continue
+		}
+		for _, d := range a.Destinations {
+			if d == name && (a.DeleteRecordings || !a.KeepDayFiles) {
+				return true
+			}
+		}
+	}
+	return false
 }

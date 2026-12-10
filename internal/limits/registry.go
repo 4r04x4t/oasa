@@ -108,10 +108,6 @@ func (r *Registry) Pool(name string) *Pool {
 	return r.byName[name]
 }
 
-// TODO(merge): the S3 and FTP upload queues (storage-destinations) take a
-// slot from UploadPool(destination) around each upload and wrap the body
-// with UploadThrottle(destination).Reader; the Archive.org queue keeps its
-// own pacing and runs one upload at a time.
 // UploadPool is the pool of one upload destination, created on first use.
 // Archive.org always gets 1: its pacing rules allow one upload at a time per
 // account. S3 and FTP destinations get OASA_UPLOAD_PARALLEL.

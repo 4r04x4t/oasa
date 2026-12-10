@@ -278,15 +278,26 @@ func segmentFailure(ctx context.Context, db *sql.DB, stationID int64, path strin
 }
 
 // retentionRemoved returns the names of files in dir that retention has
-// deleted, so that recovery neither reports them missing nor indexes a file
-// whose removal was interrupted. Databases without the retention table (only
-// minimal test schemas) have none.
+// deleted or that were offloaded, so that recovery neither reports them
+// missing, indexes a file whose removal was interrupted, nor touches a
+// downloaded copy. Databases without these tables (only minimal test
+// schemas) have none.
 func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]bool, error) {
-	var tables int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='go_retention_deletions'`).Scan(&tables); err != nil {
-		return nil, err
+	var queries []string
+	for table, query := range map[string]string{
+		"go_retention_deletions": `SELECT filepath FROM go_retention_deletions WHERE substr(filepath,1,?)=?`,
+		"go_segment_offloads": `SELECT s.filepath FROM go_segment_offloads o JOIN segments s ON s.id=o.segment_id
+			WHERE substr(s.filepath,1,?)=?`,
+	} {
+		var tables int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&tables); err != nil {
+			return nil, err
+		}
+		if tables > 0 {
+			queries = append(queries, query)
+		}
 	}
-	if tables == 0 {
+	if len(queries) == 0 {
 		return nil, nil
 	}
 	dirs := []string{filepath.Clean(dir)}
@@ -296,22 +307,24 @@ func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]b
 	removed := make(map[string]bool)
 	for _, d := range dirs {
 		prefix := d + string(filepath.Separator)
-		rows, err := db.QueryContext(ctx, `SELECT filepath FROM go_retention_deletions WHERE substr(filepath,1,?)=?`, len(prefix), prefix)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var path string
-			if err := rows.Scan(&path); err != nil {
-				rows.Close()
+		for _, query := range queries {
+			rows, err := db.QueryContext(ctx, query, len(prefix), prefix)
+			if err != nil {
 				return nil, err
 			}
-			if filepath.Dir(path) == d {
-				removed[filepath.Base(path)] = true
+			for rows.Next() {
+				var path string
+				if err := rows.Scan(&path); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				if filepath.Dir(path) == d {
+					removed[filepath.Base(path)] = true
+				}
 			}
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return nil, err
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return removed, nil

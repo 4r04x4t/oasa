@@ -56,10 +56,7 @@ func (s *Server) renderTitleDay(ctx context.Context, station int64, day string, 
 		fmt.Fprintf(&b, "<p>%s</p>", html.EscapeString(about))
 	}
 	b.WriteString("<p>Times are observation times in UTC. A line with \"-\" marks a time without a title.</p>")
-	status, fileStatus := "local", "local"
-	if upload {
-		status, fileStatus = "uploading", "pending"
-	}
+	status, fileStatus := dayStatuses(upload, rule)
 	itemID := ""
 	if rule.Upload {
 		itemID = item
@@ -72,18 +69,24 @@ func (s *Server) renderTitleDay(ctx context.Context, station int64, day string, 
 	if err != nil {
 		return "", err
 	}
+	metaFiles, err := s.dayMetaFiles(ctx, station, day, dir, item, nil)
+	if err != nil {
+		return "", err
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM go_daily_archive_files WHERE station_id=? AND day=?`, station, day); err != nil {
+	if err := s.replaceDayFiles(ctx, tx, station, day); err != nil {
 		return "", err
 	}
-	now := s.clock().Format(time.RFC3339Nano)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO go_daily_archive_files(id,station_id,day,kind,item_id,filename,path,sha256,size_bytes,
-		title,description,status,created_at,updated_at) VALUES(?,?,?,'notes',?,?,?,?,?,?,?,?,?,?)`,
-		"day-"+random, station, day, itemID, filepath.Base(path), path, sum, size, title, b.String(), fileStatus, now, now); err != nil {
+	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: "day-" + random, StationID: station, Slug: slug, Day: day, Kind: "notes",
+		ItemID: itemID, Filename: filepath.Base(path), Path: path, SHA256: sum, Size: size, Title: title, Description: b.String(),
+		Status: fileStatus}, rule, s.clock()); err != nil {
+		return "", err
+	}
+	if err := s.insertDayMetaFiles(ctx, tx, metaFiles, station, day, slug, rule, itemID, fileStatus, title); err != nil {
 		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_days SET item_id=? WHERE station_id=? AND day=?`, itemID, station, day); err != nil {

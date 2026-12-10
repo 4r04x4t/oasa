@@ -30,3 +30,17 @@ services:
       - {key: OASA_ARCHIVE_SECRET_KEY, type: SECRET, value: "set in the control panel"}
       - {key: OASA_ADMIN_ID, type: SECRET, value: "16 characters"}
       - {key: OASA_ADMIN_PASSWORD, type: SECRET, value: "at least 12 characters"}
+      # Disk-less setup (see README "Without a disk"): a private S3
+      # destination, encrypted database backups restored at startup and
+      # segment offload with local deletion.
+      # - {key: OASA_S3_ENDPOINT, value: "https://REGION.digitaloceanspaces.com"}
+      # - {key: OASA_S3_BUCKET, value: "oasa-private"}
+      # - {key: OASA_S3_ACCESS_KEY, type: SECRET, value: "set in the control panel"}
+      # - {key: OASA_S3_SECRET_KEY, type: SECRET, value: "set in the control panel"}
+      # - {key: OASA_BACKUP_DESTINATION, value: s3}
+      # - {key: OASA_BACKUP_KEY, type: SECRET, value: "at least 32 characters"}
+      # - {key: OASA_BACKUP_INTERVAL, value: 1h}
+      # - {key: OASA_RESTORE_FROM, value: s3}
+      # - {key: OASA_OFFLOAD_DESTINATION, value: s3}
+      # - {key: OASA_OFFLOAD_DELETE_LOCAL, value: "true"}
+      # - {key: OASA_OFFLOAD_LOCAL_KEEP, value: 15m}

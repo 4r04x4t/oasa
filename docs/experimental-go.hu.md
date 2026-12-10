@@ -248,6 +248,11 @@ A forrásokat típus, cím és felirat alapján párosítja; a listából kivett
 csak kikapcsolódik, az adásai megmaradnak. Az `<OASA_STORAGE>/epg` mappa
 (XMLTV-fájlok) egyik mentésnek sem része.
 
+Lemez nélküli konténerekhez a környezetben megadott célhelyet érdemes
+adatbázis-mentéssel, induláskori visszaállítással és a helyi példányokat
+törlő szegmens-tárolással együtt használni; lásd
+[Biztonsági mentés és távoli tárolás](#biztonsági-mentés-és-távoli-tárolás).
+
 ### Ingyenes üzemeltetés
 
 A [deploy/FREE-HOSTING.md](../deploy/FREE-HOSTING.md) összehasonlítja az
@@ -277,6 +282,192 @@ felhasználó jelszavát is módosítja. Visszalépéshez az előzetes adatbázi
 más helyre másolás önmagában nem írja át ezeket. Az eredeti útvonalakat
 őrizze meg, és az áthelyezést külön ellenőrizze, mielőtt a régi adatokat
 eltávolítaná. Ne támaszkodjon a Go zárolásra biztonsági mentésként.
+
+Folyamatos védelemként az OASA maga is készíthet titkosított
+adatbázis-mentést, és induláskor visszaállíthatja; a felvételeket csak a
+szegmensek távoli tárolásával együtt védi. Lásd
+[Biztonsági mentés és távoli tárolás](#biztonsági-mentés-és-távoli-tárolás).
+
+## Biztonsági mentés és távoli tárolás
+
+Az OASA magától is mentheti az adatbázisát, és minden rögzített szegmenst
+az indexelés után azonnal privát célhelyre másolhat. Mindkettő a
+[Privát másolatok](#privát-másolatok-s3-és-ftp) alatt beállított S3 vagy FTP
+célhelyet használja (`s3` vagy `ftp`); semmi sem lesz nyilvános. Állapot:
+Állomások → Biztonsági mentés és távoli tárolás (adminoknak), a
+`/api/health` `backup_status`, `offload_status` és `offload_pending` mezői,
+a webes felület állapotsora, a `/backups` Telegram-parancs és a riasztási
+csevegésekbe küldött riasztások.
+
+Egy célhely-előtagot (`OASA_S3_PREFIX` vagy az FTP-mappa) csak egy
+OASA-telepítés használhat: a régi mentések törlése és az újraindexelés
+mindent a sajátjának tekint a `backups/` és a `segments/` alatt. A tároló
+maradjon privát; az OASA sosem állít be nyilvános ACL-t, de egy
+tárolószabály ettől még nyilvánossá teheti az objektumokat.
+
+Ezeket a funkciókat csak folyamaton belüli ál-S3 és ál-FTP szerverekkel
+teszteltük, valódi szolgáltatóval nem.
+
+### Adatbázis-mentés
+
+| Beállítás | Alapérték | Jelentés |
+|---|---|---|
+| `OASA_BACKUP_DESTINATION` 🔒 | üres (ki) | `s3` vagy `ftp` |
+| `OASA_BACKUP_KEY` 🔒 | – | titkosítási jelmondat, legalább 32 karakter |
+| `OASA_BACKUP_INTERVAL` | `6h` | 15m és 168h között |
+| `OASA_BACKUP_KEEP` 🔒 | `7` | a célhelyen megtartott mentések, 2 és 365 között |
+| `OASA_BACKUP_ON_SHUTDOWN` | `true` | mentés leálláskor, lehetőség szerint |
+
+A mentés online SQLite-pillanatkép (`VACUUM INTO`, a felvétel közben
+folytatódik), gzip-pel tömörítve és AES-256-GCM-mel, 1 MiB-os darabokban
+titkosítva; a kulcs az `OASA_BACKUP_KEY`-ből PBKDF2-SHA-256-tal (600 000
+kör) készül. A csonkolt, átrendezett vagy módosított mentést elutasítja. A
+mentés **mindig** titkosított, mert az adatbázis jelszó-hasheket, a
+beállítások oldalon mentett titkos adatokat (Telegram, Archive.org, S3, FTP)
+és a megosztási tokenek hasheit tartalmazza. **Ha a kulcs elvész, a
+mentések használhatatlanok**: tartson róla másolatot az OASA-n kívül
+(jelszókezelőben vagy a platform titoktárában). Rövid vagy üres kulccsal az
+OASA nem indul el.
+
+Az objektum neve `backups/oasa-ÉÉÉÉHHNNTÓÓPPMMZ.sqlite.gz.enc`; mellé kerül
+a `backups/oasa-….config.json`, a titkos adatok nélküli beállításexport
+(lásd [Beállítások exportja és importja](#beállítások-exportja-és-importja)),
+amely kulcs nélkül is olvasható. Feltöltés után a példányt ellenőrzi (méret
+és ellenőrzőösszeg, FTP-n visszaolvasás). Változatlan adatbázist nem tölt
+fel újra (a futás „változatlan, nincs feltöltve” jelzést kap). Minden
+ellenőrzött mentés után az `OASA_BACKUP_KEEP` feletti legrégebbieket a
+beállításexportjukkal együtt törli; más objektumhoz nem nyúl, és azt a
+mentést, amelyből az adatbázist visszaállították, 24 órán át megtartja.
+
+Mentés készül az időközönként, kérésre (Állomások → Biztonsági mentés és
+távoli tárolás → Mentés most, vagy Telegram-adminoknak `/backup`) és az
+OASA leállásakor (beállítás-újraindításkor nem, és akkor sem, ha az utolsó
+mentés 5 percnél frissebb; legfeljebb 20 másodperc, ezért rövid leállítási
+idejű platform megszakíthatja). Egy mentéshez az adatkönyvtárban nagyjából
+az adatbázis kétszeresének megfelelő szabad hely kell
+(`<OASA_STORAGE>/.backup`, minden induláskor kiürül); memóriában tárolt
+konténer-fájlrendszeren ez a memóriából fogy. Két egymást követő sikertelen
+mentés, vagy az időköz kétszeresén belül elmaradt mentés egy riasztást küld;
+a helyreállás egy újabbat.
+
+A mentés csak az adatbázist tartalmazza: címeket, állomásokat,
+beállításokat, szabályokat, az archívum indexét és a feladatok állapotát. A
+felvételeket csak a szegmensek távoli tárolása védi; a részletekhez, a helyi
+napi fájlokhoz és a `<OASA_STORAGE>/epg` mappához (XMLTV-fájlok) napi
+archívum-célhely vagy privát másolat kell, hogy túléljék a lemez elvesztését.
+
+### Visszaállítás induláskor
+
+Az `OASA_RESTORE_FROM` (csak környezeti változó) induláskor visszaállít:
+
+- `s3` vagy `ftp`: a legújabb mentést;
+- `s3:backups/oasa-20261210T060000Z.sqlite.gz.enc`: azt a mentést;
+- `s3:config` vagy egy `.config.json` kulcs: csak a beállításokat, egy új
+  adatbázisba importálva (állomások, szabályok, beállítások; előzmények
+  nélkül).
+
+Csak akkor lép működésbe, ha a `<OASA_STORAGE>/data.db` hiányzik vagy üres;
+meglévő adatbázist sosem cserél le, és adatbázis nélküli `data.db-wal` vagy
+`-shm` fájl esetén nem indul el. A célhelyet a környezetben kell beállítani
+(`OASA_S3_*` vagy `OASA_FTP_*`), és az `OASA_BACKUP_KEY`-nek is a
+környezetben kell lennie, mert a mentett beállítások a visszaállítás előtt
+nem érhetők el. A mentést visszafejti, `PRAGMA integrity_check`-kel
+ellenőrzi és a helyére teszi; a saját mentési sorát ellenőrzöttnek jelöli,
+felvesz egy „visszaállítva” sort, és sorba állítja a távoli tároló
+újraindexelését.
+
+Ha a célhelyen nincs mentés, a naplóba írja, hogy nem talált mentést, és új
+adatbázissal indul. Minden más hibát (hálózat, rossz kulcs, sérült fájl)
+legfeljebb 10 percig újrapróbál, utána az indulás meghiúsul és a folyamat
+kilép; amíg vannak mentések, sosem hoz létre üres adatbázist, így a későbbi
+mentések sem törölhetik a jókat.
+
+Ugyanazt az `OASA_STORAGE` útvonalat használja, mint korábban: az
+adatbázisban a szegmensek útvonala abszolút (eltérés esetén figyelmeztetést
+naplóz). Lemez nélküli újraindításkor elvesznek az utolsó mentés óta
+rögzített ICY-metaadatok, a Telegram-állapot, a munkamenetek és a
+beállításváltozások; távoli tárolással a mentés utáni felvételek az
+újraindexeléssel visszakerülnek. Felhőben `OASA_BACKUP_INTERVAL=1h` ajánlott.
+
+Kézi visszaállítás: állítsa le az OASA-t, tegye félre a `data.db`,
+`data.db-wal` és `data.db-shm` fájlokat, és indítsa el egyszer
+`OASA_RESTORE_FROM=s3` (vagy `s3:backups/oasa-….sqlite.gz.enc`) értékkel.
+
+### Szegmensek távoli tárolása
+
+| Beállítás | Alapérték | Jelentés |
+|---|---|---|
+| `OASA_OFFLOAD_DESTINATION` 🔒 | üres (ki) | `s3` vagy `ftp` |
+| `OASA_OFFLOAD_BACKFILL` | `false` | a bekapcsolás előtt rögzített szegmenseket is feltölti |
+| `OASA_OFFLOAD_DELETE_LOCAL` 🔒 | `false` | az ellenőrzött helyi példányok törlése |
+| `OASA_OFFLOAD_LOCAL_KEEP` | `1h` | a szegmens vége után ennyi ideig marad helyben, 0s és 720h között |
+| `OASA_OFFLOAD_CACHE` | `1GiB` | hely az újra letöltött szegmenseknek, legalább 64MiB |
+| `OASA_OFFLOAD_DELETE_REMOTE` 🔒 | `false` | távoli példányok törlése, amikor a megőrzés vagy a napi archívum felvételt töröl |
+
+Minden lezárt vagy mentett szegmens az indexelés után azonnal, a rögzítőtől
+függetlenül (hibás célhely sosem zavarja a felvételt) ide másolódik:
+`segments/<slug>/ÉÉÉÉ/HH/NN/<UTC kezdet>_<ezredmásodperc>_<f|s>_<sha256>.<kit>`
+(UTC napok, más időzónájú állomásoknál is). A SHA-256 előbb a helyi fájlból
+készül; a példányt méret és ellenőrzőösszeg (S3) vagy visszaolvasás (FTP)
+alapján ellenőrzi. Hálózati hibánál a végtelenségig újrapróbál (1 perctől 1
+óráig növekvő várakozással), közben a helyi példány megmarad; a feltöltés
+előtt megváltozott helyi fájl sikertelen lesz. Csak a bekapcsolás után
+rögzített szegmensek kerülnek fel, hacsak nem `OASA_OFFLOAD_BACKFILL=true`,
+amely az egész archívumot feltölti – ez sokáig tarthat és kérésköltséggel
+jár.
+
+`OASA_OFFLOAD_DELETE_LOCAL=true` esetén (tartós tárhely nélküli
+szerverekhez) az ellenőrzött helyi példány a szegmens vége után
+`OASA_OFFLOAD_LOCAL_KEEP` idővel törlődik, összeomlásbiztos lépésekben, a
+távoli példány újbóli ellenőrzésével. A példány megmarad, amíg befejezetlen
+részlet vagy átirat, Archive.org-szegmensfeltöltés, befejezetlen privát
+másolat vagy a napi archívum által még el nem készített nap igényli, vagy
+amíg lejátsszák vagy exportálják.
+
+A csak távol tárolt szegmensek az idővonalon (a szegmenslista „Tárolás”
+oszlopa: helyi, távoli vagy letöltve) és az indexben maradnak. Lejátszás,
+részlet, napi archívum, átirat és Archive.org- vagy privát feltöltés előtt
+az eredeti helyükre töltődnek vissza, eredeti ellenőrzőösszeggel és
+módosítási idővel, egyszerre legfeljebb kettő. A böngészőt sosem irányítja a
+tárolóhoz. A letöltött példányok egy óra után vagy az `OASA_OFFLOAD_CACHE`
+túllépésekor törlődnek. A régi hang lejátszása és exportálása ezért
+adatforgalmi és kérésköltséggel jár a szolgáltatónál; sok lejátszáshoz
+ingyenes kimenő forgalmú szolgáltató ajánlott. Az OASA-n kívül törölt
+objektum szegmense lejátszhatatlan, amíg a megőrzés el nem távolítja.
+
+A megőrzés és a napi archívum felvételtörlése a csak távol tárolt
+szegmenseket is törli. Távoli példányaik megmaradnak és „megtartva”
+állapotúak, hacsak nem `OASA_OFFLOAD_DELETE_REMOTE=true`; ekkor a távoli
+tárolás feldolgozója törli őket, újrapróbálással. Összeomlás utáni
+helyreállításkor a távol tárolt fájlokat kihagyja.
+
+Visszaállítás után és kérésre (Újraindexelés a távoli tárhelyről,
+legfeljebb 400 nappal korábbi kezdőnappal) az OASA naponként listázza a
+célhelyet az utolsó ismert feltöltés napjától (vagy a visszaállítás előtti
+második naptól), és a visszaállított adatbázisból hiányzó szegmensekhez
+indexsorokat vesz fel a `<recordings>/<slug>/offloaded/` alatt.
+
+### Beállítások exportja és importja
+
+A Beállítások → Beállítások exportálása és importálása (adminoknak), a
+`/config` Telegram-parancs (adminoknak, csak privát csevegésben) és az
+offline `oasa config export [--include-secrets]` és
+`oasa config import FÁJL [--dry-run]` parancs JSON-dokumentumot
+(`{"oasa_config":1,...}`) exportál a beállítások oldalon mentett
+beállításokkal és minden állomással: beállításai, további adásfolyamai
+(`parent`, `stream_label`), napi archiválási szabálya
+(`rights_confirmed_at`-tel), műsorforrásai, megőrzése
+(`{"days":30,"enabled":true}`) és felvételi szándéka. A `stations` tömb
+változtatás nélkül használható `OASA_STATIONS`-ként. A titkos adatok csak a
+jelenlegi jelszóval kérve kerülnek bele; az ilyen fájl jelölése
+`"contains_secrets": true`, és a felület figyelmeztet.
+
+Az importálás előbb előnézetet mutat (a változó beállítások, állomások és
+szabályok), majd a jelenlegi jelszóval alkalmazható. Létrehoz és frissít;
+állomást, felvételt vagy fájlt sosem töröl, és az importált műsorforrások
+nem lesznek deklaráltak. A beállítások ugyanazon az ellenőrzésen mennek át,
+mint a beállítások oldalon, és alkalmazásuk után lépnek érvénybe; az
+ismeretlen kulcsokat elutasítja.
 
 ## Idővonal, rögzítés és megosztás
 
@@ -1913,16 +2104,167 @@ feltöltés állomásonként választható többlet.
   metaadatokban) megy át, mint a többi feltöltés. Bekapcsolásához
   Archive.org kulcsok és jognyilatkozat kell; ezt a megerősítés idejével
   tároljuk, és minden mentésnél újra meg kell adni, ha a feltöltés be van
-  kapcsolva.
-- **Helyi példányok:** a napi archívum a felvételeket sosem módosítja és nem
-  törli; a megőrzési szabályok továbbra is érvényesek. A megőrzés a nap
-  összeállításáig megtartja a nap felvételeit. Az összeállított napi fájlok az
-  `exports/daily/<állomás>/` könyvtárban maradnak és a webes felületről
-  letölthetők; „A napi fájlok törlése, miután az Archive.org igazolta őket”
-  beállítással mindkét fájl igazolása után törlődnek.
+  kapcsolva. A jognyilatkozat csak ehhez a nyilvános feltöltéshez kell.
+- **Privát másolatok:** minden szabály a napi fájlokat a beállított
+  [S3-tárolóba vagy FTP-kiszolgálóra](#privát-másolatok-s3-és-ftp) is
+  másolhatja („Minden nap másolása az S3-tárolóba (privát)”, „Minden nap
+  másolása az FTP-kiszolgálóra (privát)”), az Archive.org mellett vagy helyett.
+  Egy nap addig `uploading`, amíg az Archive.org (ha be van kapcsolva) és
+  minden kiválasztott célhely igazolta a másolatát.
+- **Helyi példányok:** a napi archívum a felvételeket sosem módosítja, és
+  csak akkor törli, ha a szabály ezt kéri (lásd lent); a megőrzési szabályok továbbra is érvényesek. A megőrzés
+  a nap összeállításáig megtartja a nap felvételeit. Az összeállított napi
+  fájlok az `exports/daily/<állomás>/` könyvtárban maradnak és a webes
+  felületről letölthetők. „A napi fájlok törlése, miután minden kiválasztott
+  célhely igazolta őket” és „A nap felvételeinek törlése is…” csak azután
+  működik, hogy minden kiválasztott célhely (Archive.org és a privát
+  másolatok) igazolta a másolatát, és csak ha minden privát másolatot
+  ellenőrzőösszeggel vagy visszaolvasással igazoltunk; egy csak méret alapján
+  ellenőrzött másolat mindent megtart (a nap ezt mutatja: „Nincs törölve: egy
+  másolatot csak méret alapján igazoltunk”). Bármelyik törlési lehetőség
+  bekapcsolásához a jelenlegi jelszó kell.
 - **Állapotok:** `pending`, `rendering`, `local` (kész, nincs feltöltve),
-  `uploading`, `verified`, `empty`, `failed` és `skipped`. A sikertelen, üres
-  vagy kihagyott nap újrapróbálható; a várakozó vagy sikertelen nap kihagyható.
+  `hourly` (órarészek folyamatban), `uploading`, `updating` (igazolt, későbbi
+  fájlok úton), `verified`, `empty`, `failed` és `skipped`. A részek állapota
+  `detected`, `pending`, `rendering`, `rendered`, `verified`, `empty` vagy
+  `failed`; a fájlok lehetnek `superseded` (régebbi változat),
+  `skipped_duplicate` vagy `conflict` állapotúak is. A sikertelen, üres vagy
+  kihagyott nap újrapróbálható, és az az igazolt nap is, amelynek fájlja,
+  része vagy leírása sikertelen; a várakozó, sikertelen vagy óránkénti nap
+  kihagyható. Az újrapróbálás igazolt fájlt sosem tölt fel újra: a változatlan
+  helyi példányú sikertelen fájlokat sorba állítja, a sikertelen részeket
+  újra összeállítja; teljesen csak az a nap készül újra, amelynek egyetlen
+  fájlja sincs az Archive.org-on. A befejezetlen és sikertelen
+  privát másolatok helyére újak kerülnek, igazolt privát másolatot viszont
+  sosem írunk felül: azonos tartalomnál megmarad, eltérőnél
+  `<név>.r2<kiterjesztés>` (r3, …) néven készül másolat. Amíg a nap egy
+  másolata feltöltés vagy törlés alatt áll, az újrapróbálás nem lehetséges.
+
+#### Feltöltött napok naprakészen tartása
+
+„Az Archive.org cím és leírás naprakészen tartása” (`update_metadata`
+szabálybeállítás; meglévő szabályoknál kikapcsolva, újaknál előre bejelölve)
+mellett az OASA a nemrég feltöltött napok címét és leírását az
+összeállításkor eltárolt felépítésből (részenkénti elrendezés) és az azóta
+történt változásokból építi újra: új vagy javított címek, műsorok, később
+hozzáadott leiratok és előkerült hang, az állomás neve és leírása. A
+változást a kívánt cím, leírás, dátum és tárgyszavak SHA-256 értékének és a
+legutóbb közzétettnek az összevetése jelzi; a közzétett állapotot naponként
+egyszer olvassuk be az Archive.org-ról. Változatlan leírású napot sosem
+írunk. Az írás az Archive.org Metadata Write API-n át, ugyanazokkal az S3
+kulcsokkal, csökkentett prioritással (`X-Accept-Reduced-Priority`) történik,
+ütemezve: percenként legfeljebb egy írás, gördülő 24 óránként
+`OASA_ARCHIVE_METADATA_LIMIT` írás (alapértelmezés 50; `0` kikapcsolja, az
+ilyen napok „nem frissül automatikusan” állapotot mutatnak), elemenként
+óránként egy, és csak 15 perccel az utolsó változás után. `429` válasznál a
+`Retry-After` számít; más hibánál a várakozás exponenciálisan nő (legfeljebb
+6 óra), 8 próbálkozás után feladja. A napokat `OASA_ARCHIVE_UPDATE_DAYS`
+napig tartjuk naprakészen (alapértelmezés 14, `0` kikapcsolja). Egy nap
+„Frissítés” gombja vagy a bot `/refresh ID DÁTUM` parancsa (adminoknak)
+újra ellenőrzi az elemet és azonnal ír, a szabálybeállítástól függetlenül,
+de a percenkénti időközön és a 24 órás korláton belül. Az állomás helyének
+változása egy feltöltött napot csak kifejezett frissítéskor ír át. Az e
+verzió előtt feltöltött napok felépítését a jelenlegi felvételekből csak
+pontos egyezés esetén állítjuk helyre; különben „nem frissül automatikusan”.
+
+#### Utólagos kiegészítések
+
+- **Leiratok** (`late_transcripts`): a nap elkészült leiratai
+  `ELEM-transcript.txt` (UTC idő, fájl, pozíció, szöveg) és hangfájlonként
+  egy SRT-felirat formájában kerülnek az elembe, a fájlhoz viszonyított
+  időkkel. A hézagokba eső sorok kimaradnak, számukat jelezzük. Ezek a fájlok
+  a hanghoz hasonlóan **nyilvánosak**, és a leirat bármit tartalmazhat, ami
+  adásban elhangzott.
+- **Előkerült hang** (`late_audio`): a feltöltés után indexelt (mentett vagy
+  importált) felvételek, amelyek a nap hézagait töltik ki, `ELEM-late01.kit`
+  … `late20` fájlként kerülnek az elembe, ha legalább 10 másodpercet adnak,
+  és ugyanez az elrendezés 30 perc múlva is látszik. A feltöltött napi fájlt
+  sosem cseréljük. Amíg kiegészítés lehetséges (igazolás után
+  `OASA_ARCHIVE_UPDATE_DAYS` napig), a megőrzés megtartja az ilyen napok
+  hézagaiba eső felvételeket.
+- **Változatok:** a jegyzetek LATE ADDITIONS vagy FURTHER FILES résszel
+  bővülnek; a megváltozott jegyzet- vagy leiratfájl ugyanazzal a névvel,
+  `x-archive-keep-old-version` fejléccel töltődik fel újra, így az Archive.org
+  az elem előzményeiben megtartja a korábbit. Helyben a változatok
+  `…-notes.r2.txt` stb. néven állnak. Futó kiegészítésekkel a nap
+  `updating`; ha egy kiegészítés sikertelen, a nap megjegyzéssel visszatér
+  `verified` állapotba, így a megőrzést nem akadályozza.
+
+#### Óránkénti feltöltés
+
+„Feltöltés: Óránként, a nap elemébe” (`period: hour`, feltöltés kell hozzá)
+mellett minden lezárult UTC-óra `ELEM-hÓÓ.kit` néven, derive nélkül kerül a
+nap `ELŐTAG-ÉÉÉÉHHNN` elemébe, az óra vége után `OASA_ARCHIVE_HOUR_GRACE`
+idővel (alapértelmezés `15m`). Egész napos fájl nem készül. Közben a leírás
+ezt mutatja: „Recording in progress: N of 24 hours uploaded”. Ha mind a 24
+óra kész és letelt az `OASA_ARCHIVE_DAILY_GRACE`, következik a jegyzetfájl
+(derive-val) és egy végleges leírásírás, kikapcsolt `update_metadata`
+mellett is. A felvétel nélküli órák hézagként szerepelnek; egy óránkénti nap
+„Kihagyás” gombja feladja a hátralévő órákat és lezárja a napot.
+
+#### Törlés óránkénti feltöltésnél és utólagos kiegészítéseknél
+
+„A napi fájlok törlése…” minden órafájlt az óra igazolása után töröl. „A
+nap felvételeinek törlése is…” csak az igazoltan feltöltött részekben
+szereplő szegmenseket törli: az órahatáron átnyúló szegmens mindkét óra
+igazolására vár, az előkerült szegmens a saját kiegészítésére, az
+összeállítás után indexelt (fel nem töltött) felvételek pedig megmaradnak.
+Az e verzió előtt feltöltött napokra a korábbi szabály érvényes. A törléshez
+továbbra is `OASA_RETENTION_DELETE` kell, és bármelyik törlési lehetőség
+bekapcsolásához, illetve törlés mellett óránkénti feltöltésre váltáshoz a
+jelenlegi jelszó szükséges.
+
+#### Archive.org ütemezés és ismétlődések
+
+Minden Archive.org-hívás egyetlen feldolgozón, egyenként fut, egy sorban a
+napi fájlok, részletek, szegmensek, változatok és kiegészítések számára:
+
+- Minden feltöltés előtt `check_limit` kérdezés; ha az Archive.org túlterhelt
+  vagy az ellenőrzés hibázik, a feltöltés vár (legfeljebb kb. egy órát, utána
+  megpróbálja).
+- `503 SlowDown` és `429` esetén a fájl visszakerül várakozóba, 30
+  másodpercről 30 percig duplázódó várakozással (szórással, legalább a
+  `Retry-After` idejéig); semmi sem lesz bizonytalan. Az `503 … spam` válasz
+  sikertelenné teszi a fájlt, automatikusan nem próbálkozik újra (írjon az
+  info@archive.org címre). `401`/`403` az egész sort szünetelteti, amíg a
+  kulcsok nem változnak vagy egy admin nem folytatja
+  (`POST /api/archiveorg/resume`). Más `4xx` válasz sikertelenné teszi a
+  fájlt.
+- `OASA_ARCHIVE_MIN_INTERVAL` (alapértelmezés `30s`) két feltöltés között,
+  `OASA_ARCHIVE_ITEM_SPACING` (alapértelmezés `2m`) ugyanannak az elemnek két
+  írása között, `OASA_ARCHIVE_DAILY_FILE_CAP` (alapértelmezés 1000,
+  legfeljebb 4500, az Archive.org feltöltőnkénti napi 5000 fájlja alatt)
+  fájl UTC naponként.
+- Egy köteg elemenként csak az utolsó fájlnál kér derive-ot (a többin
+  `x-archive-queue-derive: 0`); az elem első feltöltése viszi az
+  `x-archive-size-hint` fejlécet és az elem metaadatait, a már létező elembe
+  töltött fájlok metaadat-fejléc nélkül mennek. Minden kérés User-Agentje
+  `oasa-archiver/1.0`.
+- Az igazolás minden fájlt 30 másodperc, majd 1, 2, 5, 15 és 30 perc után,
+  azután óránként ellenőriz; 24 óra után igazolatlanként sikertelen lesz, és
+  kézzel újrapróbálható. A sor állapota (`next_allowed_at`, ok) a
+  `GET /api/archiveorg/jobs` és a `GET /api/daily-archive` válaszában van.
+- **Nincs kettőzés:** egy elem első feltöltése előtt az OASA beolvassa az
+  elemet. Az azonos nevű és MD5-ű fájlt feltöltés nélkül igazoltnak veszi; az
+  azonos nevű, eltérő tartalmú fájlt sosem írja felül, hanem `conflict`
+  állapotba teszi (egy admin `<név>.r2<kit>` néven feltöltheti vagy
+  kihagyhatja); a nem az OASA által ehhez az állomáshoz létrehozott, már
+  létező elembe nem ír. Minden feltöltés viszi az `oasa-source` (a stream URL
+  SHA-256-ja hitelesítő adatok, lekérdezés és töredék nélkül), `oasa-station`,
+  `oasa-start`, `oasa-end`, `oasa-coverage` és `oasa-audio-md5` mezőket. Egy
+  nap első feltöltése előtt az OASA megkeresi az azonos forrású elemeket
+  (scrape API, utána advancedsearch; 6 órás gyorsítótár): a teljesen meglévő
+  napot kihagyja, „már az Archive.org-on van” jelzéssel (a felvételek és a
+  napi fájlok ilyenkor csak egyező MD5 esetén törlődnek); a részben meglévő
+  napot a többi elemet a leírásában és az `oasa-overlaps` mezőben felsorolva
+  feltölti, kivéve, ha be van kapcsolva „A nap kihagyása, ha az
+  Archive.org-on 10%-nál kisebb rész kivételével már megvan” (`skip_partial`).
+  Az e adatbázis által igazoltan feltöltött napba eső részleteket és
+  szegmenseket helyben elutasítja („This audio is already on Archive.org”).
+  Hogy az egyéni mezők kereshetők-e, **nincs ellenőrizve**; a keresés csak
+  segédréteg, a garantált réteg az azonosító- és a helyi ellenőrzés, a
+  keresési hibát egyszer naplózzuk. Más eszközzel, e mezők nélkül feltöltött
+  másolatokat nem ismer fel.
 
 Korlátok: egy 128 kbit/s-os MP3 állomás egy napja változatlanul kb. 1,4 GB,
 FLAC-ként viszont nagyjából 8–10 GB, mert a FLAC a dekódolt 44,1 kHz-es
@@ -1931,8 +2273,495 @@ méret minőségjavulás nélkül. Veszteséges adóknál a „Rögzített kodek
 változatlanul” a takarékos választás; a FLAC veszteségmentes vagy
 tömörítetlen forráshoz való. Ennek megfelelően tervezze a tárhelyet és a
 feltöltési mennyiséget. Az összeállítás egyszer dekódolja a
-teljes napot. Fejlesztés közben valódi napi Archive.org feltöltés nem
-történt.
+teljes napot. Fejlesztés közben valódi napi Archive.org feltöltés,
+metaadat-írás, check_limit vagy keresés nem történt: a Metadata Write API
+részleteit (űrlapkulcsok, a „no changes” válasz), az `oasa-*` mezők
+kereshetőségét és azt, hogy az Archive.org mit kezd a későbbi feltöltések
+metaadat-fejléceivel, a nyilvános dokumentáció alapján valósítottuk meg, és
+csak hamisított szolgáltatással teszteltük.
+
+### Archívumindexek
+
+Az `OASA_ARCHIVE_INDEXES` beállítással (Tárhely csoport, alapból be) az OASA
+egyszerű, újrahasználható fájlokban írja le az archívumát. Kikapcsolva az
+alábbiak egyike sem készül; a már megírt fájlok megmaradnak.
+
+**Napi metaadatfájlok.** Minden archivált nap mellé
+(`<exports>/daily/<slug>/`, a nap alapnevével, pl. `PREFIX-20260301`) ezek
+kerülnek:
+
+- `<alapnév>-tracks.json`: az UTC-nap minden címváltása kezdettel és véggel
+  (UTC), fájllal és pozícióval az archivált hangban (null, ha nem rögzült),
+  nyers szöveggel, előadóval, címmel, URL-lel, forrással (`icy`, `id3`, …) és
+  a villódzás, cím nélküli, figyelmen kívül hagyott és késői jelzővel;
+- `<alapnév>.cue`: CUE-lap a napi fájlhoz (óránkénti napnál az órafájlokhoz),
+  címenként TITLE és PERFORMER mezővel, ott indexelve, ahol a hangja kezdődik,
+  minden hézag `REM GAP` megjegyzésként;
+- `<alapnév>-programmes.json` és `<alapnév>-guide.xmltv` (a nap adásai
+  XMLTV-ben), csak ha a műsorújság ismer adást azon a napon. Az Archive.org
+  által fenntartott `<azonosító>_meta.xml` és `_files.xml` neveket soha nem
+  használja.
+
+A csak címeket gyűjtő állomások ugyanezeket a fájlokat kapják hang nélkül
+(CUE-lap és pozíciók nélkül). A fájlok `meta` fajtájú napi fájlok: ugyanazon
+az ütemezett soron kerülnek a nap Archive.org elemébe és a nap S3/FTP
+előtagja alá, és a webes felületen a nap fájljai között látszanak (a
+Telegram `/day` parancs nem küldi őket). A naprakészen tartott napoknál
+(`update_metadata` vagy Frissítés) a fájlok újraépülnek, és egy megváltozott
+fájl csak akkor kerül fel új változatként, ha a tartalma változott; az
+Archive.org megtartja az előzőt. A frissítés előtt archivált napok utólag
+nem kapják meg őket.
+
+**Címkék.** A FLAC napi fájlok Vorbis-megjegyzéseket, az MP3 napi fájlok
+ID3v2.4 címkéket kapnak: cím, állomás (előadó és album), dátum, helyszín, a
+forráscím felhasználónév, jelszó, lekérdezés és töredék nélkül, valamint a
+„Recorded by OASA” megjegyzés. Az FFmpeg újrakódolás nélkül egy ideiglenes
+fájlba másolja a hangot, a másolat ellenőrzése (ugyanaz a kodek és hossz,
+megvannak a címkék) után ez kerül az eredeti helyére, még az ujjlenyomat
+számítása előtt, így egy már igazoltan feltöltött fájl sosem változik. Az
+órafájlok, az utólagos kiegészítések és a FLAC vagy MP3 részletek ugyanezeket
+a címkéket kapják. A nyers ADTS `.aac` és az Ogg/Opus fájlok címke nélkül
+maradnak; a jegyzet ekkor ezt írja: „Embedded tags: none”. Ha a címkézés nem
+sikerül, a fájl címke nélkül archiválódik, az okot a kiszolgálónapló írja le.
+
+**Állomás-archívumindex.** Minden állomás, amelynek van archivált tartalma
+vagy bekapcsolt napi szabálya, `index.json`, `index.csv` és `index.html`
+(szkript nélküli, statikus oldal) fájlt kap az `<exports>/index/<slug>/`
+mappában, mellé egy összesítő `<exports>/index/index.json` készül. Minden
+bejegyzés (nap, csak címeket tartalmazó nap, részlet) tartalmazza az
+állapotot, a helyi állapotot (`present`, `removed`, …), az Archive.org elem
+címét, az S3/FTP kulcsokat, a hosszt, a lefedettséget százalékban, a
+hézagokat, a formátumot, a méretet és az MD5-öt (az Archive.org-ra soha fel
+nem töltött fájlok MD5-je a háttérben, néhány fájlonként készül el). A
+fájlok legfeljebb 10 percenként épülnek újra, ha valami változott. A
+bejelentkezett felhasználók a `GET /api/stations/{id}/index.json`, `.csv`
+vagy `.html` címen nyithatják meg az aktuális indexet; a napi archívum
+szakasza a kiválasztott állomáshoz hivatkozik rájuk.
+
+**Indexek feltöltése.** A napi szabály „A nap metaadatfájljainak (számok,
+műsorok, CUE-lap) és az állomás archívumindexének feltöltése is” beállítása
+(`upload_indexes`, alapból be) szabályozza a funkció minden feltöltését.
+Bekapcsolva az állomásindex UTC naponként legfeljebb egyszer, és csak ha
+változott, oda kerül fel, ahová a szabály feltölt:
+
+- S3/FTP: `index/<slug>/index.json`, `.csv` és `.html`, az előző másolat
+  helyére; az összesítő `index/index.json` minden ilyen szabály által
+  használt célhelyre felkerül. Az összesítő index sosem kerül az
+  Archive.org-ra.
+- Archive.org: állomásonként egy elem, `<item_prefix>-index`, csak a
+  szabály jogosultsági megerősítésével jön létre. A napi elemekhez hasonlóan
+  **nyilvános**, ugyanazon az ütemezett soron megy, és beleszámít a napi
+  fájlkorlátba. Az OASA csak a saját indexfájljait írja bele (az újabb
+  változat megtartja a régit); egy nem az OASA által létrehozott, már létező
+  elembe nem ír.
+
+Kikapcsolva a metaadatfájlok helyben maradnak (nem tartják vissza a nap
+feltöltését), és index sem kerül fel.
+
+Korlátok: a CUE-lap a nap minden címét felsorolja; a 99-nél több címet
+tartalmazó vagy 99 percnél hosszabb nap túllépi a klasszikus CUE-korlátokat,
+és egyes lejátszók elutasítják. A részletekhez az index nem ad lefedettséget
+és hézagot. Az FTP egy azonos méretű indexfájlt csak akkor cserél le, ha a
+kiszolgáló engedi a meglévő fájlra való átnevezést. Az Archive.org indexelemet
+a valódi szolgáltatással nem próbáltuk ki; a többi Archive.org kódhoz
+hasonlóan csak utánzatokkal teszteltük.
+
+### Feltöltési áttekintés
+
+A „Feltöltések és Archive.org” szakasz (és a `GET /api/uploads/overview`)
+megmutatja, hová és milyen gyakran tölt fel az egyes állomás. Minden
+bejelentkezett felhasználó látja a csak olvasható áttekintést; az adminok a
+fiók részleteit is látják, és műveleteket is végezhetnek.
+
+- **Állomásonként:** a célhelyek (Archive.org, S3, FTP vagy „csak helyben”),
+  a gyakoriság (naponta, a beállított késleltetéssel az UTC-nap vége után;
+  óránként, az órás késleltetéssel minden óra után; részletek automatikus
+  feltöltése), a formátum és az elem-előtag, a leírás-, metaadat- és
+  indexfeltöltés, a törlési szabály, az utolsó ellenőrzött feltöltés, a
+  következő ütemezett feltöltés és a hibák száma. A következő feltöltés a
+  periódusból, a késleltetésből és a sor ütemezéséből adódik: ha a sor csak
+  később tölthet fel, az az időpont látszik „ütemezés” jelöléssel; szüneteltetett
+  sornál „szünetel”. A Szerkesztés gomb az állomás napi archív szabályát
+  nyitja meg.
+- **Sor:** várakozó, feltöltés alatti, ellenőrzésre váró (`staged`),
+  ellenőrizetlen (`uncertain`, egy megszakadt feltöltés kimenete ismeretlen)
+  és sikertelen feladatok; a következő engedélyezett feltöltés és oka; a mai
+  fájlok az `OASA_ARCHIVE_DAILY_FILE_CAP` korláthoz képest; és célhelyenként
+  a ma és az utolsó 30 napban elküldött adatmennyiség (az Archive.org-nál
+  minden elküldött PUT számít, S3-nál és FTP-nél az ellenőrzött másolatok).
+- **Fiók (adminok):** be vannak-e állítva az Archive.org kulcsok (az értékük
+  sosem), vár-e alkalmazásra mentett beállítás, az utolsó `check_limit`
+  eredménye (a korláton belül, felette, vagy sikertelen ellenőrzés; csak a
+  memóriában van, újraindítás után a következő feltöltésig üres), a
+  beállított privát másolati célhelyek, valamint Szüneteltetés/Folytatás. Az
+  admin által kért szünet addig tart, amíg egy admin folytatja, akkor is, ha a
+  kulcsok változnak; az elutasított kulcsok miatti szünet továbbra is
+  magától véget ér a kulcsok cseréjekor.
+- **Legutóbbi elemek** hivatkozással: `https://archive.org/details/<elem>`.
+- **Hibák** (részletek, szegmensek, napi fájlok, indexfájlok és privát
+  másolatok) Újra és Kihagyás gombbal (`POST /api/uploads/jobs/ID/retry|skip`).
+  Az Újra sosem tölti fel újra az ellenőrzött tartalmat; napi fájlnál a nap
+  sikertelen fájljait próbálja újra, mint a napi archívum Újra gombja. A
+  Kihagyás kihagyottnak jelöli a feladatot, és sosem töröl helyi adatot; a
+  kihagyott fájlú nap felvételei sosem törlődnek automatikusan, a kihagyott
+  privát másolat pedig sikertelen marad (így sosem enged helyi törlést), de
+  kikerül a listából.
+
+Az állomáslista ugyanezt jelvényként mutatja, például „Archive.org · naponta”
+vagy „S3 + Archive.org · óránként”, és minden állomásnál és kiegészítő
+streamnél van egy **Stream URL másolása** gomb. A vágólap API-val másol; ahol
+a böngésző ezt nem engedi (sima HTTP nem helyi címen), a címet kijelölve, csak
+olvasható mezőben mutatja, Ctrl+C-vel másolható. A `GET /api/stations`
+végponthoz hasonlóan minden bejelentkezett felhasználó használhatja.
+
+**Részletek.** Az Archive.org feltöltést végző napi szabály az állomás minden
+elkészült részletét is feltöltheti („Az állomás minden elkészült részletének
+feltöltése is”, `upload_clips` az `OASA_STATIONS` értékében és a beállítások
+exportjában). A részletek ugyanazon az ütemezett soron át a nyilvános havi
+`PREFIX-clips-YYYYMM` elembe kerülnek; az a részlet, amelynek hangja már egy
+ellenőrzött napi elemben van, nem kerül fel újra. Az Archive.org feltöltés
+kikapcsolása a részletek feltöltését is kikapcsolja.
+
+**Telegram.** A `/uploads` (minden engedélyezett felhasználó) felsorolja az
+állomások célhelyeit és gyakoriságát, a sort és a következő engedélyezett
+feltöltést, a fiók részletei nélkül. A `/stream ID` (minden engedélyezett
+felhasználó) kódként formázva küldi el a stream URL-t. Admin parancsok:
+
+- `/ia`: fiók és sor állapota, elküldött adatmennyiség és a legutóbbi hibák;
+- `/ia_station ID`: az állomás szabálya;
+- `/ia_set ID KULCS ÉRTÉK`, ahol a KULCS `upload` (on|off), `period`
+  (day|hour), `format` (auto|original|flac), `prefix`, `destinations` (az
+  `ia`, `s3`, `ftp` vesszővel elválasztott listája, vagy `none`), `indexes`
+  (on|off) vagy `clips` (on|off). A feltöltés bekapcsolásához (a
+  `destinations ia` és a `clips on` esetén is) előbb `/ia_confirm_rights ID`
+  szükséges: ez a nyilvános feltöltésre figyelmeztet, és egy „Megerősítem”
+  gombot küld, amely 5 percig, csak a kérő adminnak és csak abban a chatben
+  érvényes; megnyomása elmenti a jog megerősítését és bekapcsolja a
+  feltöltést (a szabályhoz elem-előtag kell). Törlési beállítás Telegramból
+  nem kapcsolható be; a válasz a webes felületre irányít, ahol jelszó kell.
+- `/ia_pause`, `/ia_resume`, `/ia_retry FELADAT`, `/ia_skip FELADAT` (a
+  feladatazonosítókat az `/ia` mutatja);
+- `/ia_keys HOZZÁFÉRÉSI TITKOS`: csak adminnal folytatott privát chatben, és
+  csak ha az `OASA_TELEGRAM_ALLOW_SECRETS` be van kapcsolva (érzékeny,
+  alapból ki). A bot előbb törli az üzenetet, majd ugyanazzal az
+  ellenőrzéssel webes beállításként menti a kulcsokat, törli őket a
+  bejövő sorából, és „mentve; alkalmazás után használható” választ ad; a
+  kulcsokat sosem ismétli meg és nem naplózza. Ha a beállítás ki van
+  kapcsolva, vagy csoportban, az üzenetet akkor is törli, és elmagyarázza,
+  hogyan állíthatók be a kulcsok a webes felületen. Nem admin `/ia_keys`
+  üzenetét a bot tárolás előtt elutasítja, így nem is törli. A kulcsok így
+  is áthaladnak a Telegram szerverein; inkább a webes felületet használja.
+- `/apply`: alkalmazza a mentett beállításokat, és az Alkalmazás gombhoz
+  hasonlóan újraindítja a workert (csak ha van várakozó változás).
+
+Korlátok: az áttekintés ugyanazt a helyi állapotot olvassa, mint az
+Archive.org kód többi része; a valódi Archive.org és Telegram szolgáltatással
+semmit nem próbáltunk ki (csak utánzatokkal, a `deleteMessage` hívást és a
+`/stream` kódformázását is beleértve). A Telegram megtagadhatja az üzenet
+törlését (például 48 óra után); ezt a hibát az üzenet nélkül naplózzuk.
+
+## Privát másolatok: S3 és FTP
+
+Az OASA a napi archívum fájljairól, a részletekről és a lezárt szegmensekről
+**privát** másolatot tarthat S3-kompatibilis tárolóban vagy FTP/FTPS
+kiszolgálón, az Archive.org mellett vagy helyett. Az OASA soha semmit nem tesz
+nyilvánossá: nem küld ACL-t, és nyilvános objektumra nincs lehetőség. Egy S3
+(`s3`) és egy FTP (`ftp`) célhely van; mindkettő a beállítások oldalon
+(„Tárolási célhelyek”) vagy a környezetben állítható be.
+
+| Beállítás | Jelentés |
+| --- | --- |
+| `OASA_S3_ENDPOINT` | A szolgáltatás HTTPS-címe útvonal nélkül. `http` csak loopback, privát vagy `localhost` címhez (helyi MinIO). |
+| `OASA_S3_REGION` | Aláírási régió; üresen a címből következik (lásd lent). |
+| `OASA_S3_BUCKET` | A tároló neve (3–63 kisbetű, szám, pont, kötőjel). |
+| `OASA_S3_PREFIX` | Minden objektumnév előtagja, alapból `oasa`. |
+| `OASA_S3_ACCESS_KEY`, `OASA_S3_SECRET_KEY` | Hitelesítő adatok (a felületen csak írhatók). |
+| `OASA_S3_ADDRESSING` | `auto` (pont nélküli tárolónál `*.amazonaws.com` esetén virtuális gazdagép, máshol útvonal stílus), `path` vagy `virtual`. |
+| `OASA_S3_STORAGE_CLASS` | Üresen a tároló alapértéke, vagy pl. `STANDARD_IA`. |
+| `OASA_S3_VERIFY` | `head` (méret és ellenőrzőösszeg a fejlécekből, letöltés nélkül) vagy `download` (minden másolat visszaolvasása). |
+| `OASA_FTP_URL` | `ftp://gép[:port]/mappa`, felhasználónév és jelszó nélkül. Az `ftps://` (implicit TLS) nem engedélyezett. |
+| `OASA_FTP_USER`, `OASA_FTP_PASSWORD` | Bejelentkezés (a jelszó csak írható). |
+| `OASA_FTP_TLS` | `explicit` (AUTH TLS, alapértelmezés) vagy `none` (sima FTP, titkosítatlan). |
+| `OASA_FTP_CERT_SHA256` | Önaláírt kiszolgálótanúsítvány SHA-256 ujjlenyomata (64 hexadecimális számjegy). |
+| `OASA_FTP_VERIFY` | `size` (alapértelmezés; sosem enged helyi törlést) vagy `download`. |
+| `OASA_DESTINATION_KBPS` | Feltöltési sávszélesség-korlát minden egyes S3- vagy FTP-feltöltésre külön, kbit/s-ban; `0`: nincs korlát. Az `OASA_UPLOAD_KBPS` az egy célhelyre irányuló összes feltöltést együtt korlátozza. |
+
+Az S3-hoz a cím, a tároló, a hozzáférési és a titkos kulcs együtt kell; az
+FTP-hez a cím, a felhasználó és a jelszó. A hitelesítő adatok az
+Archive.org és Telegram kulcsokhoz hasonlóan az adatbázisban vannak, így a
+`data.db` mentései is tartalmazzák őket.
+
+**Szolgáltatók.** Fejlesztés közben csak a programon belüli utánzatokat
+használtuk; valódi szolgáltatót nem teszteltünk.
+
+| Szolgáltató | Cím | Régió | Címzés |
+| --- | --- | --- | --- |
+| AWS S3 | `https://s3.<régió>.amazonaws.com` | a címből | auto (virtuális gazdagép) |
+| Cloudflare R2 | `https://<fiók>.r2.cloudflarestorage.com` | `auto` | auto (útvonal) |
+| DigitalOcean Spaces | `https://<régió>.digitaloceanspaces.com` | a címből | auto (útvonal) |
+| Backblaze B2 | `https://s3.<régió>.backblazeb2.com` | a címből | auto (útvonal) |
+| MinIO | `http://127.0.0.1:9000` | `us-east-1` | path |
+| Google Cloud Storage (HMAC interoperabilitási kulcsok) | `https://storage.googleapis.com` | `auto` | auto (útvonal) |
+
+A kulcs a lehető legkisebb jogokat kapja: `PutObject`, `GetObject`,
+`DeleteObject`, `ListBucket` és `AbortMultipartUpload`, csak erre a tárolóra
+(és előtagra).
+
+**A tároló maradjon privát.** A beállítások oldal „Kapcsolat tesztelése”
+gombja feltölt egy 1 KiB-os próbafájlt (`<előtag>/.oasa-probe-….txt`),
+ellenőrzi, visszaolvassa, listázza és törli, S3 esetén aláírás nélküli
+olvasással is próbálkozik. Ha ez sikerül, ezt írja: „Figyelem: a tároló
+nyilvános olvasást enged.” Az OASA távolról semmit nem módosít; a
+hozzáférési szabályt a szolgáltatónál kell javítani.
+
+**Nevek.** Minden nevet az OASA képez, a felhasználó sosem írja be:
+`daily/<állomás>/<ÉÉÉÉ>/<fájl>`, `clips/<állomás>/<ÉÉÉÉ-HH-NN>/<részlet-azonosító><kiterjesztés>`
+és `segment-copies/<állomás>/<ÉÉÉÉ-HH-NN>/<szegmensfájl>`, mind az S3-előtag
+vagy az FTP-mappa alatt. Egy igazolt napi fájl második, eltérő változata a
+kiterjesztés elé `.r2`, `.r3` … jelölést kap.
+
+**Másolatok küldése.** A „Privát másolatok (S3 és FTP)” szakasz kész
+részletet vagy lezárt szegmenst másol. Részletnél „A helyi részlet törlése a
+másolat igazolása után” áthelyezést jelent: a helyi fájl csak azután törlődik,
+hogy a másolatot ellenőrzőösszeggel vagy visszaolvasással igazoltuk, és csak
+ha a fájl SHA-256 értéke még a feltöltöttével egyezik. Ehhez a jelenlegi
+jelszó kell. Az áthelyezett részletnél „Csak az S3-ban tárolva” (vagy az
+FTP-kiszolgálón) látszik; letöltése és megosztása ezt válaszolja: „A részlet
+csak egy célhelyen van tárolva; előbb állítsa vissza”, a „Visszaállítás”
+pedig visszatölti, ellenőrzi a méretét és SHA-256 értékét, és a helyére
+teszi. A napi szabályok a célhelyeiket a napi archívum űrlapján választják.
+
+**Ellenőrzés.** `checksum`: az S3-méret egyezik, és az ETag az MD5-tel
+(egyrészes feltöltés) vagy a helyben számolt többrészes ETaggel egyezik,
+vagy az `x-amz-meta-oasa-sha256` metaadat egyezik a SHA-256 értékkel.
+`download`: a másolat visszaolvasása és SHA-256 összevetése. `size` (FTP
+alapértelmezés): csak a méret. Helyi fájl (áthelyezett részlet, napi fájl, a
+nap felvételei) csak akkor törlődik, ha minden szükséges másolat `checksum`
+vagy `download` szinten igazolt; a `size` ellenőrzésű FTP sosem enged
+törlést, és az ezt törlési lehetőséggel együtt kérő napi szabályt a mentés
+elutasítja.
+
+**Sor és újrapróbálás.** A másolatok tartós sorban vannak, amelyet egyetlen
+háttérfolyamat dolgoz fel egyenként, legfeljebb 200 aktív másolattal. A
+128 MiB feletti fájlok S3 többrészes feltöltéssel mennek (64 MiB-os részek);
+az FTP-feltöltés ideiglenes `.oasa-….part` névre kerül, `SIZE` ellenőrzés után
+átnevezzük. Átmeneti hiba után 1 perc, 5 perc, 30 perc, 2 óra és 6 óra múlva
+próbálkozunk újra, 8 próbálkozás után a másolat sikertelen; végleges hiba
+(elutasított hitelesítés, hiányzó tároló, elutasított bejelentkezés) azonnal
+sikertelen. Az újraindítás vagy beállításváltás miatt megszakadt feltöltés
+`uncertain` lesz: előbb ellenőrizzük, és csak hiányzó vagy eltérő másolatnál
+küldjük újra (a maradék többrészes feltöltést megszakítjuk). Nagy feltöltés
+újraindítás után elölről kezdődik. A sikertelen másolat újrapróbálható vagy
+megszakítható; a beállítatlan célhely másolata hibaüzenettel várakozik.
+
+**Távoli másolat törlése.** A „Távoli másolat törlése” a jelenlegi jelszót
+kéri. Ha nem maradna helyi fájl, igazolt Archive.org feltöltés vagy másik
+igazolt másolat, az „Ez az utolsó megmaradt másolat; törlés mégis” megerősítés
+is kell. A törlést küldés előtt elmentjük, így összeomlás után is befejeződik;
+a már nem létező másolat töröltnek számít.
+
+**Megőrzés.** A még nem igazolt másolatú szegmenst a megőrzés megtartja; az
+igazolt másolat már nem védi.
+
+**FTP-biztonság.** Explicit TLS ajánlott: ha az `AUTH TLS` elutasított, a
+kliens sosem vált sima FTP-re, ellenőrzi a tanúsítványt (vagy a beállított
+ujjlenyomatot; az ellenőrzés nem kapcsolható ki), védi az adatcsatornát
+(`PROT P`), és újrahasznosítja hozzá a TLS-munkamenetet, ahogy a
+`require_ssl_reuse` beállítású kiszolgálók kérik. Csak passzív mód van (EPSV,
+majd PASV); a PASV-válasz címét figyelmen kívül hagyjuk, és a vezérlőkapcsolat
+címét használjuk. A sima FTP (`OASA_FTP_TLS=none`) a jelszót és a hangot
+titkosítatlanul küldi; erre a beállítás súgója, az állapot, a napló és a
+felület is figyelmeztet.
+
+**Költségek.** Adjon a tárolóhoz életciklus-szabályt, amely 1 nap után
+megszakítja a befejezetlen többrészes feltöltéseket. Az olcsóbb tárolási
+osztályok archívumhoz valók, de a GLACIER és DEEP_ARCHIVE letöltéses
+ellenőrzéssel nem használható (az olvasáshoz visszaállítás kellene). A
+letöltéses ellenőrzés a legtöbb szolgáltatónál kimenő forgalmi díjjal jár
+(az R2-nél nem). Az `OASA_DESTINATION_KBPS` megakadályozza, hogy a
+feltöltések kis feltöltési sávszélességnél elvegyék a helyet az élő
+felvételtől; az Archive.org feltöltéseket nem korlátozza.
+
+**Telegram.** Adminok a `/send FELADAT s3|ftp` paranccsal kész részlet privát
+másolatát kérhetik; a bot sosem helyez át és nem töröl. A `/jobs` a legutóbbi
+másolatokat is listázza.
+
+**OASA_STATIONS.** Egy deklarált állomás minden napot másolhat:
+
+```json
+[{"slug":"vapor","name":"Vaporwaves","url":"https://ice.example/v-128-mp3",
+  "archive":{"destinations":["s3"],"delete_recordings":true}}]
+```
+
+Az archive objektum a `period` (`day` vagy `hour`), `update_metadata`,
+`late_transcripts`, `late_audio` és `skip_partial` mezőket is elfogadja;
+mindegyikhez `upload` kell, és alapból ki vannak kapcsolva.
+
+A `keep_day_files` megtartja a napi fájlokat; különben igazolás után
+törlődnek. Minden felsorolt célhelynek beállítva kell lennie, és `size`
+ellenőrzésű FTP-vel csak a `"keep_day_files": true` beállítás fogadható el
+`delete_recordings` nélkül.
+
+Korlátok: egy S3 és egy FTP célhely; fejlesztés közben valódi S3-szolgáltatót
+vagy FTP-kiszolgálót nem teszteltünk (csak az utánzatokat és a dokumentált
+AWS aláíráspéldákat); az FTP-listázás nem rekurzív; a GLACIER objektumok
+olvasás előtt visszaállítást igényelnek.
+
+## Az archívum kezelése: átnevezés, törlés, áthelyezés
+
+Az adminok a webes felület **Archívumkezelés** részében, valamint az
+állomás-, részlet- és napi archívum-táblázatok Átnevezés és Törlés gombjaival
+kezelik az archívumot. Minden törlés és minden helyi fájlt felszabadító
+áthelyezés a jelenlegi jelszót kéri (5 hibás próbálkozás után egy percig
+zárolva), és minden változtatás előbb előnézetet mutat. Semmi sem vonható
+vissza; kétség esetén előbb készítsen mentést.
+
+### Mit lehet átnevezni
+
+- **Részletek:** a cím és a letöltési fájlnév. A lemezen lévő fájl neve nem
+  változik (`<exports>/<azonosító>.<kiterjesztés>`); a letöltési név
+  kiterjesztése mindig a részlet valódi kiterjesztése. Az Archive.org-on már
+  közzétett példányok neve marad.
+- **Napi archívum napjai:** a cím. Újrarendereléskor (Újra) megmarad, és az
+  Archive.org-on lévő napnál az elem címe a szokásos leírásfrissítéssel
+  (ugyanazon ütemezett soron, mint a Frissítés) ott is frissül. Üres cím
+  visszaállítja a generált címet. A régi elemazonosítók nem változnak.
+- **Állomások:** a név azonnal; az azonosító (és vele a `recordings/<az>`,
+  `exports/daily/<az>` és `exports/index/<az>` mappanév) feladatként. Az
+  állomás rögzítése rövid időre leáll, és a feladat végén újraindul. Nem
+  módosítható az azonosító az `OASA_STATIONS`-ban megadott állomásoknál (ott
+  módosítsa), foglalt vagy már létező mappájú azonosítóra, és ha az állomás
+  egyes felvételei a mappáján kívül vannak (régi elrendezés). A kiegészítő
+  streamek megtartják azonosítójukat. A csak címeket gyűjtő állomások TXT
+  naplói az állomás mappájában vannak és vele együtt költöznek; az állomás
+  indexe az új néven újraépül.
+
+### Részletek, napok és időszakok törlése
+
+- **Részlet:** törli a fájlt és a megosztási linkjeit. A sor sírkőként
+  (`deleted` állapot) megmarad és rejtett; az Archive.org-on lévő példányok
+  nyilvánosak maradnak. Készülő vagy feltöltés alatt álló részlet nem
+  törölhető.
+- **Nap:** törli a nap helyi fájljait (hang, jegyzetek, metaadatfájlok, TXT
+  címfájlok). Az a nap, amely sehová sem került fel, `deleted` állapotú lesz,
+  és az Újra gomb újra elkészíti a felvételekből; az Archive.org-on vagy
+  privát tárhelyen is meglévő nap megtartja állapotát és példányait.
+  Renderelés vagy feltöltés alatt álló nap nem törölhető.
+- **Egy nap Archive.org-fájljai:** csak `OASA_ARCHIVE_REMOTE_DELETE=true`
+  mellett és a külön megerősítő jelölőnégyzettel. Az OASA minden fájlnév
+  legutóbbi fájlját IA-S3 `DELETE` kéréssel (`x-archive-cascade-delete: 1`)
+  törli, leállítja az elem automatikus frissítését, majd 5 percenként
+  ellenőrzi a nyilvános metaadatokat, amíg a fájlok eltűnnek a listából
+  (legfeljebb 48 óráig, utána a feladat sikertelen és újraindítható). Az
+  Archive.org aszinkron dolgozza fel a törlést; az elem oldala, metaadatai és
+  előzményei megmaradnak. Ezt csak tesztkiszolgálón próbáltuk ki, magán az
+  Archive.org-on nem.
+- **Időszak** (Archívumkezelés → Felvételek törlése): a **teljesen** az
+  időszakba eső szegmenseket törli. A csak részben beleeső szegmensek
+  megmaradnak, így a törölt rész mindkét szélén legfeljebb egy szegmensnyivel
+  rövidebb lehet; az előnézet ezeket részlegesként mutatja. A még szükséges
+  szegmensek pontosan úgy maradnak meg, mint a megőrzésnél (közzétett vagy
+  másolás alatt álló, függő részletek és átiratok, a napi archívumnak még
+  kellő napok), és a hiányzó fájlú sorok is megmaradnak, jelentve. A törlés
+  ugyanazt az összeomlásbiztos utat használja, mint a megőrzés (előbb
+  naplósor, aztán a fájl), `manual` okkal. **Nem** kell hozzá
+  `OASA_RETENTION_DELETE`, az csak az automatikus törlést engedélyezi; itt a
+  jelszó a megerősítés. „A műsorváltozások is…” bejelölésével az időszak
+  címei is törlődnek, és a befejezett napok TXT címnaplói és napi
+  metaadatfájljai újraépülnek. Az időszak UTC-ben adandó meg, legfeljebb
+  366 nap.
+
+### Állomás törlése
+
+Az Állomás → Törlés megmutatja, mi törlődik (felvételek, részletek, napok,
+átiratok, műsorváltozások, közzétett szegmensek, másolatok), és a jelszó
+mellett az állomás azonosítójának újbóli beírását kéri. Kiegészítő
+streamekkel rendelkező állomás csak azokkal együtt törölhető
+(jelölőnégyzet). Az `OASA_STATIONS`-ban megadott és a befejezetlen
+feltöltésű állomások nem törölhetők. A feladat leállítja az állomást,
+megvárja, amíg semmi sem használja a fájljait, törli a részleteit, a
+műveleti naplóba írja Archive.org- és privátmásolat-előzményeit, törli az
+indexsorait, átnevezi, majd eltávolítja a mappáit, végül törli az állomás
+sorát mindennel együtt, ami hozzá tartozik. Az Archive.org-on és a privát
+tárhelyeken lévő példányok nem törlődnek.
+
+### Felvételek áthelyezése másik állomáshoz
+
+Az Archívumkezelés → Áthelyezés másik állomáshoz az időszakba teljesen eső
+szegmenseket a célállomáshoz helyezi (például rossz állomáshoz rögzített
+felvételeket). Minden fájl kemény linkként (vagy ha a fájlrendszer nem tud
+linkelni, fsync-kel másolva) a `recordings/<cél>/moved-<feladat>/<futás>/`
+mappába kerül, a szegmenssor egy tranzakcióban költözik, a régi fájl pedig
+egy `moved` naplósoron át törlődik, így a régi futás könyvtárának
+helyreállítása átugorja. A szegmensazonosítók megmaradnak, így a
+közzétételi és lezárási sorok követik. „A műsorváltozások is…”
+bejelölésével a címek és lefedettségük pontosan az áthelyezett időszakokra
+költöznek. A már archivált napok, részletek és átiratok nem változnak; az
+előnézet felsorolja az elavult napokat, ezeknél használja az Újra gombot.
+
+### Felvételek áthelyezése másik tárhelyre
+
+Beállított szegmens-kiszervezéssel (`OASA_OFFLOAD_DESTINATION`, lásd
+[Biztonsági mentés és távoli tárolás](#biztonsági-mentés-és-távoli-tárolás))
+az Archívumkezelés → Áthelyezés másik tárhelyre egy időszak szegmenseit a
+kiszervezési célra másolja, megvárja minden másolat ellenőrzését, és „A
+helyi példány törlése ellenőrzés után” bejelölésével a kiszervezés
+motorján át törli a helyi fájlokat. A szegmensek az idővonalon maradnak, és
+igény szerint letöltődnek. Az Archive.org nem kiszervezési cél.
+
+### Az adatkönyvtár áthelyezése
+
+Az adatkönyvtár (`OASA_STORAGE`) offline helyezhető át:
+
+1. Állítsa le a szolgáltatást: `systemctl stop oasa` (Docker:
+   `docker compose stop`).
+2. Futtassa az `oasa move-storage /uj/konyvtar` parancsot a szolgáltatás
+   felhasználójaként, ugyanazzal a környezettel (Docker: egyszeri konténer
+   mindkét kötettel). Az összes fájlnak plusz 5%-nak és az adatbázisnak
+   kell hely. Minden fájlt fsync-kel másol, az adatbázisról `VACUUM INTO`
+   pillanatképet készít, átírja az abszolút útvonalakat az új adatbázisban,
+   minden fájlt SHA-256-tal ellenőriz, és lefuttatja a
+   `PRAGMA integrity_check`-et. Megszakadt másolás újrafuttatva folytatódik.
+3. Állítsa be: `OASA_STORAGE=/uj/konyvtar` (például az `oasa.env`-ben),
+   indítsa el a szolgáltatást, és ellenőrizze az archívumot.
+4. Törölje a régi példányt: `oasa delete-old-storage /regi/konyvtar`; a régi
+   útvonalat újra be kell gépelni.
+
+Törlésig a régi könyvtárban `.oasa-moved-to.json` jelölő van, és a
+szolgáltatás nem indul el rajta, így tévedésből sem rögzít a régi
+példányba. Ha a könyvtár régi mentését állítja vissza, ezt a jelölőt kézzel
+törölje. A régi könyvtáron kívüli, régebbi elrendezésű útvonalakat a parancs
+jelzi és változatlanul hagyja.
+
+### Feladatok, összeomlás és a műveleti napló
+
+A törlések és áthelyezések feladatként futnak (Archívumkezelés → feladatok
+táblázata) haladásjelzéssel, a sikerteleneknél Újra, a fájlokat még nem
+módosítóknál Mégse gombbal. Minden feladat rögzíti a befejezett fázist;
+összeomlás vagy újraindítás után onnan folytatódik, és egy lépés
+megismétlése ártalmatlan. Az azonosító módosítása és az állomás törlése
+**karbantartásba** teszi az állomást: rögzítése leáll, és minden háttérfolyamat
+kihagyja, amíg a feladat be nem fejeződik (vagy még a módosítások előtt meg
+nem hiúsul).
+
+A műveleti napló (Archívumkezelés → Műveleti napló, `GET /api/audit`)
+rögzíti, ki kérte és ki erősítette meg az egyes műveleteket és hogyan
+végződtek, valamint a megőrzés, a napi archívum, a mentések ritkítása és a
+privát másolatok törléseit. Jelszót vagy fájltartalmat sosem tartalmaz, és
+sosem törlődik.
+
+### Telegram
+
+`OASA_TELEGRAM_MANAGE=true` mellett a Telegram-adminok használhatják a
+`/delete_clip FELADAT`, `/delete_day AZONOSÍTÓ NAP [remote]` és
+`/delete_range AZONOSÍTÓ KEZDET VÉG` (legfeljebb 7 nap) parancsokat. A parancs
+csak kérést hoz létre és megmutatja, mit törölne; a törlés a
+`/confirm op-tg…` paranccsal vagy a Megerősítés gombbal indul 10 percen
+belül, és csak a kérő admin erősítheti meg ugyanabban a chatben. A
+`/cancel_op` visszavonja a kérést, az `/ops` a legutóbbi feladatokat
+listázza. Állomás törlése, az átnevezések és az áthelyezések csak a webes
+felületen érhetők el. Csoportos chatben a többi tag is látja az
+összefoglalókat.
 
 ## Hibrid előtér és Telegram
 
@@ -2106,7 +2935,7 @@ Hálózat (kimenő korlátok):
 | Beállítás | Alapérték | Hatás |
 | --- | --- | --- |
 | `OASA_SCRAPE_RATE` | `30` | Kérések webkiszolgálónként percenként (10-es lökettel); kiszolgálónként egy vödör, amelyen a stream-kereső, a műsorújság oldalai és hírcsatornái, az Icecast-megfigyelő és a címtárak osztoznak. Az állomás HLS-streamjének olvasása ID3-címekhez nem kaparás, nem számít bele. A stream-kereső jelöltjeinek vizsgálata (kérésenként legfeljebb 32-es adag) streameket olvas, nem oldalakat, ezért szintén nem számít bele; ahogy az onlinestream.live csatornáinak lejátszási listái sem (keresésenként legfeljebb 20), amelyek csak streamekre mutatnak. Az Icecast-megfigyelő minden állapot-lekérdezése egy kérésnek számít: az egy gépnéven lévő több figyelt szerver (például egy állomásonként külön portot használó Centova-szerver) egy vödrön osztozik, ezért ilyenkor emelje a korlátot, vagy ritkítsa a lekérdezésüket. A saját dokumentált szabályokkal rendelkező címtárak azokat felső korlátként megtartják. Az a kérés, amelynek várakozása tovább tartana a saját időkorlátjánál, azonnal hibával zárul, a félbehagyott kérés pedig visszaadja a helyét, így nem terheli a kiszolgálót. |
-| `OASA_UPLOAD_KBPS` | `0` | Feltöltési sávszélesség célhelyenként, az oda irányuló párhuzamos feltöltések osztoznak rajta; `0`: nincs korlát. Most az Archive.org-feltöltésekre vonatkozik, és az S3- és FTP-célhelyekre, ahol ezek léteznek. Az adatkorlátok ettől függetlenül érvényesek. |
+| `OASA_UPLOAD_KBPS` | `0` | Feltöltési sávszélesség célhelyenként, az oda irányuló párhuzamos feltöltések osztoznak rajta; `0`: nincs korlát. Az Archive.org-feltöltésekre és az S3- és FTP-célhelyekre vonatkozik, a feltöltésenkénti `OASA_DESTINATION_KBPS` mellett. Az adatkorlátok ettől függetlenül érvényesek. |
 | `OASA_TELEGRAM_SEND_RATE` | `30` | Bot API-üzenetek és -fájlok összesen másodpercenként (1–30; a 30 a Telegram korlátja). |
 | `OASA_TELEGRAM_CHAT_RATE` | `60` | Üzenetek csevegésenként percenként (1–60; csoportokban legfeljebb 20, a Telegram korlátai). Ha a Telegram `429` válaszban `retry_after` értéket ad (legfeljebb egy órát), minden küldés ennyit vár, bármelyik csevegésbe szól; az a küldés, amelynek saját határideje rövidebb, várakozás helyett hibával zárul. |
 
@@ -2198,6 +3027,11 @@ hely már a minimum alatt van; a küszöbök körüli ingadozás nem vált
 és helyreálláskor egy Telegram-üzenetet küld, URL és fájlútvonal nélkül.
 A figyelő soha nem állítja le a rögzítést és nem töröl semmit.
 
+Szegmens-tárolással és helyi törléssel az előrejelzés a nettó helyi
+növekedést használja (az ugyanabban a 24 órában helyben törölt szegmensek
+nem számítanak), és a megőrzés a csak távol tárolt szegmenseket is törli;
+lásd [Biztonsági mentés és távoli tárolás](#biztonsági-mentés-és-távoli-tárolás).
+
 **Megőrzés.** Az automatikus törlés alapból ki van kapcsolva, és két
 külön lépéssel kapcsolható be:
 
@@ -2219,6 +3053,7 @@ időnél. Megmaradnak:
 
 - a szegmensek, amelyekhez bármilyen Archive.org szegmensfeltöltési feladat
   tartozik;
+- a szegmensek, amelyeknek még nem igazolt privát (S3 vagy FTP) másolata van;
 - a még nem kész (`pending`, `running`) részletexportok és a még nem kész
   átiratfeladatok időtartományába eső szegmensek;
 - azok az indexsorok, amelyek fájlja hiányzik (például leválasztott kötet
@@ -2240,3 +3075,8 @@ sincs vészhelyzeti törlés, és a tárhelybecslés nem számol a megőrzés á
 később felszabadított hellyel. A törlés nem vonható vissza; a mentésből
 való visszaállítás az egyetlen visszaút. Archive.org-ra feltöltött példány
 a helyi törléstől függetlenül nyilvános marad.
+
+Az Archívumkezelésből indított kézi törlések ugyanígy, `manual` okkal
+történnek, és beleszámítanak a felszabadított helybe; a másik állomáshoz
+áthelyezett felvételek nem. Lásd:
+[Az archívum kezelése](#az-archívum-kezelése-átnevezés-törlés-áthelyezés).

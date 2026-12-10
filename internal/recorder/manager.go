@@ -78,8 +78,11 @@ type Manager struct {
 	// ObserveStatusTitle; anything else reads the stream. It is consulted
 	// at every start.
 	TitleSource func(ctx context.Context, stationID int64) (source, current string, err error)
-	mu          sync.Mutex
-	runs        map[int64]*runningStation
+	// OnIndexed is passed to every worker: it is called after new segments
+	// were indexed.
+	OnIndexed func(stationID int64)
+	mu        sync.Mutex
+	runs      map[int64]*runningStation
 }
 
 func NewManager(ctx context.Context, db *sql.DB, root, ffmpeg, ffprobe string) *Manager {
@@ -142,7 +145,7 @@ func (m *Manager) Start(id int64) error {
 	if err := checkCapacity(m.Limits, m.usageLocked(time.Now()), candidateRate/1000, Cores()); err != nil {
 		return err
 	}
-	worker := &Worker{DB: m.DB, Root: m.Root, FFmpeg: m.FFmpeg, FFprobe: m.FFprobe}
+	worker := &Worker{DB: m.DB, Root: m.Root, FFmpeg: m.FFmpeg, FFprobe: m.FFprobe, OnIndexed: m.OnIndexed}
 	if m.Effort != nil {
 		worker.Effort = func() Effort {
 			m.mu.Lock()

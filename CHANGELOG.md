@@ -59,6 +59,130 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the queue (`GET /api/transcription/status`); per-station settings at
   `GET`/`POST /api/transcription/auto`. Only fake Workers AI servers were
   used in development and tests.
+- Uploads and Archive.org dashboard (`GET /api/uploads/overview`): per
+  station where (Archive.org, S3, FTP or local only) and how often (daily
+  after the grace delay, hourly, clips) it uploads, with format, item
+  prefix, metadata and index uploads, deletion policy, last and next upload
+  and failures, and an Edit button for the daily rule; the Archive.org
+  queue (waiting, uploading, waiting for verification, unverified, failed),
+  the next allowed upload and why, today's files against the cap, bytes
+  sent today and in 30 days per destination, recent items with links, and
+  failures with Retry and Skip (`POST /api/uploads/jobs/ID/retry|skip`;
+  skipping never deletes local data). Admins also see whether the keys are
+  set, the last `check_limit` result and the destinations, and can pause and
+  resume Archive.org uploads (`POST /api/archiveorg/pause`).
+- Station list: a badge such as "S3 + Archive.org · hourly" and a "Copy
+  stream URL" button on every station and extra stream (falls back to a
+  selected read-only field without the clipboard API).
+- Daily rules can upload every finished clip of the station to the monthly
+  public item `PREFIX-clips-YYYYMM` (`upload_clips`, also in
+  `OASA_STATIONS` and the configuration export).
+- Telegram: `/uploads` and `/stream ID` for allowed users; `/ia`,
+  `/ia_station ID`, `/ia_set ID KEY VALUE` (upload, period, format, prefix,
+  destinations, indexes, clips; deletion options only in the web
+  interface), `/ia_confirm_rights ID` with an "I confirm" button valid for
+  5 minutes for the same admin, `/ia_pause`, `/ia_resume`, `/ia_retry JOB`,
+  `/ia_skip JOB`, `/apply` and, with the new sensitive setting
+  `OASA_TELEGRAM_ALLOW_SECRETS` (off by default), `/ia_keys ACCESS SECRET`
+  in a private chat: the bot deletes the message first and never repeats
+  the keys.
+- Archive management: rename clips (title, download name), daily archive
+  titles (also on Archive.org) and stations (name, identifier and folder);
+  delete clips, days (optionally their Archive.org files,
+  `OASA_ARCHIVE_REMOTE_DELETE`), time ranges and whole stations with the
+  current password, crash-safe and respecting retention protections; move a
+  time range to another station or to the offload storage; preview before
+  every change; resumable jobs with Retry/Cancel. Moves, renames and
+  deletions also cover the titles-only TXT logs, the per-day metadata files
+  and the station index, which are rebuilt afterwards.
+- `oasa move-storage NEWDIR` and `oasa delete-old-storage OLDDIR`: offline,
+  verified move of the data directory; the old copy is kept, and refuses to
+  start, until deleted explicitly.
+- Audit log of management actions and automatic deletions (web, Telegram,
+  CLI, system), shown to admins (`GET /api/audit`, Archive management →
+  Audit log).
+- Telegram (admins, `OASA_TELEGRAM_MANAGE`): `/delete_clip`, `/delete_day`,
+  `/delete_range` with `/confirm` or the Confirm button, `/cancel_op`,
+  `/ops`.
+- Database backups: scheduled, on request (web, Telegram `/backup`) and at
+  shutdown; an online SQLite snapshot (`VACUUM INTO`), compressed and
+  encrypted (`OASA_BACKUP_KEY`), uploaded to an S3 or FTP destination; the
+  newest `OASA_BACKUP_KEEP` copies are kept, unchanged databases are not
+  uploaded again.
+- Automatic restore at startup: with `OASA_RESTORE_FROM`, a worker without a
+  database restores the newest backup before starting; an existing database
+  is never replaced, and a failed restore stops the start instead of
+  creating an empty database. `OASA_RESTORE_FROM=s3:config` imports only the
+  configuration stored next to each backup.
+- Segment offload (`OASA_OFFLOAD_DESTINATION`): every finalized segment is
+  copied to the destination right after indexing and verified; local copies
+  can be deleted after `OASA_OFFLOAD_LOCAL_KEEP` (`OASA_OFFLOAD_DELETE_LOCAL`,
+  protected). Remote-only segments stay on the timeline and are downloaded on
+  demand for playback, clips, daily archives, transcripts and Archive.org
+  uploads; after a restore, later segments are re-indexed from the
+  destination.
+- Status in Stations → Backups and offload, `/api/health`, Telegram
+  `/backups` and alerts.
+- Configuration export and import: `GET /api/config/export` (with secrets
+  only on request and with the current password), `POST /api/config/import`
+  with a dry-run preview, Settings → Export and import the configuration,
+  the Telegram command `/config` (admins, private chat) and the offline
+  commands `oasa config export [--include-secrets]` and
+  `oasa config import FILE [--dry-run]`. Imports create and update stations,
+  rules and settings and never delete anything.
+
+- Archive indexes (`OASA_ARCHIVE_INDEXES`, on by default): next to every
+  archived day, and for titles-only days, OASA writes `<base>-tracks.json`
+  (every title change with UTC start and end, position in the day file, raw
+  text, artist, title, URL, source and the flapping flag), a CUE sheet
+  `<base>.cue` (TITLE and PERFORMER per title, gaps as comments), and, when
+  the programme guide knows programmes of the day, `<base>-programmes.json`
+  and the XMLTV file `<base>-guide.xmltv`. They go into the day's item or
+  destination prefix through the same paced queue; for days kept up to date
+  a changed file is added as a revision only when its content changed.
+- FLAC day files get Vorbis comments and MP3 day files ID3v2.4 tags
+  (station, date, location, source address without credentials, "Recorded
+  by OASA"), written with FFmpeg stream copy into a temporary file, checked
+  and renamed before the file is fingerprinted; clips in FLAC or MP3 get the
+  same tags. ADTS AAC and Ogg files are not tagged, and the notes say so.
+- A station archive index (`index.json`, `index.csv` and a static
+  `index.html` without scripts) lists every day, clip and titles-only day
+  with its local status, Archive.org item, S3/FTP keys, duration, coverage,
+  gaps, format, size and MD5. It is rebuilt at most every 10 minutes into
+  `<exports>/index/<slug>/`, served to logged-in users at
+  `/api/stations/{id}/index.{json,csv,html}` (linked under the daily archive
+  form), and uploaded at most once per UTC day when it changed: to
+  `index/<slug>/` on S3/FTP and into the public Archive.org item
+  `<item_prefix>-index`. A global `index/index.json` of all stations goes to
+  S3/FTP only. The daily rule option `upload_indexes` (on by default) turns
+  the uploads of metadata files and indexes off.
+
+- Daily archive: uploaded days can keep their Archive.org title and
+  description up to date (new titles, transcripts, station name), detected
+  by hash and rate limited (`OASA_ARCHIVE_METADATA_LIMIT`,
+  `OASA_ARCHIVE_UPDATE_DAYS`), with a Refresh action and the `/refresh` bot
+  command.
+- Daily archive: later additions to the day item: transcripts finished later
+  (text and subtitles) and audio recovered after the upload as extra files,
+  through the same upload verification.
+- Daily archive: optional hourly uploads (`period: hour`,
+  `OASA_ARCHIVE_HOUR_GRACE`); each finished hour goes into the day item, notes
+  and the final description at day end; per-part delete-after-verify.
+- Archive.org pacing: one queue for every upload with `check_limit` before
+  each PUT, backoff on 503 SlowDown and 429, a pause on rejected keys, a
+  minimum interval, spacing per item and a daily file cap
+  (`OASA_ARCHIVE_MIN_INTERVAL`, `OASA_ARCHIVE_ITEM_SPACING`,
+  `OASA_ARCHIVE_DAILY_FILE_CAP`), one derive per item, a size hint and a
+  User-Agent; the queue state shows the next allowed time and the reason.
+- Archive.org duplicates: files already on Archive.org with the same MD5 are
+  adopted without uploading, a different file under the same name is never
+  overwritten (conflict, upload as revision or skip), foreign items are not
+  written to, days already uploaded elsewhere from the same stream are
+  skipped (`oasa-*` metadata and a best-effort search; `skip_partial`), and
+  clips inside a verified day are refused locally.
+- Telegram: `/day ID DATE` also shows hourly progress, files by their latest
+  revision and the Archive.org description state.
+
 - Programme guide (EPG): per-station sources from station web pages
   (schema.org JSON-LD, simple regular-expression extraction rules with a
   `{date}` address template), iCalendar feeds (with DAILY/WEEKLY recurrence
@@ -499,6 +623,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the station form); it must be unique and use letters, digits, `-` and `_`.
   Without one it is derived as before (`<station>-<label>`).
 
+- Private copies to S3-compatible storage (AWS S3, Cloudflare R2,
+  DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage
+  interoperability) and FTP/FTPS servers, next to or instead of Archive.org:
+  per daily archive rule, for clips (copy or move) and for finalized
+  segments. Standard-library SigV4 signing with multipart uploads for large
+  days, explicit TLS for FTP (plain FTP with a warning), verification by
+  checksum, size or download, a durable retrying queue, connection tests that
+  warn about public buckets, and Telegram `/send JOB s3|ftp`. New settings
+  `OASA_S3_*`, `OASA_FTP_*` and `OASA_DESTINATION_KBPS` in the "Storage
+  destinations" group; `OASA_STATIONS` archive rules accept `destinations`.
+- Remote copies can be restored or deleted from the web interface; deleting
+  needs the current password and an extra confirmation for the last copy.
+
 ### Changed
 
 - Track statistics use the title rules of metadata-dynamics: the stored
@@ -554,6 +691,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   engine, model and language as an existing, not failed job returns that
   job. Transcript downloads also offer `text` (no timestamps) and `json`.
   The Docker images and install.sh build with the `sqlite_fts5` tag.
+- S3 and FTP copies are uploaded up to `OASA_UPLOAD_PARALLEL` at a time per
+  destination, and `OASA_UPLOAD_KBPS` limits all uploads to a destination
+  together, on top of the per-upload `OASA_DESTINATION_KBPS`; Archive.org
+  still sends one file at a time. Uploads show in the capacity panel's
+  upload pools. Transcripts added to a published day afterwards
+  (`late_transcripts`) need the stored rights confirmation, like the
+  transcript in the day's notes, which now gives positions in hour files
+  too and stays in notes rebuilt by description updates. Deleting or
+  moving a time range also covers segments marked `duplicate`, and pending
+  transcripts of a station under maintenance wait.
+- The retention freed-space total no longer counts files moved to another
+  station. Retention, the daily archive's recording deletion, private-copy
+  remote deletions, programme source deletions and backup pruning are now
+  written to the audit log.
+- The station identifier can only be changed with Rename (it was already
+  read-only in the station form).
+- Retention and the daily archive's recording deletion keep the offloaded
+  copies unless `OASA_OFFLOAD_DELETE_REMOTE` is enabled; every deletion is
+  logged with its reason (`retention` or `daily`).
+- `OASA_STATIONS` accepts `retention` (`{"days":30,"enabled":true}`),
+  `parent` and `stream_label` (extra streams), the profile `legacy`, and in
+  `archive` the fields `disabled`, `upload_indexes` and
+  `rights_confirmed_at`, so a configuration export can be pasted as it is.
+- Turning on deletion options of a daily archive rule, or switching it to
+  hourly uploads while recordings are deleted, needs the current password.
+- Retrying a day no longer uploads already verified files again.
+- Archive.org: a 503 or 429 answer no longer makes an upload "uncertain"; it
+  waits and is tried again with a growing interval. Verification of staged
+  files backs off from 1 minute to hourly and gives up after 24 hours.
+  Uploads to an existing item no longer resend the item metadata headers.
+
+- Daily archive deletion options (day files, recordings) also work with
+  private destinations and wait until every selected destination has
+  verified its copy; turning a deletion option on now needs the current
+  password. A copy verified by size only never allows deletion.
+- Retention keeps segments whose copy to a destination is not yet verified.
+
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a
   reconnect while it is still playing (the new connection carries it, so the
@@ -685,6 +859,62 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   rebuilt from its sources at the next start. An older binary ignores the new
   tables (results stay in `data.db`); its search may still list the
   summaries and translations indexed before the downgrade, without a label.
+  Private copies add the table `go_destination_uploads` (created at startup)
+  and the column `go_daily_archive_rules.destinations` (added at startup;
+  existing rules keep working with no destinations). An older binary ignores
+  both: it neither uploads nor deletes copies, and a day waiting for a copy
+  is not finished there; the newer version continues the queue.
+  Archive.org updates add the tables `go_daily_archive_parts`,
+  `go_daily_archive_metadata`, `go_archive_metadata_writes`,
+  `go_archive_puts` and `go_archive_queue_state`, the rule columns `period`,
+  `update_metadata`, `late_transcripts`, `late_audio` and `skip_partial`,
+  the day columns `late_until`, `update_error` and `overlaps`, the daily
+  file columns `part`, `revision`, `metadata_sha256`, `duplicate_of`,
+  `duplicate_md5`, `derive`, `attempts`, `next_attempt_at`, `next_check_at`
+  and `staged_at`, and `attempts`, `next_attempt_at`, `next_check_at`,
+  `staged_at` and `duplicate_of` on `go_archive_jobs` and
+  `go_archive_segment_jobs` (all added at startup with defaults that keep
+  existing rules publishing nothing new). Daily file rows that share a name
+  are numbered as revisions 1, 2, … once, and a unique index on
+  (station, day, filename, revision) is created; no row is deleted. An older
+  binary ignores the new tables and columns, but it re-uploads every
+  revision row it finds pending, sees hourly and updating days as unknown
+  states, and may delete recordings of a verified day with its older rule.
+  Archive indexes add the tables `go_archive_indexes` and
+  `go_archive_index_files` (created at startup) and the rule column
+  `go_daily_archive_rules.upload_indexes` (added at startup, default on).
+  Day file rows of the new kind `meta` hold the per-day metadata files, and
+  the MD5 of day files that were never uploaded to Archive.org is filled in
+  the background. An older binary ignores the new tables and column and
+  does not upload index files; it lists `meta` rows as unknown day files
+  and uploads pending ones with the day. Days archived before the upgrade
+  get no metadata files afterwards.
+  New and existing databases also get the tables `go_backups`,
+  `go_segment_offloads`, `go_offload_remote_deletions` and
+  `go_offload_meta`, and `go_retention_deletions` gains the columns `reason`
+  and `op_id`; no existing row changes. An older binary ignores them: it
+  neither backs up nor offloads, and it cannot play, export or archive
+  segments whose local copy offload removed (they stay listed but their
+  files are missing), so turn `OASA_OFFLOAD_DELETE_LOCAL` off and download
+  them back before a downgrade.
+  Archive management adds the tables `go_manage_ops` (jobs),
+  `go_station_maintenance` and `go_audit_log` (created at startup) and the
+  column `go_daily_archive_days.title_override` (added at startup, empty);
+  clips, days and daily files gain the statuses `deleting`, `deleted`,
+  `removing`, `remote_deleting` and `remote_deleted`, and
+  `go_retention_deletions.reason` the values `manual` and `moved`. No
+  existing row is changed. An older binary ignores the tables: it lists
+  deleted clips again (their files are gone), shows the new statuses as
+  unknown, ignores title overrides, does not run unfinished jobs, and
+  starts stations left in maintenance; finish or cancel running jobs before a
+  downgrade.
+  The uploads dashboard adds the table `go_telegram_rights_requests`
+  (created at startup) and the columns `go_archive_puts.size_bytes` and
+  `go_daily_archive_rules.upload_clips` (added at startup, 0); the Telegram
+  inbox gains `go_telegram_inbox.delete_message_id`. No existing row is
+  changed. An older binary ignores them: it does not upload clips
+  automatically, and it treats a manual Archive.org pause like a pause after
+  rejected keys, which ends when the keys change.
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.
 - Telegram bot ID lists and secrets are validated with the other settings,
@@ -890,7 +1120,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Telegram `/search TEXT ID`: a trailing number is read as a station ID only
   when that station exists; `/search "Apollo 11"` keeps the number in the
   text, and an empty station result says how.
-
+- A track export (`/api/timeshift/tracks/export`) without a `date` returns
+  every title again instead of an empty list. The open end of the range (year
+  9999) overflowed when converted to a timestamp and matched nothing.
+- Deleting a day's recordings after verification no longer deletes
+  recordings recovered after the day was rendered, which were not part of
+  the upload.
 - Recording no longer fails on servers that send a burst of buffered audio
   when a listener connects (most Icecast servers, e.g. SomaFM). The first
   progress reports arrived mid-burst, so the media clock ran ahead of the

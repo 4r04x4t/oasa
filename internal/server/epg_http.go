@@ -486,6 +486,11 @@ func (s *Server) deleteEPGSource(w http.ResponseWriter, r *http.Request, user Us
 	}
 	_, err = tx.ExecContext(r.Context(), `DELETE FROM go_epg_sources WHERE id=?`, id)
 	if err == nil {
+		kind, actor := actorOf(user)
+		err = writeAudit(r.Context(), tx, s.clock(), auditEntry{ActorKind: kind, Actor: actor, Action: "epg.delete_source", ObjectKind: "epg-source",
+			ObjectID: strconv.FormatInt(id, 10), Outcome: "completed", Details: map[string]any{"programmes_deleted": deleted, "station_id": src.StationID}})
+	}
+	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {

@@ -55,6 +55,25 @@
           </div>
         </form>
       </details>
+      <details id="config-details">
+        <summary>Export and import the configuration</summary>
+        <p>The export holds the settings saved here and every station with its options, extra streams, daily archive rule, programme sources and retention. Its stations list can be used as OASA_STATIONS. Secrets are left out unless you include them.</p>
+        <div class="grid">
+          <div><label><input id="config-secrets" type="checkbox"> Include secrets (needs your current password)</label></div>
+          <div><button id="config-export" type="button">Export</button></div>
+        </div>
+        <div class="grid">
+          <div><label for="config-file">Configuration file to import</label><input id="config-file" type="file" accept="application/json,.json"></div>
+          <div><button id="config-preview" type="button">Preview import</button></div>
+        </div>
+        <p id="config-secret-warning" class="warning" hidden>This file contains secrets (passwords and keys). Keep it safe and delete it when you no longer need it.</p>
+        <ul id="config-diff"></ul>
+        <div class="grid">
+          <div><label for="config-password">Current password</label><input id="config-password" type="password" autocomplete="current-password"></div>
+          <div><button id="config-apply" type="button" disabled>Apply import</button></div>
+        </div>
+        <p>Import creates and updates stations, rules and settings; it never deletes stations, recordings or files.</p>
+      </details>
     </section>
     <section aria-labelledby="stations-heading">
       <h2 id="stations-heading">Stations</h2>
@@ -155,6 +174,21 @@
           </table>
         </div>
       </details>
+      <details id="backup-details" hidden>
+        <summary>Backups and offload</summary>
+        <p id="backup-state"></p>
+        <p><button id="backup-run" type="button">Back up now</button> <button id="backup-refresh" type="button">Refresh</button></p>
+        <div class="table-wrap">
+          <table><caption>Recent backups</caption>
+            <thead><tr><th scope="col">Time</th><th scope="col" class="num">Size</th><th scope="col">Status</th><th scope="col">Note</th></tr></thead>
+            <tbody id="backup-rows"></tbody>
+          </table>
+        </div>
+        <p id="offload-state"></p>
+        <p><button id="offload-retry" type="button">Retry failed uploads</button> <button id="offload-reindex" type="button">Re-index from the destination</button></p>
+        <p id="restore-state" hidden></p>
+        <p>Configure destinations and these options in Settings → Backups and offload.</p>
+      </details>
       <details id="epg-details" hidden>
         <summary>Programme guide sources</summary>
         <p id="epg-state"></p>
@@ -249,7 +283,7 @@
         <div><label for="station-select">Station</label><select id="station-select"></select></div>
         <div><label for="day">Day (UTC)</label><input id="day" type="date"></div>
         <div><label for="time-mode">Show and enter times in</label><select id="time-mode"><option value="station">Station time zone</option><option value="utc">UTC</option></select></div>
-        <div><button id="load-timeline" type="button">Load timeline</button></div>
+        <div><button id="load-timeline" type="button">Load timeline</button> <button id="manage-from-timeline" type="button" hidden>Delete or move this range…</button></div>
       </div>
       <p>Times are estimated recording times, not the broadcaster's exact times. Missing parts are not joined together.</p>
       <p id="timeline-summary"></p>
@@ -438,15 +472,27 @@
         <div class="wide"><input id="daily-upload" type="checkbox"><label for="daily-upload">Also upload each day to Archive.org (public)</label></div>
         <div id="daily-upload-fields" class="wide grid" hidden>
           <div><label for="daily-prefix">Archive.org item prefix</label><input id="daily-prefix" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}"><small>Each day becomes the item PREFIX-YYYYMMDD.</small></div>
-          <div><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after Archive.org has verified them (recordings are kept)</label></div>
-          <div class="wide"><input id="daily-delete-recordings" type="checkbox"><label for="daily-delete-recordings">Also delete the day's recordings after Archive.org has verified the upload</label><small>For servers without lasting storage. Works only when deleting recordings is allowed in the settings; cannot be undone.</small></div>
-          <div class="wide"><input id="daily-rights" type="checkbox"><label for="daily-rights">I confirm that I have the right to publish this station's recordings publicly.</label></div>
+          <div><label for="daily-period">Upload</label><select id="daily-period"><option value="day">Once a day</option><option value="hour">Every hour into the day's item</option></select><small>Hourly: each finished hour is uploaded about 15 minutes after it ends; the notes and the final description follow at the end of the day.</small></div>
+          <div class="wide"><input id="daily-update-metadata" type="checkbox"><label for="daily-update-metadata">Keep the Archive.org title and description up to date (new titles, transcripts, station name)</label></div>
+          <div class="wide"><input id="daily-late-transcripts" type="checkbox"><label for="daily-late-transcripts">Add transcripts finished later to the day's item (public)</label><small>Transcripts can contain anything said on air, including personal data; they become public like the audio.</small></div>
+          <div class="wide"><input id="daily-late-audio" type="checkbox"><label for="daily-late-audio">Add audio recovered later to the day's item as extra files (public)</label></div>
+          <div class="wide"><input id="daily-upload-clips" type="checkbox"><label for="daily-upload-clips">Also upload every finished clip of this station (public)</label><small>Clips go into the monthly item PREFIX-clips-YYYYMM; audio already uploaded with a day is not uploaded again.</small></div>
+          <div class="wide"><input id="daily-skip-partial" type="checkbox"><label for="daily-skip-partial">Skip a day when Archive.org already holds all but less than 10% of it</label></div>
+          <div class="wide"><input id="daily-rights" type="checkbox"><label for="daily-rights">I confirm that I have the right to publish this station's recordings publicly, including hourly parts, later additions and transcripts.</label></div>
+        </div>
+        <fieldset id="daily-destinations" class="wide"><legend>Private copies</legend></fieldset>
+        <div id="daily-after-fields" class="wide grid" hidden>
+          <div class="wide"><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after every selected destination has verified them (recordings are kept)</label></div>
+          <div class="wide"><input id="daily-delete-recordings" type="checkbox"><label for="daily-delete-recordings">Also delete the day's recordings after every selected destination has verified the upload</label><small>For servers without lasting storage. Works only when deleting recordings is allowed in the settings; cannot be undone.</small></div>
+          <div id="daily-indexes-field" class="wide"><input id="daily-upload-indexes" type="checkbox"><label for="daily-upload-indexes">Also upload the day metadata files (tracks, programmes, CUE sheet) and the station's archive index</label><small>With Archive.org uploading, the index goes into the public item PREFIX-index; on S3 and FTP it is stored under index/.</small></div>
+          <div id="daily-password-field" hidden><label for="daily-password">Current password (to enable deletion)</label><input id="daily-password" type="password" autocomplete="current-password" maxlength="1024"></div>
         </div>
         <div class="wide"><button>Save daily archive settings</button></div>
       </form>
+      <p id="daily-index-links" hidden><span>Archive index of this station:</span> <a id="daily-index-html" target="_blank" rel="noopener">HTML</a> · <a id="daily-index-json">JSON</a> · <a id="daily-index-csv">CSV</a></p>
       <div class="table-wrap">
         <table><caption>Archived days</caption>
-          <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Station</th><th scope="col">Recorded</th><th scope="col">Status</th><th scope="col">Files and actions</th></tr></thead>
+          <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Station</th><th scope="col">Recorded</th><th scope="col">Status</th><th scope="col">Archive.org description</th><th scope="col">Files and actions</th></tr></thead>
           <tbody id="daily-rows"></tbody>
         </table>
       </div>
@@ -532,6 +578,97 @@
         </form>
       </details>
     </section>
+    <section aria-labelledby="destinations-heading">
+      <h2 id="destinations-heading">Private copies (S3 and FTP)</h2>
+      <p>Copies are private and are not published. A local file is deleted only after its copy has been verified.</p>
+      <p id="destinations-state"></p>
+      <form id="send-form" class="grid">
+        <div><label for="send-type">Audio type</label><select id="send-type"><option value="clip">Finished clip</option><option value="segment">Finalized original segment</option></select></div>
+        <div id="send-clip-field"><label for="send-clip">Finished clip</label><select id="send-clip"></select></div>
+        <div id="send-segment-field" hidden><label for="send-segment">Finalized segment on the timeline</label><select id="send-segment"></select></div>
+        <div><label for="send-destination">Destination</label><select id="send-destination"></select></div>
+        <div id="send-move-field" class="wide"><input id="send-move" type="checkbox"><label for="send-move">Delete the local clip after the copy is verified</label></div>
+        <div id="send-password-field" hidden><label for="send-password">Current password</label><input id="send-password" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <div class="wide"><button>Send copy</button></div>
+      </form>
+      <div class="table-wrap">
+        <table><caption>Destination copies</caption>
+          <thead><tr><th scope="col">Destination</th><th scope="col">Source</th><th scope="col">Remote name</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="upload-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="uploads-section" aria-labelledby="uploads-heading">
+      <h2 id="uploads-heading">Uploads and Archive.org</h2>
+      <p>Where and how often each station uploads, the Archive.org queue and the failed uploads. Skipping a failed upload never deletes local files.</p>
+      <p id="uploads-account"></p>
+      <p id="uploads-account-actions" hidden><button type="button" id="uploads-pause">Pause Archive.org uploads</button> <button type="button" id="uploads-resume">Resume Archive.org uploads</button></p>
+      <p id="uploads-queue"></p>
+      <div class="table-wrap">
+        <table><caption>Uploaded data</caption>
+          <thead><tr><th scope="col">Destination</th><th scope="col">Today</th><th scope="col">Last 30 days</th></tr></thead>
+          <tbody id="uploads-bytes"></tbody>
+        </table>
+      </div>
+      <div class="table-wrap">
+        <table><caption>Uploads per station</caption>
+          <thead><tr><th scope="col">Station</th><th scope="col">Destinations</th><th scope="col">Frequency</th><th scope="col">Format and item prefix</th><th scope="col">Metadata and indexes</th><th scope="col">Deletion</th><th scope="col">Last upload</th><th scope="col">Next upload</th><th scope="col">Failures</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="uploads-stations"></tbody>
+        </table>
+      </div>
+      <h3>Recent Archive.org items</h3>
+      <ul id="uploads-recent"></ul>
+      <div class="table-wrap">
+        <table><caption>Failed uploads</caption>
+          <thead><tr><th scope="col">Kind</th><th scope="col">Target</th><th scope="col">Error</th><th scope="col">Time</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="uploads-failures"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="manage-section" aria-labelledby="manage-heading" hidden>
+      <h2 id="manage-heading">Archive management</h2>
+      <p>Deleting cannot be undone. Deletions and moves need your current password; segments still needed by clips, transcripts, the daily archive or Archive.org uploads are kept.</p>
+      <form id="manage-form" class="grid">
+        <div><label for="manage-action">Action</label><select id="manage-action"><option value="delete">Delete recordings</option><option value="reassign">Move to another station</option><option value="offload">Move to other storage</option></select></div>
+        <div><label for="manage-station">Station</label><select id="manage-station"></select></div>
+        <div><label for="manage-start">Start (UTC)</label><input id="manage-start" type="datetime-local" step="1" required></div>
+        <div><label for="manage-end">End (UTC)</label><input id="manage-end" type="datetime-local" step="1" required></div>
+        <div id="manage-target-field" hidden><label for="manage-target">Target station</label><select id="manage-target"></select></div>
+        <div id="manage-destination-field" hidden><label for="manage-destination">Storage destination</label><select id="manage-destination"></select></div>
+        <div id="manage-metadata-field" class="wide"><input id="manage-metadata" type="checkbox"><label for="manage-metadata">Also move or delete the track history of this range</label></div>
+        <div id="manage-free-local-field" class="wide" hidden><input id="manage-free-local" type="checkbox"><label for="manage-free-local">Free the local copy after verification</label></div>
+        <div><label for="manage-password">Current password</label><input id="manage-password" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <div class="wide"><button id="manage-preview" type="button">Preview</button> <button id="manage-submit" class="danger" disabled>Start</button></div>
+      </form>
+      <p id="manage-preview-result" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table><caption>Archive management jobs</caption>
+          <thead><tr><th scope="col">Operation</th><th scope="col">Object</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="manage-op-rows"></tbody>
+        </table>
+      </div>
+      <details id="audit-details">
+        <summary>Audit log</summary>
+        <div class="table-wrap">
+          <table><caption>Audit log</caption>
+            <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Who</th><th scope="col">Action</th><th scope="col">Object</th><th scope="col">Outcome</th><th scope="col">Details</th></tr></thead>
+            <tbody id="audit-rows"></tbody>
+          </table>
+        </div>
+        <p><button id="audit-more" type="button" hidden>Older entries</button></p>
+      </details>
+    </section>
+    <dialog id="rename-dialog" aria-labelledby="rename-heading">
+      <form id="rename-form" method="dialog">
+        <p id="rename-heading"><strong>Rename</strong></p>
+        <div id="rename-title-field" hidden><label for="rename-title">Title</label><input id="rename-title" maxlength="256"></div>
+        <div id="rename-filename-field" hidden><label for="rename-filename">Download file name</label><input id="rename-filename" maxlength="200"></div>
+        <div id="rename-name-field" hidden><label for="rename-name">Name</label><input id="rename-name" maxlength="200"></div>
+        <div id="rename-slug-field" hidden><label for="rename-slug">Identifier (letters, digits, hyphen)</label><input id="rename-slug" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,100}" spellcheck="false"></div>
+        <p><small id="rename-note"></small></p>
+        <p><button id="rename-ok" value="ok">Save</button> <button id="rename-cancel" value="cancel" formnovalidate>Cancel</button></p>
+      </form>
+    </dialog>
     <dialog id="confirm-dialog" aria-labelledby="confirm-message">
       <form id="confirm-form" method="dialog">
         <p id="confirm-message"></p>

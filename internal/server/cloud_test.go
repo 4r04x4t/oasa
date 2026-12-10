@@ -214,7 +214,7 @@ func TestVerifiedDayDeletesItsRecordings(t *testing.T) {
 	}
 	// With deletion allowed, the day's own recordings go, crash-safely.
 	s.RetentionDelete = true
-	if err := s.deleteArchivedRecordings(ctx, 1, "2026-03-01"); err != nil {
+	if err := s.deleteVerifiedRecordings(ctx, 1, timeRange{day, day.AddDate(0, 0, 1)}); err != nil {
 		t.Fatal(err)
 	}
 	var left []string
@@ -225,15 +225,77 @@ func TestVerifiedDayDeletesItsRecordings(t *testing.T) {
 		left = append(left, name)
 	}
 	rows.Close()
-	if strings.Join(left, ",") != "segment-early.mp3" {
+	// segment-000000000 lies entirely under segment-early, so the rendered
+	// day never used it; only segments the upload contains are deleted.
+	if strings.Join(left, ",") != "segment-000000000.mp3,segment-early.mp3" {
 		t.Fatalf("left: %v", left)
 	}
 	var tombstones int
 	_ = s.DB.QueryRow(`SELECT count(*) FROM go_retention_deletions WHERE file_removed=1`).Scan(&tombstones)
-	if tombstones != 5 {
+	if tombstones != 4 {
 		t.Fatalf("%d deletions recorded", tombstones)
 	}
 	if _, err := os.Stat(early); err != nil {
 		t.Fatal("the previous day's part was deleted")
+	}
+}
+
+func TestStationSpecDestinations(t *testing.T) {
+	specs, err := ParseStationSpecs(`[{"slug":"a","name":"x","url":"https://a.example/","archive":{"destinations":["s3","ftp"],"delete_recordings":true}}]`)
+	if err != nil || len(specs[0].Archive.Destinations) != 2 {
+		t.Fatalf("destinations only with delete_recordings: %v", err)
+	}
+	if used := StationDestinations(specs); !used["s3"] || !used["ftp"] {
+		t.Fatalf("used %v", used)
+	}
+	if !StationDeletesWithDestination(specs, "ftp") {
+		t.Fatal("deletion not detected")
+	}
+	for _, bad := range []string{`["s3","s3"]`, `["gcs"]`, `["S3"]`} {
+		if _, err := ParseStationSpecs(`[{"slug":"a","name":"x","url":"https://a.example/","archive":{"destinations":` + bad + `}}]`); err == nil {
+			t.Errorf("accepted destinations %s", bad)
+		}
+	}
+	db, err := OpenDatabase(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := SyncStations(context.Background(), db, specs, time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	var destinations string
+	var deleteFiles, deleteRecordings int
+	if err := db.QueryRow(`SELECT destinations,delete_after_verify,delete_recordings FROM go_daily_archive_rules`).
+		Scan(&destinations, &deleteFiles, &deleteRecordings); err != nil || destinations != "s3,ftp" || deleteFiles != 1 || deleteRecordings != 1 {
+		t.Fatalf("synced rule: %q %d %d %v", destinations, deleteFiles, deleteRecordings, err)
+	}
+}
+
+func TestStationSpecArchiveUpdates(t *testing.T) {
+	for _, bad := range []string{`{"period":"hour"}`, `{"update_metadata":true}`, `{"late_audio":true}`,
+		`{"upload":true,"item_prefix":"x","rights_confirmed":true,"period":"week"}`} {
+		if _, err := ParseStationSpecs(`[{"slug":"a","name":"x","url":"https://a.example/","archive":` + bad + `}]`); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	specs, err := ParseStationSpecs(`[{"slug":"a","name":"x","url":"https://a.example/","archive":{"upload":true,"item_prefix":"xa",
+		"rights_confirmed":true,"period":"hour","update_metadata":true,"late_transcripts":true,"late_audio":true}}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDatabase(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := SyncStations(context.Background(), db, specs, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var period string
+	var metadata, transcripts, audio bool
+	if err := db.QueryRow(`SELECT period,update_metadata,late_transcripts,late_audio FROM go_daily_archive_rules`).Scan(&period, &metadata,
+		&transcripts, &audio); err != nil || period != "hour" || !metadata || !transcripts || !audio {
+		t.Fatalf("rule: %s %v %v %v %v", period, metadata, transcripts, audio, err)
 	}
 }

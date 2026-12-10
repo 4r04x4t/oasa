@@ -150,20 +150,8 @@ func (s *Server) dayTranscriptAPI(w http.ResponseWriter, r *http.Request) {
 // transcriptUploadAllowed reports whether a station's transcripts may be
 // published on Archive.org beside its day files. That needs the daily rule's
 // upload with the stored rights confirmation and the late_transcripts
-// opt-in of archiveorg-autoupdate. Until that column exists, nothing is
-// published.
-// TODO(merge): archiveorg-autoupdate adds go_daily_archive_rules.late_transcripts
-// and uploads late transcript files; it should use dayTranscript and this
-// check.
+// opt-in; scanLateTranscripts uses the same check.
 func transcriptUploadAllowed(ctx context.Context, q rowQuerier, station int64) (bool, error) {
-	var present int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('go_daily_archive_rules') WHERE name='late_transcripts'`).
-		Scan(&present); err != nil {
-		return false, err
-	}
-	if present == 0 {
-		return false, nil
-	}
 	var allowed int
 	err := q.QueryRowContext(ctx, `SELECT upload=1 AND rights_confirmed_at<>'' AND late_transcripts=1 FROM go_daily_archive_rules
 		WHERE station_id=?`, station).Scan(&allowed)
@@ -200,8 +188,8 @@ func (d dayInfo) transcriptNotes() string {
 	}
 	for _, line := range d.transcript {
 		where := "not recorded"
-		if offset := d.offset(line.Start); offset >= 0 {
-			where = clock(offset)
+		if pos, ok := d.position(line.Start); ok {
+			where = pos
 		}
 		if d.local() {
 			fmt.Fprintf(&b, "%-22s  %s  %-12s  %s\n", dayClock(line.Start, d.loc, d.start), line.Start.UTC().Format("15:04:05"), where, line.Text)

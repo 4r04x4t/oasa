@@ -97,7 +97,31 @@ systems or architectures has not been verified.
 - Daily archive: each finished UTC day of a station as one FLAC (or
   unchanged) file plus a notes file with every gap and title, kept locally and
   optionally uploaded to a public Archive.org item per day with a rich
-  description. Details: [daily archive](docs/experimental-go.md#daily-archive).
+  description; optionally hourly uploads, later additions (transcripts,
+  recovered audio) and automatic description updates of uploaded days, paced
+  for Archive.org and without uploading what is already there. Each day
+  also gets a JSON track list, a CUE sheet, programme files (JSON, XMLTV),
+  tags in FLAC/MP3 files, and each station an archive index (JSON, CSV,
+  HTML). Details: [daily archive](docs/experimental-go.md#daily-archive) and
+  [archive indexes](docs/experimental-go.md#archive-indexes).
+- Uploads dashboard: where (Archive.org, S3, FTP or local only) and how
+  often each station uploads, the Archive.org queue and pacing, bytes sent,
+  recent items and failures with Retry and Skip, clip auto-upload, a "Copy
+  stream URL" button, and Telegram `/uploads`, `/stream` and `/ia…`
+  commands. Details:
+  [uploads dashboard](docs/experimental-go.md#uploads-dashboard).
+- Private copies to S3-compatible storage (AWS S3, Cloudflare R2,
+  DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) or
+  FTP/FTPS, verified before any local deletion. Details:
+  [private copies](docs/experimental-go.md#private-copies-s3-and-ftp).
+- Encrypted, scheduled database backups to S3 or FTP with automatic restore
+  at startup, live segment offload with optional local deletion, and a
+  configuration export and import. Details:
+  [backups and offload](docs/experimental-go.md#backups-and-offload).
+- Archive management: rename, delete (password-confirmed, crash-safe) and
+  move clips, daily archives, time ranges and stations; offline
+  data-directory move; audit log. Details:
+  [managing the archive](docs/experimental-go.md#managing-the-archive-rename-delete-move).
 - Expiring, revocable local shares and separately approved, **public**
   Archive.org upload, with processing status tracked separately from
   acceptance.

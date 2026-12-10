@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -18,11 +19,22 @@ import (
 )
 
 func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
+	rules, err := s.dailyRules(r.Context(), s.DB)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The stations cannot be read")
+		return
+	}
+	ruleOf := make(map[int64]dailyRule, len(rules))
+	for _, rule := range rules {
+		ruleOf[rule.StationID] = rule
+	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
 		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
 		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,''),
 		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(o.location,''),COALESCE(o.country,''),o.latitude,o.longitude,
-		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]') FROM stations s
+		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]'),
+		COALESCE(m.op_id,''),COALESCE(mo.phase,'') FROM stations s
+		LEFT JOIN go_station_maintenance m ON m.station_id=s.id LEFT JOIN go_manage_ops mo ON mo.id=m.op_id
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
 		LEFT JOIN go_station_sources src ON src.station_id=s.id
 		LEFT JOIN go_retention_policies rp ON rp.station_id=s.id LEFT JOIN go_station_streams l ON l.station_id=s.id
@@ -44,9 +56,10 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		var streamLabel, userAgent, zone, place, country string
 		var latitude, longitude sql.NullFloat64
 		var capture, logFormat, order, ignore string
+		var maintenanceOp, maintenancePhase string
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
 			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel, &userAgent,
-			&zone, &place, &country, &latitude, &longitude, &capture, &logFormat, &order, &ignore); err != nil {
+			&zone, &place, &country, &latitude, &longitude, &capture, &logFormat, &order, &ignore, &maintenanceOp, &maintenancePhase); err != nil {
 			failure(w, http.StatusInternalServerError, "The stations cannot be read")
 			return
 		}
@@ -77,7 +90,12 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 			"parent_id": parentID, "stream_label": streamLabel, "declared": s.DeclaredSlugs[slug],
 			"timezone": displayZoneName(zone), "location": locationJSON(place, country, latitude, longitude),
 			"capture": capture, "metadata_log": logFormat, "title_order": order, "title_ignore": parseIgnoreList(ignore),
-			"is_running": state != "stopped" && state != "failed" && state != "unavailable", "metadata_source": metadataSource}
+			"is_running": state != "stopped" && state != "failed" && state != "unavailable", "metadata_source": metadataSource,
+			"maintenance_op": nil, "uploads": uploadBadge(ruleOf[id])}
+		if maintenanceOp != "" {
+			station["maintenance_op"] = maintenanceOp
+			station["maintenance_phase"] = maintenancePhase
+		}
 		// Some providers issue User-Agents that act as access tokens, and
 		// only admins can change the value, so only admins see it.
 		if user.Role == "admin" {
@@ -162,6 +180,14 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The segment status cannot be read")
 		return
 	}
+	var location map[int64][2]string
+	if windowed {
+		if location, err = s.offloadLocation(r.Context(), id); err != nil {
+			failure(w, http.StatusInternalServerError, "The segment status cannot be read")
+			return
+		}
+	}
+	remote := 0
 	result := make([]map[string]any, 0, len(segments))
 	var shown []archive.Segment
 	var earliest, latest any
@@ -184,6 +210,16 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 			"publishable": finalized[segment.ID], "salvaged": salvaged[segment.ID],
 			"format": strings.TrimPrefix(strings.ToLower(filepath.Ext(segment.Path)), "."), "size_bytes": segment.Size,
 			"download_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10) + "?download=1"})
+		if windowed {
+			where, ok := location[segment.ID]
+			if !ok {
+				where = [2]string{"local", ""}
+			}
+			if where[0] == "remote" {
+				remote++
+			}
+			result[len(result)-1]["stored"], result[len(result)-1]["offload"] = where[0], where[1]
+		}
 		shown = append(shown, segment)
 	}
 	query := `SELECT ` + trackColumns + ` FROM metadata_logs WHERE station_id=?`
@@ -244,6 +280,7 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 	}
 	response["unindexable"] = unindexable
 	if windowed {
+		response["remote_segments"] = remote
 		if err := s.addTimelineWindow(r.Context(), response, id, segments, salvaged, windowStart, windowEnd,
 			time.Duration(segmentMinutes)*time.Minute); err != nil {
 			failure(w, http.StatusInternalServerError, "The track list cannot be read")
@@ -498,6 +535,15 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The segment cannot be read")
 		return
 	}
+	// A segment stored only at the offload destination is downloaded first;
+	// the browser is never sent to the bucket.
+	release, err := s.materialize(r.Context(), []archive.Segment{{ID: id, Path: path}})
+	if err != nil {
+		log.Printf("segment %d: %v", id, err)
+		failure(w, http.StatusNotFound, "The segment is not available")
+		return
+	}
+	defer release()
 	path, err = archive.SafePath(s.Recordings, path)
 	if err != nil {
 		failure(w, http.StatusNotFound, "The segment is not available")

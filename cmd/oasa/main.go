@@ -3,8 +3,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -20,6 +24,8 @@ import (
 	"syscall"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/backup"
+	"onlineaudiostreamarchiver/internal/destination"
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	oasalimits "onlineaudiostreamarchiver/internal/limits"
@@ -47,15 +53,19 @@ type config struct {
 	language                                                                                 string
 	encoderEffort                                                                            string
 	dailyGrace                                                                               time.Duration
-	limits                                                                                   recorder.Limits
-	telegramMode, telegramWebhookURL                                                         string
-	telegramDownloads                                                                        string
-	telegramFileLimit, telegramDailyFiles                                                    int64
-	stations                                                                                 []server.StationSpec
+	// Archive.org updates of uploaded days and upload pacing.
+	archiveUpdateDays, archiveMetadataLimit, archiveDailyFileCap int
+	hourGrace, archiveMinInterval, archiveItemSpacing            time.Duration
+	limits                                                       recorder.Limits
+	telegramMode, telegramWebhookURL                             string
+	telegramDownloads                                            string
+	telegramFileLimit, telegramDailyFiles                        int64
+	stations                                                     []server.StationSpec
 	// scraperUserAgent is OASA_SCRAPER_USER_AGENT; "" means the built-in
 	// names.
 	scraperUserAgent string
 	epg, epgPrivate  bool
+	archiveIndexes   bool
 	epgRefresh       time.Duration
 	epgDaysAhead     int
 
@@ -66,6 +76,24 @@ type config struct {
 	transcription transcriptionSettings
 	// llm holds the language model settings.
 	llm llmSettings
+	// destinations are the configured private copy destinations ("s3",
+	// "ftp"), built from OASA_S3_*, OASA_FTP_* and OASA_DESTINATION_KBPS.
+	destinations map[string]destination.Store
+	// Database backups and segment offload.
+	backupDestination, backupKey            string
+	backupInterval                          time.Duration
+	backupKeep                              int
+	backupOnShutdown                        bool
+	restoreFrom                             string
+	offloadDestination                      string
+	offloadDeleteLocal, offloadDeleteRemote bool
+	offloadBackfill                         bool
+	offloadLocalKeep                        time.Duration
+	offloadCache                            int64
+	// Archive management: deleting files on Archive.org, and management
+	// from Telegram.
+	archiveRemoteDelete, telegramManage bool
+	telegramAllowSecrets                bool
 }
 
 func settings() (config, error) {
@@ -137,6 +165,15 @@ func settingsFrom(get func(string) string) (config, error) {
 	if c.retentionDelete, err = envBool(get, "OASA_RETENTION_DELETE", false); err != nil {
 		return c, err
 	}
+	if c.archiveRemoteDelete, err = envBool(get, "OASA_ARCHIVE_REMOTE_DELETE", false); err != nil {
+		return c, err
+	}
+	if c.telegramManage, err = envBool(get, "OASA_TELEGRAM_MANAGE", false); err != nil {
+		return c, err
+	}
+	if c.telegramAllowSecrets, err = envBool(get, "OASA_TELEGRAM_ALLOW_SECRETS", false); err != nil {
+		return c, err
+	}
 	if c.minFree, err = server.ParseMinFree(get("OASA_DISK_MIN_FREE")); err != nil {
 		return c, err
 	}
@@ -185,6 +222,42 @@ func settingsFrom(get func(string) string) (config, error) {
 			return c, errors.New("OASA_ARCHIVE_DAILY_GRACE must be a duration between 0s and 48h, e.g. 2h")
 		}
 	}
+	c.archiveUpdateDays, c.archiveMetadataLimit, c.archiveDailyFileCap = 14, 50, 1000
+	for _, n := range []struct {
+		key     string
+		target  *int
+		maximum int
+	}{{"OASA_ARCHIVE_UPDATE_DAYS", &c.archiveUpdateDays, 365}, {"OASA_ARCHIVE_METADATA_LIMIT", &c.archiveMetadataLimit, 1000},
+		{"OASA_ARCHIVE_DAILY_FILE_CAP", &c.archiveDailyFileCap, 4500}} {
+		if value := get(n.key); value != "" {
+			number, err := strconv.Atoi(value)
+			if err != nil || number < 0 || number > n.maximum || n.key == "OASA_ARCHIVE_DAILY_FILE_CAP" && number < 1 {
+				minimum := 0
+				if n.key == "OASA_ARCHIVE_DAILY_FILE_CAP" {
+					minimum = 1
+				}
+				return c, fmt.Errorf("%s must be a whole number from %d to %d", n.key, minimum, n.maximum)
+			}
+			*n.target = number
+		}
+	}
+	c.hourGrace, c.archiveMinInterval, c.archiveItemSpacing = 15*time.Minute, 30*time.Second, 2*time.Minute
+	for _, d := range []struct {
+		key, example string
+		target       *time.Duration
+		maximum      time.Duration
+		limit        string
+	}{{"OASA_ARCHIVE_HOUR_GRACE", "15m", &c.hourGrace, 6 * time.Hour, "6h"},
+		{"OASA_ARCHIVE_MIN_INTERVAL", "30s", &c.archiveMinInterval, time.Hour, "1h"},
+		{"OASA_ARCHIVE_ITEM_SPACING", "2m", &c.archiveItemSpacing, 6 * time.Hour, "6h"}} {
+		if value := get(d.key); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil || parsed < 0 || parsed > d.maximum {
+				return c, fmt.Errorf("%s must be a duration between 0s and %s, e.g. %s", d.key, d.limit, d.example)
+			}
+			*d.target = parsed
+		}
+	}
 	if c.streamFinder, err = envBool(get, "OASA_STREAM_FINDER", true); err != nil {
 		return c, err
 	}
@@ -202,6 +275,9 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, errors.New("OASA_SCRAPER_USER_AGENT must be at most 256 printable ASCII characters without line breaks")
 	}
 	if c.epg, err = envBool(get, "OASA_EPG", true); err != nil {
+		return c, err
+	}
+	if c.archiveIndexes, err = envBool(get, "OASA_ARCHIVE_INDEXES", true); err != nil {
 		return c, err
 	}
 	if c.epgPrivate, err = envBool(get, "OASA_EPG_ALLOW_PRIVATE", false); err != nil {
@@ -243,6 +319,15 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, err
 	}
 	if c.observer, err = observerSettings(get); err != nil {
+		return c, err
+	}
+	if c.destinations, err = destination.FromLookup(get); err != nil {
+		return c, err
+	}
+	if err := checkStationDestinations(c); err != nil {
+		return c, err
+	}
+	if err := backupSettings(&c, get); err != nil {
 		return c, err
 	}
 	c.telegramMode = strings.ToLower(strings.TrimSpace(get("OASA_TELEGRAM_MODE")))
@@ -336,6 +421,99 @@ func checkTelegram(c config) error {
 	return nil
 }
 
+// checkStationDestinations refuses OASA_STATIONS rules that copy to an
+// unconfigured destination, or that delete files after an FTP copy that is
+// only checked by size.
+func checkStationDestinations(c config) error {
+	for i, spec := range c.stations {
+		if spec.Archive == nil {
+			continue
+		}
+		for _, name := range spec.Archive.Destinations {
+			store := c.destinations[name]
+			if store == nil {
+				return fmt.Errorf("OASA_STATIONS station %d: destination %s is not configured", i+1, name)
+			}
+			if store.Info().Grade == destination.GradeSize && (spec.Archive.DeleteRecordings || !spec.Archive.KeepDayFiles) {
+				return fmt.Errorf("OASA_STATIONS station %d: deleting after a copy to %s needs checksum verification; "+
+					"set \"keep_day_files\": true without delete_recordings, or set OASA_FTP_VERIFY=download", i+1, name)
+			}
+		}
+	}
+	return nil
+}
+
+// backupSettings reads and checks the backup, restore and offload
+// settings. A missing destination is reported at run time instead, so
+// recording never stops because of it.
+func backupSettings(c *config, get func(string) string) error {
+	var err error
+	name := func(key string) (string, error) {
+		value := strings.TrimSpace(get(key))
+		if value != "" && value != destination.NameS3 && value != destination.NameFTP {
+			return "", fmt.Errorf("%s must be s3, ftp or empty", key)
+		}
+		return value, nil
+	}
+	if c.backupDestination, err = name("OASA_BACKUP_DESTINATION"); err != nil {
+		return err
+	}
+	if c.offloadDestination, err = name("OASA_OFFLOAD_DESTINATION"); err != nil {
+		return err
+	}
+	c.backupKey = get("OASA_BACKUP_KEY")
+	if c.backupDestination != "" && (len(c.backupKey) < backup.MinKeyLength || strings.ContainsAny(c.backupKey, " \t\r\n")) {
+		return errors.New("backups need OASA_BACKUP_KEY: at least 32 characters without spaces (the backup holds password hashes and saved credentials)")
+	}
+	c.backupInterval = 6 * time.Hour
+	if value := strings.TrimSpace(get("OASA_BACKUP_INTERVAL")); value != "" {
+		if c.backupInterval, err = time.ParseDuration(value); err != nil || c.backupInterval < 15*time.Minute || c.backupInterval > 168*time.Hour {
+			return errors.New("OASA_BACKUP_INTERVAL must be a duration between 15m and 168h, e.g. 6h")
+		}
+	}
+	c.backupKeep = 7
+	if value := strings.TrimSpace(get("OASA_BACKUP_KEEP")); value != "" {
+		if c.backupKeep, err = strconv.Atoi(value); err != nil || c.backupKeep < 2 || c.backupKeep > 365 {
+			return errors.New("OASA_BACKUP_KEEP must be a whole number from 2 to 365")
+		}
+	}
+	if c.backupOnShutdown, err = envBool(get, "OASA_BACKUP_ON_SHUTDOWN", true); err != nil {
+		return err
+	}
+	if c.restoreFrom = strings.TrimSpace(get("OASA_RESTORE_FROM")); c.restoreFrom != "" {
+		_, key, err := backup.ParseRestoreFrom(c.restoreFrom)
+		if err != nil {
+			return err
+		}
+		// Saved settings are not available before a restore.
+		if key != "config" && !backup.IsConfigKey(key) && len(os.Getenv("OASA_BACKUP_KEY")) < backup.MinKeyLength {
+			return errors.New("OASA_RESTORE_FROM needs OASA_BACKUP_KEY in the environment")
+		}
+	}
+	for key, target := range map[string]*bool{"OASA_OFFLOAD_DELETE_LOCAL": &c.offloadDeleteLocal,
+		"OASA_OFFLOAD_DELETE_REMOTE": &c.offloadDeleteRemote, "OASA_OFFLOAD_BACKFILL": &c.offloadBackfill} {
+		if *target, err = envBool(get, key, false); err != nil {
+			return err
+		}
+		if *target && c.offloadDestination == "" {
+			return fmt.Errorf("%s needs OASA_OFFLOAD_DESTINATION", key)
+		}
+	}
+	c.offloadLocalKeep = time.Hour
+	if value := strings.TrimSpace(get("OASA_OFFLOAD_LOCAL_KEEP")); value != "" {
+		if c.offloadLocalKeep, err = time.ParseDuration(value); err != nil || c.offloadLocalKeep < 0 || c.offloadLocalKeep > 720*time.Hour {
+			return errors.New("OASA_OFFLOAD_LOCAL_KEEP must be a duration between 0s and 720h, e.g. 1h")
+		}
+	}
+	c.offloadCache = 1 << 30
+	if value := strings.TrimSpace(get("OASA_OFFLOAD_CACHE")); value != "" {
+		if c.offloadCache, err = server.ParseSize(value); err != nil {
+			return errors.New("OASA_OFFLOAD_CACHE must be a size of at least 64MiB, e.g. 1GiB")
+		}
+	}
+	return nil
+}
+
 var telegramSecret = regexp.MustCompile(`^[A-Za-z0-9_-]{16,256}$`)
 
 func parseIDs(value string, positive bool) (map[int64]bool, error) {
@@ -410,9 +588,17 @@ func envBool(get func(string) string, key string, fallback bool) (bool, error) {
 
 func main() {
 	cfg, err := settings()
-	if err == nil && len(os.Args) > 1 {
+	if err == nil && len(os.Args) > 1 && os.Args[1] == "config" {
+		err = configCommand(context.Background(), cfg, os.Args[2:], os.Stdout)
+	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "move-storage" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = moveStorage(ctx, cfg, os.Args[2], os.Stdout)
+	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "delete-old-storage" {
+		err = deleteOldStorage(context.Background(), cfg, os.Args[2], os.Stdin, os.Stdout)
+	} else if err == nil && len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "migrate-user" {
-			err = errors.New("usage: oasa [migrate-user]")
+			err = errors.New("usage: oasa [migrate-user | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
 		} else {
 			err = migrateUser(cfg)
 			if err == nil {
@@ -435,6 +621,9 @@ func main() {
 // the settings page applies changes. If the saved settings are invalid or
 // fail at startup, it runs with the environment alone and reports why.
 func serve(ctx context.Context, envCfg config) error {
+	if err := restoreIfNeeded(ctx, envCfg); err != nil {
+		return err
+	}
 	var previous *server.Server
 	useSaved := true
 	for {
@@ -467,7 +656,7 @@ func serve(ctx context.Context, envCfg config) error {
 		var restarting atomic.Bool
 		started := time.Now()
 		err = run(runCtx, cfg, listener, runHooks{loadError: loadError, previous: &previous,
-			restart: func() { restarting.Store(true); cancel() }})
+			restart: func() { restarting.Store(true); cancel() }, restarting: restarting.Load})
 		cancel()
 		listener.Close()
 		switch {
@@ -511,6 +700,9 @@ type runHooks struct {
 	loadError string
 	// previous is the server of the last run, whose sessions are kept.
 	previous **server.Server
+	// restarting reports an in-process settings restart, which skips the
+	// shutdown backup.
+	restarting func() bool
 }
 
 func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks) (result error) {
@@ -528,6 +720,11 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		return err
 	}
 	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	if to, moved, err := server.MovedTo(cfg.storage); err != nil {
+		return err
+	} else if moved {
+		return fmt.Errorf("this data directory was moved to %s; set OASA_STORAGE to it (or delete .oasa-moved-to.json to keep using this copy)", to)
+	}
 	db, err := server.OpenDatabase(ctx, cfg.storage)
 	if err != nil {
 		return err
@@ -550,6 +747,11 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	manager.Limits = cfg.limits
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
+	app.Storage = cfg.storage
+	configureBackups(app, cfg)
+	// New segments wake the offload worker; a failing destination never
+	// affects recording.
+	manager.OnIndexed = func(int64) { app.WakeOffload() }
 	app.Language = cfg.language
 	app.Limits = installLimits(cfg)
 	app.Settings = &server.SettingsHooks{Restart: hooks.restart, LoadError: hooks.loadError,
@@ -564,7 +766,11 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		app.DeclaredSlugs[spec.Slug] = true
 	}
 	app.DailyGrace = cfg.dailyGrace
+	app.ArchiveUpdates = server.ArchiveUpdatePolicy{Days: cfg.archiveUpdateDays, MetadataPerDay: cfg.archiveMetadataLimit, HourGrace: cfg.hourGrace}
+	app.ArchivePacing = server.ArchivePacing{MinInterval: cfg.archiveMinInterval, ItemSpacing: cfg.archiveItemSpacing, DailyFileCap: cfg.archiveDailyFileCap}
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
+	app.ArchiveIndexes = cfg.archiveIndexes
+	app.ArchiveRemoteDelete, app.TelegramManage = cfg.archiveRemoteDelete, cfg.telegramManage
 	if cfg.streamFinder {
 		fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
 		// The scraping User-Agent is the finder's default for station pages
@@ -598,6 +804,28 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 		client.Throttle = archiveThrottle(app.Limits)
 		app.Archive = client
+		// Only a fingerprint of the access key is kept, to end an
+		// authentication pause when the keys change.
+		sum := sha256.Sum256([]byte(cfg.archiveAccess))
+		app.ArchiveKeyFingerprint = hex.EncodeToString(sum[:8])
+	}
+	app.Destinations = make(map[string]server.Destination, len(cfg.destinations))
+	destinationNames := make(map[string]bool, len(cfg.destinations))
+	for name, store := range cfg.destinations {
+		app.Destinations[name] = store
+		// OASA_UPLOAD_KBPS is shared by the parallel uploads to this
+		// destination (OASA_UPLOAD_PARALLEL).
+		if throttle := app.Limits.UploadThrottle(name); throttle != nil {
+			if limited, ok := store.(destination.Limitable); ok {
+				limited.SetUploadLimit(throttle.Reader)
+			}
+		}
+		destinationNames[name] = true
+		info := store.Info()
+		log.Printf("private copies: %s", info.Label)
+		if name == destination.NameFTP && !info.Encrypted {
+			log.Printf("FTP destination without TLS: the password and audio are sent unencrypted")
+		}
 	}
 	app.Transcribers = make(map[string]transcribe.Engine)
 	if cfg.whisperCLI != "" {
@@ -682,7 +910,10 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			RateLimit: app.Limits.Telegram(),
 			Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
 				Transcribers: app.Transcribers, FileLimit: cfg.telegramFileLimit, DailyBudget: cfg.telegramDailyFiles,
-				Downloads: cfg.telegramDownloads, Limits: app.Limits, LLM: app.LLM}, Sender: client}
+				Downloads: cfg.telegramDownloads, Limits: app.Limits, LLM: app.LLM, Destinations: destinationNames,
+				Backups: func() bool { return app.Backups != nil }, Offload: func() bool { return app.Offload != nil },
+				Manage: cfg.telegramManage, ArchiveRemoteDelete: cfg.archiveRemoteDelete,
+				App: app, AllowSecrets: cfg.telegramAllowSecrets}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {
@@ -715,7 +946,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	}
 	if cfg.autoStart {
 		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
-			WHERE COALESCE(i.desired,s.auto_start)=1 ORDER BY s.id`)
+			WHERE COALESCE(i.desired,s.auto_start)=1 AND s.id NOT IN (SELECT station_id FROM go_station_maintenance) ORDER BY s.id`)
 		if err != nil {
 			return err
 		}
@@ -749,6 +980,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		func() error { return app.RunRecorderIntents(workerCtx) },
 		func() error { return app.RunLiveness(workerCtx, 30*time.Second, alerts) },
 		func() error { return app.RunRetention(workerCtx, 2*time.Minute, time.Hour) },
+		func() error { return app.RunManagement(workerCtx) },
 	}
 	if app.Archive != nil {
 		workersToRun = append(workersToRun, func() error { return app.RunArchiveUploads(workerCtx) })
@@ -773,6 +1005,17 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	}
 	if observerService != nil {
 		workersToRun = append(workersToRun, func() error { return observerService.Run(workerCtx) })
+	}
+	if pending, err := server.DestinationWorkPending(ctx, db); err != nil {
+		return err
+	} else if len(app.Destinations) > 0 || pending {
+		workersToRun = append(workersToRun, func() error { return app.RunDestinationUploads(workerCtx) })
+	}
+	if app.Backups != nil {
+		workersToRun = append(workersToRun, func() error { return app.RunBackups(workerCtx, alerts) })
+	}
+	if app.Offload != nil {
+		workersToRun = append(workersToRun, func() error { return app.RunOffload(workerCtx, alerts) })
 	}
 	queueErrors := make(chan error, len(workersToRun))
 	workers := len(workersToRun)
@@ -808,5 +1051,193 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			return errors.Join(result, shutdownCtx.Err())
 		}
 	}
+	// A best-effort backup after the recorders and queues stopped; not on an
+	// in-process settings restart.
+	if app.Backups != nil && (hooks.restarting == nil || !hooks.restarting()) {
+		backupCtx, backupCancel := context.WithTimeout(shutdownCtx, 20*time.Second)
+		if err := app.ShutdownBackup(backupCtx); err != nil {
+			log.Printf("shutdown backup: %v", err)
+		}
+		backupCancel()
+	}
 	return result
+}
+
+// configureBackups sets up database backups and segment offload. A
+// destination that is not configured is shown as an error in the status;
+// recording continues.
+func configureBackups(app *server.Server, cfg config) {
+	store := func(name string) (destination.Store, error) {
+		if s := cfg.destinations[name]; s != nil {
+			return s, nil
+		}
+		return nil, fmt.Errorf("the destination %s is not configured", name)
+	}
+	if cfg.backupDestination != "" {
+		s, err := store(cfg.backupDestination)
+		if err != nil {
+			log.Printf("backups: %v", err)
+		}
+		app.Backups = &server.BackupConfig{Store: s, Destination: cfg.backupDestination, Interval: cfg.backupInterval,
+			Keep: cfg.backupKeep, Key: cfg.backupKey, OnShutdown: cfg.backupOnShutdown, Err: err}
+	}
+	if cfg.offloadDestination != "" {
+		s, err := store(cfg.offloadDestination)
+		if err != nil {
+			log.Printf("offload: %v", err)
+		}
+		app.Offload = &server.OffloadConfig{Store: s, Destination: cfg.offloadDestination, DeleteLocal: cfg.offloadDeleteLocal,
+			LocalKeep: cfg.offloadLocalKeep, CacheBytes: cfg.offloadCache, DeleteRemote: cfg.offloadDeleteRemote,
+			Backfill: cfg.offloadBackfill, Err: err}
+	}
+}
+
+// restoreRetry bounds the restore retries: back-off from first to most,
+// for at most total.
+var restoreRetry = struct{ first, most, total time.Duration }{5 * time.Second, time.Minute, 10 * time.Minute}
+
+// restoreIfNeeded restores the database (or only the configuration) from
+// OASA_RESTORE_FROM when the data directory has no database. It never
+// replaces a database, and it never starts with a new, empty database while
+// a restore fails: only a destination without backups allows a fresh start.
+func restoreIfNeeded(ctx context.Context, cfg config) (result error) {
+	if cfg.restoreFrom == "" {
+		return nil
+	}
+	dest, key, err := backup.ParseRestoreFrom(cfg.restoreFrom)
+	if err != nil {
+		return err
+	}
+	lock, err := server.AcquireLock(cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	missing, err := backup.DatabaseMissing(cfg.storage)
+	if err != nil {
+		return fmt.Errorf("restore refused: %w", err)
+	}
+	if !missing {
+		return nil
+	}
+	stores, err := destination.FromLookup(os.Getenv)
+	if err != nil {
+		return fmt.Errorf("restore: %w", err)
+	}
+	store := stores[dest]
+	if store == nil {
+		return fmt.Errorf("OASA_RESTORE_FROM names %s, which is not configured in the environment", dest)
+	}
+	validate := func(get func(string) string) error { _, err := settingsFrom(get); return err }
+	configOnly := key == "config" || backup.IsConfigKey(key)
+	wait := restoreRetry.first
+	deadline := time.Now().Add(restoreRetry.total)
+	for {
+		if configOnly {
+			var raw []byte
+			var used string
+			raw, used, err = backup.FetchConfig(ctx, store, key)
+			if err == nil {
+				err = server.RestoreConfigOnly(ctx, cfg.storage, raw, os.Getenv, validate)
+				if err == nil {
+					log.Printf("restore: configuration imported from %s:%s into a new database", dest, used)
+					return nil
+				}
+				// A configuration that does not validate will not get better.
+				return fmt.Errorf("restore: %w", err)
+			}
+		} else {
+			var restored string
+			restored, err = backup.Restore(ctx, store, key, cfg.storage, os.Getenv("OASA_BACKUP_KEY"))
+			if err == nil {
+				if err := server.RestoreFixup(ctx, cfg.storage, dest, restored); err != nil {
+					return fmt.Errorf("restore: %w", err)
+				}
+				log.Printf("restore: database restored from %s:%s", dest, restored)
+				return nil
+			}
+		}
+		switch {
+		case errors.Is(err, backup.ErrNoBackup):
+			log.Printf("restore: no backup found at %s, starting with a new database", dest)
+			return nil
+		case errors.Is(err, backup.ErrDatabaseExists):
+			return nil
+		}
+		if ctx.Err() != nil || time.Now().Add(wait).After(deadline) {
+			return fmt.Errorf("restore from %s failed; not starting without the database: %w", dest, err)
+		}
+		log.Printf("restore from %s failed, retrying in %s: %v", dest, wait, err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, restoreRetry.most)
+	}
+}
+
+// configCommand runs `oasa config export [--include-secrets]` and `oasa
+// config import FILE [--dry-run]` on the data directory, offline.
+func configCommand(ctx context.Context, cfg config, args []string, out io.Writer) (result error) {
+	usage := errors.New("usage: oasa config export [--include-secrets] | oasa config import FILE [--dry-run]")
+	if len(args) == 0 {
+		return usage
+	}
+	var include, dryRun bool
+	var file string
+	switch {
+	case args[0] == "export" && len(args) <= 2:
+		if len(args) == 2 {
+			if args[1] != "--include-secrets" {
+				return usage
+			}
+			include = true
+		}
+	case args[0] == "import" && (len(args) == 2 || len(args) == 3):
+		file = args[1]
+		if len(args) == 3 {
+			if args[2] != "--dry-run" {
+				return usage
+			}
+			dryRun = true
+		}
+	default:
+		return usage
+	}
+	lock, err := server.AcquireLock(cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	db, err := server.OpenDatabase(ctx, cfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, db.Close()) }()
+	if args[0] == "export" {
+		doc, err := server.ExportConfig(ctx, db, include, time.Now())
+		if err != nil {
+			return err
+		}
+		encoder := json.NewEncoder(out)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(doc)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	doc, err := server.ParseConfig(raw)
+	if err != nil {
+		return err
+	}
+	validate := func(get func(string) string) error { _, err := settingsFrom(get); return err }
+	diff, err := server.ImportConfig(ctx, db, doc, dryRun, os.Getenv, validate, time.Now())
+	if err != nil {
+		return err
+	}
+	encoder := json.NewEncoder(out)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(diff)
 }

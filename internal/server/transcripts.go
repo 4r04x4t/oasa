@@ -221,7 +221,10 @@ func epochTime(seconds float64) time.Time {
 }
 
 func epochSeconds(t time.Time) float64 {
-	return float64(t.UnixNano()) / 1e9
+	// Unix and Nanosecond instead of UnixNano: UnixNano overflows after the
+	// year 2262, which turned open-ended ranges (year 9999) into negative
+	// bounds that matched nothing.
+	return float64(t.Unix()) + float64(t.Nanosecond())/1e9
 }
 
 // transcriptAction serves /api/transcripts/{id}[/download|/resume].
@@ -344,7 +347,7 @@ func (s *Server) resetInterruptedTranscripts(ctx context.Context) error {
 func (s *Server) processTranscript(ctx context.Context) error {
 	now := func() string { return s.clock().Format(time.RFC3339Nano) }
 	job, err := scanTranscript(s.DB.QueryRowContext(ctx, `UPDATE go_transcript_jobs SET status='running',hold_until='',hold_reason='',
-		error='',updated_at=? WHERE id=(SELECT id FROM go_transcript_jobs WHERE status='pending' AND hold_until<=?
+		error='',updated_at=? WHERE id=(SELECT id FROM go_transcript_jobs WHERE status='pending' AND hold_until<=? AND `+stationActive("go_transcript_jobs.station_id")+`
 		ORDER BY created_at LIMIT 1) AND status='pending' RETURNING `+transcriptColumns, now(), s.clock().Format(holdLayout)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -445,7 +448,13 @@ func (s *Server) transcribeChunk(ctx context.Context, engine transcribe.Engine, 
 	}
 	defer os.RemoveAll(dir)
 	audio := filepath.Join(dir, "audio."+engine.AudioFormat())
-	if _, err := archive.RenderSpeech(ctx, s.Recordings, audio, engine.AudioFormat(), spans, s.FFmpeg); err != nil {
+	release, err := s.materializeSpans(ctx, spans)
+	if err != nil {
+		return nil, err
+	}
+	_, err = archive.RenderSpeech(ctx, s.Recordings, audio, engine.AudioFormat(), spans, s.FFmpeg)
+	release()
+	if err != nil {
 		return nil, err
 	}
 	return engine.Transcribe(ctx, audio, language)

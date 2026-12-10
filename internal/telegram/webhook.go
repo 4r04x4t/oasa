@@ -30,6 +30,7 @@ type chat struct {
 }
 
 type message struct {
+	MessageID  int64  `json:"message_id"`
 	From       *actor `json:"from"`
 	SenderChat *chat  `json:"sender_chat"`
 	Chat       chat   `json:"chat"`
@@ -93,7 +94,7 @@ func migrateInbox(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	hasButtons := false
+	hasButtons, hasDelete := false, false
 	for rows.Next() {
 		var cid, notNull, pk int
 		var name, kind string
@@ -103,6 +104,7 @@ func migrateInbox(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 		hasButtons = hasButtons || name == "buttons"
+		hasDelete = hasDelete || name == "delete_message_id"
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
@@ -125,6 +127,11 @@ func migrateInbox(ctx context.Context, db *sql.DB) error {
 	}
 	if !hasButtons {
 		statements = append([]string{`ALTER TABLE go_telegram_inbox ADD COLUMN buttons TEXT NOT NULL DEFAULT ''`}, statements...)
+	}
+	// delete_message_id is the user's message the bot deletes before the
+	// command runs (/ia_keys, which carries secrets); 0 means none.
+	if !hasDelete {
+		statements = append([]string{`ALTER TABLE go_telegram_inbox ADD COLUMN delete_message_id INTEGER NOT NULL DEFAULT 0`}, statements...)
 	}
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
@@ -185,9 +192,13 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 	var source *message
 	var command, argument, callbackID string
 	var ok bool
+	var deleteID int64
 	if u.Message != nil {
 		source, sender = u.Message, u.Message.From
 		command, argument, ok = parseCommand(source.Text, i.BotName)
+		if ok && command == "ia_keys" && source.MessageID > 0 {
+			deleteID = source.MessageID
+		}
 	} else {
 		source, sender, callbackID = u.Callback.Message, u.Callback.From, u.Callback.ID
 		command, argument, ok = parseCallback(u.Callback.Data)
@@ -206,7 +217,7 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 	if i.adminOnly(command) && !i.Admins[sender.ID] {
 		return http.StatusForbidden, "forbidden"
 	}
-	if err := i.accept(ctx, u.ID, sender.ID, source.Chat.ID, command, argument, callbackID); err != nil {
+	if err := i.acceptDeleting(ctx, u.ID, sender.ID, source.Chat.ID, command, argument, callbackID, deleteID); err != nil {
 		return http.StatusServiceUnavailable, "inbox unavailable"
 	}
 	return http.StatusOK, ""
@@ -234,8 +245,57 @@ func parseCommand(text, botName string) (string, string, bool) {
 	switch name {
 	case "start":
 		return "help", "", len(fields) == 1
-	case "help", "stations", "jobs", "limits":
+	case "help", "stations", "jobs", "limits", "backup", "backups", "config", "ops", "uploads", "ia", "ia_pause", "ia_resume", "apply":
 		return name, "", len(fields) == 1
+	case "ia_station", "ia_confirm_rights", "stream":
+		if len(fields) != 2 {
+			return "", "", false
+		}
+		id, err := strconv.ParseInt(argument, 10, 64)
+		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument
+	case "ia_set":
+		// /ia_set ID KEY VALUE; the handler checks the key and value.
+		if len(fields) != 4 {
+			return "", "", false
+		}
+		id, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] || !iaKeyPattern.MatchString(fields[2]) ||
+			!iaValuePattern.MatchString(fields[3]) {
+			return "", "", false
+		}
+		return name, strings.Join(fields[1:], " "), true
+	case "ia_retry", "ia_skip":
+		return name, argument, len(fields) == 2 && safeExportIDPattern.MatchString(argument)
+	case "ia_keys":
+		// /ia_keys ACCESS SECRET is always accepted, so the message holding
+		// the keys is deleted even when it is malformed; the handler
+		// validates it. The argument is cleared once the command ran.
+		if len(fields) == 3 {
+			return name, fields[1] + " " + fields[2], true
+		}
+		return name, "", true
+	case "delete_clip":
+		return name, argument, len(fields) == 2 && shareIDPattern.MatchString(argument)
+	case "delete_day":
+		// /delete_day ID YYYY-MM-DD [remote]; the argument is
+		// "ID:YYYY-MM-DD[:remote]".
+		if len(fields) != 3 && len(fields) != 4 || len(fields) == 4 && fields[3] != "remote" {
+			return "", "", false
+		}
+		_, day, ok := ParseStationDay(fields[1] + ":" + fields[2])
+		return name, strings.Join(fields[1:], ":"), ok && day != ""
+	case "delete_range":
+		// /delete_range ID START END, at most 7 days.
+		if len(fields) != 4 {
+			return "", "", false
+		}
+		id, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] || !ValidTimeRange(fields[2], fields[3], 7*24*time.Hour) {
+			return "", "", false
+		}
+		return name, strings.Join(fields[1:], " "), true
+	case "confirm", "cancel_op":
+		return name, argument, len(fields) == 2 && OpIDPattern.MatchString(argument)
 	case "clip", "clip_mp3", "clip_opus", "clip_flac", "clip_copy":
 		// The format is part of the command name because a command has at
 		// most 4 fields; /clip_FORMAT becomes "clip" with the format as the
@@ -254,6 +314,12 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return "clip", argument, true
 	case "share":
 		return name, argument, len(fields) == 2 && shareIDPattern.MatchString(argument)
+	case "send":
+		// /send JOB s3|ftp; destination names are lower case only.
+		if len(fields) != 3 || !shareIDPattern.MatchString(fields[1]) || fields[2] != "s3" && fields[2] != "ftp" {
+			return "", "", false
+		}
+		return name, fields[1] + " " + fields[2], true
 	case "transcribe":
 		if len(fields) != 4 {
 			return "", "", false
@@ -278,6 +344,14 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return name, argument, len(fields) == 2 && safeExportIDPattern.MatchString(argument)
 	case "day":
 		// /day ID YYYY-MM-DD; the argument is "ID:YYYY-MM-DD".
+		if len(fields) != 3 {
+			return "", "", false
+		}
+		argument = fields[1] + ":" + fields[2]
+		_, day, ok := ParseStationDay(argument)
+		return name, argument, ok && day != ""
+	case "refresh":
+		// /refresh ID YYYY-MM-DD; the argument is "ID:YYYY-MM-DD".
 		if len(fields) != 3 {
 			return "", "", false
 		}
@@ -398,6 +472,10 @@ func ValidTimeRange(a, b string, max time.Duration) bool {
 
 var shareIDPattern = regexp.MustCompile(`^go-[A-Za-z0-9_-]{1,97}$`)
 
+// OpIDPattern is an archive management job id: op-tg<update id> for jobs
+// requested in Telegram, op-<24 characters> otherwise.
+var OpIDPattern = regexp.MustCompile(`^op-(tg[0-9]{1,19}|[A-Za-z0-9_-]{24})$`)
+
 var transcriptIDPattern = regexp.MustCompile(`^tr-[A-Za-z0-9_-]{24}$`)
 
 // safeExportIDPattern is the clip ID accepted by /get.
@@ -407,9 +485,18 @@ var safeExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 // (Telegram allows 64 bytes of callback data).
 var callbackExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,56}$`)
 
+// iaKeyPattern and iaValuePattern are the syntax of /ia_set KEY VALUE.
+var (
+	iaKeyPattern   = regexp.MustCompile(`^[a-z_]{1,32}$`)
+	iaValuePattern = regexp.MustCompile(`^[A-Za-z0-9._,-]{1,80}$`)
+)
+
 // adminCommands are the commands only admins may use.
 var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true,
-	"programme_clip": true, "limits": true, "sclip": true}
+	"programme_clip": true, "limits": true, "sclip": true, "send": true, "refresh": true, "backup": true, "config": true,
+	"delete_clip": true, "delete_day": true, "delete_range": true, "confirm": true, "cancel_op": true, "ops": true,
+	"ia": true, "ia_station": true, "ia_set": true, "ia_confirm_rights": true, "ia_rights": true, "ia_pause": true,
+	"ia_resume": true, "ia_retry": true, "ia_skip": true, "ia_keys": true, "apply": true}
 
 // adminOnly reports whether command needs an admin. /get is admin-only
 // unless the downloads policy is "users"; /day is open to every allowed
@@ -570,12 +657,23 @@ func parseCallback(data string) (string, string, bool) {
 		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument
 	case "server", "mount":
 		return parseObserverCallback(name, argument)
+	case "confirm", "cancel_op":
+		return name, argument, OpIDPattern.MatchString(argument)
+	case "ia_rights":
+		id, err := strconv.ParseInt(argument, 10, 64)
+		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument
 	default:
 		return "", "", false
 	}
 }
 
 func (i *Inbox) accept(ctx context.Context, updateID, actorID, chatID int64, command, argument, callbackID string) error {
+	return i.acceptDeleting(ctx, updateID, actorID, chatID, command, argument, callbackID, 0)
+}
+
+// acceptDeleting queues an update; deleteID, when not 0, is the user's
+// message the dispatcher deletes before the command runs.
+func (i *Inbox) acceptDeleting(ctx context.Context, updateID, actorID, chatID int64, command, argument, callbackID string, deleteID int64) error {
 	tx, err := i.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -597,8 +695,8 @@ func (i *Inbox) accept(ctx context.Context, updateID, actorID, chatID int64, com
 		return errors.New("Telegram inbox is full")
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO go_telegram_inbox
-		(update_id,actor_id,chat_id,command,argument,callback_id,status,created_at) VALUES(?,?,?,?,?,?,'pending',?)`,
-		updateID, actorID, chatID, command, argument, callbackID, time.Now().UTC().Format(time.RFC3339Nano))
+		(update_id,actor_id,chat_id,command,argument,callback_id,status,created_at,delete_message_id) VALUES(?,?,?,?,?,?,'pending',?,?)`,
+		updateID, actorID, chatID, command, argument, callbackID, time.Now().UTC().Format(time.RFC3339Nano), deleteID)
 	if err != nil {
 		return err
 	}

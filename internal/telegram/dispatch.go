@@ -10,7 +10,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode/utf16"
 
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/limits"
@@ -41,6 +43,39 @@ type buttonMessenger interface {
 // documentMessenger sends files; Client implements it.
 type documentMessenger interface {
 	SendDocument(context.Context, int64, Upload) (SentFile, error)
+}
+
+// entityMessenger sends a message with formatted parts; Client
+// implements it.
+type entityMessenger interface {
+	SendMessageWithEntities(context.Context, int64, string, []MessageEntity) error
+}
+
+// MessageEntity marks a formatted part of a message, in UTF-16 code units.
+type MessageEntity struct {
+	Type   string `json:"type"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+}
+
+// replyEntities formats replies whose last line is code: /stream shows the
+// stream address as code text.
+func replyEntities(command, text string) []MessageEntity {
+	if command != "stream" {
+		return nil
+	}
+	cut := strings.LastIndex(text, "\n")
+	if cut < 0 || cut == len(text)-1 {
+		return nil
+	}
+	offset := len(utf16.Encode([]rune(text[:cut+1])))
+	length := len(utf16.Encode([]rune(text[cut+1:])))
+	return []MessageEntity{{Type: "code", Offset: offset, Length: length}}
+}
+
+// messageDeleter deletes a user's message; Client implements it.
+type messageDeleter interface {
+	DeleteMessage(context.Context, int64, int64) error
 }
 
 // botIdentity names the bot that owns cached file IDs.
@@ -166,7 +201,50 @@ type Preparer interface {
 	Prepare(ctx context.Context, db *sql.DB, update AcceptedUpdate) (reply Reply, ok bool, err error)
 }
 
+// deleteSecretMessages deletes the users' messages that carry secrets
+// (/ia_keys) before their commands run. A failed deletion is logged without
+// the message and not retried.
+func (d *Dispatcher) deleteSecretMessages(ctx context.Context) error {
+	rows, err := d.Inbox.DB.QueryContext(ctx, `SELECT update_id,chat_id,delete_message_id FROM go_telegram_inbox
+		WHERE delete_message_id!=0 ORDER BY update_id LIMIT 10`)
+	if err != nil {
+		return err
+	}
+	type pendingDelete struct{ update, chat, message int64 }
+	var list []pendingDelete
+	for rows.Next() {
+		var p pendingDelete
+		if err := rows.Scan(&p.update, &p.chat, &p.message); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, p)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	deleter, _ := d.Sender.(messageDeleter)
+	for _, p := range list {
+		if deleter != nil {
+			if err := deleter.DeleteMessage(ctx, p.chat, p.message); err != nil {
+				log.Printf("Telegram dispatcher: a message with secrets could not be deleted in chat %d", p.chat)
+			}
+		}
+		if _, err := d.Inbox.DB.ExecContext(ctx, `UPDATE go_telegram_inbox SET delete_message_id=0 WHERE update_id=?`, p.update); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// secretCommands are commands whose argument holds secrets; it is cleared
+// in the same transaction that handles the command.
+var secretCommands = map[string]bool{"ia_keys": true}
+
 func (d *Dispatcher) process(ctx context.Context) error {
+	if err := d.deleteSecretMessages(ctx); err != nil {
+		return err
+	}
 	var update AcceptedUpdate
 	err := d.Inbox.DB.QueryRowContext(ctx, `SELECT update_id,actor_id,chat_id,command,argument,callback_id
 		FROM go_telegram_inbox WHERE status='pending' ORDER BY update_id LIMIT 1`).
@@ -227,20 +305,20 @@ func (d *Dispatcher) dispatch(ctx context.Context, update AcceptedUpdate) (err e
 	}
 	if status != "pending" {
 		// Already handled elsewhere while it was being prepared.
-		return tx.Commit()
+		return d.commit(ctx, tx, update)
 	}
 	if !authorized {
 		if _, err := tx.ExecContext(ctx, "UPDATE go_telegram_inbox SET status='failed',error=? WHERE update_id=? AND status='pending'",
 			"Authorization was revoked", update.ID); err != nil {
 			return err
 		}
-		return tx.Commit()
+		return d.commit(ctx, tx, update)
 	}
 	if verdict.limited {
 		if err := d.storeRateLimited(ctx, tx, update, verdict); err != nil {
 			return err
 		}
-		return tx.Commit()
+		return d.commit(ctx, tx, update)
 	}
 	reply := prepared
 	if !ready {
@@ -251,7 +329,7 @@ func (d *Dispatcher) dispatch(ctx context.Context, update AcceptedUpdate) (err e
 	if err := d.store(ctx, tx, update, reply); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return d.commit(ctx, tx, update)
 }
 
 // store validates reply and queues it, with its documents, for sending.
@@ -321,7 +399,10 @@ func (d *Dispatcher) sendNextReply(ctx context.Context) (bool, error) {
 	} else {
 		buttons = navigationButtons(d.Language, update)
 	}
-	if sender, ok := d.Sender.(buttonMessenger); ok && len(buttons) != 0 {
+	entities := replyEntities(update.Command, reply)
+	if sender, ok := d.Sender.(entityMessenger); ok && len(entities) != 0 && len(buttons) == 0 {
+		err = sender.SendMessageWithEntities(ctx, update.ChatID, reply, entities)
+	} else if sender, ok := d.Sender.(buttonMessenger); ok && len(buttons) != 0 {
 		err = sender.SendMessageWithButtons(ctx, update.ChatID, reply, buttons)
 	} else {
 		err = d.Sender.SendMessage(ctx, update.ChatID, reply)
@@ -484,4 +565,15 @@ func openChecked(path string, size int64) (func() (io.ReadCloser, error), error)
 	}
 	file.Close()
 	return open, nil
+}
+
+// commit clears the argument of a command that holds secrets (/ia_keys) in
+// the transaction that handled it, then commits.
+func (d *Dispatcher) commit(ctx context.Context, tx *sql.Tx, update AcceptedUpdate) error {
+	if secretCommands[update.Command] {
+		if _, err := tx.ExecContext(ctx, "UPDATE go_telegram_inbox SET argument='' WHERE update_id=?", update.ID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

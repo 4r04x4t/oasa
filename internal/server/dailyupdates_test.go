@@ -1,0 +1,930 @@
+package server
+
+import (
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/internetarchive"
+)
+
+// updatingArchive is a fake Archive.org that keeps per-item metadata and
+// files, and can inject errors.
+type updatingArchive struct {
+	mu         sync.Mutex
+	items      map[string]*internetarchive.Item
+	uploads    []string
+	options    []internetarchive.UploadOptions
+	writes     []internetarchive.Metadata
+	uploadErr  error
+	writeErr   error
+	over       bool
+	hits       []internetarchive.SearchHit
+	searchErr  error
+	searches   int
+	itemReads  int
+	limitCalls int
+}
+
+func newUpdatingArchive() *updatingArchive {
+	return &updatingArchive{items: map[string]*internetarchive.Item{}}
+}
+
+func (a *updatingArchive) Upload(ctx context.Context, item, name, path string, m internetarchive.Metadata) error {
+	return a.UploadWith(ctx, item, name, path, m, internetarchive.UploadOptions{})
+}
+
+func (a *updatingArchive) UploadWith(_ context.Context, item, name, path string, m internetarchive.Metadata, opts internetarchive.UploadOptions) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.uploads = append(a.uploads, item+"/"+name)
+	a.options = append(a.options, opts)
+	if err := a.uploadErr; err != nil {
+		a.uploadErr = nil
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	sum := md5.Sum(data)
+	it, ok := a.items[item]
+	if !ok {
+		it = &internetarchive.Item{Exists: true}
+		a.items[item] = it
+	}
+	if !ok && !opts.NoMeta {
+		it.Metadata = m
+	}
+	for i, f := range it.Files {
+		if f.Name == name {
+			it.Files = append(it.Files[:i], it.Files[i+1:]...)
+			break
+		}
+	}
+	it.Files = append(it.Files, internetarchive.RemoteFile{Name: name, MD5: hex.EncodeToString(sum[:]), Size: int64(len(data))})
+	return nil
+}
+
+func (a *updatingArchive) Verify(_ context.Context, item, name, md5sum string, size int64) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if it := a.items[item]; it != nil {
+		for _, f := range it.Files {
+			if f.Name == name {
+				return f.MD5 == md5sum && f.Size == size, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (a *updatingArchive) ItemMetadata(_ context.Context, item string) (internetarchive.Item, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.itemReads++
+	if it := a.items[item]; it != nil {
+		copied := *it
+		copied.Files = append([]internetarchive.RemoteFile(nil), it.Files...)
+		return copied, nil
+	}
+	return internetarchive.Item{}, nil
+}
+
+func (a *updatingArchive) UpdateMetadata(_ context.Context, item string, m internetarchive.Metadata) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.writeErr; err != nil {
+		return "", err
+	}
+	a.writes = append(a.writes, m)
+	if it := a.items[item]; it != nil {
+		extra := it.Metadata.Extra
+		it.Metadata = m
+		it.Metadata.Extra = extra
+	}
+	return strconv.Itoa(len(a.writes)), nil
+}
+
+func (a *updatingArchive) CheckLimit(context.Context, string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.limitCalls++
+	return a.over, nil
+}
+
+func (a *updatingArchive) SearchSource(context.Context, string) ([]internetarchive.SearchHit, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.searches++
+	return a.hits, a.searchErr
+}
+
+func (a *updatingArchive) uploadCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.uploads)
+}
+
+// uploadAll runs the Archive.org worker until nothing is pending or staged,
+// skipping the verification waits, then completes the days.
+func uploadAll(t *testing.T, s *Server) {
+	t.Helper()
+	ctx := context.Background()
+	for i := 0; i < 40; i++ {
+		if err := s.processArchiveUpload(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`UPDATE go_daily_archive_files SET updated_at='2000-01-01T00:00:00Z',next_check_at='' WHERE status IN ('staged','uncertain')`); err != nil {
+			t.Fatal(err)
+		}
+		var open int
+		_ = s.DB.QueryRow(`SELECT count(*) FROM go_daily_archive_files WHERE status IN ('pending','staged','uncertain')`).Scan(&open)
+		if open == 0 {
+			break
+		}
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func uploadingFixture(t *testing.T, options string) (*Server, *updatingArchive, time.Time) {
+	t.Helper()
+	s, day := dailyFixture(t)
+	fake := newUpdatingArchive()
+	s.Archive = fake
+	s.ArchiveUpdates = ArchiveUpdatePolicy{Days: 14, MetadataPerDay: 50}
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+		VALUES(1,1,1,'testradio','original','2026-03-01','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	if options != "" {
+		if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET ` + options); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.dailyPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("status %s: %s", status, message)
+	}
+	return s, fake, day
+}
+
+func metadataState(t *testing.T, s *Server) (string, string) {
+	t.Helper()
+	var status, message string
+	if err := s.DB.QueryRow(`SELECT status,error FROM go_daily_archive_metadata WHERE station_id=1 AND day='2026-03-01'`).Scan(&status, &message); err != nil {
+		t.Fatal(err)
+	}
+	return status, message
+}
+
+func TestDailyMetadataUnchangedDayDoesNotWrite(t *testing.T) {
+	s, fake, _ := uploadingFixture(t, "update_metadata=1")
+	ctx := context.Background()
+	// Golden check: notes and description rebuilt from the stored layout
+	// equal the bytes made at render time.
+	info, err := s.dayInfoFor(ctx, 1, "2026-03-01", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notesPath, description string
+	if err := s.DB.QueryRow(`SELECT path FROM go_daily_archive_files WHERE kind='notes'`).Scan(&notesPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow(`SELECT description FROM go_daily_archive_files WHERE kind='audio'`).Scan(&description); err != nil {
+		t.Fatal(err)
+	}
+	notes, err := os.ReadFile(notesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.notes() != string(notes) || info.description() != description {
+		t.Fatalf("rebuilt notes or description differ:\n%s\n---\n%s", info.notes(), notes)
+	}
+	// Day mode: the audio is sent without derive, the notes (last) with it.
+	if len(fake.options) != 2 || !fake.options[0].SkipDerive || fake.options[1].SkipDerive || !fake.options[1].NoMeta ||
+		fake.uploads[0] != "testradio-20260301/testradio-20260301.mp3" {
+		t.Fatalf("uploads %v options %+v", fake.uploads, fake.options)
+	}
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := s.processArchiveMetadata(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, message := metadataState(t, s); status != "current" || len(fake.writes) != 0 {
+		t.Fatalf("metadata %s %s, %d writes", status, message, len(fake.writes))
+	}
+}
+
+func TestDailyMetadataRefreshOnNewTitle(t *testing.T) {
+	s, fake, day := uploadingFixture(t, "update_metadata=1")
+	ctx := context.Background()
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.processArchiveMetadata(ctx); err != nil {
+		t.Fatal(err)
+	}
+	at := day.Add(13 * time.Second)
+	if _, err := s.DB.Exec(`INSERT INTO metadata_logs(station_id,raw_text,timestamp,timestamp_epoch,created_at) VALUES(1,'Late & <new>',?,?,'x')`,
+		at.Format(time.RFC3339), float64(at.UnixNano())/1e9); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.processArchiveMetadata(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := metadataState(t, s); status != "pending" || len(fake.writes) != 0 {
+		t.Fatalf("written before the settle time: %s %d", status, len(fake.writes))
+	}
+	now := s.clock().Add(16 * time.Minute)
+	s.Now = func() time.Time { return now }
+	if err := s.processArchiveMetadata(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.writes) != 1 || !strings.Contains(fake.writes[0].Description, "Late &amp; &lt;new&gt;") {
+		t.Fatalf("writes %+v", fake.writes)
+	}
+	if status, _ := metadataState(t, s); status != "current" {
+		t.Fatalf("status %s", status)
+	}
+	now = now.Add(2 * time.Hour)
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.processArchiveMetadata(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.writes) != 1 {
+		t.Fatalf("written again: %d", len(fake.writes))
+	}
+	// A station rename gives exactly one write with the new title.
+	if _, err := s.DB.Exec(`UPDATE stations SET name='Renamed Radio'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	for i := 0; i < 3; i++ {
+		if err := s.processArchiveMetadata(ctx); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(2 * time.Minute)
+	}
+	if len(fake.writes) != 2 || fake.writes[1].Title != "Renamed Radio – 2026-03-01 (UTC)" || fake.writes[1].Subjects[2] != "Renamed Radio" {
+		t.Fatalf("rename writes %+v", fake.writes)
+	}
+	// A new probe of the source does not change what is desired.
+	var before string
+	_ = s.DB.QueryRow(`SELECT desired_sha256 FROM go_daily_archive_metadata`).Scan(&before)
+	if _, err := s.DB.Exec(`INSERT INTO go_station_sources(station_id,codec,bit_rate,decision,updated_at) VALUES(1,'aac',96000,'copy','x')
+		ON CONFLICT(station_id) DO UPDATE SET codec='aac'`); err != nil {
+		t.Logf("source table: %v", err)
+	}
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	var after string
+	_ = s.DB.QueryRow(`SELECT desired_sha256 FROM go_daily_archive_metadata`).Scan(&after)
+	if before != after {
+		t.Fatal("a source re-probe changed the desired metadata")
+	}
+}
+
+func TestDailyMetadataLimits(t *testing.T) {
+	s, fake, _ := uploadingFixture(t, "update_metadata=1")
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`UPDATE stations SET name='Other Name'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.processArchiveMetadata(ctx); err != nil { // init GET
+		t.Fatal(err)
+	}
+	now := s.clock().Add(20 * time.Minute)
+	s.Now = func() time.Time { return now }
+	// A Retry-After answer moves the next attempt.
+	fake.writeErr = &internetarchive.RetryError{After: 2 * time.Hour}
+	if err := s.processArchiveMetadata(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var next string
+	var attempts int
+	_ = s.DB.QueryRow(`SELECT next_attempt_at,attempts FROM go_daily_archive_metadata`).Scan(&next, &attempts)
+	if next != copyStamp(now.Add(2*time.Hour)) || attempts != 1 {
+		t.Fatalf("retry: %s %d", next, attempts)
+	}
+	// Eight failed attempts make it failed.
+	for i := 0; i < 8; i++ {
+		now = now.Add(7 * time.Hour)
+		if err := s.processArchiveMetadata(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, _ := metadataState(t, s); status != "failed" {
+		t.Fatalf("status after retries: %s", status)
+	}
+	// The 24-hour cap counts every write.
+	fake.writeErr = nil
+	s.ArchiveUpdates.MetadataPerDay = 1
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_metadata SET status='pending',attempts=0,next_attempt_at=''`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.processArchiveMetadata(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.writes) != 0 {
+		t.Fatalf("written over the 24-hour cap: %d", len(fake.writes))
+	}
+	// A forced refresh bypasses the settle time and the item gap, but not
+	// the one-minute gap between writes.
+	s.ArchiveUpdates.MetadataPerDay = 50
+	if queued, err := requestDayRefresh(ctx, s.DB, 1, "2026-03-01", now); err != nil || !queued {
+		t.Fatalf("refresh %v %v", queued, err)
+	}
+	if err := s.dailyPass(ctx); err != nil { // the scan runs at once for a refresh
+		t.Fatal(err)
+	}
+	if err := s.processArchiveMetadata(ctx); err != nil { // init GET
+		t.Fatal(err)
+	}
+	s.archiveState.lastMetadataWrite = now.Add(-30 * time.Second)
+	if err := s.processArchiveMetadata(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.writes) != 0 {
+		t.Fatal("the one-minute gap was not respected")
+	}
+	s.archiveState.lastMetadataWrite = time.Time{}
+	if err := s.processArchiveMetadata(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.writes) != 1 {
+		t.Fatalf("forced write: %d", len(fake.writes))
+	}
+	// A write interrupted by a crash goes back to pending at startup.
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_metadata SET status='writing'`); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	s.ArchiveUpdates.MetadataPerDay = 0
+	_ = s.RunArchiveUploads(runCtx)
+	if status, _ := metadataState(t, s); status != "held" && status != "pending" {
+		t.Fatalf("interrupted write: %s", status)
+	}
+}
+
+func TestDailyMetadataLegacyBackfill(t *testing.T) {
+	s, _, _ := uploadingFixture(t, "update_metadata=1")
+	ctx := context.Background()
+	// Make the day look like one rendered before parts existed.
+	if _, err := s.DB.Exec(`DELETE FROM go_daily_archive_parts`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.desiredDayMetadata(ctx, 1, "2026-03-01"); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	var parts int
+	_ = s.DB.QueryRow(`SELECT count(*) FROM go_daily_archive_parts WHERE part='day' AND status='verified'`).Scan(&parts)
+	if parts != 1 {
+		t.Fatal("no part backfilled")
+	}
+	if _, err := s.DB.Exec(`DELETE FROM go_daily_archive_parts; DELETE FROM segments WHERE start_time LIKE '%00:00:12%'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.syncDayMetadata(ctx, 1, "2026-03-01", "testradio-20260301", false); err != nil {
+		t.Fatal(err)
+	}
+	if status, message := metadataState(t, s); status != "held" || message != errLegacyLayout {
+		t.Fatalf("held: %s %s", status, message)
+	}
+}
+
+func TestLateTranscriptsAddedToVerifiedDay(t *testing.T) {
+	s, fake, day := uploadingFixture(t, "late_transcripts=1")
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_total,created_at,updated_at)
+		VALUES('tr-1',1,?,?,'en','local','completed',1,'2026-03-02T00:00:00Z','x')`,
+		day.Format(time.RFC3339Nano), day.Add(20*time.Second).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	line := func(seq int, at time.Duration, text string) {
+		from := float64(day.Add(at).UnixNano()) / 1e9
+		if _, err := s.DB.Exec(`INSERT INTO go_transcript_lines(job_id,seq,start_epoch,end_epoch,text) VALUES('tr-1',?,?,?,?)`, seq, from, from+1, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	line(0, 11*time.Second, "Hello there")
+	line(1, 8*time.Second, "in the gap")
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := dayStatus(t, s, "2026-03-01"); status != "updating" {
+		t.Fatalf("status %s", status)
+	}
+	var srtPath, txtPath string
+	_ = s.DB.QueryRow(`SELECT path FROM go_daily_archive_files WHERE kind='subtitles' AND revision=1`).Scan(&srtPath)
+	_ = s.DB.QueryRow(`SELECT path FROM go_daily_archive_files WHERE kind='transcript' AND revision=1`).Scan(&txtPath)
+	srt, _ := os.ReadFile(srtPath)
+	txt, _ := os.ReadFile(txtPath)
+	if !strings.Contains(string(srt), "00:00:07,000 --> 00:00:08,000\nHello there") || !strings.Contains(string(txt), "left out: 1") ||
+		filepath.Base(srtPath) != "testradio-20260301.srt" {
+		t.Fatalf("srt %q txt %q", srt, txt)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("status %s: %s", status, message)
+	}
+	// Another line makes revision 2, uploaded keeping the old version.
+	line(2, 12*time.Second, "More words")
+	before := fake.uploadCount()
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	var superseded int
+	_ = s.DB.QueryRow(`SELECT count(*) FROM go_daily_archive_files WHERE kind='transcript' AND status='superseded' AND revision=1`).Scan(&superseded)
+	keep := false
+	for i, name := range fake.uploads[before:] {
+		if strings.HasSuffix(name, "-transcript.txt") && fake.options[before+i].KeepOldVersion {
+			keep = true
+		}
+	}
+	if superseded != 1 || !keep {
+		t.Fatalf("revision 2: superseded %d keep %v uploads %v", superseded, keep, fake.uploads[before:])
+	}
+}
+
+func TestLateTranscriptsNeedTheRuleFlag(t *testing.T) {
+	s, _, day := uploadingFixture(t, "")
+	if _, err := s.DB.Exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_total,created_at,updated_at)
+		VALUES('tr-1',1,?,?,'en','local','completed',1,'x','x'); INSERT INTO go_transcript_lines VALUES('tr-1',0,?,?,'hi')`,
+		day.Format(time.RFC3339Nano), day.Add(20*time.Second).Format(time.RFC3339Nano),
+		float64(day.Add(time.Second).Unix()), float64(day.Add(2*time.Second).Unix())); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.scanDailyUpdates(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	var files int
+	_ = s.DB.QueryRow(`SELECT count(*) FROM go_daily_archive_files WHERE kind IN ('transcript','subtitles')`).Scan(&files)
+	if files != 0 {
+		t.Fatalf("%d transcript files without the rule flag", files)
+	}
+}
+
+func TestLateAudioSupplement(t *testing.T) {
+	s, _, day := uploadingFixture(t, "late_audio=1,update_metadata=1")
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_days SET late_until=?`, copyStamp(s.clock().Add(10*24*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Recordings, "test", "run-1", "late.mp3")
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=44100:duration=12",
+		"-c:a", "libmp3lame", "-b:a", "64k", path).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+	if err := archive.IndexFileAt(ctx, s.DB, s.Recordings, 1, path, day.Add(20*time.Second), 12*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	var lateID int64
+	if err := s.DB.QueryRow(`SELECT id FROM segments WHERE filepath LIKE '%late.mp3'`).Scan(&lateID); err != nil {
+		t.Fatal(err)
+	}
+	// At least 10 s of recovered audio make a supplement (the gap after
+	// 00:00:14). Retention keeps the recovered segment while additions are possible.
+	protections, err := loadProtections(ctx, s.DB, 1, s.clock())
+	if err != nil || !protections.protects(retentionCandidate{id: lateID, start: day.Add(20 * time.Second), end: day.Add(32 * time.Second)}) {
+		t.Fatalf("late segment not protected: %v", err)
+	}
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	_ = s.DB.QueryRow(`SELECT status FROM go_daily_archive_parts WHERE part='late01'`).Scan(&status)
+	if status != "detected" {
+		t.Fatalf("late01 %q", status)
+	}
+	now := s.clock().Add(31 * time.Minute)
+	s.Now = func() time.Time { return now }
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.DB.QueryRow(`SELECT status FROM go_daily_archive_parts WHERE part='late01'`).Scan(&status)
+	audio := filepath.Join(s.Exports, "daily", "test", "testradio-20260301-late01.mp3")
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", audio).Output()
+	duration, _ := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if status != "rendered" || err != nil || duration < 11.5 || duration > 12.5 {
+		t.Fatalf("late01 %s duration %v %v", status, duration, err)
+	}
+	var notesPath string
+	_ = s.DB.QueryRow(`SELECT path FROM go_daily_archive_files WHERE kind='notes' AND revision=2`).Scan(&notesPath)
+	notes, _ := os.ReadFile(notesPath)
+	if !strings.Contains(string(notes), "LATE ADDITIONS") || !strings.Contains(string(notes), "testradio-20260301-late01.mp3") {
+		t.Fatalf("notes revision 2: %s", notes)
+	}
+	if day, _ := dayStatus(t, s, "2026-03-01"); day != "updating" {
+		t.Fatalf("day %s", day)
+	}
+	// Until the supplement is verified, the segment stays protected.
+	protections, _ = loadProtections(ctx, s.DB, 1, s.clock())
+	if !protections.protects(retentionCandidate{id: lateID, start: day.Add(20 * time.Second), end: day.Add(32 * time.Second)}) {
+		t.Fatal("late segment unprotected before verification")
+	}
+	uploadAll(t, s)
+	if st, message := dayStatus(t, s, "2026-03-01"); st != "verified" {
+		t.Fatalf("status %s: %s", st, message)
+	}
+}
+
+func TestEmptyDayWithLateAudioGoesBackToPending(t *testing.T) {
+	s, day := dailyFixture(t)
+	s.Archive = newUpdatingArchive()
+	s.ArchiveUpdates = ArchiveUpdatePolicy{Days: 14, MetadataPerDay: 50}
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at,late_audio)
+		VALUES(1,1,1,'testradio','original','2026-03-01','x','x',1);
+		INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,'2026-03-01','empty','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	_ = day
+	if err := s.scanDailyUpdates(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := dayStatus(t, s, "2026-03-01"); status != "pending" {
+		t.Fatalf("status %s", status)
+	}
+}
+
+func TestDeleteVerifiedRecordingsSkipsSegmentsIndexedAfterRender(t *testing.T) {
+	s, day := dailyFixture(t)
+	ctx := context.Background()
+	s.Archive = newUpdatingArchive()
+	s.RetentionDelete = true
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at,
+		delete_recordings) VALUES(1,1,1,'testradio','original','2026-03-01','x','x',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// A recording salvaged after rendering, in the gap: never uploaded.
+	path := filepath.Join(s.Recordings, "test", "run-1", "salvaged.mp3")
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=44100:duration=2",
+		"-c:a", "libmp3lame", "-b:a", "64k", path).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+	if err := archive.IndexFileAt(ctx, s.DB, s.Recordings, 1, path, day.Add(7*time.Second), 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("status %s: %s", status, message)
+	}
+	var left []string
+	rows, _ := s.DB.Query(`SELECT filename FROM segments`)
+	for rows.Next() {
+		var name string
+		_ = rows.Scan(&name)
+		left = append(left, name)
+	}
+	rows.Close()
+	if strings.Join(left, ",") != "salvaged.mp3" {
+		t.Fatalf("left %v", left)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("the salvaged file was removed")
+	}
+}
+
+func TestDailyRetryKeepsVerifiedFiles(t *testing.T) {
+	s, day := dailyFixture(t)
+	ctx := context.Background()
+	fake := newUpdatingArchive()
+	s.Archive = fake
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+		VALUES(1,1,1,'testradio','original','2026-03-01','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.processArchiveUpload(ctx); err != nil { // the audio
+		t.Fatal(err)
+	}
+	fake.uploadErr = &internetarchive.RejectedError{Status: 400}
+	if err := s.processArchiveUpload(ctx); err != nil { // the notes, refused
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, _ := dayStatus(t, s, "2026-03-01"); status != "failed" {
+		t.Fatalf("status %s", status)
+	}
+	s.sessions["admin"] = session{user: User{Role: "admin"}, expires: time.Now().Add(time.Hour)}
+	r := httptest.NewRequest(http.MethodPost, "http://example.test/api/daily-archive/days/1/2026-03-01/retry", strings.NewReader("{}"))
+	r.Header.Set("Origin", "http://example.test")
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "admin"})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), "uploading") {
+		t.Fatalf("retry %d %s", w.Code, w.Body)
+	}
+	before := fake.uploadCount()
+	uploadAll(t, s)
+	if fake.uploadCount() != before+1 || !strings.HasSuffix(fake.uploads[len(fake.uploads)-1], "-notes.txt") {
+		t.Fatalf("uploads after retry: %v", fake.uploads)
+	}
+	if status, _ := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("status %s", status)
+	}
+	_ = day
+}
+
+// hourlyFixture adds segments around the first hour boundary: 00:59:59
+// (crossing into hour 01) and 01:00:10.
+func hourlyFixture(t *testing.T) (*Server, *updatingArchive, time.Time) {
+	t.Helper()
+	s, day := dailyFixture(t)
+	dir := filepath.Join(s.Recordings, "test", "run-1")
+	for i, start := range []time.Duration{59*time.Minute + 59*time.Second, time.Hour + 10*time.Second} {
+		path := filepath.Join(dir, "hour-"+strconv.Itoa(i)+".mp3")
+		if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2",
+			"-c:a", "libmp3lame", "-b:a", "64k", path).CombinedOutput(); err != nil {
+			t.Fatalf("fixture: %v %s", err, out)
+		}
+		from := day.Add(start)
+		if _, err := s.DB.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+			VALUES(1,?,?,?,?,2,1,'mp3','completed','x')`, filepath.Base(path), path, from.Format(time.RFC3339Nano),
+			from.Add(2*time.Second).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := newUpdatingArchive()
+	s.Archive = fake
+	s.ArchiveUpdates = ArchiveUpdatePolicy{Days: 14, MetadataPerDay: 50}
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at,period)
+		VALUES(1,1,1,'testradio','original','2026-03-01','x','x','hour')`); err != nil {
+		t.Fatal(err)
+	}
+	return s, fake, day
+}
+
+func TestHourlyUploads(t *testing.T) {
+	s, fake, day := hourlyFixture(t)
+	ctx := context.Background()
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := dayStatus(t, s, "2026-03-01"); status != "hourly" {
+		t.Fatalf("status %s", status)
+	}
+	if err := s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.uploads) != 1 || fake.uploads[0] != "testradio-20260301/testradio-20260301-h00.mp3" || !fake.options[0].SkipDerive {
+		t.Fatalf("uploads %v %+v", fake.uploads, fake.options)
+	}
+	if from, ok, err := dailyProtectFrom(ctx, s.DB, 1); err != nil || !ok || !from.Equal(day.Add(time.Hour)) {
+		t.Fatalf("protection %v %v %v", from, ok, err)
+	}
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	var empty, rendered int
+	_ = s.DB.QueryRow(`SELECT count(*) FROM go_daily_archive_parts WHERE day='2026-03-01' AND status='empty'`).Scan(&empty)
+	_ = s.DB.QueryRow(`SELECT count(*) FROM go_daily_archive_parts WHERE day='2026-03-01' AND status='verified'`).Scan(&rendered)
+	if empty != 22 || rendered != 2 {
+		t.Fatalf("parts: %d empty %d verified", empty, rendered)
+	}
+	last := len(fake.uploads) - 1
+	if !strings.HasSuffix(fake.uploads[last], "testradio-20260301-notes.txt") || fake.options[last].SkipDerive {
+		t.Fatalf("notes upload %v %+v", fake.uploads, fake.options)
+	}
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("status %s: %s", status, message)
+	}
+	// One forced final description write, although update_metadata is off.
+	for i := 0; i < 3; i++ {
+		if err := s.processArchiveMetadata(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(fake.writes) != 1 || strings.Contains(fake.writes[0].Description, "in progress") {
+		t.Fatalf("final writes %+v", fake.writes)
+	}
+}
+
+func TestHourlyMetadataLimitZeroHolds(t *testing.T) {
+	s, fake, day := hourlyFixture(t)
+	ctx := context.Background()
+	s.ArchiveUpdates.MetadataPerDay = 0
+	// Hour 00 is uploaded with the interim description.
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	for i := 0; i < 3; i++ {
+		if err := s.processArchiveMetadata(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The interim description on Archive.org differs from the final one,
+	// which is held while description updates are off.
+	if status, _ := metadataState(t, s); status != "held" || len(fake.writes) != 0 {
+		t.Fatalf("status %s writes %d", status, len(fake.writes))
+	}
+}
+
+func TestHourlyDeleteAfterVerifyPerPart(t *testing.T) {
+	s, fake, day := hourlyFixture(t)
+	ctx := context.Background()
+	s.RetentionDelete = true
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET delete_after_verify=1,delete_recordings=1`); err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if _, err := os.Stat(filepath.Join(s.Exports, "daily", "test", "testradio-20260301-h00.mp3")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("h00 kept after verification: %v", err)
+	}
+	segments := func() string {
+		var names []string
+		rows, _ := s.DB.Query(`SELECT filename FROM segments ORDER BY filename`)
+		for rows.Next() {
+			var name string
+			_ = rows.Scan(&name)
+			names = append(names, name)
+		}
+		rows.Close()
+		return strings.Join(names, ",")
+	}
+	// Hour 00 is verified: its own segments go, the one crossing into hour
+	// 01 waits.
+	if got := segments(); got != "hour-0.mp3,hour-1.mp3" {
+		t.Fatalf("after h00: %s", got)
+	}
+	s.Now = func() time.Time { return day.Add(2*time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if got := segments(); got != "" {
+		t.Fatalf("after h01: %s", got)
+	}
+	_ = fake
+}
+
+func TestHourlySkipFinishesDay(t *testing.T) {
+	s, _, day := hourlyFixture(t)
+	ctx := context.Background()
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	s.sessions["admin"] = session{user: User{Role: "admin"}, expires: time.Now().Add(time.Hour)}
+	r := httptest.NewRequest(http.MethodPost, "http://example.test/api/daily-archive/days/1/2026-03-01/skip", strings.NewReader("{}"))
+	r.Header.Set("Origin", "http://example.test")
+	r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "admin"})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("skip %d %s", w.Code, w.Body)
+	}
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("status %s: %s", status, message)
+	}
+}
+
+func TestDailyRuleSavePasswordAndValidation(t *testing.T) {
+	s, _ := dailyFixture(t)
+	s.Archive = newUpdatingArchive()
+	if err := Bootstrap(context.Background(), s.DB, "abcdefghijklmnop", adminPassword); err != nil {
+		t.Fatal(err)
+	}
+	var admin User
+	_ = s.DB.QueryRow(`SELECT id,identifier,role FROM users`).Scan(&admin.ID, &admin.Identifier, &admin.Role)
+	s.sessions["admin"] = session{user: admin, expires: time.Now().Add(time.Hour)}
+	post := func(body string) int {
+		r := httptest.NewRequest(http.MethodPost, "http://example.test/api/daily-archive/rules", strings.NewReader(body))
+		r.Header.Set("Origin", "http://example.test")
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: "admin"})
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w.Code
+	}
+	base := `{"station_id":1,"enabled":true,"format":"auto","first_day":"2026-03-01","item_prefix":"testradio"`
+	if code := post(base + `,"upload":false,"period":"hour"}`); code != http.StatusBadRequest {
+		t.Fatalf("hour without upload: %d", code)
+	}
+	if code := post(base + `,"upload":true,"period":"week","rights_confirmed":true}`); code != http.StatusBadRequest {
+		t.Fatalf("bad period: %d", code)
+	}
+	if code := post(base + `,"upload":true,"rights_confirmed":false,"period":"hour"}`); code != http.StatusBadRequest {
+		t.Fatalf("no rights: %d", code)
+	}
+	if code := post(base + `,"upload":true,"rights_confirmed":true,"update_metadata":true}`); code != http.StatusOK {
+		t.Fatalf("plain save: %d", code)
+	}
+	if code := post(base + `,"upload":true,"rights_confirmed":true,"delete_recordings":true}`); code != http.StatusForbidden {
+		t.Fatalf("deletion without password: %d", code)
+	}
+	if code := post(base + `,"upload":true,"rights_confirmed":true,"delete_recordings":true,"password":"` + adminPassword + `"}`); code != http.StatusOK {
+		t.Fatalf("deletion with password: %d", code)
+	}
+	if code := post(base + `,"upload":true,"rights_confirmed":true,"delete_recordings":true}`); code != http.StatusOK {
+		t.Fatalf("unchanged re-save: %d", code)
+	}
+	if code := post(base + `,"upload":true,"rights_confirmed":true,"delete_recordings":true,"period":"hour"}`); code != http.StatusForbidden {
+		t.Fatalf("day to hour with deletion: %d", code)
+	}
+	var period string
+	_ = s.DB.QueryRow(`SELECT period FROM go_daily_archive_rules`).Scan(&period)
+	if period != "day" {
+		t.Fatalf("period %s", period)
+	}
+}
+
+func TestMigrateDailyArchiveUpdates(t *testing.T) {
+	root := t.TempDir()
+	db, err := OpenDatabase(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make the database look like one from before this feature.
+	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'R','r','https://r.example/','x');
+		INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,'2026-03-01','verified','x','x');
+		DROP INDEX idx_go_daily_files_revision; DROP INDEX idx_go_daily_files_day;
+		ALTER TABLE go_daily_archive_files DROP COLUMN part; ALTER TABLE go_daily_archive_files DROP COLUMN revision;
+		ALTER TABLE go_daily_archive_rules DROP COLUMN late_audio;
+		INSERT INTO go_daily_archive_files(id,station_id,day,kind,filename,path,sha256,size_bytes,status,created_at,updated_at)
+		VALUES('a',1,'2026-03-01','notes','n.txt','p','s',1,'failed','2026-03-02T01:00:00Z','x'),
+		('b',1,'2026-03-01','notes','n.txt','p','s',1,'verified','2026-03-02T02:00:00Z','x')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for i := 0; i < 2; i++ {
+		db, err = OpenDatabase(context.Background(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var revisions string
+		if err := db.QueryRow(`SELECT group_concat(id||revision||part,',') FROM (SELECT * FROM go_daily_archive_files ORDER BY id)`).Scan(&revisions); err != nil {
+			t.Fatal(err)
+		}
+		if revisions != "a1day,b2day" {
+			t.Fatalf("revisions %s", revisions)
+		}
+		var lateAudio int
+		if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('go_daily_archive_rules') WHERE name='late_audio'`).Scan(&lateAudio); err != nil || lateAudio != 1 {
+			t.Fatalf("late_audio column %d %v", lateAudio, err)
+		}
+		if _, err := db.Exec(`INSERT INTO go_daily_archive_files(id,station_id,day,kind,filename,path,sha256,size_bytes,status,created_at,updated_at,revision)
+			VALUES('c',1,'2026-03-01','notes','n.txt','p','s',1,'pending','x','x',2)`); err == nil {
+			t.Fatal("duplicate revision accepted")
+		}
+		db.Close()
+	}
+}

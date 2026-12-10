@@ -193,7 +193,7 @@ func (s *Server) refreshDue(ctx context.Context, limit int) error {
 	}
 	now := s.clock()
 	sources, err := loadEPGSources(ctx, s.DB, `WHERE s.enabled=1 AND s.kind IN ('jsonld','ics','html','xmltv')
-		AND (s.next_due='' OR s.next_due<=?) ORDER BY s.next_due,s.id LIMIT ?`, epgStamp(now), limit)
+		AND (s.next_due='' OR s.next_due<=?) AND `+stationActive("s.station_id")+` ORDER BY s.next_due,s.id LIMIT ?`, epgStamp(now), limit)
 	if err != nil {
 		return err
 	}
@@ -780,7 +780,7 @@ func deriveSource(ctx context.Context, q rowQuerier, src epgSource, now time.Tim
 // deriveObserved recomputes the programmes of every enabled stream and
 // hls_id3 source. Windows without observations are left unchanged.
 func (s *Server) deriveObserved(ctx context.Context) error {
-	sources, err := loadEPGSources(ctx, s.DB, `WHERE s.enabled=1 AND s.kind IN ('stream','hls_id3') ORDER BY s.id`)
+	sources, err := loadEPGSources(ctx, s.DB, `WHERE s.enabled=1 AND s.kind IN ('stream','hls_id3') AND `+stationActive("s.station_id")+` ORDER BY s.id`)
 	if err != nil {
 		return err
 	}
@@ -876,7 +876,7 @@ func (s *Server) superviseHLS(ctx context.Context) {
 	if s.EPG == nil || ctx.Err() != nil {
 		return
 	}
-	sources, err := loadEPGSources(ctx, s.DB, `WHERE s.enabled=1 AND s.kind='hls_id3' ORDER BY s.id`)
+	sources, err := loadEPGSources(ctx, s.DB, `WHERE s.enabled=1 AND s.kind='hls_id3' AND `+stationActive("s.station_id")+` ORDER BY s.id`)
 	if err != nil {
 		log.Printf("programme guide: HLS sources: %v", err)
 		return

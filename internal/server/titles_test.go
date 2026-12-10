@@ -131,6 +131,14 @@ func TestTrackExportJSONAndEnds(t *testing.T) {
 	if last := out.Tracks[6]; last["end_time"] != "2026-12-10T09:00:00Z" {
 		t.Fatalf("last %v", last)
 	}
+	// Without a date the export covers every title, including the one from the
+	// previous day (the open end once
+	// overflowed and matched nothing).
+	all := getRaw(t, s, "/api/timeshift/tracks/export?station_id=1&format=json")
+	out.Tracks = nil
+	if all.Code != http.StatusOK || json.Unmarshal(all.Body.Bytes(), &out) != nil || len(out.Tracks) != 8 {
+		t.Fatalf("undated json %d %s", all.Code, all.Body)
+	}
 	text := getRaw(t, s, "/api/timeshift/tracks/export?station_id=1&date=2026-12-10&format=txt").Body.String()
 	if strings.Contains(text, "Hudba") || !strings.Contains(text, "08:18:00 UTC -\n") {
 		t.Fatalf("text export:\n%s", text)

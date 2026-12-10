@@ -143,3 +143,11 @@ mark { background: light-dark(#ffe58a, #6b5a10); color: inherit; }
 .llm-pane { border-top: 1px solid var(--border, #ccc); margin-top: 1rem; padding-top: .5rem; }
 .summary-card { border: 1px solid var(--border, #ccc); border-radius: 6px; padding: .5rem .75rem; margin: .5rem 0; }
 .summary-text { white-space: pre-wrap; }
+.copy-line { display: block; }
+.muted { opacity: 0.8; }
+#destinations-panel .warning { display: inline-block; }
+#rename-dialog { max-width: min(36rem, calc(100vw - 2em)); }
+dialog::backdrop { background: rgba(0, 0, 0, .45); }
+button.danger { background: #a3261b; background: light-dark(#a3261b, #c4473b); color: #fff; border: 1px solid transparent; border-radius: .25rem; }
+button.danger:disabled { opacity: .5; cursor: not-allowed; }
+td.audit-details { font-family: ui-monospace, monospace; font-size: .8em; word-break: break-all; }

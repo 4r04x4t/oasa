@@ -217,6 +217,11 @@ func (h *TelegramCommands) getClip(ctx context.Context, tx *sql.Tx, u telegram.A
 	if err != nil {
 		return telegram.Reply{}, err
 	}
+	if remote, err := exportStoredRemotely(ctx, tx, id); err != nil {
+		return telegram.Reply{}, err
+	} else if remote {
+		return telegram.Reply{Text: i18n.T(h.Language, storedRemoteDetail)}, nil
+	}
 	from, fromErr := time.Parse(time.RFC3339Nano, start)
 	to, toErr := time.Parse(time.RFC3339Nano, end)
 	if fromErr != nil || toErr != nil {
@@ -308,7 +313,8 @@ func (h *TelegramCommands) getDay(ctx context.Context, tx *sql.Tx, u telegram.Ac
 	var gaps int
 	err := tx.QueryRowContext(ctx, `SELECT status,recorded_seconds,gap_count,item_id FROM go_daily_archive_days WHERE station_id=? AND day=?`,
 		id, day).Scan(&status, &recorded, &gaps, &item)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && status != "local" && status != "uploading" && status != "verified" && status != "failed" {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && status != "local" && status != "uploading" && status != "verified" && status != "failed" &&
+		status != "hourly" && status != "updating" {
 		return telegram.Reply{Text: i18n.T(h.Language, "Day not found or not archived yet.")}, nil
 	}
 	if err != nil {
@@ -318,15 +324,21 @@ func (h *TelegramCommands) getDay(ctx context.Context, tx *sql.Tx, u telegram.Ac
 		i18n.Tf(h.Language, "%s – %s (UTC): %s recorded, %d gaps", name, day, clock(time.Duration(recorded*float64(time.Second))), gaps),
 		i18n.T(h.Language, "Status") + ": " + i18n.T(h.Language, status),
 	}
-	if item != "" && status == "verified" {
+	extra, err := dayUpdateLines(ctx, tx, h.Language, id, day, status)
+	if err != nil {
+		return telegram.Reply{}, err
+	}
+	lines = append(lines, extra...)
+	if item != "" && (status == "verified" || status == "updating") {
 		lines = append(lines, "https://archive.org/details/"+url.PathEscape(item))
 	}
 	if !h.mayDownload(u) {
 		lines = append(lines, h.policyText())
 		return telegram.Reply{Text: telegramText(h.Language, lines[0], lines[1:])}, nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,kind,filename,path,sha256,size_bytes,status,item_id FROM go_daily_archive_files
-		WHERE station_id=? AND day=? ORDER BY kind DESC`, id, day)
+	rows, err := tx.QueryContext(ctx, `SELECT id,kind,filename,path,sha256,size_bytes,status,item_id FROM go_daily_archive_files f
+		WHERE station_id=? AND day=? AND status!='superseded' AND kind!='meta' AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n
+		WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision) ORDER BY kind DESC,filename`, id, day)
 	if err != nil {
 		return telegram.Reply{}, err
 	}

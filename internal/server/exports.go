@@ -193,7 +193,7 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT e.id,e.station_id,COALESCE(e.title,''),e.start_time,e.end_time,COALESCE(e.format,''),
 		COALESCE(e.bitrate,''),COALESCE(o.channels,'keep'),COALESCE(o.sample_rate,0),COALESCE(e.output_path,''),
 		COALESCE(e.output_filename,''),COALESCE(e.file_size,0),e.status,COALESCE(e.error_msg,''),e.created_at
-		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id ORDER BY e.created_at DESC LIMIT 100`)
+		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id WHERE e.status!='deleted' ORDER BY e.created_at DESC LIMIT 100`)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
@@ -221,6 +221,10 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
 	}
+	if err := s.addExportCopies(r.Context(), jobs); err != nil {
+		failure(w, http.StatusInternalServerError, "The export list cannot be read")
+		return
+	}
 	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs})
 }
 
@@ -245,14 +249,21 @@ func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, id string) 
 		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
+	notAvailable := func() {
+		if remote, _ := exportStoredRemotely(r.Context(), s.DB, id); remote {
+			failure(w, http.StatusConflict, storedRemoteDetail)
+			return
+		}
+		failure(w, http.StatusNotFound, "The export is not available")
+	}
 	path, err = archive.SafePath(s.Exports, path)
 	if err != nil {
-		failure(w, http.StatusNotFound, "The export is not available")
+		notAvailable()
 		return
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		failure(w, http.StatusNotFound, "The export is not available")
+		notAvailable()
 		return
 	}
 	defer file.Close()
@@ -287,7 +298,7 @@ func (s *Server) processNextExport(ctx context.Context) error {
 	err := s.DB.QueryRowContext(ctx, `SELECT e.id,e.station_id,e.start_time,e.end_time,COALESCE(e.format,''),COALESCE(e.bitrate,''),
 		COALESCE(o.channels,'keep'),COALESCE(o.sample_rate,0),COALESCE(o.source_extension,''),COALESCE(e.output_path,'')
 		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id
-		WHERE e.id LIKE 'go-%' AND e.status='pending' ORDER BY e.created_at,e.id LIMIT 1`).Scan(&id, &stationID, &startText, &endText,
+		WHERE e.id LIKE 'go-%' AND e.status='pending' AND `+stationActive("e.station_id")+` ORDER BY e.created_at,e.id LIMIT 1`).Scan(&id, &stationID, &startText, &endText,
 		&format, &bitrate, &channels, &sampleRate, &sourceExtension, &path)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -339,6 +350,9 @@ func (s *Server) processNextExport(ctx context.Context) error {
 			return s.failExport(id, errors.New("existing export does not match the saved fingerprint"))
 		}
 		_, err = s.DB.ExecContext(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", size, id)
+		if err == nil {
+			s.autoUploadClip(ctx, id)
+		}
 		return err
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -355,8 +369,17 @@ func (s *Server) processNextExport(ctx context.Context) error {
 				err = fmt.Errorf("%w: %s instead of %s", archive.ErrMixedFormats, current, ext)
 			}
 		}
+		var release func()
+		if err == nil {
+			// Remote-only segments are downloaded first.
+			if release, err = s.materializeSpans(ctx, spans); err == nil {
+				defer release()
+			}
+		}
 		if err == nil {
 			err = archive.ExportWithOptions(ctx, s.Recordings, path, opts, spans, s.FFmpeg, s.FFprobe, func(tempPath string) error {
+				// Clips get the day files' tags before they are fingerprinted.
+				s.tagClip(ctx, stationID, tempPath, ext, start, end)
 				hash, size, err := exportFingerprint(ctx, tempPath)
 				if err != nil {
 					return err
@@ -379,6 +402,9 @@ func (s *Server) processNextExport(ctx context.Context) error {
 		return s.failExport(id, err)
 	}
 	_, err = s.DB.ExecContext(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", info.Size(), id)
+	if err == nil {
+		s.autoUploadClip(ctx, id)
+	}
 	return err
 }
 
@@ -424,6 +450,8 @@ func (s *Server) failExport(id string, cause error) error {
 // paths; anything unexpected points to the server log.
 func exportFailure(err error) string {
 	switch {
+	case errors.Is(err, errHydrate):
+		return "Remote audio could not be downloaded"
 	case errors.Is(err, archive.ErrMixedSources):
 		return "The selected recordings use different codecs or audio settings; choose MP3, Opus or FLAC"
 	case errors.Is(err, archive.ErrMixedFormats):
@@ -458,4 +486,41 @@ func storedExportOptions(format, bitrate, channels string, sampleRate int, sourc
 		ext = sourceExtension
 	}
 	return opts, ext, nil
+}
+
+// addExportCopies adds each clip's private copies and whether the clip is
+// still stored here.
+func (s *Server) addExportCopies(ctx context.Context, jobs []map[string]any) error {
+	if len(jobs) == 0 {
+		return nil
+	}
+	byID := make(map[string]map[string]any, len(jobs))
+	args := make([]any, 0, len(jobs))
+	for _, job := range jobs {
+		id := job["id"].(string)
+		byID[id] = job
+		job["copies"] = []map[string]string{}
+		job["stored_locally"] = true
+		args = append(args, id)
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,source_id,destination,status,local_state FROM go_destination_uploads
+		WHERE source_kind='export' AND status NOT IN ('superseded') AND source_id IN (?`+strings.Repeat(",?", len(args)-1)+`)
+		ORDER BY created_at`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, source, dest, status, local string
+		if err := rows.Scan(&id, &source, &dest, &status, &local); err != nil {
+			return err
+		}
+		job := byID[source]
+		job["copies"] = append(job["copies"].([]map[string]string), map[string]string{"id": id, "destination": dest, "status": status,
+			"local_state": local})
+		if local != "kept" {
+			job["stored_locally"] = false
+		}
+	}
+	return rows.Err()
 }

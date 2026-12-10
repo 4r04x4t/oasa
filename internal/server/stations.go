@@ -290,7 +290,7 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusCreated, map[string]int64{"id": id})
 }
 
-func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
+func (s *Server) stationAction(w http.ResponseWriter, r *http.Request, user User) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/stations/"), "/")
 	if len(parts) != 2 {
 		http.NotFound(w, r)
@@ -302,6 +302,12 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch parts[1] {
+	case "rename":
+		s.renameStation(w, r, id, user)
+		return
+	case "delete":
+		s.deleteStation(w, r, id, user)
+		return
 	case "streams":
 		s.addStream(w, r, id)
 		return

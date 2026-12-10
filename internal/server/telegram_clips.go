@@ -107,3 +107,51 @@ func (h *TelegramCommands) shareClip(ctx context.Context, tx *sql.Tx, id string)
 	}
 	return i18n.T(h.Language, "Link valid for 24 hours, usable by anyone who has it:") + "\n" + h.PublicURL + "/share/" + token, nil
 }
+
+// queueSend queues a private copy of a completed, locally stored clip
+// ("go-… s3"). The bot only copies; moving or deleting needs the current
+// password in the web interface.
+func (h *TelegramCommands) queueSend(ctx context.Context, tx *sql.Tx, argument string) (string, error) {
+	fields := strings.Fields(argument)
+	if len(fields) != 2 || !safeJobID.MatchString(fields[0]) || !validDestinationName(fields[1]) {
+		return i18n.T(h.Language, "Completed clip not found."), nil
+	}
+	id, dest := fields[0], fields[1]
+	if !h.Destinations[dest] {
+		return i18n.T(h.Language, "This destination is not configured."), nil
+	}
+	var status, outputPath string
+	var station int64
+	err := tx.QueryRowContext(ctx, `SELECT status,COALESCE(output_path,''),COALESCE(station_id,0) FROM export_jobs WHERE id=?`, id).
+		Scan(&status, &outputPath, &station)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && status != "completed" {
+		return i18n.T(h.Language, "Completed clip not found."), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if remote, err := exportStoredRemotely(ctx, tx, id); err != nil {
+		return "", err
+	} else if remote || !archiveAudioExtensions[exportExtension(outputPath)] {
+		return i18n.T(h.Language, "Completed clip not found."), nil
+	}
+	key, err := exportRemoteKey(ctx, tx, id)
+	if err != nil {
+		return i18n.T(h.Language, "Completed clip not found."), nil
+	}
+	now := time.Now()
+	if h.Now != nil {
+		now = h.Now()
+	}
+	_, err = queueDestinationCopy(ctx, tx, destinationCopy{Destination: dest, SourceKind: "export", SourceID: id, Path: outputPath,
+		RemoteKey: key, StationID: station}, now)
+	switch {
+	case errors.Is(err, errDuplicateCopy):
+		return i18n.T(h.Language, "This clip is already being copied there."), nil
+	case errors.Is(err, errCopyQueueFull):
+		return i18n.T(h.Language, "The upload queue is full."), nil
+	case err != nil:
+		return "", err
+	}
+	return i18n.T(h.Language, "The copy has been queued."), nil
+}
