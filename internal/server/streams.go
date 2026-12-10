@@ -44,6 +44,9 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 		// UserAgent omitted copies the main station's value; "" means the
 		// defaults.
 		UserAgent *string `json:"user_agent,omitempty"`
+		// Slug names the stream's recordings folder; "" derives it from
+		// the main station's slug and the label.
+		Slug string `json:"slug,omitempty"`
 	}
 	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
@@ -54,6 +57,11 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	if !streamLabel.MatchString(request.Label) || labelSlug(request.Label) == "" || err != nil || len(request.StreamURL) > 2048 ||
 		(u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
+		return
+	}
+	request.Slug = strings.TrimSpace(request.Slug)
+	if request.Slug != "" && !stationSlug.MatchString(request.Slug) {
+		failure(w, http.StatusBadRequest, "Invalid stream folder name")
 		return
 	}
 	if request.UserAgent != nil {
@@ -100,6 +108,9 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	if len(childSlug) > 101 {
 		childSlug = childSlug[:101]
 	}
+	if request.Slug != "" {
+		childSlug = request.Slug
+	}
 	result, err := tx.ExecContext(r.Context(), `INSERT INTO stations
 		(name,slug,stream_url,description,mode,transcode_codec,bitrate,segment_minutes,auto_start,retention_days,is_recording,created_at)
 		SELECT ?,?,?,description,mode,transcode_codec,bitrate,segment_minutes,auto_start,retention_days,0,? FROM stations WHERE id=?`,
@@ -107,7 +118,11 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	if err != nil {
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
-			failure(w, http.StatusConflict, "A stream with this label already exists")
+			if request.Slug != "" {
+				failure(w, http.StatusConflict, "A station or stream with this folder name already exists")
+			} else {
+				failure(w, http.StatusConflict, "A stream with this label already exists")
+			}
 		} else {
 			log.Printf("stream creation failed: %v", err)
 			failure(w, http.StatusInternalServerError, "The stream cannot be saved")

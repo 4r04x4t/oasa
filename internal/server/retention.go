@@ -201,7 +201,7 @@ func (s *Server) planStation(ctx context.Context, now time.Time, station *Statio
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT g.id,g.filepath,g.start_time,COALESCE(g.end_time,''),COALESCE(g.size_bytes,0),
 		v.segment_id IS NOT NULL FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
-		WHERE g.station_id=? AND g.status='completed'`, station.StationID)
+		WHERE g.station_id=? AND g.status IN ('completed','duplicate')`, station.StationID)
 	if err != nil {
 		return err
 	}

@@ -15,7 +15,8 @@ func TestProfilePlans(t *testing.T) {
 		decision string
 	}{
 		{"auto copies mp3", Auto, SourceInfo{Codec: "mp3", BitRate: 320000, Channels: 2}, "-c:a copy", ".mp3", "copy"},
-		{"auto copies flac losslessly", Auto, SourceInfo{Codec: "flac", Channels: 2}, "-c:a copy", ".flac", "copy"},
+		{"auto keeps flac losslessly", Auto, SourceInfo{Codec: "flac", Channels: 2}, "-c:a flac -compression_level 8", ".flac", flacRecode},
+		{"copy keeps flac losslessly", Copy, SourceInfo{Codec: "flac", Channels: 2}, "-c:a flac -compression_level 8", ".flac", flacRecode},
 		{"auto follows source rate when copy is impossible", Auto, SourceInfo{Codec: "mp2", BitRate: 192000, Channels: 2},
 			"-c:a libopus -b:a 128k -vbr on -application audio -compression_level 10", ".opus", "opus 128k (source codec mp2 cannot be copied)"},
 		{"auto keeps a low source rate", Auto, SourceInfo{Codec: "mp2", BitRate: 64000, Channels: 2},

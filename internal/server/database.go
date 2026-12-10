@@ -33,7 +33,11 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		return nil, err
 	}
 	u := url.URL{Scheme: "file", Path: path}
-	dsn := u.String() + "?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL&_synchronous=FULL"
+	// _txlock=immediate: transactions that read and then write take the
+	// write lock at BEGIN, so a concurrent writer makes them wait for the
+	// busy timeout instead of failing with "database is locked" when they
+	// try to upgrade a read snapshot.
+	dsn := u.String() + "?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL&_synchronous=FULL&_txlock=immediate"
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
@@ -232,6 +236,12 @@ CREATE TABLE IF NOT EXISTS go_salvaged_segments (
   segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
   reason TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS go_unindexable_segments (
+  filepath TEXT PRIMARY KEY, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  start_time TEXT NOT NULL, end_time TEXT NOT NULL, reason TEXT NOT NULL, attempts INTEGER NOT NULL,
+  size_bytes INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS go_unindexable_segments_station ON go_unindexable_segments(station_id, start_time);
 CREATE TABLE IF NOT EXISTS go_transcript_jobs (
   id TEXT PRIMARY KEY, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
   start_time TEXT NOT NULL, end_time TEXT NOT NULL, language TEXT NOT NULL, engine TEXT NOT NULL,

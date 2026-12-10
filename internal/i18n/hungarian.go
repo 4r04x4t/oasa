@@ -701,4 +701,10 @@ var hungarian = map[string]string{
 	"█ recorded, ▒ partly, ░ little, · nothing": "█ rögzítve, ▒ részben, ░ kevés, · semmi",
 	"No recordings on this day.":                "Ezen a napon nincs felvétel.",
 	"%d h %d min":                               "%d óra %d perc",
+	// recorder live-test fixes
+	"Invalid stream folder name":                               "Érvénytelen stream-mappanév",
+	"A station or stream with this folder name already exists": "Ilyen mappanevű állomás vagy stream már létezik",
+	"Extra stream folder name":                                 "Kiegészítő stream mappaneve",
+	"Optional. Letters, digits, - and _; empty derives it from the station and the label.":           "Nem kötelező. Betűk, számjegyek, - és _; üresen hagyva az állomásból és a címkéből képződik.",
+	"{start} – {end}: recorded file {file} could not be indexed after {attempts} attempts: {reason}": "{start} – {end}: a(z) {file} rögzített fájl {attempts} kísérlet után sem indexelhető: {reason}",
 }

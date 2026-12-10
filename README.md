@@ -30,6 +30,10 @@ systems or architectures has not been verified.
   per recorder) and limits that refuse new recorders when reached. Details:
   [extra streams](docs/experimental-go.md#extra-streams-per-station),
   [capacity](docs/experimental-go.md#capacity-and-limits).
+- Bursty sources (live HLS, Ogg FLAC) record without constant reconnects: the
+  media-clock tolerance follows how the source delivers audio; FLAC sources
+  are re-encoded losslessly with continuous timestamps. Details:
+  [media clock and bursty sources](docs/experimental-go.md#media-clock-and-bursty-sources).
 - An optional custom User-Agent per station or extra stream, for servers that
   refuse unknown clients; empty keeps the defaults. Details:
   [custom User-Agent](docs/experimental-go.md#custom-user-agent).

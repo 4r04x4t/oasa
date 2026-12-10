@@ -555,6 +555,16 @@ function renderTimeline(data) {
     }
     segmentRows.appendChild(row);
   }
+  // Recorded files the recorder gave up indexing: the audio exists on disk
+  // but cannot be played or exported from here.
+  for (const item of data.unindexable || []) {
+    const row = document.createElement("tr");
+    row.className = "gap-row";
+    const text = cell(row, t("{start} – {end}: recorded file {file} could not be indexed after {attempts} attempts: {reason}", {
+      start: formatStamp(item.start_time, zone), end: formatStamp(item.end_time, zone), file: item.file, attempts: item.attempts, reason: item.reason }));
+    text.colSpan = 8;
+    segmentRows.appendChild(row);
+  }
   const rows = $("track-rows");
   rows.replaceChildren();
   for (const track of data.tracks) {
@@ -1309,9 +1319,13 @@ async function addExtraStream() {
   const label = $("extra-label").value.trim();
   const url = $("extra-url").value.trim();
   if (!label || !/^https?:\/\//i.test(url)) throw new Error(t("Enter a label and an http:// or https:// stream address."));
-  await request(`/api/stations/${parent}/streams`, "POST", { label, stream_url: url, profile: $("extra-profile").value });
+  const body = { label, stream_url: url, profile: $("extra-profile").value };
+  const slug = $("extra-slug").value.trim();
+  if (slug) body.slug = slug;
+  await request(`/api/stations/${parent}/streams`, "POST", body);
   $("extra-label").value = "";
   $("extra-url").value = "";
+  $("extra-slug").value = "";
   notice(t("Extra stream added; it records in parallel and starts and stops with the station."));
   await loadStations();
 }

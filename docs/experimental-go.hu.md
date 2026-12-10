@@ -475,7 +475,9 @@ egyet, a stream-kereső találatai pedig „Hozzáadás kiegészítő streamkén
 gombot kínálnak.
 
 A kiegészítő stream külön állomássorként tárolódik (`<azonosító>-<címke>`,
-„Állomás (címke)” néven), a fő állomáshoz kapcsolva, saját rögzítővel,
+„Állomás (címke)” néven; a nem kötelező „Kiegészítő stream mappaneve” mező,
+az API-ban `slug`, más, egyedi mappanevet választ betűkből, számjegyekből,
+`-` és `_` jelekből), a fő állomáshoz kapcsolva, saját rögzítővel,
 idővonallal, metaadatokkal, profillal, napi archívum-szabállyal és
 megőrzéssel. Hozzáadáskor a fő állomás szegmenshosszát, megőrzését és
 leírását veszi át. A fő állomás indítása vagy leállítása a kiegészítő
@@ -546,7 +548,7 @@ nem választanak.
 
 | Profil | Mit csinál | Veszteség | Mikor ajánlott |
 | --- | --- | --- | --- |
-| `copy` (alapértelmezett) | Csak másol; nem másolható kodeknél hibát jelez és újrapróbál | nincs | pontosan azt archiválja, amit az adó küld |
+| `copy` (alapértelmezett) | Csak másol (FLAC: veszteségmentes újrakódolás, lásd lent); nem másolható kodeknél hibát jelez és újrapróbál | nincs | pontosan azt archiválja, amit az adó küld |
 | `efficient` | Az MP3 forrást valós időben Opusra kódolja kb. az MP3 bitrátájának felén (sztereó 48–128, mono 24–64 kbit/s; ismeretlennél 96/48; pl. MP3 128k → Opus 64k); az AAC, Opus és Vorbis forrást másolja; a FLAC-ot Opus 128/64 kbit/s-ra, a többi nem másolható kodeket az `auto` szerint kódolja | MP3 és FLAC forrásnál van, visszafordíthatatlan | sok MP3 adó, kb. fele tárhely |
 | `lossless` | A másolható kodeket másolja; a nem másolható forrást (pl. PCM, AC-3, MP2) Opus helyett FLAC-ba kódolja | a forrás saját veszteségén túl nincs | a dekóder minden bitjének megőrzése |
 | `auto` | Másolja a forrást; ha a kodek nem másolható (pl. MP2, AC-3, PCM), Opusra kódol a forrás bitrátájához igazítva (sztereó 32–128, mono 24–64 kbit/s, ismeretlennél 96/48), 2-nél több csatornát sztereóra kever | másolásnál nincs | általános archiválás |
@@ -596,7 +598,43 @@ tartalmazza.
 
 **FLAC szegmensek.** Az FFmpeg nem ír megbízható hosszt a FLAC szegmensekbe
 (semmit, illetve az utolsó szegmensnél a teljes futás hosszát), ezért az
-indexelő a FLAC szegmensek hosszát a hangcsomagokból méri.
+indexelő a FLAC (és az ADTS AAC) szegmensek hosszát a hangcsomagok hosszának
+összegeként méri. Ezeknél a formátumoknál a mért hossz elsőbbséget élvez a
+szegmenslistával szemben: a fesztávjánál kevesebb hangot tartalmazó fájl nem
+nyúlik rá a teljes fesztávra, a futás első szegmensét pedig – amelyet az
+FFmpeg akkor is 0-tól listáz, ha az első csomagja később kezdődik (láncolt
+Ogg-folyam közepére csatlakozva) – a fesztávja végéhez igazítja.
+
+**A FLAC forrásokat veszteségmentesen újrakódolja, nem másolja.** A FLAC
+rádiók láncolt Ogg FLAC-ként sugároznak: minden számváltáskor új lánc indul,
+saját fejlécekkel és 0-tól induló keretszámokkal. A FLAC keretek magukban
+hordozzák a keretszámukat, ezért a `.flac` fájlba másolt keretek időbélyegei
+minden lánchatáron újraindulnak; a fájlban nincs teljes mintaszám, és a
+lejátszók, a tekerés, az indexelés és a mentés is hibázik rajta (élő teszt: 25
+fájlból 13-ban visszafelé lépő időbélyegek, 344 sikertelen indexelési
+kísérlet, egy 1225 másodperces időszakból 556 s használható). Ezért minden
+profil, amely egy FLAC forrást másolna (`copy`, `auto`, `lossless`),
+dekódolja és a mindenkori FLAC-szinten újra FLAC-ba kódolja. Egy valódi,
+láncolt Ogg FLAC folyam 349 másodperces felvételén mérve (3 lánc, 44,1 kHz
+sztereó, kb. 1,1 Mbit/s; FFmpeg 9.1, Ryzen 7 6800H), a rögzítő
+szegmensbeállításaival:
+
+| Változat | CPU-idő | Időbélyegek | Dekódolt minták | Méret |
+| --- | --- | --- | --- | --- |
+| másolás `.flac`-ba (korábban) | 0,37 s | a lánchatárokat tartalmazó szegmensben 4 visszaugrás, 695 dekóderhiba | azonosak | 46,46 MB |
+| másolás Ogg-ba (`.oga`) | 0,35 s | folytonosak, de a lánchatárt tartalmazó szegmensnek nincs hossza, és új folyamfejlécek vannak benne | azonosak | 46,64 MB |
+| FLAC újrakódolás, 5-ös szint | 1,43 s | folytonosak | azonosak | 46,45 MB |
+| FLAC újrakódolás, 8-as szint | 1,46 s | folytonosak | azonosak | 45,42 MB |
+
+Az „azonosak” azt jelenti, hogy az összes szegmens dekódolt PCM-jének MD5-je
+megegyezik a forrásfolyaméval, amelyet az FFmpeg és a referencia `flac`
+dekóder is dekódolt. Az újrakódolás egy CPU-mag kb. 0,4%-ába kerül, folytonos
+keretszámokat ír, és a hangot bitre pontosan megtartja, ezért ezt választottuk.
+A FLAC fájlok nem bájtra azonosak a sugárzott keretekkel (a kódoló döntései és
+a keretszámozás eltérnek), és a forrás Ogg-megjegyzései (címek) nem maradnak
+meg. Az állomás „Forrás” sora ezt mutatja: `flac (lossless re-encode of flac
+for continuous timestamps), level N`. A korábbi változatokkal készült
+felvételeket a mért hosszukkal indexeli; a fájljaikat nem írja át.
 
 A szintetikus tesztek ellenőrzik a profilok döntéseit, a kimeneti kodeket,
 a beszédprofilok monó csatornáját és hogy a 128k zenei profil az adott
@@ -629,6 +667,34 @@ vagy nincs mentett időhorgony, a rögzítő nem indexeli találgatással.
 Régi `.m4a` (MP4) félkész szegmens nem menthető, ezért új AAC-felvétel
 ADTS `.aac` tárolót használ; a meglévő `.m4a` fájlok olvashatók maradnak.
 
+Egy lezárt szegmens indexelése meghiúsulhat: az adatbázis zárolt, vagy a
+fájl nem vizsgálható, illetve a hossza ellentmond a szegmenslistának. A
+sikertelen szegmenst exponenciális várakozással (1 s, 2 s, 4 s … legfeljebb
+egy perc) próbálja újra, nem másodpercenként. A tartalma miatt 6-szor
+sikertelen fájlt az okkal együtt a `go_unindexable_segments` táblába jegyzi;
+ezután (a helyreállítás sem) vizsgálja újra, hacsak a fájl nem változik, az
+idővonal (`unindexable` a `/api/timeshift/timeline` válaszában, sorok a
+szegmenstáblázatban) pedig mutatja az idejét, a fájlt és az okot. Egy futás
+végén (leállítás, folyam vége, újracsatlakozás) a végső indexelést és mentést
+zárolt adatbázis esetén kb. 15 másodpercig újrapróbálja, és az SQLite
+tranzakciók `IMMEDIATE` módban indulnak, így a zárolás miatt várnak, nem
+hibáznak. Induláskor a helyreállítás minden olyan szegmenst indexel, amelyet
+egy korábbi futás indexeletlenül hagyott; a már véglegesített, változatlan
+szegmenseket kihagyja.
+
+Újracsatlakozás után a szerver csatlakozási löketje visszajátszhat olyan
+hangot, amelyet az előző futás már rögzített, így a két futás szegmensei
+átfedik egymást. Azt a szegmenst, amelyet egy másik legalább 90%-ban lefed,
+`duplicate` (ismétlődő) jelölést kap: eltűnik az idővonalról, a részletekből
+és az összegekből, a fájlja megmarad, amíg a megőrzés nem törli. A
+véglegesített (ellenőrzött) szegmens marad meg a mentett helyett, azon belül a
+hosszabb. Részleges átfedésnél mindkét szegmens megmarad; az idővonal
+`total_duration_sec` értéke az átfedő időt egyszer számolja.
+
+A szegmensek nem hordoznak címkéket a forrásból: a rögzítő kapcsolata nem kér
+beágyazott ICY-címeket, és az FFmpeg nem másol forrás-metaadatot, így a
+csatlakozás pillanatának címe többé nem kerül bele minden szegmensbe.
+
 Korlátok: áramszünetkor az utolsó, még le nem zárt szegmensnek az a része
 elveszhet, amely csak az operációs rendszer gyorsítótárában volt; a
 kapcsolat megszakadása és az újracsatlakozás közti adás nem pótolható
@@ -642,6 +708,45 @@ nincs megvalósítva; sok adó egyáltalán nem szolgáltat címet. A nyers cím
 és a felismerhető előadó/cím a naplóban marad. A részlet megosztási linkje
 lejáró bearer titok: bárki letöltheti, aki megszerzi. Ne ossza meg
 bizalmas tartalomhoz jogosulatlanokkal.
+
+### Médiaóra és löketszerű források
+
+A rögzítő egy futáshoz tartozó horgonnyal helyezi el a hangot az UTC
+idővonalon, és az FFmpeg minden haladásjelentését (0,5 másodpercenként)
+összeveti vele. Ha a médiaóra és a valós idő egy tűréshatárnál jobban
+eltávolodik, a futás „media clock diverged” hibával véget ér, és a későbbi
+hangot az újracsatlakozásig nem indexeli. A források különbözőképpen
+szállítják a hangot: az Icecast MP3/AAC folyamatosan, az élő HLS egyszerre egy
+médiaszegmenst (jellemzően 6 s-ot, lejátszási lista frissítése után), az Ogg
+FLAC kb. 0,4 másodperces lapokban, hálózati ingadozással. Két szállítás között
+a médiaóra áll, a valós idő viszont halad, ezért a korábbi rögzített ±1,5 s
+miatt a HLS és az Ogg FLAC néhány szegmensenként újracsatlakozott (élő teszt:
+20 perc alatt HLS-streamenként kb. 30, Ogg FLAC-nál 17 újracsatlakozás).
+
+A tűréshatár most a forrás megfigyelt szállítási szemcsézettségét követi:
+minden olyan haladásjelentésnél, amelyben a médiaidő előrelépett, a médialépés
+és az előző előrelépés óta eltelt idő közül a kisebbet; az utolsó 16 közül a
+legnagyobb számít. Azt a jelentést, amelyben a médiaidő nem lépett előre, nem
+ellenőrzi (a szállítást abbahagyó forrást a leállás-időkorlát fogja meg). A
+tűréshatár 1,5 s, plusz a szemcsézettség 0,5 másodperces jelentési időközön
+felüli részének kétszerese, legfeljebb 30 s: folyamatos forrásnál 1,5 s,
+6 másodperces HLS-szegmenseknél kb. 12,5 s, Ogg FLAC-nál kb. 2,5–3,5 s. A
+csatlakozási löket (gyors egymásutánban nagy lépések) és a felzárkózás
+nélküli elakadás (hosszú várakozás után kis lépés) finom szemcsézettségnek
+számít, így egyik sem tágítja a tűréshatárt. A valóban elcsúszó órát továbbra
+is észleli: az elveszett hangot, amint az eltérés meghaladja a tűréshatárt, a
+valós időnél lassabb forrást pedig, amikor az eltérése odáig nő (6 másodperces
+HLS-nél legfeljebb kb. 12 s késést fogad el). A tesztek valódi HLS
+(radiorecord.ru, egyenként 235 s) és Ogg FLAC (danubiusradio.hu, 210 és 330 s)
+folyamokból rögzített haladásjelentés-sorozatokat játszanak vissza, amelyeket a
+rögzített tűréshatár másodpercek vagy percek alatt elutasított, és ellenőrzik,
+hogy ugyanezeket beinjektált hangvesztéssel vagy 10%-kal lassabb órával
+elutasítja.
+
+Csatlakozás utáni beálláskor a horgonyt elmozdító jelentés (a löket alatt
+előresiető média) már nem számít nyugodtnak; korábban a háromnál több
+jelentésre elnyúló löket közepén beállhatott a futás, és 4 másodperccel az
+indulás után hibára futott.
 
 ## Átirat (beszédfelismerés)
 

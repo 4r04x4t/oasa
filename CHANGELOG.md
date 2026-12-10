@@ -242,6 +242,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Experimental systemd and container examples and Hungarian operator notes
   describe migration, backup, access boundaries and current limitations.
 
+- The timeline API (`GET /api/timeshift/timeline`) lists recorded files the
+  recorder gave up indexing (`unindexable`: time, file, reason, attempts), and
+  the segment table shows them, so audio that exists on disk but cannot be
+  played is not silently missing.
+- An extra stream's folder name (slug) can be chosen when it is added
+  (`slug` in `POST /api/stations/{id}/streams`, "Extra stream folder name" in
+  the station form); it must be unique and use letters, digits, `-` and `_`.
+  Without one it is derived as before (`<station>-<label>`).
+
 ### Changed
 
 - The Archive segment table is collapsed under "Segment list"; the visual
@@ -269,6 +278,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `bitrate` in `export_jobs`. An older binary ignores the table and renders
   pending MP3/Opus/FLAC clips with its defaults, but fails pending `copy`
   clips ("invalid stored export destination"); no data is lost.
+  New and existing databases also get the `go_unindexable_segments` table
+  (recorded files that failed to index, with the reason and the attempt
+  count), and `segments.status` may be `duplicate` for a segment wholly
+  covered by a better one. An older binary ignores the table and treats
+  duplicates as not completed: it hides them as this version does, but its
+  retention does not delete their files.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,
@@ -303,6 +318,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`.m4a`), whose partially written files cannot be read. Existing `.m4a`
   segments remain readable.
 
+- The media-clock check adapts to how the source delivers audio. Instead of a
+  fixed ±1.5 s, the tolerance is 1.5 s plus twice the source's observed
+  delivery granularity beyond the 0.5 s progress period (at most 30 s), and a
+  report whose media time has not advanced (the source is between two
+  deliveries) is not checked. Continuous Icecast MP3/AAC keeps 1.5 s; live
+  HLS with 6 s segments gets about 12.5 s, Ogg FLAC about 2.5–3.5 s. Lost
+  audio without catch-up and sources slower than real time are still
+  detected (tested on recorded progress traces of real HLS and Ogg FLAC
+  streams).
+- FLAC sources are no longer copied frame by frame but decoded and encoded
+  again with FLAC by every profile that would copy them (`copy`, `auto`,
+  `lossless`): lossless (the decoded samples are bit-identical to the
+  source's), with continuous timestamps, for well under 1 % of one CPU core.
+  The station's "Source" row shows `flac (lossless re-encode of flac for
+  continuous timestamps), level N`. See the operator guide for the
+  measurements.
+- For FLAC and ADTS AAC segments, whose length is measured from their packets,
+  the measured length now takes precedence over the segment manifest: a file
+  holding less audio than its manifest span is no longer stretched over it,
+  and the first segment of a run is aligned to the end of its span (the
+  manifest starts it at 0 even when the first packet is later). Packet
+  lengths are summed instead of taking the span of packet timestamps.
+- Recorded segments carry no tags from the source any more: the recorder's
+  connection asks for no inline ICY titles (`-icy 0`) and source metadata is
+  not copied (`-map_metadata -1`), so a title from connect time no longer
+  appears in every segment's tags.
+- Startup recovery indexes only what is missing (segments a run left
+  unindexed); segments already finalized and unchanged are not probed again
+  at every start.
+- SQLite transactions start as `IMMEDIATE` (`_txlock=immediate`), so a
+  transaction that reads and then writes waits for the busy timeout instead of
+  failing with "database is locked".
+
 ### Fixed
 
 - Recording no longer fails on servers that send a burst of buffered audio
@@ -331,3 +379,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   crossing a gap or an unverified metadata interval.
 - Recovery does not guess whether an unindexed legacy recording is finalized
   or infer its timeline from a filename.
+- Live HLS and Ogg FLAC sources no longer reconnect every few segments with
+  "media clock diverged" (live test: about 30 reconnects in 20 minutes per
+  HLS stream, 17 for Ogg FLAC, less than half of the time indexed).
+- A connect burst spread over more than three progress reports no longer
+  settles mid-burst and fails 4 s after the start (Danubius MP3: a 25 s burst
+  over about 4 s).
+- Recordings of chained Ogg FLAC streams (a new chain at every title change)
+  had timestamps that jumped backwards at every chain boundary and no total
+  sample count, so most segments failed to index or salvage ("manifest
+  duration differs from probe"). Already recorded files of this kind are now
+  indexed with their measured length.
+- The final indexing of a stopped or ended run retries for about 15 s while
+  the database is locked; before, one "database is locked" error left the
+  last segment out of the timeline until the next start.
+- A segment that cannot be indexed is retried with exponential backoff (1 s
+  up to 1 minute) instead of every second, which starved the recorder's
+  progress handling, and after 6 attempts recorded as unindexable.
+- When a reconnect's connect burst replays audio the previous run recorded, a
+  segment wholly covered by another is marked as a duplicate (the finalized,
+  then the longer one is kept), and the timeline's `total_duration_sec`
+  counts overlapping time once.
+- The first segment of a copied Ogg FLAC run no longer claims more audio than
+  it holds (it was placed up to 6 s too early).
+- A stopped station no longer shows its last capture error as
+  `recorder_error`.
