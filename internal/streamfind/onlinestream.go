@@ -3,6 +3,7 @@ package streamfind
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html"
 	"net/url"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,6 +33,11 @@ const (
 	onlinestreamFound    = "onlinestream.live"
 )
 
+// onlinestreamBudget bounds the whole directory search (page and
+// playlists), so the other directories' hits keep most of Search's minute
+// for their probes. Tests shorten it.
+var onlinestreamBudget = 25 * time.Second
+
 // onlinestreamPaths are the only paths of the directory OASA requests.
 var onlinestreamPaths = map[string]bool{"/main.cgi": true, "/play.m3u": true}
 
@@ -38,9 +45,21 @@ var onlinestreamPaths = map[string]bool{"/main.cgi": true, "/play.m3u": true}
 // addresses the stored func(*url.URL) bool accepts.
 type redirectGuardKey struct{}
 
+// errDisallowedRedirect is the error of a redirect the guard refused.
+var errDisallowedRedirect = errors.New("redirect to a disallowed address")
+
 // errDirectoryFormat means a directory answered, but not in a shape the
 // parser recognises; the search fails soft with a note.
 var errDirectoryFormat = errors.New("directory format not recognised")
+
+// partialError means a search returned hits, but some channel playlists
+// could not be read, so the list may be incomplete. Search keeps the hits
+// and shows the message as a note; such a result is not cached.
+type partialError struct{ failed, total int }
+
+func (e *partialError) Error() string {
+	return fmt.Sprintf("%d of %d channel playlists could not be read; the list may be incomplete", e.failed, e.total)
+}
 
 // DirectoryInfo describes one channel of a directory that lists several
 // channels per station, so they can be compared side by side. StationID
@@ -131,8 +150,22 @@ func onlinestreamURL(base, u *url.URL) bool {
 	return u != nil && strings.EqualFold(u.Host, base.Host) && u.Scheme == base.Scheme && onlinestreamPaths[u.EscapedPath()]
 }
 
+// onlinestreamSite reports whether an address is on the directory's own
+// host (any port, with or without www.). Stream addresses there are never
+// probed: robots.txt disallows the site's own stream paths (/hls/,
+// /redirect/), and probes would carry the station's User-Agent.
+func onlinestreamSite(base, u *url.URL) bool {
+	host := func(u *url.URL) string {
+		h := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+		return strings.TrimPrefix(h, "www.")
+	}
+	return u != nil && host(u) == host(base)
+}
+
 // searchOnlinestream reads one search result page and resolves the
-// playlists of up to 20 channels.
+// playlists of up to 20 channels. Only a complete answer is cached; when
+// some playlists could not be read it returns the hits with a
+// *partialError.
 func (f *Finder) searchOnlinestream(ctx context.Context, query string) ([]Candidate, error) {
 	base, err := checkURL(f.OnlinestreamURL)
 	if err != nil {
@@ -144,6 +177,8 @@ func (f *Finder) searchOnlinestream(ctx context.Context, query string) ([]Candid
 		return hits, nil
 	}
 	ua := f.onlinestreamUserAgent()
+	ctx, cancel := context.WithTimeout(ctx, onlinestreamBudget)
+	defer cancel()
 	// A redirect may never lead to a path robots.txt disallows.
 	ctx = context.WithValue(ctx, redirectGuardKey{}, func(u *url.URL) bool { return onlinestreamURL(base, u) })
 	search := *base
@@ -163,7 +198,13 @@ func (f *Finder) searchOnlinestream(ctx context.Context, query string) ([]Candid
 	if len(channels) > onlinestreamChannels {
 		channels = channels[:onlinestreamChannels]
 	}
-	hits := f.resolveOnlinestream(ctx, base, channels, ua)
+	hits, failed := f.resolveOnlinestream(ctx, base, channels, ua)
+	if failed > 0 {
+		return hits, &partialError{failed: failed, total: len(channels)}
+	}
+	if ctx.Err() != nil {
+		return hits, nil // cancelled or out of time: do not cache
+	}
 	f.onlinestream.put(key, hits, time.Now())
 	return hits, nil
 }
@@ -177,9 +218,12 @@ type onlinestreamChannel struct {
 
 // resolveOnlinestream reads the play.m3u of each channel, at most four at a
 // time. A channel whose playlist cannot be read falls back to the direct
-// address the same page lists; a channel with neither is left out.
-func (f *Finder) resolveOnlinestream(ctx context.Context, base *url.URL, channels []onlinestreamChannel, ua string) []Candidate {
+// address the same page lists; a channel with neither is left out. failed
+// counts the playlists that could not be read for a reason that may pass
+// (network error, timeout, 5xx, 408 or 429), so the result is not cached.
+func (f *Finder) resolveOnlinestream(ctx context.Context, base *url.URL, channels []onlinestreamChannel, ua string) ([]Candidate, int) {
 	results := make([]*Candidate, len(channels))
+	var failed atomic.Int32
 	sem := make(chan struct{}, onlinestreamParallel)
 	var wg sync.WaitGroup
 	for i, channel := range channels {
@@ -188,7 +232,10 @@ func (f *Finder) resolveOnlinestream(ctx context.Context, base *url.URL, channel
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			stream := f.readOnlinestreamPlaylist(ctx, base, channel.playlist, ua)
+			stream, transient := f.readOnlinestreamPlaylist(ctx, base, channel.playlist, ua)
+			if transient {
+				failed.Add(1)
+			}
 			if stream == nil {
 				stream = channel.direct
 			}
@@ -209,24 +256,36 @@ func (f *Finder) resolveOnlinestream(ctx context.Context, base *url.URL, channel
 			out = append(out, *hit)
 		}
 	}
-	return out
+	return out, int(failed.Load())
 }
 
-func (f *Finder) readOnlinestreamPlaylist(ctx context.Context, base, playlist *url.URL, ua string) *url.URL {
+// readOnlinestreamPlaylist returns the first usable stream address of a
+// channel playlist. transient reports a failure that may pass on a later
+// try; a definite answer (4xx, an empty playlist, only addresses on the
+// directory itself) is not transient.
+func (f *Finder) readOnlinestreamPlaylist(ctx context.Context, base, playlist *url.URL, ua string) (stream *url.URL, transient bool) {
 	if !onlinestreamURL(base, playlist) {
-		return nil
+		return nil, false
 	}
 	resp, err := f.Fetcher.get(ctx, playlist.String(), ua, onlinestreamListMax, 10*time.Second,
 		"audio/x-mpegurl,application/vnd.apple.mpegurl;q=0.9,*/*;q=0.5")
-	if err != nil || resp.Truncated || !onlinestreamURL(base, resp.URL) {
-		return nil
+	if err != nil {
+		permanent := errors.Is(err, errDisallowedRedirect) ||
+			(resp != nil && resp.Status >= 400 && resp.Status < 500 && resp.Status != 408 && resp.Status != 429)
+		return nil, !permanent || ctx.Err() != nil
+	}
+	if resp.Truncated {
+		return nil, true
+	}
+	if !onlinestreamURL(base, resp.URL) {
+		return nil, false
 	}
 	for _, entry := range parsePlaylist(resp.URL, string(resp.Body)) {
-		if u, err := checkURL(entry); err == nil {
-			return u
+		if u, err := checkURL(entry); err == nil && !onlinestreamSite(base, u) {
+			return u, false
 		}
 	}
-	return nil
+	return nil, false
 }
 
 var (
@@ -354,7 +413,7 @@ func parseOnlinestream(page *url.URL, body string) ([]onlinestreamChannel, error
 		}
 		channel := onlinestreamChannel{hit: hit, playlist: playlist}
 		if m := osDirect.FindStringSubmatch(row); m != nil {
-			if u, err := checkURL(html.UnescapeString(m[1])); err == nil {
+			if u, err := checkURL(html.UnescapeString(m[1])); err == nil && !onlinestreamSite(page, u) {
 				channel.direct = u
 			}
 		}

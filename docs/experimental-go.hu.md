@@ -299,8 +299,16 @@ menteni külön kell.
   fájlját: soha nem kéri le a `list.json`, `list.xml`, `tracklist.cgi`,
   `songsearch.cgi`, `/redirect/`, `/hls/`, `/js/` vagy a `main.cgi` és
   `play.m3u` kivételével bármely más útvonalat, és az ezekre mutató
-  átirányítást is elutasítja. Az eredményeket 10 percig gyorsítótárazza; az
-  oldal beolvasása legfeljebb 2 MiB és 15 másodperc. Ha az oldal felépítése
+  átirányítást is elutasítja. Az oldalra magára visszamutató stream-címet
+  (lejátszási listából vagy közvetlen linkből) kihagyja, nem ellenőrzi. A
+  teljes onlinestream.live-keresésre (oldal és lejátszási listák) 25
+  másodperc jut, így a többi címtár találatainak ellenőrzésére is marad
+  idő. A teljes eredményt 10 percig gyorsítótárazza; ha egyes lejátszási
+  listák nem voltak olvashatók (időtúllépés, hálózati vagy szerverhiba,
+  megszakított keresés), a keresés megmutatja, amit talált, egy ilyen
+  megjegyzéssel: „onlinestream: 20 csatorna lejátszási listájából 3 nem volt
+  olvasható; a lista hiányos lehet”, és a következő keresés újra az oldalhoz
+  fordul. Az oldal beolvasása legfeljebb 2 MiB és 15 másodperc. Ha az oldal felépítése
   megváltozik, a keresés „a címtár formátuma nem ismerhető fel” jelzést ad,
   a többi címtár pedig továbbra is válaszol. A streameket mindig az eredeti
   forrásból játsszák le; semmi nem halad át az oldalon.
@@ -327,12 +335,17 @@ a lejátszóknak és szkripteknek és minden jelölt streamnek (lásd
 [Egyedi User-Agent](#egyedi-user-agent)), a radio-browser.info, az rcast.net
 és az onlinestream.live címtárnak azonban soha. Az
 `OASA_ONLINESTREAM_USER_AGENT` csak az onlinestream.live-nak küldött
-User-Agentet írja felül; üresen az általános webes adatgyűjtési User-Agent
-érvényes, ha be van állítva, különben az `oasa-stream-finder/1.0`.
+User-Agentet írja felül; üresen a kereső alapértelmezése, az
+`oasa-stream-finder/1.0` érvényes.
+<!-- TODO(merge): az epg funkció OASA_SCRAPER_USER_AGENT beállításával üresen
+az általános webes adatgyűjtési User-Agent érvényes, ha be van állítva,
+különben az oasa-stream-finder/1.0. -->
 
 Korlátok: JavaScriptből később betöltött címeket nem lát (ilyenkor a
 címtárak segíthetnek); a radio-browserből és az rcastból legfeljebb 12
-jelöltet, ezen felül legfeljebb 20 onlinestream.live-csatornát ellenőriz, így
+jelöltet, ezen felül legfeljebb 20 onlinestream.live-csatornát ellenőriz
+(előbb azokat; a csatornákkal együtt egyszerre legfeljebb nyolc ellenőrzés
+fut), így
 mindhárom címtárral egy keresés akár egy percig is tarthat; az
 onlinestream.live olvasója a 2026 decemberi oldalfelépítéshez készült, és
 csak egy kis, mesterséges mintaoldallal van tesztelve, így az oldal
@@ -378,7 +391,9 @@ Az egyedi értéket a rögzítés (az FFmpeg átirányításkor és HLS esetén 
 lejátszási listánál és minden szegmenskérésnél is továbbadja), a
 formátum-ellenőrzés, az ICY számcímek és a stream-kereső oldal- és
 stream-ellenőrzése használja. A radio-browser.info, az rcast.net és az
-onlinestream.live címtár soha nem kapja meg; ezek mindig a kereső saját, leíró nevét kapják.
+onlinestream.live címtár soha nem kapja meg; ezek a kereső saját, leíró nevét
+kapják (az onlinestream.live pedig az `OASA_ONLINESTREAM_USER_AGENT` értékét,
+ha az be van állítva).
 
 Szabályok: legfeljebb 256 nyomtatható ASCII-karakter, sortörés és más
 vezérlőkarakter nélkül; a szélső szóközöket eltávolítjuk; üresen az

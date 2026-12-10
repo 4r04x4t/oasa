@@ -636,7 +636,8 @@ var hungarian = map[string]string{
 
 	// directory-onlinestream
 	"User-Agent for onlinestream.live": "User-Agent az onlinestream.live számára",
-	"Sent only to the onlinestream.live directory. Empty: the general web-scraping User-Agent if set, otherwise oasa-stream-finder/1.0.": "Csak az onlinestream.live címtár kapja meg. Üresen: az általános webes adatgyűjtési User-Agent, ha be van állítva, különben oasa-stream-finder/1.0.",
+	"Sent only to the onlinestream.live directory. Empty: the stream finder's default User-Agent (oasa-stream-finder/1.0).": "Csak az onlinestream.live címtár kapja meg. Üresen: a stream-kereső alapértelmezett User-Agentje (oasa-stream-finder/1.0).",
+	"{0}: {1} of {2} channel playlists could not be read; the list may be incomplete":                                       "{0}: {2} csatorna lejátszási listájából {1} nem volt olvasható; a lista hiányos lehet",
 	"{n} listeners (peak {peak})":               "{n} hallgató (csúcs: {peak})",
 	"{n} listeners":                             "{n} hallgató",
 	"{name}: {n} channels on onlinestream.live": "{name}: {n} csatorna az onlinestream.live-on",

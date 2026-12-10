@@ -12,8 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   candidates. Candidates show the channel label (SQ, HQ, LQ, Hi-Fi), format,
   bitrate, sample rate and listeners, grouped by station. Only `main.cgi`
   and `play.m3u` are ever requested (robots.txt is respected, also on
-  redirects); results are cached for 10 minutes and a changed page layout
-  fails soft with "directory format not recognised". New setting
+  redirects), and stream addresses pointing back to the site are skipped.
+  The directory search has its own 25-second budget so the other
+  directories' hits keep time for their checks. Complete results are cached
+  for 10 minutes; when some playlists cannot be read the hits are shown
+  with a note and not cached. A changed page layout fails soft with
+  "directory format not recognised". New setting
   `OASA_ONLINESTREAM_USER_AGENT` overrides the User-Agent sent to it.
 - Per-station time zone (IANA name, default UTC) for display: the timeline,
   track lists, input fields, transcript list, daily notes files, Archive.org

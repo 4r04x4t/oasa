@@ -375,6 +375,11 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 			found, err := search(ctx, query)
 			mu.Lock()
 			defer mu.Unlock()
+			if partial := (*partialError)(nil); errors.As(err, &partial) {
+				notes = append(notes, name+": "+partial.Error())
+				hits[name] = found
+				return
+			}
 			if err != nil {
 				notes = append(notes, fmt.Sprintf("%s: search failed (%s)", name, describeError(err)))
 				return
@@ -411,24 +416,28 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 }
 
 // verifyHits probes directory hits while keeping the directory's own data.
+// Hits are probed in list order, so the interleaved radio-browser and rcast
+// hits come before the onlinestream.live channels appended after them; a
+// list longer than maxVerified (those channels) gets twice the parallelism.
 func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []Candidate {
 	out := make([][]Candidate, len(hits))
-	sem := make(chan struct{}, parallelProbes)
+	next := make(chan int, len(hits))
+	for i := range hits {
+		next <- i
+	}
+	close(next)
+	workers := parallelProbes
+	if len(hits) > maxVerified {
+		workers *= 2
+	}
 	var wg sync.WaitGroup
-	for i, hit := range hits {
+	for range min(workers, len(hits)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			group := f.verify(ctx, found{URL: hit.URL, From: hit.Found, Score: len(hits) - i}, true, ua)
-			for j := range group {
-				group[j].Name = hit.Name
-				group[j].Homepage, group[j].Country = hit.Homepage, hit.Country
-				group[j].DirectoryCodec, group[j].DirectoryBitRate = hit.DirectoryCodec, hit.DirectoryBitRate
-				group[j].Directory = hit.Directory
+			for i := range next {
+				out[i] = f.verifyHit(ctx, hits[i], len(hits)-i, ua)
 			}
-			out[i] = group
 		}()
 	}
 	wg.Wait()
@@ -447,6 +456,18 @@ func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []
 		flat = []Candidate{}
 	}
 	return flat
+}
+
+// verifyHit probes one directory hit and keeps the directory's own data.
+func (f *Finder) verifyHit(ctx context.Context, hit Candidate, score int, ua string) []Candidate {
+	group := f.verify(ctx, found{URL: hit.URL, From: hit.Found, Score: score}, true, ua)
+	for j := range group {
+		group[j].Name = hit.Name
+		group[j].Homepage, group[j].Country = hit.Homepage, hit.Country
+		group[j].DirectoryCodec, group[j].DirectoryBitRate = hit.DirectoryCodec, hit.DirectoryBitRate
+		group[j].Directory = hit.Directory
+	}
+	return group
 }
 
 // ManualLinks are directories opened in the operator's own browser; the

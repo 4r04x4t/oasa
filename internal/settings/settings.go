@@ -74,8 +74,11 @@ var Definitions = []Definition{
 		Help: "Scan web pages and directories for stream addresses in the station form."},
 	{Key: "OASA_STREAM_DIRECTORIES", Group: "Stream finder", Label: "Directories to search", Kind: Text, Default: "radio-browser,rcast,onlinestream",
 		Help: "radio-browser, rcast, onlinestream (comma-separated) or none. The searched name is sent to these services."},
+	// TODO(merge): with the epg feature's OASA_SCRAPER_USER_AGENT, say "Empty:
+	// the general web-scraping User-Agent if set, otherwise
+	// oasa-stream-finder/1.0." here, in hungarian.go and in the EN/HU docs.
 	{Key: "OASA_ONLINESTREAM_USER_AGENT", Group: "Stream finder", Label: "User-Agent for onlinestream.live", Kind: Text,
-		Help: "Sent only to the onlinestream.live directory. Empty: the general web-scraping User-Agent if set, otherwise oasa-stream-finder/1.0."},
+		Help: "Sent only to the onlinestream.live directory. Empty: the stream finder's default User-Agent (oasa-stream-finder/1.0)."},
 	{Key: "OASA_STREAM_FINDER_ALLOW_PRIVATE", Group: "Stream finder", Label: "Allow local and private network addresses", Kind: Bool, Default: "false", Sensitive: true,
 		Help: "Lets admins probe addresses inside your network; enable only with trusted administrators."},
 	{Key: "OASA_ARCHIVE_ACCESS_KEY", Group: "Archive.org", Label: "Archive.org access key", Kind: Secret, Sensitive: true,

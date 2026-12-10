@@ -283,8 +283,16 @@ separate step.
   FLAC; the check shows what it really is. OASA respects the site's
   robots.txt: it never requests `list.json`, `list.xml`, `tracklist.cgi`,
   `songsearch.cgi`, `/redirect/`, `/hls/`, `/js/` or any path other than
-  `main.cgi` and `play.m3u`, and refuses redirects to them. Results are
-  cached for 10 minutes; the page read is capped at 2 MiB and 15 seconds. If
+  `main.cgi` and `play.m3u`, and refuses redirects to them. A stream
+  address that points back to the site itself (from a playlist or a direct
+  link) is skipped, never checked. The whole onlinestream.live search,
+  page and playlists, has 25 seconds, so the other directories' hits keep
+  time for their checks. Complete results are cached for 10 minutes; when
+  some playlists could not be read (timeout, network or server error, a
+  cancelled search) the search shows what it found with a note such as
+  "onlinestream: 3 of 20 channel playlists could not be read; the list may
+  be incomplete", and the next search asks the site again. The page read is
+  capped at 2 MiB and 15 seconds. If
   the page layout changes, the search reports "directory format not
   recognised" and the other directories still answer. Streams are always
   played from the original source; nothing passes through the site.
@@ -311,12 +319,16 @@ filled in, the scan sends that value to the station page, its players and
 scripts and every candidate stream (see [Custom User-Agent](#custom-user-agent)),
 but never to the radio-browser.info, rcast.net or onlinestream.live
 directories. `OASA_ONLINESTREAM_USER_AGENT` overrides the User-Agent sent to
-onlinestream.live only; empty means the general web-scraping User-Agent when
-one is set, otherwise `oasa-stream-finder/1.0`.
+onlinestream.live only; empty means the finder's default,
+`oasa-stream-finder/1.0`.
+<!-- TODO(merge): with the epg feature's OASA_SCRAPER_USER_AGENT, empty means
+the general web-scraping User-Agent when one is set, otherwise
+oasa-stream-finder/1.0. -->
 
 Limitations: it does not see URLs loaded later by JavaScript (the directories
 may help in that case); it checks at most 12 candidates from radio-browser
-and rcast plus at most 20 onlinestream.live channels, so a search with all
+and rcast plus at most 20 onlinestream.live channels (those are checked
+first; with the channels, up to eight checks run at a time), so a search with all
 three directories can take up to a minute; the onlinestream.live reader was
 written against the page layout seen in December 2026 and is tested only
 with a small synthetic page, so a redesign of the site needs a code update; "works" is only true
@@ -360,7 +372,8 @@ A custom value is used for the recording (FFmpeg passes it on redirects and,
 for HLS, on the playlist and every segment request), the format check, the ICY
 track titles and the stream finder's page and stream checks. It is never sent
 to the radio-browser.info, rcast.net or onlinestream.live directories, which
-always get the finder's own descriptive name.
+get the finder's own descriptive name (or, for onlinestream.live only, the
+value of `OASA_ONLINESTREAM_USER_AGENT` when it is set).
 
 Rules: at most 256 printable ASCII characters, no line breaks or other control
 characters; surrounding spaces are removed; empty means the defaults. The

@@ -2,11 +2,13 @@ package streamfind
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -20,7 +22,9 @@ type fakeOnlinestream struct {
 	paths     []string
 	agents    []string
 	page      func(query string) string
-	streams   map[string]string // "id/ch" -> stream URL
+	streams   map[string]string // "id/ch" -> stream URL, or "/path" to redirect there
+	status    map[string]int    // "id/ch" -> HTTP error status for its play.m3u
+	redirect  string            // main.cgi redirects here when set
 	delay     time.Duration
 	inFlight  int
 	maxFlight int
@@ -41,6 +45,7 @@ func (f *fakeOnlinestream) serve(w http.ResponseWriter, r *http.Request) {
 	f.agents = append(f.agents, r.UserAgent())
 	f.inFlight++
 	f.maxFlight = max(f.maxFlight, f.inFlight)
+	page, redirect, delay, status, streams := f.page, f.redirect, f.delay, f.status, f.streams
 	f.mu.Unlock()
 	defer func() {
 		f.mu.Lock()
@@ -49,14 +54,27 @@ func (f *fakeOnlinestream) serve(w http.ResponseWriter, r *http.Request) {
 	}()
 	switch r.URL.Path {
 	case "/main.cgi":
+		if redirect != "" {
+			http.Redirect(w, r, redirect, http.StatusFound)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, f.page(r.URL.Query().Get("search")))
+		fmt.Fprint(w, page(r.URL.Query().Get("search")))
 	case "/play.m3u":
-		time.Sleep(f.delay)
+		time.Sleep(delay)
 		q := r.URL.Query()
-		stream, ok := f.streams[q.Get("id")+"/"+q.Get("ch")]
+		key := q.Get("id") + "/" + q.Get("ch")
+		if status := status[key]; status != 0 {
+			http.Error(w, "unavailable", status)
+			return
+		}
+		stream, ok := streams[key]
 		if !ok || q.Get("s") != "tok123" {
 			http.NotFound(w, r)
+			return
+		}
+		if strings.HasPrefix(stream, "/") {
+			http.Redirect(w, r, stream, http.StatusFound)
 			return
 		}
 		w.Header().Set("Content-Type", "audio/x-mpegurl;charset=UTF-8")
@@ -66,6 +84,13 @@ func (f *fakeOnlinestream) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// set changes the fake's answers while requests may be in flight.
+func (f *fakeOnlinestream) set(change func(f *fakeOnlinestream)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(f)
 }
 
 func (f *fakeOnlinestream) requests() ([]string, []string) {
@@ -271,8 +296,7 @@ func TestOnlinestreamNeverFollowsDisallowedPaths(t *testing.T) {
 		t.Fatalf("hits: %+v %v", hits, err)
 	}
 	// A redirect towards a disallowed path is refused before it is followed.
-	fake.page = func(string) string { return "" }
-	fake.streams = nil
+	fake.set(func(f *fakeOnlinestream) { f.page, f.streams = func(string) string { return "" }, nil })
 	guarded := NewFinder(NewFetcher(true), "ffprobe", nil)
 	guarded.OnlinestreamURL = fake.srv.URL
 	ctx := context.WithValue(context.Background(), redirectGuardKey{}, func(u *url.URL) bool {
@@ -322,7 +346,9 @@ func TestSearchOnlinestreamGroupsVerifiedChannels(t *testing.T) {
 	fake := newFakeOnlinestream(t, fixturePage(t, srv.URL), map[string]string{
 		"101/1": srv.URL + "/live.mp3", "101/2": srv.URL + "/live.aac", "202/1": srv.URL + "/hls/master.m3u8"})
 	finder := NewFinder(NewFetcher(true), "ffprobe", []string{"onlinestream"})
-	finder.OnlinestreamURL = fake.srv.URL
+	// The streams are on 127.0.0.1, so the directory is reached as
+	// localhost: stream addresses on the directory's own host are dropped.
+	finder.OnlinestreamURL = strings.Replace(fake.srv.URL, "127.0.0.1", "localhost", 1)
 	result, err := finder.Search(context.Background(), "Teszt", Options{UserAgent: "Custom/1"})
 	if err != nil {
 		t.Fatal(err)
@@ -365,4 +391,214 @@ func TestSearchOnlinestreamGroupsVerifiedChannels(t *testing.T) {
 	}
 	paths, _ := fake.requests()
 	onlyAllowedPaths(t, paths)
+}
+
+// TestOnlinestreamIncompleteResultsAreNotCached: a transient playlist
+// failure or a cancelled search returns what was found, with a note, but
+// the next search asks the directory again.
+func TestOnlinestreamIncompleteResultsAreNotCached(t *testing.T) {
+	streams := map[string]string{"101/1": "https://streams.example/sq.mp3", "101/2": "https://streams.example/lq.aac",
+		"202/1": "https://streams.example/minta.aac"}
+	fake := newFakeOnlinestream(t, fixturePage(t, "https://streams.example"), streams)
+	fake.status = map[string]int{"101/2": http.StatusServiceUnavailable}
+	finder := NewFinder(NewFetcher(true), "ffprobe", []string{"onlinestream"})
+	finder.OnlinestreamURL = fake.srv.URL
+	hits, err := finder.searchOnlinestream(context.Background(), "Teszt")
+	var partial *partialError
+	if !errors.As(err, &partial) || partial.failed != 1 || partial.total != 4 || len(hits) != 3 {
+		t.Fatalf("partial: %d hits, %v", len(hits), err)
+	}
+	fake.set(func(f *fakeOnlinestream) { f.status = nil })
+	hits, err = finder.searchOnlinestream(context.Background(), "Teszt")
+	if err != nil || len(hits) != 4 {
+		t.Fatalf("retry: %d hits, %v", len(hits), err)
+	}
+	if paths, _ := fake.requests(); len(paths) != 10 {
+		t.Errorf("incomplete result was cached: %v", paths)
+	}
+
+	// A search cancelled while the playlists are read is not cached.
+	slow := newFakeOnlinestream(t, fixturePage(t, "https://streams.example"), streams)
+	slow.delay = 300 * time.Millisecond
+	finder = NewFinder(NewFetcher(true), "ffprobe", []string{"onlinestream"})
+	finder.OnlinestreamURL = slow.srv.URL
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if _, err := finder.searchOnlinestream(ctx, "Teszt"); !errors.As(err, &partial) {
+		t.Fatalf("cancelled: %v", err)
+	}
+	slow.set(func(f *fakeOnlinestream) { f.delay = 0 })
+	if hits, err := finder.searchOnlinestream(context.Background(), "Teszt"); err != nil || len(hits) != 4 {
+		t.Fatalf("after cancel: %d hits, %v", len(hits), err)
+	}
+	searches := 0
+	paths, _ := slow.requests()
+	for _, path := range paths {
+		if path == "/main.cgi" {
+			searches++
+		}
+	}
+	if searches != 2 {
+		t.Errorf("cancelled result was cached: %v", paths)
+	}
+}
+
+// TestOnlinestreamBudgetLeavesTimeForOthers: a slow directory gives up
+// within its own budget, and Search keeps the other directories' hits and
+// says why the channel list is incomplete.
+func TestOnlinestreamBudgetLeavesTimeForOthers(t *testing.T) {
+	defer func(old time.Duration) { onlinestreamBudget = old }(onlinestreamBudget)
+	onlinestreamBudget = 300 * time.Millisecond
+	rb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/json/stations/search" {
+			http.NotFound(w, r) // the stream addresses: answered at once
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `[{"name":"Other FM","url_resolved":"http://%s/other.mp3"}]`, r.Host)
+	}))
+	defer rb.Close()
+	fake := newFakeOnlinestream(t, fixturePage(t, rb.URL), map[string]string{
+		"101/1": rb.URL + "/sq.mp3", "101/2": rb.URL + "/lq.aac", "202/1": rb.URL + "/minta.aac"})
+	fake.delay = 1500 * time.Millisecond
+	finder := NewFinder(NewFetcher(true), "ffprobe", []string{"radio-browser", "onlinestream"})
+	finder.OnlinestreamURL = strings.Replace(fake.srv.URL, "127.0.0.1", "localhost", 1)
+	finder.RadioBrowserURL = rb.URL
+	start := time.Now()
+	result, err := finder.Search(context.Background(), "Teszt", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 1200*time.Millisecond {
+		t.Errorf("search took %v", elapsed)
+	}
+	want := "onlinestream: 4 of 4 channel playlists could not be read; the list may be incomplete"
+	if len(result.Notes) != 1 || result.Notes[0] != want {
+		t.Errorf("notes: %q", result.Notes)
+	}
+	var names []string
+	for _, c := range result.Candidates {
+		names = append(names, c.Name)
+	}
+	sort.Strings(names)
+	// Other FM from radio-browser; SQ and Hi-Fi through their direct links.
+	if strings.Join(names, ",") != "Other FM,Teszt Rádió Hi-Fi,Teszt Rádió SQ" {
+		t.Errorf("candidates: %v", names)
+	}
+	if _, cached := finder.onlinestream.get("teszt", time.Now()); cached {
+		t.Error("incomplete result cached")
+	}
+}
+
+// TestOnlinestreamSkipsStreamsOnTheDirectoryHost: a playlist entry or a
+// direct link back to the directory (such as /hls/ or /redirect/, which
+// robots.txt disallows) is never probed.
+func TestOnlinestreamSkipsStreamsOnTheDirectoryHost(t *testing.T) {
+	var fake *fakeOnlinestream
+	fake = newFakeOnlinestream(t, func(string) string {
+		return `<div class="lista"><table><tbody><tr class="lista_paratlan_sor">
+<td><a href="/play.m3u?s=tok123&amp;id=1&amp;ch=1&amp;ext=.m3u">m3u</a>
+<a href="` + fake.srv.URL + `/redirect/?u=1"><span class="direct">direct</span></a></td>
+<td><a class="allomasnev_allomasnev">Station One</a></td></tr>
+<tr class="lista_paros_sor"><td><a href="/play.m3u?s=tok123&amp;id=2&amp;ch=1&amp;ext=.m3u">m3u</a></td>
+<td><a class="allomasnev_allomasnev">Station Two</a></td></tr></tbody></table></div>`
+	}, nil)
+	fake.streams = map[string]string{"1/1": fake.srv.URL + "/hls/one.m3u8", "2/1": "https://streams.example/two.mp3"}
+	finder := NewFinder(NewFetcher(true), "ffprobe", []string{"onlinestream"})
+	finder.OnlinestreamURL = fake.srv.URL
+	result, err := finder.Search(context.Background(), "One", Options{UserAgent: "Station/1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 1 || result.Candidates[0].URL != "https://streams.example/two.mp3" || len(result.Notes) != 0 {
+		t.Errorf("result: %+v", result)
+	}
+	paths, agents := fake.requests()
+	onlyAllowedPaths(t, paths)
+	for _, agent := range agents {
+		if agent != userAgent {
+			t.Errorf("directory got User-Agent %q", agent)
+		}
+	}
+	page, _ := url.Parse("https://www.onlinestream.live/main.cgi")
+	for raw, same := range map[string]bool{"https://onlinestream.live/hls/1/index.m3u8": true, "http://ONLINESTREAM.live:8000/x": true,
+		"https://stream.onlinestream.live.example/x": false, "https://stream.example/x": false} {
+		u, _ := url.Parse(raw)
+		if onlinestreamSite(page, u) != same {
+			t.Errorf("onlinestreamSite(%s) = %v", raw, !same)
+		}
+	}
+}
+
+// TestOnlinestreamRedirectsToDisallowedPathsAreRefused runs a real search
+// whose search page and playlist redirect to disallowed paths: the
+// redirect is refused before the disallowed path is requested.
+func TestOnlinestreamRedirectsToDisallowedPathsAreRefused(t *testing.T) {
+	fake := newFakeOnlinestream(t, fixturePage(t, "https://streams.example"), nil)
+	fake.redirect = "/list.json"
+	finder := NewFinder(NewFetcher(true), "ffprobe", []string{"onlinestream"})
+	finder.OnlinestreamURL = fake.srv.URL
+	if _, err := finder.searchOnlinestream(context.Background(), "Teszt"); err == nil {
+		t.Error("redirected search page accepted")
+	}
+	fake.set(func(f *fakeOnlinestream) {
+		f.redirect = ""
+		f.streams = map[string]string{"101/1": "/hls/101/index.m3u8", "101/2": "/redirect/?ch=2", "202/1": "https://streams.example/minta.aac"}
+	})
+	hits, err := finder.searchOnlinestream(context.Background(), "Teszt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, hit := range hits {
+		got[hit.Name] = hit.URL
+	}
+	// SQ falls back to its direct link; LQ has none and is left out.
+	want := map[string]string{"Teszt Rádió SQ": "https://streams.example/direct-sq.mp3",
+		"Teszt Rádió Hi-Fi": "https://streams.example/hifi.flac", "Minta FM": "https://streams.example/minta.aac"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("resolved: %v", got)
+	}
+	paths, _ := fake.requests()
+	onlyAllowedPaths(t, paths)
+}
+
+// TestVerifyHitsProbesInListOrder: the other directories' hits come first
+// in the list and are probed first; the long list with onlinestream.live
+// channels gets twice the parallelism.
+func TestVerifyHitsProbesInListOrder(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	inFlight, maxFlight := 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		order = append(order, r.URL.Path)
+		inFlight++
+		maxFlight = max(maxFlight, inFlight)
+		mu.Unlock()
+		time.Sleep(40 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	var hits []Candidate
+	for i := range 30 {
+		hits = append(hits, Candidate{URL: fmt.Sprintf("%s/%02d", srv.URL, i)})
+	}
+	finder := NewFinder(NewFetcher(true), "ffprobe", nil)
+	if got := finder.verifyHits(context.Background(), hits, ""); len(got) != 30 {
+		t.Fatalf("results: %d", len(got))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if maxFlight > 2*parallelProbes || maxFlight <= parallelProbes {
+		t.Errorf("parallel probes: %d", maxFlight)
+	}
+	for i, path := range order[:2*parallelProbes] {
+		if path >= fmt.Sprintf("/%02d", 2*parallelProbes) {
+			t.Errorf("probe %d was %s; the first hits go first", i, path)
+		}
+	}
 }
