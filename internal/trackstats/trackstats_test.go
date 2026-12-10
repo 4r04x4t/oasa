@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -273,5 +275,117 @@ func TestRotationGapsAndDayCacheRebuild(t *testing.T) {
 	}
 	if _, err := e.Compute(context.Background(), day, day.Add(-time.Hour)); err != ErrRange {
 		t.Fatal("reversed range accepted")
+	}
+}
+
+func dayCounts(r Result) string { return fmt.Sprint(r.Days) }
+
+// A late change just before midnight changes which plays start after it,
+// so the next day is rebuilt although its own changes are the same.
+func TestDayCacheRebuildsNeighbourOfLateChange(t *testing.T) {
+	db := openDB(t)
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		at  time.Duration
+		raw string
+	}{
+		{23*time.Hour + 58*time.Minute, "X - A"}, {23*time.Hour + 59*time.Minute + 30*time.Second, "X - B"},
+		{24*time.Hour + 10*time.Second, "X - A"}, {24*time.Hour + 10*time.Minute, "X - C"}, {24*time.Hour + 20*time.Minute, ""},
+	} {
+		insert(t, db, 1, day.Add(c.at), c.raw)
+	}
+	e := &Engine{DB: db, Station: 1, Options: prepared(t, DefaultOptions()), Now: day.Add(72 * time.Hour)}
+	ctx := context.Background()
+	first, err := e.Compute(ctx, day, day.Add(48*time.Hour))
+	if err != nil || dayCounts(first) != "[{2026-03-01 1} {2026-03-02 1}]" {
+		t.Fatalf("first: %v %s", err, dayCounts(first))
+	}
+	insert(t, db, 1, day.Add(23*time.Hour+59*time.Minute), "Late - Jingle")
+	cached, err := e.Compute(ctx, day, day.Add(48*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM go_track_stats_days; DELETE FROM go_track_stats_daily`); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := e.Compute(ctx, day, day.Add(48*time.Hour))
+	if err != nil || dayCounts(fresh) != "[{2026-03-01 1} {2026-03-02 2}]" || fmt.Sprint(cached) != fmt.Sprint(fresh) {
+		t.Fatalf("stale neighbour day: cached %s, fresh %s (%v)", dayCounts(cached), dayCounts(fresh), err)
+	}
+}
+
+// A read-only engine (Telegram) writes nothing, and a passed deadline stops
+// it before a day missing from the cache is computed.
+func TestReadOnlyEngineAndDeadline(t *testing.T) {
+	db := openDB(t)
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		insert(t, db, 1, day.Add(time.Duration(i)*24*time.Hour+10*time.Hour), "Artist - A")
+		insert(t, db, 1, day.Add(time.Duration(i)*24*time.Hour+11*time.Hour), "")
+	}
+	ctx := context.Background()
+	options := prepared(t, DefaultOptions())
+	ro := &Engine{DB: db, Station: 1, Options: options, Now: day.Add(96 * time.Hour), ReadOnly: true}
+	want, err := ro.Compute(ctx, day, day.Add(72*time.Hour))
+	if err != nil || want.Plays != 3 {
+		t.Fatalf("read-only: %v %+v", err, want)
+	}
+	if n := count(t, db, `SELECT (SELECT count(*) FROM go_track_stats_days)+(SELECT count(*) FROM go_track_stats_daily)`); n != 0 {
+		t.Fatalf("a read-only engine wrote %d cache rows", n)
+	}
+	ro.Deadline = time.Now().Add(-time.Second)
+	if _, err := ro.Compute(ctx, day, day.Add(72*time.Hour)); err != ErrTooSlow {
+		t.Fatalf("deadline: %v", err)
+	}
+	// Once the days are cached (by a writing engine), the deadline does
+	// not matter and the read-only result is the same.
+	rw := &Engine{DB: db, Station: 1, Options: options, Now: day.Add(96 * time.Hour)}
+	if _, err := rw.Compute(ctx, day, day.Add(72*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ro.Compute(ctx, day, day.Add(72*time.Hour))
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("cached read-only: %v %+v", err, got)
+	}
+	plays, err := ro.PlaysOf(ctx, day, day.Add(72*time.Hour), "artist - a", 2)
+	if err != nil || len(plays) != 2 || plays[0].Start != float64(day.Add(58*time.Hour).Unix()) {
+		t.Fatalf("plays from the cache: %v %+v", err, plays)
+	}
+}
+
+// TestNFCReference compares nfc with the output of x/text's NFC for every
+// character with a canonical decomposition (composed and decomposed), and
+// for sequences of combining marks in random order.
+func TestNFCReference(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "nfc_reference.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decode := func(field string) string {
+		var b strings.Builder
+		for _, part := range strings.Fields(field) {
+			r, err := strconv.ParseUint(part, 16, 32)
+			if err != nil {
+				t.Fatalf("bad reference %q", field)
+			}
+			b.WriteRune(rune(r))
+		}
+		return b.String()
+	}
+	cases, failures := 0, 0
+	for _, line := range strings.Split(string(data), "\n") {
+		input, want, ok := strings.Cut(line, ";")
+		if !ok || strings.HasPrefix(line, "#") {
+			continue
+		}
+		cases++
+		if got := nfc(decode(input)); got != decode(want) {
+			if failures++; failures <= 10 {
+				t.Errorf("nfc(%s) = %+q, want %s", input, got, want)
+			}
+		}
+	}
+	if cases < 4000 || failures > 0 {
+		t.Fatalf("%d of %d reference cases failed", failures, cases)
 	}
 }

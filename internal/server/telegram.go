@@ -41,7 +41,7 @@ var helpLines = []string{
 	"/transcribe ID START END - local transcript, at most 4 hours (admin)",
 	"/transcript JOB - transcript",
 	"/top ID [24h|7d|30d] - most played tracks",
-	"/plays ID TEXT - when a track was played (last 10)",
+	"/plays ID TEXT - when a track was played (last 10 in the past year)",
 }
 
 func (h *TelegramCommands) help() string {

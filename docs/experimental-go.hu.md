@@ -548,19 +548,30 @@ API bejelentkezett felhasználóknak:
   paraméterekkel: egy műsorszám lejátszásai, a legújabb elöl.
 - `GET /api/track-stats/settings`, adminisztrátoroknak pedig
   `POST /api/stations/{id}/track-stats/settings` ezzel:
-  `{"enabled","strip_qualifiers","min_seconds","ignore":[…]}`.
-  A kikapcsolt állomás 409-cel válaszol.
+  `{"enabled","strip_qualifiers","min_seconds","ignore":[…]}`; a kihagyott
+  mezők megtartják a mentett (vagy az alapértelmezett) értéküket.
+  A kikapcsolt állomás 409-cel válaszol. Az `all` legfeljebb a legutóbbi
+  3700 UTC-napot (nagyjából tíz évet) fedi le, és ugyanez a korlát az egyéni
+  tartományra is. Egyszerre legfeljebb két statisztika kerül kiszámításra; a
+  további kérések várakoznak, 30 másodperc után pedig 503-as választ kapnak.
 
 Telegram: a `/top ID [24h|7d|30d]` a 10 legtöbbet játszott műsorszámot
 sorolja fel (alapból 7 napra); a `/plays ID SZÖVEG` megmutatja, mikor szólt
-legutóbb a leginkább egyező műsorszám (legfeljebb 10 alkalom, állomásidőben).
+legutóbb az elmúlt egy évben a leginkább egyező műsorszám (legfeljebb
+10 alkalom, állomásidőben). A bot olvassa a gyorsítótárat, de sosem írja, és
+legfeljebb nagyjából két másodpercet fordít a még nem gyorsítótárazott
+napokra; ezen túl arra kéri, hogy egyszer nyissa meg a statisztikát a webes
+felületen (a `/plays` esetén „Összes” időszakkal), ami feltölti a
+gyorsítótárat.
 
 Tárolás: a teljes, lezárult UTC-napok állomásonként és naponként
 gyorsítótárba kerülnek (`go_track_stats_daily`: egységesített kulcs,
 lejátszások, első és utolsó lejátszás, legrövidebb időköz; valamint
 `go_track_stats_days`); az aktuális és a részleges napok igény szerint
 kerülnek kiszámításra. A gyorsítótárazott nap újraszámításra kerül, ha a
-címváltozásai vagy az állomás számlálási szabályai változnak, és törlődik,
+címváltozásai, az előtte vagy utána következő 20 változás (ezek döntenek az
+éjfélen átnyúló lejátszásokról) vagy az állomás számlálási szabályai
+változnak, és törlődik,
 ha a változásai már nincsenek meg, vagy az állomás statisztikáját
 kikapcsolják. A gyorsítótár sosem tárol többet, mint a címtábla.
 Korlátok: a címek csak olyan jók, amilyeneket az állomás küld, és az

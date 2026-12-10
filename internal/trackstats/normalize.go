@@ -21,9 +21,9 @@ const (
 	MaxIgnorePatternLen = 200
 	DefaultMinLength    = 60 * time.Second
 	MaxMinLength        = time.Hour
-	// version changes when normalisation changes, so cached days are
-	// rebuilt.
-	version = "1"
+	// version changes when normalisation changes (including SplitHook and
+	// NoTitleHook), so cached days are rebuilt. 2: NFC for every plane.
+	version = "2"
 )
 
 // ErrInvalidIgnore is returned for an ignore list that is too long or has a
@@ -158,7 +158,9 @@ func split(text string) (string, string) {
 //
 // TODO(merge): metadata-dynamics stores its own artist/title split (on the
 // first unambiguous " - "); once it is merged, prefer its columns for every
-// row and drop the fallback when they are always filled.
+// row and drop the fallback when they are always filled. Bump version in the
+// same change, or finished days cached with the old split keep their old
+// keys.
 var SplitHook = func(raw, artist, title string) (string, string) {
 	if strings.TrimSpace(artist) != "" && strings.TrimSpace(title) != "" {
 		return strings.TrimSpace(artist), strings.TrimSpace(title)
@@ -172,7 +174,8 @@ func collapse(s string) string { return strings.Join(strings.Fields(s), " ") }
 // previous track and is never counted.
 //
 // TODO(merge): metadata-dynamics stores an explicit "no title" entry for
-// blanks and station-ID style ads; use its marker here once it is merged.
+// blanks and station-ID style ads; use its marker here once it is merged,
+// and bump version in the same change so cached days are rebuilt.
 var NoTitleHook = func(normalized string) bool {
 	switch normalized {
 	case "", "-", "no title", "notitle", "n/a", "untitled":

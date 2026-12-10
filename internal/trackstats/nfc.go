@@ -5,11 +5,11 @@ import (
 	"unicode/utf8"
 )
 
-// NFC is done with the tables in nfc_tables.go, generated from
-// golang.org/x/text/unicode/norm. The module stays free of that dependency,
-// whose current versions need a newer Go than go.mod states. Only the Basic
-// Multilingual Plane is covered (plus Hangul, which is algorithmic); other
-// characters are kept as they are, which is NFC for nearly all text.
+// NFC is done with the tables in nfc_tables.go, which gen_nfc.go generates
+// from golang.org/x/text/unicode/norm for every plane (Hangul is
+// algorithmic). The module stays free of that dependency, whose current
+// versions need a newer Go than go.mod states. TestNFCReference checks the
+// result against x/text's output in testdata/nfc_reference.txt.
 
 var (
 	composeMap   map[[2]rune]rune

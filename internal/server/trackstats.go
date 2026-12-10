@@ -32,13 +32,40 @@ const (
 	invalidTrackStats    = "Invalid statistics settings: the minimum length is 0 to 3600 seconds, and the ignore list has at most 20 valid regular expressions of at most 200 characters each"
 	invalidTrackPeriod   = "Invalid period: use 24h, 7d, 30d, all, or from and to as UTC dates or RFC 3339 times, at most about ten years"
 	trackStatsSettingKey = "OASA_TRACK_STATS"
+	trackStatsBusy       = "The statistics are busy; try again in a moment"
+	// trackStatsIgnoreMax is the CHECK on go_station_options.track_stats_ignore.
+	trackStatsIgnoreMax = 8192
+	// trackPlaysWindow is how far back Telegram /plays looks.
+	trackPlaysWindow = 365 * 24 * time.Hour
 )
+
+// trackStatsSlots bounds the statistics computed at the same time for the
+// web interface and API; more requests wait for a slot.
+var trackStatsSlots = make(chan struct{}, 2)
+
+// acquireTrackStats waits for a computation slot, at most until the
+// request ends or 30 seconds pass.
+func acquireTrackStats(ctx context.Context) (func(), bool) {
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	select {
+	case trackStatsSlots <- struct{}{}:
+		return func() { <-trackStatsSlots }, true
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return nil, false
+}
 
 // trackStatsNow and trackStatsEnv are the clock and environment of the
 // Telegram commands; tests replace them.
 var (
 	trackStatsNow = time.Now
 	trackStatsEnv = os.Getenv
+	// trackStatsTelegramBudget bounds the time a Telegram command spends on
+	// days missing from the cache, as it runs inside the dispatcher's
+	// transaction.
+	trackStatsTelegramBudget = 2 * time.Second
 )
 
 // trackStatsGlobal reports whether OASA_TRACK_STATS is on (saved value,
@@ -98,10 +125,26 @@ func (o trackStatsOptions) engineOptions() (trackstats.Options, error) {
 	return options, options.Prepare()
 }
 
+// encodeIgnore returns the stored form of an ignore list, without HTML
+// escaping, and fails when it does not fit the column.
+func encodeIgnore(patterns []string) (string, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(patterns); err != nil {
+		return "", err
+	}
+	encoded := strings.TrimSuffix(buffer.String(), "\n")
+	if utf8.RuneCountInString(encoded) > trackStatsIgnoreMax {
+		return "", trackstats.ErrInvalidIgnore
+	}
+	return encoded, nil
+}
+
 // saveTrackStatsOptions stores validated options; switching a station off
 // also drops its cached days.
 func saveTrackStatsOptions(ctx context.Context, exec sqlExecer, id int64, o trackStatsOptions, now time.Time) error {
-	ignore, err := json.Marshal(o.Ignore)
+	ignore, err := encodeIgnore(o.Ignore)
 	if err != nil {
 		return err
 	}
@@ -114,7 +157,7 @@ func saveTrackStatsOptions(ctx context.Context, exec sqlExecer, id int64, o trac
 	if _, err := exec.ExecContext(ctx, `INSERT INTO go_station_options(station_id,track_stats,track_stats_strip,track_stats_min_seconds,track_stats_ignore,updated_at)
 		VALUES(?,?,?,?,?,?) ON CONFLICT(station_id) DO UPDATE SET track_stats=excluded.track_stats,track_stats_strip=excluded.track_stats_strip,
 		track_stats_min_seconds=excluded.track_stats_min_seconds,track_stats_ignore=excluded.track_stats_ignore,updated_at=excluded.updated_at`,
-		id, bit(o.Enabled), bit(o.StripQualifiers), o.MinSeconds, string(ignore), now.UTC().Format(time.RFC3339Nano)); err != nil {
+		id, bit(o.Enabled), bit(o.StripQualifiers), o.MinSeconds, ignore, now.UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
 	if !o.Enabled {
@@ -212,8 +255,13 @@ func trackStatsPeriod(ctx context.Context, q rowQuerier, id int64, values url.Va
 		if !ok || !now.After(first) {
 			first = now.Add(-24 * time.Hour)
 		}
-		// Whole UTC days, so the first day can come from the cache too.
-		return period, first.UTC().Truncate(24 * time.Hour), now, nil
+		// Whole UTC days, so the first day can come from the cache too, and
+		// at most the latest trackstats.MaxDays days.
+		from := first.UTC().Truncate(24 * time.Hour)
+		if oldest := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -(trackstats.MaxDays - 1)); from.Before(oldest) {
+			from = oldest
+		}
+		return period, from, now, nil
 	}
 	return "", time.Time{}, time.Time{}, trackstats.ErrRange
 }
@@ -325,12 +373,20 @@ func (s *Server) saveTrackStatsSettings(w http.ResponseWriter, r *http.Request, 
 		failure(w, http.StatusForbidden, "Administrator rights required")
 		return
 	}
-	var request trackStatsOptions
+	// Fields missing from the request keep their saved (or default) value.
+	request, err := loadTrackStatsOptions(r.Context(), s.DB, id)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The statistics settings cannot be saved")
+		return
+	}
 	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, invalidTrackStats)
 		return
 	}
 	ignore, err := trackstats.CleanIgnore(request.Ignore)
+	if err == nil {
+		_, err = encodeIgnore(ignore)
+	}
 	if err != nil || request.MinSeconds < 0 || request.MinSeconds > int(trackstats.MaxMinLength/time.Second) {
 		failure(w, http.StatusBadRequest, invalidTrackStats)
 		return
@@ -394,7 +450,13 @@ func (s *Server) trackStatsReport(w http.ResponseWriter, r *http.Request, id int
 		failure(w, http.StatusBadRequest, invalidTrackPeriod)
 		return
 	}
+	release, ok := acquireTrackStats(ctx)
+	if !ok {
+		failure(w, http.StatusServiceUnavailable, trackStatsBusy)
+		return
+	}
 	result, err := engine.Compute(ctx, from, to)
+	release()
 	if errors.Is(err, trackstats.ErrRange) {
 		failure(w, http.StatusBadRequest, invalidTrackPeriod)
 		return
@@ -472,7 +534,13 @@ func (s *Server) trackStatsPlays(w http.ResponseWriter, r *http.Request, id int6
 		failure(w, http.StatusBadRequest, invalidTrackPeriod)
 		return
 	}
+	release, ok := acquireTrackStats(ctx)
+	if !ok {
+		failure(w, http.StatusServiceUnavailable, trackStatsBusy)
+		return
+	}
 	plays, err := engine.PlaysOf(ctx, from, to, key, limit)
+	release()
 	if errors.Is(err, trackstats.ErrRange) {
 		failure(w, http.StatusBadRequest, invalidTrackPeriod)
 		return
@@ -495,7 +563,8 @@ func (s *Server) trackStatsPlays(w http.ResponseWriter, r *http.Request, id int6
 	jsonResponse(w, http.StatusOK, map[string]any{"key": key, "plays": out})
 }
 
-// trackStatsCommand answers /top ID [24h|7d|30d] and /plays ID TEXT.
+// trackStatsCommand answers /top ID [24h|7d|30d] and /plays ID TEXT (in
+// the last year).
 func (h *TelegramCommands) trackStatsCommand(ctx context.Context, tx *sql.Tx, command, argument string) (string, error) {
 	idText, rest, _ := strings.Cut(argument, " ")
 	id, err := strconv.ParseInt(idText, 10, 64)
@@ -516,6 +585,20 @@ func (h *TelegramCommands) trackStatsCommand(ctx context.Context, tx *sql.Tx, co
 	if !ok {
 		return i18n.Tf(h.Language, "%s: track statistics are off.", name), nil
 	}
+	// The command runs inside the dispatcher's transaction: write nothing
+	// (no write lock is taken) and keep the work short. An error here would
+	// leave the update pending and retried, so limits become replies.
+	engine.ReadOnly = true
+	engine.Deadline = time.Now().Add(trackStatsTelegramBudget)
+	limited := func(err error) (string, bool) {
+		switch {
+		case errors.Is(err, trackstats.ErrTooSlow):
+			return i18n.Tf(h.Language, "%s: the statistics take too long to compute here. Open them once in the web interface for the whole period, then try again.", name), true
+		case errors.Is(err, trackstats.ErrRange):
+			return i18n.T(h.Language, "This action is not supported."), true
+		}
+		return "", false
+	}
 	_, loc, err := loadStationZone(ctx, tx, id)
 	if err != nil {
 		return "", err
@@ -530,6 +613,9 @@ func (h *TelegramCommands) trackStatsCommand(ctx context.Context, tx *sql.Tx, co
 			return i18n.T(h.Language, "This action is not supported."), nil
 		}
 		result, err := engine.Compute(ctx, from, to)
+		if reply, ok := limited(err); ok {
+			return reply, nil
+		}
 		if err != nil {
 			return "", err
 		}
@@ -545,11 +631,17 @@ func (h *TelegramCommands) trackStatsCommand(ctx context.Context, tx *sql.Tx, co
 		}
 		return telegramText(h.Language, i18n.Tf(h.Language, "%s - top tracks (%s)", name, period), lines), nil
 	}
-	_, from, to, err := trackStatsPeriod(ctx, tx, id, url.Values{"period": {"all"}}, now)
-	if err != nil {
+	// The last year, in whole UTC days, so finished days come from the cache.
+	from, to := now.Add(-trackPlaysWindow).Truncate(24*time.Hour), now
+	if first, ok, err := earliestChange(ctx, tx, id); err != nil {
 		return "", err
+	} else if ok && first.After(from) && first.Before(to) {
+		from = first.UTC().Truncate(24 * time.Hour)
 	}
 	result, err := engine.Compute(ctx, from, to)
+	if reply, ok := limited(err); ok {
+		return reply, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -558,6 +650,9 @@ func (h *TelegramCommands) trackStatsCommand(ctx context.Context, tx *sql.Tx, co
 		return i18n.Tf(h.Language, "%s: no matching track was played.", name), nil
 	}
 	plays, err := engine.PlaysOf(ctx, from, to, key, 10)
+	if reply, ok := limited(err); ok {
+		return reply, nil
+	}
 	if err != nil {
 		return "", err
 	}

@@ -238,3 +238,104 @@ func TestTrackStatsAPIAndTelegram(t *testing.T) {
 		t.Fatalf("/top unknown: %q", reply)
 	}
 }
+
+func TestTrackStatsSettingsPartialAndIgnoreSize(t *testing.T) {
+	s, call := trackStatsServer(t)
+	// Station 2 has no options row: missing fields keep the defaults.
+	if w := call(http.MethodPost, "/api/stations/2/track-stats/settings", "admin", `{"enabled":true}`); w.Code != http.StatusOK {
+		t.Fatalf("partial save: %d %s", w.Code, w.Body)
+	}
+	options, err := loadTrackStatsOptions(context.Background(), s.DB, 2)
+	if err != nil || !options.Enabled || !options.StripQualifiers || options.MinSeconds != 60 {
+		t.Fatalf("defaults lost: %v %+v", err, options)
+	}
+	// And a later partial save keeps the saved values.
+	if w := call(http.MethodPost, "/api/stations/2/track-stats/settings", "admin", `{"min_seconds":30,"ignore":["^news"]}`); w.Code != http.StatusOK {
+		t.Fatalf("second save: %d %s", w.Code, w.Body)
+	}
+	if w := call(http.MethodPost, "/api/stations/2/track-stats/settings", "admin", `{"strip_qualifiers":false}`); w.Code != http.StatusOK {
+		t.Fatalf("third save: %d %s", w.Code, w.Body)
+	}
+	options, err = loadTrackStatsOptions(context.Background(), s.DB, 2)
+	if err != nil || !options.Enabled || options.StripQualifiers || options.MinSeconds != 30 || len(options.Ignore) != 1 {
+		t.Fatalf("saved values lost: %v %+v", err, options)
+	}
+	// HTML characters are stored as they are, so 20 patterns of 200 of
+	// them fit; patterns whose stored form is too long are a 400, not a 500.
+	many := func(pattern string) string {
+		list := make([]string, 20)
+		for i := range list {
+			list[i] = pattern
+		}
+		body, _ := json.Marshal(map[string]any{"ignore": list})
+		return string(body)
+	}
+	if w := call(http.MethodPost, "/api/stations/2/track-stats/settings", "admin", many(strings.Repeat("<", 200))); w.Code != http.StatusOK {
+		t.Fatalf("HTML characters: %d %s", w.Code, w.Body)
+	}
+	if w := call(http.MethodPost, "/api/stations/2/track-stats/settings", "admin", many(strings.Repeat("\x01", 200))); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), invalidTrackStats) {
+		t.Fatalf("too long when stored: %d %s", w.Code, w.Body)
+	}
+	options, err = loadTrackStatsOptions(context.Background(), s.DB, 2)
+	if err != nil || len(options.Ignore) != 20 || options.Ignore[0] != strings.Repeat("<", 200) {
+		t.Fatalf("stored list: %v %d", err, len(options.Ignore))
+	}
+}
+
+// One stray old change (epoch 0) must not make "all" invalid on the web or
+// wedge Telegram; Telegram writes nothing and holds no write lock.
+func TestTrackStatsLongHistoryAndTelegramLimits(t *testing.T) {
+	s, call := trackStatsServer(t)
+	trackStatsNow = func() time.Time { return s.clock() }
+	t.Cleanup(func() { trackStatsNow = time.Now })
+	if _, err := s.DB.Exec(`INSERT INTO go_settings(key,value,updated_at) VALUES('OASA_TRACK_STATS','true','now');
+		INSERT INTO metadata_logs(station_id,raw_text,timestamp,timestamp_epoch,created_at) VALUES(1,'Ancient - Song','1970-01-01T00:00:00Z',0,'1970-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(http.MethodPost, "/api/stations/1/track-stats/settings", "admin", `{"enabled":true}`); w.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	var report struct {
+		From  string `json:"from"`
+		Plays int    `json:"plays"`
+	}
+	w := call(http.MethodGet, "/api/stations/1/track-stats?period=all", "viewer", "")
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &report) != nil || report.Plays != 6 || !strings.HasPrefix(report.From, "2016-") {
+		t.Fatalf("all with a 1970 change: %d %s", w.Code, w.Body)
+	}
+	if _, err := s.DB.Exec(`DELETE FROM go_track_stats_daily; DELETE FROM go_track_stats_days`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	reply, err := (&TelegramCommands{}).Handle(context.Background(), tx, telegram.AcceptedUpdate{Command: "plays", Argument: "1 artist - a"})
+	if err != nil || !strings.Contains(reply, "plays of Artist - A (last 3)") {
+		t.Fatalf("/plays: %v %q", err, reply)
+	}
+	// Other writers are not blocked while the dispatcher's transaction is
+	// still open.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO metadata_logs(station_id,raw_text,timestamp,timestamp_epoch,created_at) VALUES(2,'X','now',1,'now')`); err != nil {
+		t.Fatalf("a writer was blocked by /plays: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if n := cacheRows(t, s); n != 0 {
+		t.Fatalf("Telegram wrote %d cache rows", n)
+	}
+	// Past its time budget Telegram answers instead of failing, so the
+	// update is not retried for ever.
+	trackStatsTelegramBudget = -time.Second
+	t.Cleanup(func() { trackStatsTelegramBudget = 2 * time.Second })
+	for command, argument := range map[string]string{"plays": "1 artist - a", "top": "1 30d"} {
+		if reply := telegramReply(t, s, command, argument); !strings.Contains(reply, "take too long") {
+			t.Fatalf("/%s over budget: %q", command, reply)
+		}
+	}
+}

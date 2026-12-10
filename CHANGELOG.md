@@ -232,9 +232,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   panel (top tracks with their plays and a link to the timeline, top
   artists, an hour-of-day chart, CSV/JSON export), the API
   `GET /api/stations/{id}/track-stats` and Telegram `/top ID [24h|7d|30d]`
-  and `/plays ID TEXT`. Finished UTC days are cached in
-  `go_track_stats_daily` and rebuilt when late changes arrive or the rules
-  change.
+  and `/plays ID TEXT` (the past year). Finished UTC days are cached in
+  `go_track_stats_daily` and rebuilt when late changes arrive in the day or
+  among the 20 changes around it, or the rules change. Telegram reads the
+  cache without writing it (no write lock inside the dispatcher) and answers
+  instead of failing when a period would take too long; `all` covers at most
+  the latest 3700 days; at most two web computations run at a time; NFC
+  covers every Unicode plane.
 
 ### Changed
 

@@ -3,8 +3,11 @@ package trackstats
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
+	"hash/fnv"
 	"math"
 	"sort"
 	"strconv"
@@ -48,6 +51,10 @@ const (
 // ErrRange is returned for an empty, reversed or too long period.
 var ErrRange = errors.New("invalid period")
 
+// ErrTooSlow is returned when Deadline passes before every day not in the
+// cache is computed.
+var ErrTooSlow = errors.New("the statistics take too long to compute")
+
 // Engine computes the statistics of one station.
 type Engine struct {
 	DB      Querier
@@ -57,6 +64,16 @@ type Engine struct {
 	// Location is the station's time zone for the hour-of-day chart.
 	Location *time.Location
 	Now      time.Time
+	// ReadOnly computes without writing the day cache: cached days that
+	// still match are read, the others are computed in memory. Telegram
+	// commands use it, so they never take the database write lock inside
+	// the dispatcher's transaction.
+	ReadOnly bool
+	// Deadline, when set, stops the computation with ErrTooSlow before
+	// another day missing from the cache is computed after it has passed
+	// (wall-clock time, not Now).
+	Deadline time.Time
+	memo     *daysMemo
 }
 
 // TrackStat is one track over the period.
@@ -103,13 +120,23 @@ type Result struct {
 }
 
 // dayAgg is the aggregate of the plays that started in [from, to) of one
-// UTC day.
+// UTC day. The tracks of a cached day stay in go_track_stats_daily (tracks
+// is nil) and are streamed when needed, so a long period never holds every
+// day's tracks in memory.
 type dayAgg struct {
 	day      int64
 	from, to float64
 	tracks   map[string]*TrackStat
+	cached   bool
 	quarters [96]int
 	total    int
+}
+
+// daysMemo keeps the days of the last Compute, so a PlaysOf right after it
+// on the same engine and period does not read and build them again.
+type daysMemo struct {
+	from, to time.Time
+	aggs     []*dayAgg
 }
 
 func dayName(day int64) string {
@@ -188,64 +215,120 @@ func aggregate(day int64, from, to float64, plays []Play) *dayAgg {
 	return agg
 }
 
-type dayInfo struct {
-	count        int64
-	maxID, sumID int64
-	minAt, maxAt float64
+func (e *Engine) ids(ctx context.Context, query string, args ...any) ([]int64, error) {
+	rows, err := e.DB.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
-// fingerprints describes the stored changes of each day, so a cached day is
-// rebuilt when late changes arrive or the options change. A day also
-// depends on the changes just before and after it.
-func (e *Engine) fingerprints(ctx context.Context, first, last int64) (map[int64]string, map[int64]dayInfo, error) {
-	rows, err := e.DB.QueryContext(ctx, `SELECT CAST(timestamp_epoch/86400 AS INTEGER),count(*),max(id),total(id),min(timestamp_epoch),max(timestamp_epoch)
-		FROM metadata_logs WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<? GROUP BY 1 ORDER BY 1`,
-		e.Station, first*daySeconds, (last+1)*daySeconds)
+// fingerprints describes, for each UTC day of [first, last] with changes,
+// exactly the changes its plays are built from: the day's own changes and
+// the contextChanges changes before and after it, as window reads them. A
+// cached day is rebuilt when this no longer matches, so a late change in
+// the day or near either edge of it is seen, and so is a change of the
+// options. It also returns the number of changes of each day.
+func (e *Engine) fingerprints(ctx context.Context, first, last int64) (map[int64]string, map[int64]int, error) {
+	before, err := e.ids(ctx, `SELECT id FROM (SELECT id,timestamp_epoch FROM metadata_logs WHERE station_id=? AND timestamp_epoch<?
+		ORDER BY timestamp_epoch DESC,id DESC LIMIT ?) ORDER BY timestamp_epoch,id`, e.Station, float64(first*daySeconds), contextChanges)
 	if err != nil {
 		return nil, nil, err
 	}
-	infos := map[int64]dayInfo{}
-	var days []int64
+	type print struct {
+		day         int64
+		count, need int
+		h           hash.Hash64
+	}
+	write := func(h hash.Hash64, id int64) {
+		var b [8]byte
+		binary.LittleEndian.PutUint64(b[:], uint64(id))
+		_, _ = h.Write(b[:])
+	}
+	options := e.Options.hash()
+	out, counts := map[int64]string{}, map[int64]int{}
+	finish := func(p *print) {
+		out[p.day] = fmt.Sprintf("%s|%d|%016x", options, p.count, p.h.Sum64())
+		counts[p.day] = p.count
+	}
+	// recent are the last contextChanges ids, the context before a day.
+	recent := before
+	var current *print
+	var pending []*print // days still reading the context after them
+	feed := func(id int64) {
+		kept := pending[:0]
+		for _, p := range pending {
+			write(p.h, id)
+			if p.need--; p.need == 0 {
+				finish(p)
+			} else {
+				kept = append(kept, p)
+			}
+		}
+		pending = kept
+	}
+	closeDay := func() {
+		if current != nil {
+			_, _ = current.h.Write([]byte("a"))
+			current.need = contextChanges
+			pending = append(pending, current)
+		}
+	}
+	rows, err := e.DB.QueryContext(ctx, `SELECT id,timestamp_epoch FROM metadata_logs WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<?
+		ORDER BY timestamp_epoch,id`, e.Station, float64(first*daySeconds), float64((last+1)*daySeconds))
+	if err != nil {
+		return nil, nil, err
+	}
 	for rows.Next() {
-		var day int64
-		var info dayInfo
-		var sum float64
-		if err := rows.Scan(&day, &info.count, &info.maxID, &sum, &info.minAt, &info.maxAt); err != nil {
+		var id int64
+		var at float64
+		if err := rows.Scan(&id, &at); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
-		info.sumID = int64(sum)
-		infos[day] = info
-		days = append(days, day)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, nil, err
-	}
-	rows.Close()
-	var before, after sql.NullFloat64
-	if err := e.DB.QueryRowContext(ctx, `SELECT max(timestamp_epoch) FROM metadata_logs WHERE station_id=? AND timestamp_epoch<?`,
-		e.Station, first*daySeconds).Scan(&before); err != nil {
-		return nil, nil, err
-	}
-	if err := e.DB.QueryRowContext(ctx, `SELECT min(timestamp_epoch) FROM metadata_logs WHERE station_id=? AND timestamp_epoch>=?`,
-		e.Station, (last+1)*daySeconds).Scan(&after); err != nil {
-		return nil, nil, err
-	}
-	hash := e.Options.hash()
-	out := make(map[int64]string, len(days))
-	for i, day := range days {
-		prev, next := before.Float64, after.Float64
-		if i > 0 {
-			prev = infos[days[i-1]].maxAt
+		if day := int64(math.Floor(at / daySeconds)); current == nil || day != current.day {
+			closeDay()
+			current = &print{day: day, h: fnv.New64a()}
+			_, _ = current.h.Write([]byte("b"))
+			for _, id := range recent {
+				write(current.h, id)
+			}
+			_, _ = current.h.Write([]byte("d"))
 		}
-		if i+1 < len(days) {
-			next = infos[days[i+1]].minAt
+		feed(id)
+		write(current.h, id)
+		current.count++
+		if recent = append(recent, id); len(recent) > contextChanges {
+			recent = recent[len(recent)-contextChanges:]
 		}
-		info := infos[day]
-		out[day] = fmt.Sprintf("%s|%d|%d|%d|%.3f|%.3f", hash, info.count, info.maxID, info.sumID, prev, next)
 	}
-	return out, infos, nil
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, nil, err
+	}
+	closeDay()
+	if len(pending) > 0 {
+		after, err := e.ids(ctx, `SELECT id FROM metadata_logs WHERE station_id=? AND timestamp_epoch>=? ORDER BY timestamp_epoch,id LIMIT ?`,
+			e.Station, float64((last+1)*daySeconds), contextChanges)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, id := range after {
+			feed(id)
+		}
+		for _, p := range pending {
+			finish(p)
+		}
+	}
+	return out, counts, nil
 }
 
 type cachedDay struct {
@@ -281,7 +364,8 @@ type beginner interface {
 	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
 }
 
-// store replaces the cache of one day; agg nil removes it.
+// store replaces the cache of one day; agg nil removes it. With a
+// database (not a transaction) each day is its own short transaction.
 func (e *Engine) store(ctx context.Context, day int64, fingerprint string, agg *dayAgg) error {
 	q := e.DB
 	var tx *sql.Tx
@@ -322,54 +406,28 @@ func (e *Engine) store(ctx context.Context, day int64, fingerprint string, agg *
 	return nil
 }
 
-func (e *Engine) loadCached(ctx context.Context, first, last int64, meta map[int64]cachedDay, want map[int64]bool) ([]*dayAgg, error) {
-	if len(want) == 0 {
-		return nil, nil
-	}
-	aggs := map[int64]*dayAgg{}
-	for day := range want {
-		agg := &dayAgg{day: day, from: float64(day * daySeconds), to: float64((day + 1) * daySeconds), tracks: map[string]*TrackStat{}, total: meta[day].plays}
-		for i, field := range strings.Split(meta[day].quarters, ",") {
-			if n, err := strconv.Atoi(field); err == nil && i < len(agg.quarters) {
-				agg.quarters[i] = n
-			}
-		}
-		aggs[day] = agg
-	}
-	rows, err := e.DB.QueryContext(ctx, `SELECT day,track_key,artist_key,artist,title,plays,first_at,last_at,min_gap FROM go_track_stats_daily
-		WHERE station_id=? AND day>=? AND day<=?`, e.Station, dayName(first), dayName(last))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		var t TrackStat
-		if err := rows.Scan(&name, &t.Key, &t.ArtistKey, &t.Artist, &t.Title, &t.Plays, &t.First, &t.Last, &t.MinimumGap); err != nil {
-			return nil, err
-		}
-		day, err := time.Parse("2006-01-02", name)
-		if err != nil {
-			continue
-		}
-		if agg := aggs[day.Unix()/daySeconds]; agg != nil {
-			agg.tracks[t.Key] = &t
+func cachedAgg(day int64, meta cachedDay) *dayAgg {
+	agg := &dayAgg{day: day, from: float64(day * daySeconds), to: float64((day + 1) * daySeconds), cached: true, total: meta.plays}
+	for i, field := range strings.Split(meta.quarters, ",") {
+		if n, err := strconv.Atoi(field); err == nil && i < len(agg.quarters) {
+			agg.quarters[i] = n
 		}
 	}
-	out := make([]*dayAgg, 0, len(aggs))
-	for _, agg := range aggs {
-		out = append(out, agg)
-	}
-	return out, rows.Err()
+	return agg
 }
 
 // days returns the aggregates of every UTC day of [from, to) with plays,
 // in order. Finished whole days come from the cache, which is rebuilt when
 // its fingerprint no longer matches; partial days are computed on demand
-// and never cached.
-func (e *Engine) days(ctx context.Context, from, to time.Time) ([]*dayAgg, error) {
+// and never cached. A read-only engine writes nothing and computes stale
+// days in memory. With reuse, the days of the last Compute of the same
+// period are returned as they were.
+func (e *Engine) days(ctx context.Context, from, to time.Time, reuse bool) ([]*dayAgg, error) {
 	if !to.After(from) || e.Station <= 0 || e.DB == nil {
 		return nil, ErrRange
+	}
+	if m := e.memo; reuse && m != nil && m.from.Equal(from) && m.to.Equal(to) {
+		return m.aggs, nil
 	}
 	fromE, toE := epoch(from), epoch(to)
 	first := int64(math.Floor(fromE / daySeconds))
@@ -377,15 +435,17 @@ func (e *Engine) days(ctx context.Context, from, to time.Time) ([]*dayAgg, error
 	if last < first || last-first >= MaxDays {
 		return nil, ErrRange
 	}
-	if _, err := e.DB.ExecContext(ctx, `DELETE FROM go_track_stats_days WHERE station_id=? AND day<COALESCE(
+	if !e.ReadOnly {
+		if _, err := e.DB.ExecContext(ctx, `DELETE FROM go_track_stats_days WHERE station_id=? AND day<COALESCE(
 		(SELECT strftime('%Y-%m-%d',min(timestamp_epoch),'unixepoch') FROM metadata_logs WHERE station_id=?),'9999')`, e.Station, e.Station); err != nil {
-		return nil, err
-	}
-	if _, err := e.DB.ExecContext(ctx, `DELETE FROM go_track_stats_daily WHERE station_id=? AND day NOT IN
+			return nil, err
+		}
+		if _, err := e.DB.ExecContext(ctx, `DELETE FROM go_track_stats_daily WHERE station_id=? AND day NOT IN
 		(SELECT day FROM go_track_stats_days WHERE station_id=?)`, e.Station, e.Station); err != nil {
-		return nil, err
+			return nil, err
+		}
 	}
-	fingerprints, infos, err := e.fingerprints(ctx, first, last)
+	fingerprints, counts, err := e.fingerprints(ctx, first, last)
 	if err != nil {
 		return nil, err
 	}
@@ -395,12 +455,11 @@ func (e *Engine) days(ctx context.Context, from, to time.Time) ([]*dayAgg, error
 	}
 	now := epoch(e.Now)
 	var out []*dayAgg
-	cached := map[int64]bool{}
 	for day := first; day <= last; day++ {
 		start, end := float64(day*daySeconds), float64((day+1)*daySeconds)
 		a, b := math.Max(fromE, start), math.Min(toE, end)
-		if infos[day].count == 0 {
-			if _, ok := meta[day]; ok {
+		if counts[day] == 0 {
+			if _, ok := meta[day]; ok && !e.ReadOnly {
 				if err := e.store(ctx, day, "", nil); err != nil {
 					return nil, err
 				}
@@ -408,40 +467,57 @@ func (e *Engine) days(ctx context.Context, from, to time.Time) ([]*dayAgg, error
 			continue
 		}
 		whole := a == start && b == end && end+e.Options.MinLength.Seconds() <= now
-		if whole && meta[day].fingerprint == fingerprints[day] {
-			cached[day] = true
-			continue
-		}
-		plays, err := e.window(ctx, a, b)
-		if err != nil {
-			return nil, err
-		}
-		agg := aggregate(day, a, b, plays)
-		if whole {
-			if err := e.store(ctx, day, fingerprints[day], agg); err != nil {
+		var agg *dayAgg
+		if cached, ok := meta[day]; whole && ok && cached.fingerprint == fingerprints[day] {
+			agg = cachedAgg(day, cached)
+		} else {
+			if !e.Deadline.IsZero() && time.Now().After(e.Deadline) {
+				return nil, ErrTooSlow
+			}
+			plays, err := e.window(ctx, a, b)
+			if err != nil {
 				return nil, err
+			}
+			agg = aggregate(day, a, b, plays)
+			if whole && !e.ReadOnly {
+				if err := e.store(ctx, day, fingerprints[day], agg); err != nil {
+					return nil, err
+				}
+				agg.tracks, agg.cached = nil, true
 			}
 		}
 		if agg.total > 0 {
 			out = append(out, agg)
 		}
 	}
-	fromCache, err := e.loadCached(ctx, first, last, meta, cached)
-	if err != nil {
-		return nil, err
-	}
-	for _, agg := range fromCache {
-		if agg.total > 0 {
-			out = append(out, agg)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].day < out[j].day })
+	e.memo = &daysMemo{from: from, to: to, aggs: out}
 	return out, nil
+}
+
+// cachedTracks streams the cached tracks of a station's days, ordered by
+// day and key.
+type cachedTracks struct {
+	rows  *sql.Rows
+	day   string
+	track TrackStat
+	ok    bool
+	err   error
+}
+
+func (c *cachedTracks) advance() {
+	if c.ok = c.rows.Next(); c.ok {
+		if c.err = c.rows.Scan(&c.day, &c.track.Key, &c.track.ArtistKey, &c.track.Artist, &c.track.Title, &c.track.Plays,
+			&c.track.First, &c.track.Last, &c.track.MinimumGap); c.err != nil {
+			c.ok = false
+		}
+		return
+	}
+	c.err = c.rows.Err()
 }
 
 // Compute returns the statistics of [from, to).
 func (e *Engine) Compute(ctx context.Context, from, to time.Time) (Result, error) {
-	aggs, err := e.days(ctx, from, to)
+	aggs, err := e.days(ctx, from, to, false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -449,8 +525,38 @@ func (e *Engine) Compute(ctx context.Context, from, to time.Time) (Result, error
 	if loc == nil {
 		loc = time.UTC
 	}
+	var cursor *cachedTracks
+	for _, agg := range aggs {
+		if agg.cached && cursor == nil {
+			rows, err := e.DB.QueryContext(ctx, `SELECT day,track_key,artist_key,artist,title,plays,first_at,last_at,min_gap FROM go_track_stats_daily
+				WHERE station_id=? AND day>=? AND day<=? ORDER BY day,track_key`, e.Station, dayName(agg.day), dayName(aggs[len(aggs)-1].day))
+			if err != nil {
+				return Result{}, err
+			}
+			defer rows.Close()
+			cursor = &cachedTracks{rows: rows}
+			cursor.advance()
+		}
+	}
 	result := Result{From: from.UTC(), To: to.UTC(), Tracks: []TrackStat{}, Artists: []ArtistStat{}, Days: []DayCount{}}
 	tracks := map[string]*TrackStat{}
+	merge := func(day *TrackStat) {
+		t := tracks[day.Key]
+		if t == nil {
+			copied := *day
+			tracks[day.Key] = &copied
+			return
+		}
+		gap := day.First - t.Last
+		for _, g := range []float64{gap, day.MinimumGap} {
+			if g > 0 && (t.MinimumGap == 0 || g < t.MinimumGap) {
+				t.MinimumGap = g
+			}
+		}
+		t.Plays += day.Plays
+		t.Last = day.Last
+		t.Artist, t.Title, t.ArtistKey = day.Artist, day.Title, day.ArtistKey
+	}
 	for _, agg := range aggs {
 		result.Plays += agg.total
 		result.Days = append(result.Days, DayCount{Day: dayName(agg.day), Plays: agg.total})
@@ -460,28 +566,27 @@ func (e *Engine) Compute(ctx context.Context, from, to time.Time) (Result, error
 				result.Hours[time.Unix(start+int64(q)*quarter+quarter/2, 0).In(loc).Hour()] += n
 			}
 		}
+		if agg.cached {
+			name := dayName(agg.day)
+			for cursor.ok && cursor.day < name {
+				cursor.advance()
+			}
+			for cursor.ok && cursor.day == name {
+				merge(&cursor.track)
+				cursor.advance()
+			}
+			if cursor.err != nil {
+				return Result{}, cursor.err
+			}
+			continue
+		}
 		keys := make([]string, 0, len(agg.tracks))
 		for key := range agg.tracks {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			day := agg.tracks[key]
-			t := tracks[key]
-			if t == nil {
-				copied := *day
-				tracks[key] = &copied
-				continue
-			}
-			gap := day.First - t.Last
-			for _, g := range []float64{gap, day.MinimumGap} {
-				if g > 0 && (t.MinimumGap == 0 || g < t.MinimumGap) {
-					t.MinimumGap = g
-				}
-			}
-			t.Plays += day.Plays
-			t.Last = day.Last
-			t.Artist, t.Title, t.ArtistKey = day.Artist, day.Title, day.ArtistKey
+			merge(agg.tracks[key])
 		}
 	}
 	artists := map[string]*ArtistStat{}
@@ -536,18 +641,30 @@ func (e *Engine) Compute(ctx context.Context, from, to time.Time) (Result, error
 }
 
 // PlaysOf returns the plays of the track with key in [from, to), newest
-// first, at most limit.
+// first, at most limit. Right after a Compute of the same period on the
+// same engine it reuses that computation's days.
 func (e *Engine) PlaysOf(ctx context.Context, from, to time.Time, key string, limit int) ([]Play, error) {
-	aggs, err := e.days(ctx, from, to)
+	aggs, err := e.days(ctx, from, to, true)
 	if err != nil {
 		return nil, err
 	}
 	var out []Play
 	for i := len(aggs) - 1; i >= 0 && len(out) < limit; i-- {
-		if aggs[i].tracks[key] == nil {
+		agg := aggs[i]
+		if agg.cached {
+			var one int
+			err := e.DB.QueryRowContext(ctx, `SELECT 1 FROM go_track_stats_daily WHERE station_id=? AND day=? AND track_key=?`,
+				e.Station, dayName(agg.day), key).Scan(&one)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+		} else if agg.tracks[key] == nil {
 			continue
 		}
-		plays, err := e.window(ctx, aggs[i].from, aggs[i].to)
+		plays, err := e.window(ctx, agg.from, agg.to)
 		if err != nil {
 			return nil, err
 		}

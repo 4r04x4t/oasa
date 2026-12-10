@@ -527,17 +527,25 @@ API, for logged-in users:
   parameters: a track's plays, newest first.
 - `GET /api/track-stats/settings` and, for admins,
   `POST /api/stations/{id}/track-stats/settings` with
-  `{"enabled","strip_qualifiers","min_seconds","ignore":[…]}`.
-  A station that is off answers 409.
+  `{"enabled","strip_qualifiers","min_seconds","ignore":[…]}`; fields left
+  out keep their saved value (or the default).
+  A station that is off answers 409. `all` covers at most the latest
+  3700 UTC days (about ten years), and so does a custom range. At most two
+  statistics are computed at a time; further requests wait, and after 30
+  seconds get 503.
 
 Telegram: `/top ID [24h|7d|30d]` lists the 10 most played tracks (default
 7 days); `/plays ID TEXT` shows when the best matching track was last played
-(at most 10 times, in station time).
+in the past year (at most 10 times, in station time). The bot reads the
+cache but never writes it, and spends at most about two seconds on days not
+yet cached; past that it asks you to open the statistics once in the web
+interface (for `/plays`, with the period "All"), which fills the cache.
 
 Storage: whole finished UTC days are cached per station and day in
 `go_track_stats_daily` (normalised key, plays, first and last play, shortest
 gap) and `go_track_stats_days`; the current day and partial days are
-computed on demand. A cached day is rebuilt when its title changes or the
+computed on demand. A cached day is rebuilt when its title changes, the 20
+changes before or after it (which decide plays across midnight), or the
 station's counting rules change, and is dropped when its changes are gone
 or the station is switched off. The cache never holds more than the title
 table. Limitations: titles are only as good as the station sends them, and
