@@ -192,6 +192,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.stations(w, r, user)
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodPost:
 		s.createStation(w, r)
+	case isTrackStatsPath(r.URL.Path):
+		s.trackStatsRoute(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && r.Method == http.MethodPost:
 		s.stationAction(w, r)
 	case r.URL.Path == "/api/stream-finder" && r.Method == http.MethodPost:

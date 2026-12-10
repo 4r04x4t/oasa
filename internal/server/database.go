@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
+
+	"onlineaudiostreamarchiver/internal/trackstats"
 )
 
 // OpenDatabase opens an existing legacy database without changing its records,
@@ -51,6 +53,11 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
+	// track-stats: the per-day cache of the track statistics.
+	if _, err := db.ExecContext(ctx, trackstats.Schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize database: %w", err)
+	}
 	return db, nil
 }
 
@@ -66,6 +73,11 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"go_station_options", "country", "TEXT NOT NULL DEFAULT '' CHECK(country='' OR (length(country)=2 AND country=upper(country)))"},
 	{"go_station_options", "latitude", "REAL NULL CHECK(latitude IS NULL OR latitude BETWEEN -90 AND 90)"},
 	{"go_station_options", "longitude", "REAL NULL CHECK((latitude IS NULL)=(longitude IS NULL) AND (longitude IS NULL OR longitude BETWEEN -180 AND 180))"},
+	// track-stats: opt-in track play statistics and their counting rules.
+	{"go_station_options", "track_stats", "INTEGER NOT NULL DEFAULT 0 CHECK(track_stats IN (0,1))"},
+	{"go_station_options", "track_stats_strip", "INTEGER NOT NULL DEFAULT 1 CHECK(track_stats_strip IN (0,1))"},
+	{"go_station_options", "track_stats_min_seconds", "INTEGER NOT NULL DEFAULT 60 CHECK(track_stats_min_seconds BETWEEN 0 AND 3600)"},
+	{"go_station_options", "track_stats_ignore", "TEXT NOT NULL DEFAULT '[]' CHECK(length(track_stats_ignore)<=8192)"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.

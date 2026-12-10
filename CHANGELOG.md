@@ -218,6 +218,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A project-local skill describes safe Go/audio development and validation.
 - Experimental systemd and container examples and Hungarian operator notes
   describe migration, backup, access boundaries and current limitations.
+- Optional track play statistics (`OASA_TRACK_STATS`, off by default, plus a
+  per-station switch): how often each track is played, computed from the
+  stored title changes of audio and metadata-only stations. Titles are
+  unified for counting only (Unicode NFC, case folding, whitespace, dashes
+  and apostrophes, and, per station, trailing qualifiers such as
+  "(Radio Edit)" or "- Remastered 2011"); the stored text is unchanged.
+  Per-station ignore list (up to 20 regular expressions) and minimum play
+  length (default 60 s, which also filters flapping). Measures for 24 hours,
+  7 or 30 days, all, or a UTC range: plays, first and last played, average
+  and shortest gap per track, top artists, unique tracks, top-10 share,
+  plays per UTC day and per hour in the station's time zone. A "Statistics"
+  panel (top tracks with their plays and a link to the timeline, top
+  artists, an hour-of-day chart, CSV/JSON export), the API
+  `GET /api/stations/{id}/track-stats` and Telegram `/top ID [24h|7d|30d]`
+  and `/plays ID TEXT`. Finished UTC days are cached in
+  `go_track_stats_daily` and rebuilt when late changes arrive or the rules
+  change.
 
 ### Changed
 
@@ -233,6 +250,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them, so a downgrade keeps working but loses the zones and locations, and
   older binaries refuse an `OASA_STATIONS` value with `timezone` or
   `location`.
+  Track statistics add the columns `track_stats`, `track_stats_strip`,
+  `track_stats_min_seconds` and `track_stats_ignore` to `go_station_options`
+  and the cache tables `go_track_stats_daily` and `go_track_stats_days`.
+  Older binaries ignore them; the cache holds only aggregates of the stored
+  title changes and can be deleted at any time.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

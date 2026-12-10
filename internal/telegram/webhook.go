@@ -152,7 +152,7 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 
 func parseCommand(text, botName string) (string, string, bool) {
 	fields := strings.Fields(text)
-	if len(fields) == 0 || len(fields) > 4 || len(text) > 4096 || !strings.HasPrefix(fields[0], "/") {
+	if len(fields) == 0 || (len(fields) > 4 && !freeTextCommand(fields[0], len(fields))) || len(text) > 4096 || !strings.HasPrefix(fields[0], "/") {
 		return "", "", false
 	}
 	name, target, hasTarget := strings.Cut(strings.TrimPrefix(fields[0], "/"), "@")
@@ -190,6 +190,8 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return name, strings.Join(fields[1:], " "), true
 	case "transcript":
 		return name, argument, len(fields) == 2 && transcriptIDPattern.MatchString(argument)
+	case "top", "plays":
+		return parseTrackStatsCommand(name, fields)
 	case "history", "archives":
 		if len(fields) != 2 && len(fields) != 3 {
 			return "", "", false

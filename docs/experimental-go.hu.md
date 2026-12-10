@@ -491,6 +491,82 @@ nincs megvalósítva; sok adó egyáltalán nem szolgáltat címet. A nyers cím
 lejáró bearer titok: bárki letöltheti, aki megszerzi. Ne ossza meg
 bizalmas tartalomhoz jogosulatlanokkal.
 
+### Műsorszám-statisztika
+
+Opcionális statisztika arról, hányszor szól ugyanaz a műsorszám. Semmi sem
+kerül kiszámításra, amíg az `OASA_TRACK_STATS` beállítás (Beállítások →
+Műsorszám-statisztika, alapból kikapcsolva) **és** az állomás saját
+kapcsolója nincs bekapcsolva. Az adminisztrátorok a „Statisztika” panelen
+(„Az állomás statisztikai beállításai”) kapcsolhatják be egy állomásra; a
+többi felhasználó csak a bekapcsolt állomásokat látja. A statisztika minden
+címet tároló állomáson működik, a tárolt címváltozásokból; a hangra nincs
+szüksége.
+
+A lejátszások számlálása:
+
+- Minden címváltozás egy lejátszást indít, amely a következő változásig
+  tart. Ugyanannak a műsorszámnak az ismételt bejelentése folytatja azt.
+- Csak a számláláshoz a címek egységesítésre kerülnek: Unicode NFC,
+  kis- és nagybetűk összevonása (ß → ss és a záró szigma is), szóközök
+  összevonása, a kötőjelek (–, —) és az aposztrófok (’) egységesítése. Az
+  előadó és a cím az első „ - ” mentén válik szét. A nyers szöveg sosem
+  változik, a táblázatok a sugárzott formájában mutatják.
+- A cím végi kiegészítések, például „(Radio Edit)”, „[Clean]”, „(Explicit)”,
+  „(2011 Remaster)” vagy „- Remastered 2011” nem számítanak (állomásonkénti
+  kapcsoló, alapból bekapcsolva). A „(Live)”, „(Remix)” és hasonlók a cím
+  részei maradnak, mert más felvételek.
+- Az üres és a „no title” bejegyzések lezárják az előző műsorszámot, és nem
+  számítanak.
+- A kizárási lista (legfeljebb 20, egyenként legfeljebb 200 karakteres
+  reguláris kifejezés, soronként egy) kiszűri az állomásazonosítókat, a
+  jingle-öket, a reklámokat vagy a híreket. A kifejezések RE2 szerintiek
+  (lineáris idejűek), és a nyers címre illeszkednek a kis- és nagybetűk
+  megkülönböztetése nélkül, például `^Station ID` vagy `hírek$`. Az illeszkedő
+  bejegyzés is lezárja az előző műsorszámot.
+- A legrövidebb hossznál (alapból 60 mp, 0–3600) rövidebb lejátszások nem
+  számítanak. Az ennél rövidebb ideig megszakított műsorszám (A → B → A
+  váltakozás) egyszer számít.
+
+Mérőszámok az elmúlt 24 órára, 7 vagy 30 napra, az összes adatra vagy UTC-
+napok egyéni tartományára: lejátszások műsorszámonként, első és utolsó
+lejátszás, az egymást követő lejátszások kezdete közötti átlagos és
+legrövidebb időköz (rotáció), a legtöbbet játszott előadók, a különböző
+műsorszámok száma és a 10 legtöbbet játszott aránya, lejátszások UTC-
+naponként és a nap órái szerint az állomás időzónájában (beágyazott
+diagram, szöveges alternatívával). A „Lejátszások megjelenítése” egy
+műsorszám lejátszásait sorolja fel időponttal; a „Megnyitás az idővonalon”
+az archívumot az adott pillanatnál tölti be. A táblázatok CSV- vagy
+JSON-formátumban letölthetők.
+
+API bejelentkezett felhasználóknak:
+
+- `GET /api/stations/{id}/track-stats?period=24h|7d|30d|all` vagy
+  `?from=ÉÉÉÉ-HH-NN&to=ÉÉÉÉ-HH-NN` (UTC-napok, a `to` bezárólag, vagy RFC
+  3339 időpontok), `&limit=` (1–100, alapból 20), `&format=csv` vagy
+  `&format=json&download=1` mellékletként.
+- `GET /api/stations/{id}/track-stats/plays?key=…` ugyanazokkal az időszak-
+  paraméterekkel: egy műsorszám lejátszásai, a legújabb elöl.
+- `GET /api/track-stats/settings`, adminisztrátoroknak pedig
+  `POST /api/stations/{id}/track-stats/settings` ezzel:
+  `{"enabled","strip_qualifiers","min_seconds","ignore":[…]}`.
+  A kikapcsolt állomás 409-cel válaszol.
+
+Telegram: a `/top ID [24h|7d|30d]` a 10 legtöbbet játszott műsorszámot
+sorolja fel (alapból 7 napra); a `/plays ID SZÖVEG` megmutatja, mikor szólt
+legutóbb a leginkább egyező műsorszám (legfeljebb 10 alkalom, állomásidőben).
+
+Tárolás: a teljes, lezárult UTC-napok állomásonként és naponként
+gyorsítótárba kerülnek (`go_track_stats_daily`: egységesített kulcs,
+lejátszások, első és utolsó lejátszás, legrövidebb időköz; valamint
+`go_track_stats_days`); az aktuális és a részleges napok igény szerint
+kerülnek kiszámításra. A gyorsítótárazott nap újraszámításra kerül, ha a
+címváltozásai vagy az állomás számlálási szabályai változnak, és törlődik,
+ha a változásai már nincsenek meg, vagy az állomás statisztikáját
+kikapcsolják. A gyorsítótár sosem tárol többet, mint a címtábla.
+Korlátok: a címek csak olyan jók, amilyeneket az állomás küld, és az
+időzítésük közelítő (lásd fent); a „ - ” menti szétválasztás tévedhet, ha az
+előadó vagy a cím maga is tartalmaz „ - ” részt.
+
 ## Átirat (beszédfelismerés)
 
 Adminisztrátor kérhet átiratot egy legfeljebb 4 órás, hézagmentes archív

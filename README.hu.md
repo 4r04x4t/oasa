@@ -39,6 +39,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   mutatnak az UTC-eltolással, a napi archívum napjai pedig UTC szerintiek
   maradnak; a hely a jegyzetekbe és az Archive.org metaadatai közé kerül.
   Részletek: [az állomás időzónája és helye](docs/experimental-go.hu.md#az-állomás-időzónája-és-helye).
+- Opcionális, állomásonkénti műsorszám-statisztika (alapból kikapcsolva): a
+  legtöbbet játszott műsorszámok és előadók, ismétlési időközök, lejátszások
+  óránként, CSV/JSON-export és Telegram `/top` és `/plays`. Részletek:
+  [műsorszám-statisztika](docs/experimental-go.hu.md#műsorszám-statisztika).
 - Megszakításálló rögzítés: önálló szegmensek, azonnali kiírás, `fsync`, és a
   leállított vagy megszakadt felvétel végének mentése az eredeti módosítása
   nélkül.

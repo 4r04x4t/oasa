@@ -40,6 +40,8 @@ var helpLines = []string{
 	"/start_recording ID and /stop_recording ID - recording (admin)",
 	"/transcribe ID START END - local transcript, at most 4 hours (admin)",
 	"/transcript JOB - transcript",
+	"/top ID [24h|7d|30d] - most played tracks",
+	"/plays ID TEXT - when a track was played (last 10)",
 }
 
 func (h *TelegramCommands) help() string {
@@ -62,6 +64,8 @@ func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegr
 		return h.queueTranscript(ctx, tx, update.Argument)
 	case "transcript":
 		return h.showTranscript(ctx, tx, update.Argument)
+	case "top", "plays":
+		return h.trackStatsCommand(ctx, tx, update.Command, update.Argument)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)

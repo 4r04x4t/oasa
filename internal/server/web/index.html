@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/assets/style.css">
   <script src="/assets/time.js" defer></script>
   <script src="/assets/app.js" defer></script>
+  <script src="/assets/stats.js" defer></script>
 </head>
 <body>
 <header><div class="wrap toolbar"><div><h1>OASA</h1><p>Audio archive and playback</p></div><div><label for="language">Language / Nyelv</label><select id="language" translate="no"><option value="en">English</option><option value="hu">Magyar</option></select></div></div></header>
@@ -235,6 +236,65 @@
           <tbody id="publish-rows"></tbody>
         </table>
       </div>
+    </section>
+    <section id="stats-section" aria-labelledby="stats-heading" hidden>
+      <h2 id="stats-heading">Statistics</h2>
+      <p>How often each track is played, counted from the observed titles. Spelling, accents, case and qualifiers such as "(Radio Edit)" are unified for counting only; the stored titles are unchanged. Days are UTC days; times are shown in the station's time zone.</p>
+      <div class="grid">
+        <div><label for="stats-station">Station</label><select id="stats-station"></select></div>
+        <div><label for="stats-period">Period</label><select id="stats-period"><option value="24h">Last 24 hours</option><option value="7d" selected>Last 7 days</option><option value="30d">Last 30 days</option><option value="all">All</option><option value="custom">Custom (UTC days)</option></select></div>
+        <div id="stats-custom" class="grid" hidden>
+          <div><label for="stats-from">From (UTC day)</label><input id="stats-from" type="date"></div>
+          <div><label for="stats-to">To (UTC day, inclusive)</label><input id="stats-to" type="date"></div>
+        </div>
+        <div><button id="stats-load" type="button">Show statistics</button></div>
+      </div>
+      <p id="stats-off" class="warning" hidden>Statistics are off for this station.</p>
+      <div id="stats-results" hidden>
+        <p id="stats-summary" aria-live="polite"></p>
+        <p><a id="stats-csv">Download (CSV)</a> · <a id="stats-json">Download (JSON)</a></p>
+        <div class="table-wrap">
+          <table><caption>Top tracks</caption>
+            <thead><tr><th scope="col">#</th><th scope="col">Track</th><th scope="col">Plays</th><th scope="col">Last played</th><th scope="col">Average gap</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="stats-track-rows"></tbody>
+          </table>
+        </div>
+        <div id="stats-plays" class="table-wrap" hidden>
+          <table><caption id="stats-plays-caption">Plays</caption>
+            <thead><tr><th scope="col">Start</th><th scope="col">Length</th><th scope="col">Title as broadcast</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="stats-play-rows"></tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table><caption>Top artists</caption>
+            <thead><tr><th scope="col">#</th><th scope="col">Artist</th><th scope="col">Plays</th><th scope="col">Tracks</th></tr></thead>
+            <tbody id="stats-artist-rows"></tbody>
+          </table>
+        </div>
+        <figure class="stats-hours">
+          <figcaption id="stats-hours-caption">Plays by hour of day</figcaption>
+          <div id="stats-hours"></div>
+        </figure>
+        <details>
+          <summary>Plays per day</summary>
+          <div class="table-wrap">
+            <table><caption>Plays per UTC day</caption>
+              <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Plays</th></tr></thead>
+              <tbody id="stats-day-rows"></tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+      <details id="stats-options" hidden>
+        <summary>Statistics settings for this station</summary>
+        <form id="stats-options-form" class="grid">
+          <div class="wide"><input id="stats-enabled" type="checkbox"><label for="stats-enabled">Count track plays for this station</label></div>
+          <div class="wide"><input id="stats-strip" type="checkbox"><label for="stats-strip">Ignore trailing qualifiers such as "(Radio Edit)", "[Clean]" or "- Remastered 2011"</label></div>
+          <div><label for="stats-min">Minimum play length (seconds)</label><input id="stats-min" type="number" min="0" max="3600" step="1" required><small>Shorter plays are not counted; this also filters titles that flap back and forth.</small></div>
+          <div class="wide"><label for="stats-ignore">Ignore list: one regular expression per line, at most 20</label><textarea id="stats-ignore" rows="4" spellcheck="false" translate="no" placeholder="^Station ID"></textarea><small>Matched case-insensitively against the title as broadcast, e.g. for station IDs, jingles, ads or news.</small></div>
+          <div class="wide"><button>Save statistics settings</button></div>
+        </form>
+      </details>
     </section>
   </div>
 </main>

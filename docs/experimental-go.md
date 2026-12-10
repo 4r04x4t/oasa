@@ -476,6 +476,74 @@ link is an expiring bearer secret: anyone who obtains it can download the
 clip. Do not share it for confidential content with people who are not
 authorized.
 
+### Track statistics
+
+Optional statistics on how often the same track is played. Nothing is
+computed unless the setting `OASA_TRACK_STATS` (Settings → Track statistics,
+default off) is on **and** the station's own switch is on. Admins switch a
+station on in the "Statistics" panel ("Statistics settings for this
+station"); other users see the panel only for stations that are on. The
+statistics work for every station that stores titles, from the stored title
+changes; they do not need the audio.
+
+How plays are counted:
+
+- Each title change starts a play, which lasts until the next change.
+  Repeated announcements of the same track continue it.
+- For counting only, titles are normalised: Unicode NFC, case folding
+  (including ß → ss and final sigma), collapsed whitespace, and unified
+  dashes (–, —) and apostrophes (’). Artist and title are split on the first
+  " - ". The raw text is never changed, and tables show it as broadcast.
+- Trailing qualifiers such as "(Radio Edit)", "[Clean]", "(Explicit)",
+  "(2011 Remaster)" or "- Remastered 2011" are ignored (per-station switch,
+  default on). "(Live)", "(Remix)" and similar stay part of the title,
+  because they are different recordings.
+- Blanks and "no title" entries end the previous track and are not counted.
+- The ignore list (at most 20 regular expressions of at most 200
+  characters, one per line) excludes station IDs, jingles, ads or news. The
+  expressions are RE2 (linear time) and match the raw title
+  case-insensitively, e.g. `^Station ID` or `hírek$`. A matching entry also
+  ends the previous track.
+- Plays shorter than the minimum length (default 60 s, 0 to 3600) are not
+  counted. A track interrupted for less than that (A → B → A flapping)
+  counts once.
+
+Measures for the last 24 hours, 7 or 30 days, all, or a custom range of UTC
+days: plays per track, first and last played, the average and shortest gap
+between the starts of consecutive plays (rotation), top artists, the number
+of unique tracks and the share of the top 10, plays per UTC day and plays
+per hour of day in the station's time zone (an inline chart with a text
+alternative). "Show plays" lists a track's plays with their times; "Open in
+timeline" loads the archive at that moment. The tables can be downloaded as
+CSV or JSON.
+
+API, for logged-in users:
+
+- `GET /api/stations/{id}/track-stats?period=24h|7d|30d|all` or
+  `?from=YYYY-MM-DD&to=YYYY-MM-DD` (UTC days, `to` inclusive, or RFC 3339
+  times), `&limit=` (1–100, default 20), `&format=csv` or
+  `&format=json&download=1` for an attachment.
+- `GET /api/stations/{id}/track-stats/plays?key=…` with the same period
+  parameters: a track's plays, newest first.
+- `GET /api/track-stats/settings` and, for admins,
+  `POST /api/stations/{id}/track-stats/settings` with
+  `{"enabled","strip_qualifiers","min_seconds","ignore":[…]}`.
+  A station that is off answers 409.
+
+Telegram: `/top ID [24h|7d|30d]` lists the 10 most played tracks (default
+7 days); `/plays ID TEXT` shows when the best matching track was last played
+(at most 10 times, in station time).
+
+Storage: whole finished UTC days are cached per station and day in
+`go_track_stats_daily` (normalised key, plays, first and last play, shortest
+gap) and `go_track_stats_days`; the current day and partial days are
+computed on demand. A cached day is rebuilt when its title changes or the
+station's counting rules change, and is dropped when its changes are gone
+or the station is switched off. The cache never holds more than the title
+table. Limitations: titles are only as good as the station sends them, and
+their timing is approximate (see above); the split on " - " can be wrong for
+artists or titles that contain " - " themselves.
+
 ## Transcripts (speech recognition)
 
 An administrator can request a transcript of a gap-free archived range of up
