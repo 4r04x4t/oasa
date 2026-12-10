@@ -192,6 +192,8 @@ var Definitions = []Definition{
 		Help: "Who may get clip and daily archive files in Telegram: off, admins, or all allowed users. Telegram stores sent files on its servers; in groups every member sees them, so with admins files go only to an admin's private chat. Larger files are sent as an Archive.org link when verified; admins get a 24-hour link in a private chat (needs the public HTTPS address)."},
 	{Key: "OASA_TELEGRAM_MANAGE", Group: "Telegram", Label: "Allow archive management from Telegram", Kind: Bool, Default: "false", Sensitive: true,
 		Help: "Telegram admins can delete clips, days and time ranges after confirming with /confirm. Stations can only be deleted, renamed or moved in the web interface."},
+	{Key: "OASA_TELEGRAM_ALLOW_SECRETS", Group: "Telegram", Label: "Allow saving Archive.org keys from Telegram", Kind: Bool, Default: "false", Sensitive: true,
+		Help: "Lets a Telegram admin send /ia_keys ACCESS SECRET in a private chat with the bot. The bot deletes the message first, saves the keys like this page does and never repeats them; /apply uses them. The keys still pass through Telegram's servers."},
 	{Key: "OASA_TELEGRAM_FILE_LIMIT_MB", Group: "Telegram", Label: "Largest file sent in Telegram (MB)", Kind: Number, Default: "50",
 		Help: "1 to 50 (Telegram's limit for bots). Larger files are sent as links."},
 	{Key: "OASA_TELEGRAM_DAILY_FILES_MB", Group: "Telegram", Label: "Telegram file uploads per 24 hours (MB)", Kind: Number, Default: "1000",

@@ -350,6 +350,7 @@
           <div class="wide"><input id="daily-update-metadata" type="checkbox"><label for="daily-update-metadata">Keep the Archive.org title and description up to date (new titles, transcripts, station name)</label></div>
           <div class="wide"><input id="daily-late-transcripts" type="checkbox"><label for="daily-late-transcripts">Add transcripts finished later to the day's item (public)</label><small>Transcripts can contain anything said on air, including personal data; they become public like the audio.</small></div>
           <div class="wide"><input id="daily-late-audio" type="checkbox"><label for="daily-late-audio">Add audio recovered later to the day's item as extra files (public)</label></div>
+          <div class="wide"><input id="daily-upload-clips" type="checkbox"><label for="daily-upload-clips">Also upload every finished clip of this station (public)</label><small>Clips go into the monthly item PREFIX-clips-YYYYMM; audio already uploaded with a day is not uploaded again.</small></div>
           <div class="wide"><input id="daily-skip-partial" type="checkbox"><label for="daily-skip-partial">Skip a day when Archive.org already holds all but less than 10% of it</label></div>
           <div class="wide"><input id="daily-rights" type="checkbox"><label for="daily-rights">I confirm that I have the right to publish this station's recordings publicly, including hourly parts, later additions and transcripts.</label></div>
         </div>
@@ -409,6 +410,33 @@
         <table><caption>Destination copies</caption>
           <thead><tr><th scope="col">Destination</th><th scope="col">Source</th><th scope="col">Remote name</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
           <tbody id="upload-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="uploads-section" aria-labelledby="uploads-heading">
+      <h2 id="uploads-heading">Uploads and Archive.org</h2>
+      <p>Where and how often each station uploads, the Archive.org queue and the failed uploads. Skipping a failed upload never deletes local files.</p>
+      <p id="uploads-account"></p>
+      <p id="uploads-account-actions" hidden><button type="button" id="uploads-pause">Pause Archive.org uploads</button> <button type="button" id="uploads-resume">Resume Archive.org uploads</button></p>
+      <p id="uploads-queue"></p>
+      <div class="table-wrap">
+        <table><caption>Uploaded data</caption>
+          <thead><tr><th scope="col">Destination</th><th scope="col">Today</th><th scope="col">Last 30 days</th></tr></thead>
+          <tbody id="uploads-bytes"></tbody>
+        </table>
+      </div>
+      <div class="table-wrap">
+        <table><caption>Uploads per station</caption>
+          <thead><tr><th scope="col">Station</th><th scope="col">Destinations</th><th scope="col">Frequency</th><th scope="col">Format and item prefix</th><th scope="col">Metadata and indexes</th><th scope="col">Deletion</th><th scope="col">Last upload</th><th scope="col">Next upload</th><th scope="col">Failures</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="uploads-stations"></tbody>
+        </table>
+      </div>
+      <h3>Recent Archive.org items</h3>
+      <ul id="uploads-recent"></ul>
+      <div class="table-wrap">
+        <table><caption>Failed uploads</caption>
+          <thead><tr><th scope="col">Kind</th><th scope="col">Target</th><th scope="col">Error</th><th scope="col">Time</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="uploads-failures"></tbody>
         </table>
       </div>
     </section>

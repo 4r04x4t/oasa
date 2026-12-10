@@ -130,6 +130,9 @@ type ArchiveSpec struct {
 	LateTranscripts bool   `json:"late_transcripts,omitempty"`
 	LateAudio       bool   `json:"late_audio,omitempty"`
 	SkipPartial     bool   `json:"skip_partial,omitempty"`
+	// UploadClips uploads finished clips to PREFIX-clips-YYYYMM; it needs
+	// upload.
+	UploadClips bool `json:"upload_clips,omitempty"`
 	// Disabled keeps the rule but turns it off; UploadIndexes (default
 	// true) uploads the day metadata files and the station index;
 	// RightsConfirmedAt keeps the recorded rights confirmation of an
@@ -378,7 +381,7 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 			DeleteAfterVerify: (a.Upload || len(a.Destinations) > 0) && !a.KeepDayFiles, DeleteRecordings: a.DeleteRecordings,
 			RightsConfirmedAt: confirmed, Destinations: append([]string{}, a.Destinations...), Period: a.Period, UpdateMetadata: a.UpdateMetadata,
 			UploadIndexes:   indexes,
-			LateTranscripts: a.LateTranscripts, LateAudio: a.LateAudio, SkipPartial: a.SkipPartial}
+			LateTranscripts: a.LateTranscripts, LateAudio: a.LateAudio, SkipPartial: a.SkipPartial, UploadClips: a.UploadClips}
 		if _, err := saveRule(ctx, tx, rule, now); err != nil {
 			return err
 		}

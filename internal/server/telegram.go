@@ -46,6 +46,14 @@ type TelegramCommands struct {
 	// /delete_day … remote (OASA_ARCHIVE_REMOTE_DELETE).
 	Manage              bool
 	ArchiveRemoteDelete bool
+	// App is the running server, for the upload overview and the
+	// Archive.org queue (/uploads, /ia…, /apply); nil turns them off.
+	App *Server
+	// AllowSecrets lets admins save the Archive.org keys with /ia_keys in
+	// a private chat (OASA_TELEGRAM_ALLOW_SECRETS).
+	AllowSecrets bool
+	// ApplyDelay is the wait before /apply restarts; 0 means 3 seconds.
+	ApplyDelay time.Duration
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -78,6 +86,13 @@ var helpLines = []string{
 	"/config - configuration export without secrets (admin, private chat)",
 	"/ops - archive management jobs (admin)",
 	"/delete_clip JOB, /delete_day ID DAY [remote], /delete_range ID START END - delete after /confirm (admin, when enabled)",
+	"/uploads - where and how often each station uploads",
+	"/stream ID - the station's stream URL",
+	"/ia, /ia_station ID - Archive.org account and queue, a station's upload rule (admin)",
+	"/ia_set ID KEY VALUE - change an upload rule: upload, period, format, prefix, destinations, indexes, clips (admin)",
+	"/ia_confirm_rights ID - confirm the right to publish before uploads start (admin)",
+	"/ia_pause, /ia_resume, /ia_retry JOB, /ia_skip JOB - Archive.org queue (admin)",
+	"/ia_keys ACCESS SECRET - save Archive.org keys (admin, private chat, when allowed); /apply - apply saved settings (admin)",
 }
 
 func (h *TelegramCommands) help() string {
@@ -106,6 +121,9 @@ func (h *TelegramCommands) HandleReply(ctx context.Context, tx *sql.Tx, update t
 		return h.metalog(ctx, tx, update)
 	case "config":
 		return h.configExport(ctx, tx, update)
+	case "uploads", "stream", "ia", "ia_station", "ia_set", "ia_confirm_rights", "ia_rights", "ia_pause", "ia_resume",
+		"ia_retry", "ia_skip", "ia_keys", "apply":
+		return h.uploadsCommand(ctx, tx, update)
 	}
 	text, err := h.handleText(ctx, tx, update)
 	return telegram.Reply{Text: text}, err

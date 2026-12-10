@@ -83,6 +83,7 @@ type config struct {
 	// Archive management: deleting files on Archive.org, and management
 	// from Telegram.
 	archiveRemoteDelete, telegramManage bool
+	telegramAllowSecrets                bool
 }
 
 func settings() (config, error) {
@@ -152,6 +153,9 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, err
 	}
 	if c.telegramManage, err = envBool(get, "OASA_TELEGRAM_MANAGE", false); err != nil {
+		return c, err
+	}
+	if c.telegramAllowSecrets, err = envBool(get, "OASA_TELEGRAM_ALLOW_SECRETS", false); err != nil {
 		return c, err
 	}
 	if c.minFree, err = server.ParseMinFree(get("OASA_DISK_MIN_FREE")); err != nil {
@@ -852,7 +856,8 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 				Transcribers: app.Transcribers, FileLimit: cfg.telegramFileLimit, DailyBudget: cfg.telegramDailyFiles,
 				Downloads: cfg.telegramDownloads, Destinations: destinationNames,
 				Backups: func() bool { return app.Backups != nil }, Offload: func() bool { return app.Offload != nil },
-				Manage: cfg.telegramManage, ArchiveRemoteDelete: cfg.archiveRemoteDelete}, Sender: client}
+				Manage: cfg.telegramManage, ArchiveRemoteDelete: cfg.archiveRemoteDelete,
+				App: app, AllowSecrets: cfg.telegramAllowSecrets}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {

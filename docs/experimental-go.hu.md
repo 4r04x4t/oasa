@@ -1561,6 +1561,100 @@ kiszolgáló engedi a meglévő fájlra való átnevezést. Az Archive.org index
 a valódi szolgáltatással nem próbáltuk ki; a többi Archive.org kódhoz
 hasonlóan csak utánzatokkal teszteltük.
 
+### Feltöltési áttekintés
+
+A „Feltöltések és Archive.org” szakasz (és a `GET /api/uploads/overview`)
+megmutatja, hová és milyen gyakran tölt fel az egyes állomás. Minden
+bejelentkezett felhasználó látja a csak olvasható áttekintést; az adminok a
+fiók részleteit is látják, és műveleteket is végezhetnek.
+
+- **Állomásonként:** a célhelyek (Archive.org, S3, FTP vagy „csak helyben”),
+  a gyakoriság (naponta, a beállított késleltetéssel az UTC-nap vége után;
+  óránként, az órás késleltetéssel minden óra után; részletek automatikus
+  feltöltése), a formátum és az elem-előtag, a leírás-, metaadat- és
+  indexfeltöltés, a törlési szabály, az utolsó ellenőrzött feltöltés, a
+  következő ütemezett feltöltés és a hibák száma. A következő feltöltés a
+  periódusból, a késleltetésből és a sor ütemezéséből adódik: ha a sor csak
+  később tölthet fel, az az időpont látszik „ütemezés” jelöléssel; szüneteltetett
+  sornál „szünetel”. A Szerkesztés gomb az állomás napi archív szabályát
+  nyitja meg.
+- **Sor:** várakozó, feltöltés alatti, ellenőrzésre váró (`staged`),
+  ellenőrizetlen (`uncertain`, egy megszakadt feltöltés kimenete ismeretlen)
+  és sikertelen feladatok; a következő engedélyezett feltöltés és oka; a mai
+  fájlok az `OASA_ARCHIVE_DAILY_FILE_CAP` korláthoz képest; és célhelyenként
+  a ma és az utolsó 30 napban elküldött adatmennyiség (az Archive.org-nál
+  minden elküldött PUT számít, S3-nál és FTP-nél az ellenőrzött másolatok).
+- **Fiók (adminok):** be vannak-e állítva az Archive.org kulcsok (az értékük
+  sosem), vár-e alkalmazásra mentett beállítás, az utolsó `check_limit`
+  eredménye (a korláton belül, felette, vagy sikertelen ellenőrzés; csak a
+  memóriában van, újraindítás után a következő feltöltésig üres), a
+  beállított privát másolati célhelyek, valamint Szüneteltetés/Folytatás. Az
+  admin által kért szünet addig tart, amíg egy admin folytatja, akkor is, ha a
+  kulcsok változnak; az elutasított kulcsok miatti szünet továbbra is
+  magától véget ér a kulcsok cseréjekor.
+- **Legutóbbi elemek** hivatkozással: `https://archive.org/details/<elem>`.
+- **Hibák** (részletek, szegmensek, napi fájlok, indexfájlok és privát
+  másolatok) Újra és Kihagyás gombbal (`POST /api/uploads/jobs/ID/retry|skip`).
+  Az Újra sosem tölti fel újra az ellenőrzött tartalmat; napi fájlnál a nap
+  sikertelen fájljait próbálja újra, mint a napi archívum Újra gombja. A
+  Kihagyás kihagyottnak jelöli a feladatot, és sosem töröl helyi adatot; a
+  kihagyott fájlú nap felvételei sosem törlődnek automatikusan, a kihagyott
+  privát másolat pedig sikertelen marad (így sosem enged helyi törlést), de
+  kikerül a listából.
+
+Az állomáslista ugyanezt jelvényként mutatja, például „Archive.org · naponta”
+vagy „S3 + Archive.org · óránként”, és minden állomásnál és kiegészítő
+streamnél van egy **Stream URL másolása** gomb. A vágólap API-val másol; ahol
+a böngésző ezt nem engedi (sima HTTP nem helyi címen), a címet kijelölve, csak
+olvasható mezőben mutatja, Ctrl+C-vel másolható. A `GET /api/stations`
+végponthoz hasonlóan minden bejelentkezett felhasználó használhatja.
+
+**Részletek.** Az Archive.org feltöltést végző napi szabály az állomás minden
+elkészült részletét is feltöltheti („Az állomás minden elkészült részletének
+feltöltése is”, `upload_clips` az `OASA_STATIONS` értékében és a beállítások
+exportjában). A részletek ugyanazon az ütemezett soron át a nyilvános havi
+`PREFIX-clips-YYYYMM` elembe kerülnek; az a részlet, amelynek hangja már egy
+ellenőrzött napi elemben van, nem kerül fel újra. Az Archive.org feltöltés
+kikapcsolása a részletek feltöltését is kikapcsolja.
+
+**Telegram.** A `/uploads` (minden engedélyezett felhasználó) felsorolja az
+állomások célhelyeit és gyakoriságát, a sort és a következő engedélyezett
+feltöltést, a fiók részletei nélkül. A `/stream ID` (minden engedélyezett
+felhasználó) kódként formázva küldi el a stream URL-t. Admin parancsok:
+
+- `/ia`: fiók és sor állapota, elküldött adatmennyiség és a legutóbbi hibák;
+- `/ia_station ID`: az állomás szabálya;
+- `/ia_set ID KULCS ÉRTÉK`, ahol a KULCS `upload` (on|off), `period`
+  (day|hour), `format` (auto|original|flac), `prefix`, `destinations` (az
+  `ia`, `s3`, `ftp` vesszővel elválasztott listája, vagy `none`), `indexes`
+  (on|off) vagy `clips` (on|off). A feltöltés bekapcsolásához (a
+  `destinations ia` és a `clips on` esetén is) előbb `/ia_confirm_rights ID`
+  szükséges: ez a nyilvános feltöltésre figyelmeztet, és egy „Megerősítem”
+  gombot küld, amely 5 percig, csak a kérő adminnak és csak abban a chatben
+  érvényes; megnyomása elmenti a jog megerősítését és bekapcsolja a
+  feltöltést (a szabályhoz elem-előtag kell). Törlési beállítás Telegramból
+  nem kapcsolható be; a válasz a webes felületre irányít, ahol jelszó kell.
+- `/ia_pause`, `/ia_resume`, `/ia_retry FELADAT`, `/ia_skip FELADAT` (a
+  feladatazonosítókat az `/ia` mutatja);
+- `/ia_keys HOZZÁFÉRÉSI TITKOS`: csak adminnal folytatott privát chatben, és
+  csak ha az `OASA_TELEGRAM_ALLOW_SECRETS` be van kapcsolva (érzékeny,
+  alapból ki). A bot előbb törli az üzenetet, majd ugyanazzal az
+  ellenőrzéssel webes beállításként menti a kulcsokat, törli őket a
+  bejövő sorából, és „mentve; alkalmazás után használható” választ ad; a
+  kulcsokat sosem ismétli meg és nem naplózza. Ha a beállítás ki van
+  kapcsolva, vagy csoportban, az üzenetet akkor is törli, és elmagyarázza,
+  hogyan állíthatók be a kulcsok a webes felületen. Nem admin `/ia_keys`
+  üzenetét a bot tárolás előtt elutasítja, így nem is törli. A kulcsok így
+  is áthaladnak a Telegram szerverein; inkább a webes felületet használja.
+- `/apply`: alkalmazza a mentett beállításokat, és az Alkalmazás gombhoz
+  hasonlóan újraindítja a workert (csak ha van várakozó változás).
+
+Korlátok: az áttekintés ugyanazt a helyi állapotot olvassa, mint az
+Archive.org kód többi része; a valódi Archive.org és Telegram szolgáltatással
+semmit nem próbáltunk ki (csak utánzatokkal, a `deleteMessage` hívást és a
+`/stream` kódformázását is beleértve). A Telegram megtagadhatja az üzenet
+törlését (például 48 óra után); ezt a hibát az üzenet nélkül naplózzuk.
+
 ## Privát másolatok: S3 és FTP
 
 Az OASA a napi archívum fájljairól, a részletekről és a lezárt szegmensekről

@@ -126,6 +126,10 @@ var addedColumns = []struct{ table, column, ddl string }{
 	// archive-management: a day title set by an admin; renderDay and the
 	// Archive.org metadata use it instead of the generated title.
 	{"go_daily_archive_days", "title_override", "TEXT NOT NULL DEFAULT ''"},
+	// archiveorg-dashboard: bytes sent per Archive.org PUT (uploaded today
+	// and in the last 30 days) and the automatic upload of finished clips.
+	{"go_archive_puts", "size_bytes", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_daily_archive_rules", "upload_clips", "INTEGER NOT NULL DEFAULT 0 CHECK(upload_clips IN (0,1))"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
@@ -398,6 +402,10 @@ CREATE INDEX IF NOT EXISTS idx_go_archive_puts_at ON go_archive_puts(sent_at);
 CREATE TABLE IF NOT EXISTS go_archive_queue_state (
   id INTEGER PRIMARY KEY CHECK(id=1), paused_reason TEXT NOT NULL DEFAULT '', paused_at TEXT NOT NULL DEFAULT '',
   key_fingerprint TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_telegram_rights_requests (
+  station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE, user_id INTEGER NOT NULL,
+  chat_id INTEGER NOT NULL, requested_at TEXT NOT NULL, PRIMARY KEY(station_id,user_id)
 );
 CREATE TABLE IF NOT EXISTS go_station_streams (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,

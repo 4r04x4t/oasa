@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Uploads and Archive.org dashboard (`GET /api/uploads/overview`): per
+  station where (Archive.org, S3, FTP or local only) and how often (daily
+  after the grace delay, hourly, clips) it uploads, with format, item
+  prefix, metadata and index uploads, deletion policy, last and next upload
+  and failures, and an Edit button for the daily rule; the Archive.org
+  queue (waiting, uploading, waiting for verification, unverified, failed),
+  the next allowed upload and why, today's files against the cap, bytes
+  sent today and in 30 days per destination, recent items with links, and
+  failures with Retry and Skip (`POST /api/uploads/jobs/ID/retry|skip`;
+  skipping never deletes local data). Admins also see whether the keys are
+  set, the last `check_limit` result and the destinations, and can pause and
+  resume Archive.org uploads (`POST /api/archiveorg/pause`).
+- Station list: a badge such as "S3 + Archive.org · hourly" and a "Copy
+  stream URL" button on every station and extra stream (falls back to a
+  selected read-only field without the clipboard API).
+- Daily rules can upload every finished clip of the station to the monthly
+  public item `PREFIX-clips-YYYYMM` (`upload_clips`, also in
+  `OASA_STATIONS` and the configuration export).
+- Telegram: `/uploads` and `/stream ID` for allowed users; `/ia`,
+  `/ia_station ID`, `/ia_set ID KEY VALUE` (upload, period, format, prefix,
+  destinations, indexes, clips; deletion options only in the web
+  interface), `/ia_confirm_rights ID` with an "I confirm" button valid for
+  5 minutes for the same admin, `/ia_pause`, `/ia_resume`, `/ia_retry JOB`,
+  `/ia_skip JOB`, `/apply` and, with the new sensitive setting
+  `OASA_TELEGRAM_ALLOW_SECRETS` (off by default), `/ia_keys ACCESS SECRET`
+  in a private chat: the bot deletes the message first and never repeats
+  the keys.
 - Archive management: rename clips (title, download name), daily archive
   titles (also on Archive.org) and stations (name, identifier and folder);
   delete clips, days (optionally their Archive.org files,
@@ -609,6 +636,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   unknown, ignores title overrides, does not run unfinished jobs, and
   starts stations left in maintenance; finish or cancel running jobs before a
   downgrade.
+  The uploads dashboard adds the table `go_telegram_rights_requests`
+  (created at startup) and the columns `go_archive_puts.size_bytes` and
+  `go_daily_archive_rules.upload_clips` (added at startup, 0); the Telegram
+  inbox gains `go_telegram_inbox.delete_message_id`. No existing row is
+  changed. An older binary ignores them: it does not upload clips
+  automatically, and it treats a manual Archive.org pause like a pause after
+  rejected keys, which ends when the keys change.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

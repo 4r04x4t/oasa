@@ -69,6 +69,23 @@ func (c *Client) SendMessageWithButtons(ctx context.Context, chatID int64, text 
 		"reply_markup": map[string]any{"inline_keyboard": buttons}})
 }
 
+// SendMessageWithEntities sends a message with formatted parts (no parse
+// mode, so the text is never interpreted as markup).
+func (c *Client) SendMessageWithEntities(ctx context.Context, chatID int64, text string, entities []MessageEntity) error {
+	if chatID == 0 || text == "" || len(text) > 4096 || len(entities) > 10 {
+		return errors.New("invalid Telegram message")
+	}
+	return c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": text, "entities": entities})
+}
+
+// DeleteMessage deletes a message in a chat.
+func (c *Client) DeleteMessage(ctx context.Context, chatID, messageID int64) error {
+	if chatID == 0 || messageID <= 0 {
+		return errors.New("invalid Telegram message")
+	}
+	return c.call(ctx, "deleteMessage", map[string]any{"chat_id": chatID, "message_id": messageID})
+}
+
 func (c *Client) AnswerCallback(ctx context.Context, callbackID string) error {
 	if callbackID == "" || len(callbackID) > 256 {
 		return errors.New("invalid Telegram callback ID")

@@ -1502,6 +1502,95 @@ over an existing file. The Archive.org index item has not been tried against
 the real service; it was tested only with fakes, like the rest of the
 Archive.org code.
 
+### Uploads dashboard
+
+The "Uploads and Archive.org" section (also `GET /api/uploads/overview`)
+answers where and how often each station uploads. Every logged-in user sees
+the read-only overview; admins also see the account details and can act.
+
+- **Per station:** the destinations (Archive.org, S3, FTP, or "local only"),
+  the frequency (daily, the configured delay after the UTC day ends; hourly,
+  the hourly delay after each hour; clips uploaded automatically), the
+  format and item prefix, description, metadata and index uploads, the
+  deletion policy, the last verified upload, the next scheduled upload and
+  the number of failures. The next upload is computed from the period, the
+  delay and the queue's pacing: when the queue may not upload before a later
+  time, that time is shown with "pacing"; while the queue is paused,
+  "paused". Edit opens the daily archive rule form for the station.
+- **Queue:** waiting, uploading, waiting for verification (`staged`),
+  unverified (`uncertain`, the outcome of an interrupted upload is unknown)
+  and failed jobs; the next allowed upload and its reason (minimum interval,
+  spacing per item, slow down, busy, daily file cap, paused); today's files
+  against `OASA_ARCHIVE_DAILY_FILE_CAP`; and the bytes sent today and in the
+  last 30 days per destination (Archive.org counts every PUT that was sent,
+  S3 and FTP count verified copies).
+- **Account (admins):** whether the Archive.org keys are set (never the
+  values), whether saved settings wait to be applied, the last `check_limit`
+  result (within the limit, over it, or the check failed; kept in memory, so
+  empty after a restart until the next upload), the configured private copy
+  destinations, and Pause/Resume. A pause by an admin lasts until an admin
+  resumes, also when the keys change; a pause after rejected keys still ends
+  by itself when the keys change.
+- **Recent items** link to `https://archive.org/details/<item>`.
+- **Failures** (clips, segments, day files, index files and private copies)
+  have Retry and Skip (`POST /api/uploads/jobs/ID/retry|skip`). Retry never
+  re-uploads what is verified; for a day file it retries the day's failed
+  files like the daily archive's Retry. Skip marks the job skipped and never
+  deletes local data; a day with a skipped file never deletes its recordings
+  automatically, and a skipped private copy stays failed (so it never allows
+  a local deletion) but leaves the list.
+
+The station list shows the same information as a badge, for example
+"Archive.org · daily" or "S3 + Archive.org · hourly", and every station and
+extra stream has a **Copy stream URL** button. It copies with the clipboard
+API; where the browser does not allow that (plain HTTP on a non-loopback
+address), it shows the address selected in a read-only field to copy with
+Ctrl+C. Like `GET /api/stations`, it is available to every logged-in user.
+
+**Clips.** A daily rule with Archive.org uploading can also upload every
+finished clip of the station ("Also upload every finished clip",
+`upload_clips` in `OASA_STATIONS` and the configuration export). Clips go
+into the public monthly item `PREFIX-clips-YYYYMM` through the same paced
+queue; a clip whose audio is already in a verified day item is not
+uploaded again. Turning Archive.org uploading off turns clip uploads off.
+
+**Telegram.** `/uploads` (every allowed user) lists each station's
+destinations and frequency, the queue and the next allowed upload, without
+account details. `/stream ID` (every allowed user) replies with the stream
+URL formatted as code. Admin commands:
+
+- `/ia`: account and queue status, bytes sent and the latest failures;
+- `/ia_station ID`: the station's rule;
+- `/ia_set ID KEY VALUE` with KEY `upload` (on|off), `period` (day|hour),
+  `format` (auto|original|flac), `prefix`, `destinations` (a comma list of
+  `ia`, `s3`, `ftp`, or `none`), `indexes` (on|off) or `clips` (on|off).
+  Turning uploading on (also with `destinations ia` or `clips on`) needs
+  `/ia_confirm_rights ID` first: it replies with the public-upload warning
+  and an "I confirm" button that is valid for 5 minutes, only for the admin
+  who asked and only in that chat; tapping it stores the rights confirmation
+  and turns uploading on (the rule needs an item prefix). Deletion options
+  cannot be turned on from Telegram; the reply points to the web interface,
+  where the password is required.
+- `/ia_pause`, `/ia_resume`, `/ia_retry JOB`, `/ia_skip JOB` (job IDs are
+  shown by `/ia`);
+- `/ia_keys ACCESS SECRET`: only in a private chat with an admin and only
+  when `OASA_TELEGRAM_ALLOW_SECRETS` is on (sensitive, off by default). The
+  bot first deletes the message, then saves the keys as web settings through
+  the same validation, clears them from its inbox and replies "saved; apply
+  to use"; it never echoes or logs them. When the setting is off, or in a
+  group, the message is still deleted and the reply explains how to set the
+  keys in the web interface. A non-admin's `/ia_keys` is refused before it
+  is stored, so the bot does not delete it. The keys still travel through
+  Telegram's servers; prefer the web interface.
+- `/apply`: applies saved settings, restarting the worker like the Apply
+  button (only when changes are waiting).
+
+Limitations: the dashboard reads the same local state as the rest of the
+Archive.org code; nothing here was tried against the real Archive.org or
+Telegram services (only fakes, including `deleteMessage` and the code
+formatting of `/stream`). Telegram may refuse to delete a message (for
+example after 48 hours); the failure is logged without the message.
+
 ## Private copies: S3 and FTP
 
 OASA can keep **private** copies of daily archive files, clips and finalized

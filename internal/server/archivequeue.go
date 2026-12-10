@@ -48,7 +48,16 @@ type archiveQueueMemory struct {
 	searchLogged      bool
 	lastMetadataWrite time.Time
 	lastUpdateScan    time.Time
+	// lastLimit is the last check_limit call: when, whether Archive.org
+	// reported the account over its limit, and whether the call failed.
+	lastLimitAt     time.Time
+	lastLimitOver   bool
+	lastLimitFailed bool
 }
+
+// manualPause is the paused_reason of a pause requested by an admin; it
+// lasts until an admin resumes, also when the keys change.
+const manualPause = "Paused by an administrator"
 
 type cachedItem struct {
 	at   time.Time
@@ -83,14 +92,17 @@ func (s *Server) archiveQueueState(ctx context.Context) map[string]any {
 	s.archiveState.mu.Lock()
 	next, reason := s.archiveState.nextAllowed, s.archiveState.reason
 	s.archiveState.mu.Unlock()
-	if paused, _ := s.archivePaused(ctx); paused {
+	if paused, why := s.archivePaused(ctx); paused {
 		reason = "paused_auth"
+		if why == manualPause {
+			reason = "paused_manual"
+		}
 	}
 	if reason == "" {
 		reason = "idle"
 	}
 	state := map[string]any{"reason": reason, "next_allowed_at": ""}
-	if !next.IsZero() && reason != "idle" && reason != "paused_auth" {
+	if !next.IsZero() && reason != "idle" && reason != "paused_auth" && reason != "paused_manual" {
 		state["next_allowed_at"] = next.UTC().Format(time.RFC3339)
 	}
 	var today int
@@ -143,7 +155,7 @@ func (s *Server) archivePaused(ctx context.Context) (bool, string) {
 	if err != nil || reason == "" {
 		return false, ""
 	}
-	if fingerprint != s.ArchiveKeyFingerprint {
+	if fingerprint != s.ArchiveKeyFingerprint && reason != manualPause {
 		_, _ = s.DB.ExecContext(ctx, `UPDATE go_archive_queue_state SET paused_reason='',paused_at='',updated_at=? WHERE id=1`, copyStamp(s.clock()))
 		return false, ""
 	}
@@ -160,12 +172,37 @@ func (s *Server) pauseArchiveQueue(ctx context.Context, reason string) error {
 }
 
 func (s *Server) resumeArchiveQueue(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.DB.ExecContext(r.Context(), `UPDATE go_archive_queue_state SET paused_reason='',paused_at='',updated_at=? WHERE id=1`,
-		copyStamp(s.clock())); err != nil {
+	if err := resumeArchiveQueueWith(r.Context(), s.DB, s.clock()); err != nil {
 		failure(w, http.StatusInternalServerError, "The upload queue cannot be changed")
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "resumed"})
+}
+
+// resumeArchiveQueueWith ends any pause of the Archive.org queue.
+func resumeArchiveQueueWith(ctx context.Context, exec sqlExecer, now time.Time) error {
+	_, err := exec.ExecContext(ctx, `UPDATE go_archive_queue_state SET paused_reason='',paused_at='',updated_at=? WHERE id=1`, copyStamp(now))
+	return err
+}
+
+// pauseArchiveQueueWith pauses the Archive.org queue until an admin
+// resumes it. Uploads already running finish.
+func pauseArchiveQueueWith(ctx context.Context, exec sqlExecer, now time.Time, fingerprint string) error {
+	stamp := copyStamp(now)
+	_, err := exec.ExecContext(ctx, `INSERT INTO go_archive_queue_state(id,paused_reason,paused_at,key_fingerprint,updated_at) VALUES(1,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET paused_reason=excluded.paused_reason,paused_at=excluded.paused_at,
+		key_fingerprint=excluded.key_fingerprint,updated_at=excluded.updated_at`, manualPause, stamp, fingerprint, stamp)
+	return err
+}
+
+// pauseArchiveQueueRequest is POST /api/archiveorg/pause.
+func (s *Server) pauseArchiveQueueRequest(w http.ResponseWriter, r *http.Request) {
+	if err := pauseArchiveQueueWith(r.Context(), s.DB, s.clock(), s.ArchiveKeyFingerprint); err != nil {
+		failure(w, http.StatusInternalServerError, "The upload queue cannot be changed")
+		return
+	}
+	log.Printf("Archive.org queue paused by an administrator")
+	jsonResponse(w, http.StatusOK, map[string]string{"status": "paused"})
 }
 
 // archiveJobAction retries a failed or unverified clip upload, or skips a
@@ -394,6 +431,9 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	// check_limit before every PUT; a failed check counts as over the
 	// limit (fail closed), but after an hour the PUT is tried anyway.
 	over, limitErr := s.Archive.CheckLimit(ctx, c.item)
+	mem.mu.Lock()
+	mem.lastLimitAt, mem.lastLimitOver, mem.lastLimitFailed = now, over, limitErr != nil
+	mem.mu.Unlock()
 	if over || limitErr != nil {
 		mem.mu.Lock()
 		if mem.limitSince.IsZero() {
@@ -439,7 +479,8 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_archive_puts(item_id,filename,sent_at) VALUES(?,?,?)`, c.item, c.name, copyStamp(now)); err != nil {
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_archive_puts(item_id,filename,sent_at,size_bytes) VALUES(?,?,?,?)`, c.item, c.name, copyStamp(now),
+		src.Size); err != nil {
 		return false, err
 	}
 	s.archiveState.mu.Lock()

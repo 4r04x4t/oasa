@@ -115,10 +115,10 @@ func exportRule(ctx context.Context, db rowQuerier, station int64) (*ArchiveSpec
 	var enabled, deleteAfter, indexes bool
 	var destinations string
 	err := db.QueryRowContext(ctx, `SELECT enabled,upload,item_prefix,format,first_day,delete_after_verify,rights_confirmed_at,
-		delete_recordings,destinations,period,update_metadata,late_transcripts,late_audio,skip_partial,upload_indexes
+		delete_recordings,destinations,period,update_metadata,late_transcripts,late_audio,skip_partial,upload_indexes,upload_clips
 		FROM go_daily_archive_rules WHERE station_id=?`, station).Scan(&enabled, &a.Upload, &a.ItemPrefix, &a.Format, &a.FirstDay,
 		&deleteAfter, &a.RightsConfirmedAt, &a.DeleteRecordings, &destinations, &a.Period, &a.UpdateMetadata, &a.LateTranscripts,
-		&a.LateAudio, &a.SkipPartial, &indexes)
+		&a.LateAudio, &a.SkipPartial, &indexes, &a.UploadClips)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

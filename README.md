@@ -79,6 +79,12 @@ systems or architectures has not been verified.
   tags in FLAC/MP3 files, and each station an archive index (JSON, CSV,
   HTML). Details: [daily archive](docs/experimental-go.md#daily-archive) and
   [archive indexes](docs/experimental-go.md#archive-indexes).
+- Uploads dashboard: where (Archive.org, S3, FTP or local only) and how
+  often each station uploads, the Archive.org queue and pacing, bytes sent,
+  recent items and failures with Retry and Skip, clip auto-upload, a "Copy
+  stream URL" button, and Telegram `/uploads`, `/stream` and `/ia…`
+  commands. Details:
+  [uploads dashboard](docs/experimental-go.md#uploads-dashboard).
 - Private copies to S3-compatible storage (AWS S3, Cloudflare R2,
   DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) or
   FTP/FTPS, verified before any local deletion. Details:

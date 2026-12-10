@@ -359,6 +359,9 @@ func (s *Server) processNextExport(ctx context.Context) error {
 			return s.failExport(id, errors.New("existing export does not match the saved fingerprint"))
 		}
 		_, err = s.DB.ExecContext(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", size, id)
+		if err == nil {
+			s.autoUploadClip(ctx, id)
+		}
 		return err
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -408,6 +411,9 @@ func (s *Server) processNextExport(ctx context.Context) error {
 		return s.failExport(id, err)
 	}
 	_, err = s.DB.ExecContext(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", info.Size(), id)
+	if err == nil {
+		s.autoUploadClip(ctx, id)
+	}
 	return err
 }
 

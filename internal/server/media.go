@@ -19,6 +19,15 @@ import (
 )
 
 func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
+	rules, err := s.dailyRules(r.Context(), s.DB)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The stations cannot be read")
+		return
+	}
+	ruleOf := make(map[int64]dailyRule, len(rules))
+	for _, rule := range rules {
+		ruleOf[rule.StationID] = rule
+	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
 		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
 		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,''),
@@ -82,7 +91,7 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 			"timezone": displayZoneName(zone), "location": locationJSON(place, country, latitude, longitude),
 			"capture": capture, "metadata_log": logFormat, "title_order": order, "title_ignore": parseIgnoreList(ignore),
 			"is_running": state != "stopped" && state != "failed" && state != "unavailable", "metadata_source": metadataSource,
-			"maintenance_op": nil}
+			"maintenance_op": nil, "uploads": uploadBadge(ruleOf[id])}
 		if maintenanceOp != "" {
 			station["maintenance_op"] = maintenanceOp
 			station["maintenance_phase"] = maintenancePhase

@@ -283,6 +283,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.dailyDayAction(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/resolve") && r.Method == http.MethodPost:
 		s.resolveDayFile(w, r)
+	case r.URL.Path == "/api/uploads/overview" && r.Method == http.MethodGet:
+		s.uploadsOverviewRequest(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/uploads/jobs/") && r.Method == http.MethodPost:
+		s.uploadJobRequest(w, r, user)
+	case r.URL.Path == "/api/archiveorg/pause" && r.Method == http.MethodPost:
+		s.pauseArchiveQueueRequest(w, r)
 	case r.URL.Path == "/api/archiveorg/resume" && r.Method == http.MethodPost:
 		s.resumeArchiveQueue(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/archiveorg/jobs/") && r.Method == http.MethodPost:

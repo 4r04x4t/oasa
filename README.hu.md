@@ -83,6 +83,12 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   archívumindex (JSON, CSV, HTML) is készül. Részletek:
   [napi archívum](docs/experimental-go.hu.md#napi-archívum) és
   [archívumindexek](docs/experimental-go.hu.md#archívumindexek).
+- Feltöltési áttekintés: hová (Archive.org, S3, FTP vagy csak helyben) és
+  milyen gyakran tölt fel az egyes állomás, az Archive.org sor és ütemezés,
+  az elküldött adatmennyiség, a legutóbbi elemek és a hibák Újra és Kihagyás
+  gombbal, a részletek automatikus feltöltése, „Stream URL másolása” gomb,
+  valamint Telegram `/uploads`, `/stream` és `/ia…` parancsok. Részletek:
+  [feltöltési áttekintés](docs/experimental-go.hu.md#feltöltési-áttekintés).
 - Privát másolatok S3-kompatibilis tárolóba (AWS S3, Cloudflare R2,
   DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) vagy
   FTP/FTPS kiszolgálóra, bármilyen helyi törlés előtt igazolva. Részletek:
