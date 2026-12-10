@@ -161,6 +161,10 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 		return err
 	}
 	rows, manifestErr := readManifest(dir)
+	removed, err := retentionRemoved(ctx, db, dir)
+	if err != nil {
+		return err
+	}
 	var failures []error
 	indexed := false
 	for _, row := range rows {
@@ -170,7 +174,7 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 		startOffset := time.Duration(row.start * float64(time.Second))
 		duration := time.Duration((row.end - row.start) * float64(time.Second))
 		path := filepath.Join(dir, row.name)
-		if seen[row.name] {
+		if seen[row.name] || removed[row.name] {
 			continue
 		}
 		if err := syncFile(path); err != nil {
@@ -196,6 +200,46 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 		}
 	}
 	return errors.Join(append(failures, manifestErr)...)
+}
+
+// retentionRemoved returns the names of files in dir that retention has
+// deleted, so that recovery neither reports them missing nor indexes a file
+// whose removal was interrupted. Databases without the retention table (only
+// minimal test schemas) have none.
+func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]bool, error) {
+	var tables int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='go_retention_deletions'`).Scan(&tables); err != nil {
+		return nil, err
+	}
+	if tables == 0 {
+		return nil, nil
+	}
+	dirs := []string{filepath.Clean(dir)}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil && resolved != dirs[0] {
+		dirs = append(dirs, resolved)
+	}
+	removed := make(map[string]bool)
+	for _, d := range dirs {
+		prefix := d + string(filepath.Separator)
+		rows, err := db.QueryContext(ctx, `SELECT filepath FROM go_retention_deletions WHERE substr(filepath,1,?)=?`, len(prefix), prefix)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var path string
+			if err := rows.Scan(&path); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if filepath.Dir(path) == d {
+				removed[filepath.Base(path)] = true
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return nil, err
+		}
+	}
+	return removed, nil
 }
 
 func markFinalized(ctx context.Context, db *sql.DB, stationID int64, path string) error {

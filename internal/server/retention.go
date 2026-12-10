@@ -1,0 +1,496 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"onlineaudiostreamarchiver/internal/archive"
+)
+
+// retentionBatch bounds how many segment rows one transaction deletes.
+const retentionBatch = 500
+
+type rowQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+type retentionCandidate struct {
+	id       int64
+	stored   string
+	path     string
+	start    time.Time
+	end      time.Time
+	size     int64
+	salvaged bool
+}
+
+// StationRetention describes what retention would delete for one station.
+// Disabled stations get the same preview so operators can review a policy
+// before enabling it.
+type StationRetention struct {
+	StationID      int64      `json:"station_id"`
+	Name           string     `json:"name"`
+	Enabled        bool       `json:"enabled"`
+	KeepDays       int64      `json:"keep_days"`
+	Cutoff         *time.Time `json:"cutoff,omitempty"`
+	Candidates     int        `json:"candidates"`
+	CandidateBytes int64      `json:"candidate_bytes"`
+	OldestStart    *time.Time `json:"oldest_start,omitempty"`
+	NewestEnd      *time.Time `json:"newest_end,omitempty"`
+	Protected      int        `json:"protected"`
+	ProtectedBytes int64      `json:"protected_bytes"`
+	MissingFiles   int        `json:"missing_files"`
+	Skipped        int        `json:"skipped"`
+	candidates     []retentionCandidate
+}
+
+type retentionPass struct {
+	At         time.Time `json:"at"`
+	Mode       string    `json:"mode"`
+	Deleted    int       `json:"deleted"`
+	FreedBytes int64     `json:"freed_bytes"`
+	Failed     bool      `json:"failed"`
+}
+
+type timeRange struct{ start, end time.Time }
+
+type retentionProtections struct {
+	published map[int64]bool
+	ranges    []timeRange
+}
+
+func (p retentionProtections) protects(c retentionCandidate) bool {
+	if p.published[c.id] {
+		return true
+	}
+	for _, r := range p.ranges {
+		if c.start.Before(r.end) && c.end.After(r.start) {
+			return true
+		}
+	}
+	return false
+}
+
+func tableExists(ctx context.Context, q rowQuerier, name string) (bool, error) {
+	var count int
+	err := q.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, name).Scan(&count)
+	return count > 0, err
+}
+
+func scanRanges(rows *sql.Rows, ranges []timeRange) ([]timeRange, error) {
+	defer rows.Close()
+	for rows.Next() {
+		var startText, endText string
+		if err := rows.Scan(&startText, &endText); err != nil {
+			return nil, err
+		}
+		start, okStart := parseStoredTime(startText)
+		end, okEnd := parseStoredTime(endText)
+		if !okStart || !okEnd {
+			// An unreadable range protects the whole station rather than nothing.
+			return nil, fmt.Errorf("unreadable job range %q-%q", startText, endText)
+		}
+		ranges = append(ranges, timeRange{start, end})
+	}
+	return ranges, rows.Err()
+}
+
+// loadProtections returns segments retention must keep: segments that have
+// any Archive.org segment job, and time ranges still needed by unfinished
+// export or transcript jobs. The transcript table is optional so this works
+// with and without the transcription feature.
+func loadProtections(ctx context.Context, q rowQuerier, stationID int64) (retentionProtections, error) {
+	p := retentionProtections{published: make(map[int64]bool)}
+	rows, err := q.QueryContext(ctx, `SELECT segment_id FROM go_archive_segment_jobs`)
+	if err != nil {
+		return p, err
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return p, err
+		}
+		p.published[id] = true
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return p, err
+	}
+	rows, err = q.QueryContext(ctx, `SELECT start_time,end_time FROM export_jobs
+		WHERE station_id=? AND id LIKE 'go-%' AND status IN ('pending','running')`, stationID)
+	if err != nil {
+		return p, err
+	}
+	if p.ranges, err = scanRanges(rows, p.ranges); err != nil {
+		return p, err
+	}
+	transcripts, err := tableExists(ctx, q, "go_transcript_jobs")
+	if err != nil || !transcripts {
+		return p, err
+	}
+	rows, err = q.QueryContext(ctx, `SELECT start_time,end_time FROM go_transcript_jobs
+		WHERE station_id=? AND status NOT IN ('completed','failed')`, stationID)
+	if err != nil {
+		return p, err
+	}
+	p.ranges, err = scanRanges(rows, p.ranges)
+	return p, err
+}
+
+// RetentionPlan computes, for every station, the segments a retention pass
+// would delete now. It reads only indexed rows and never changes anything.
+func (s *Server) RetentionPlan(ctx context.Context) ([]StationRetention, error) {
+	if s.Recordings == "" {
+		return nil, errors.New("recordings directory is not configured")
+	}
+	now := s.clock()
+	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,s.name,s.retention_days,p.station_id IS NOT NULL
+		FROM stations s LEFT JOIN go_retention_policies p ON p.station_id=s.id ORDER BY s.id`)
+	if err != nil {
+		return nil, err
+	}
+	var plan []StationRetention
+	for rows.Next() {
+		var station StationRetention
+		var days sql.NullInt64
+		if err := rows.Scan(&station.StationID, &station.Name, &days, &station.Enabled); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		station.KeepDays = days.Int64
+		plan = append(plan, station)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for i := range plan {
+		if err := s.planStation(ctx, now, &plan[i]); err != nil {
+			return nil, fmt.Errorf("station %d: %w", plan[i].StationID, err)
+		}
+	}
+	return plan, nil
+}
+
+func (s *Server) planStation(ctx context.Context, now time.Time, station *StationRetention) error {
+	if station.KeepDays < 1 || station.KeepDays > 3650 {
+		// Invalid legacy values never select anything.
+		station.Enabled = false
+		return nil
+	}
+	cutoff := now.Add(-time.Duration(station.KeepDays) * 24 * time.Hour)
+	station.Cutoff = &cutoff
+	protections, err := loadProtections(ctx, s.DB, station.StationID)
+	if err != nil {
+		return err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT g.id,g.filepath,g.start_time,COALESCE(g.end_time,''),COALESCE(g.size_bytes,0),
+		v.segment_id IS NOT NULL FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
+		WHERE g.station_id=? AND g.status='completed'`, station.StationID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c retentionCandidate
+		var startText, endText string
+		if err := rows.Scan(&c.id, &c.stored, &startText, &endText, &c.size, &c.salvaged); err != nil {
+			return err
+		}
+		var okStart, okEnd bool
+		c.start, okStart = parseStoredTime(startText)
+		c.end, okEnd = parseStoredTime(endText)
+		if !okStart || !okEnd {
+			station.Skipped++
+			continue
+		}
+		if !c.end.Before(cutoff) {
+			continue
+		}
+		if protections.protects(c) {
+			station.Protected++
+			station.ProtectedBytes += c.size
+			continue
+		}
+		c.path, err = archive.SafePath(s.Recordings, c.stored)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			// A missing file may be an unmounted volume; its row is kept.
+			station.MissingFiles++
+			continue
+		case err != nil:
+			station.Skipped++
+			continue
+		}
+		station.candidates = append(station.candidates, c)
+		station.Candidates++
+		station.CandidateBytes += c.size
+		if station.OldestStart == nil || c.start.Before(*station.OldestStart) {
+			start := c.start
+			station.OldestStart = &start
+		}
+		if station.NewestEnd == nil || c.end.After(*station.NewestEnd) {
+			end := c.end
+			station.NewestEnd = &end
+		}
+	}
+	return rows.Err()
+}
+
+// withinRoot is a lexical check used before removing a recorded path.
+func withinRoot(root, path string) bool {
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, filepath.Clean(path))
+	return err == nil && rel != "." && rel != ".." && !filepath.IsAbs(rel) &&
+		!strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+type tombstone struct {
+	id   int64
+	path string
+}
+
+// removeTombstoned deletes files whose rows were already removed and records
+// the outcome. A file whose path was indexed again meanwhile is left alone.
+func (s *Server) removeTombstoned(ctx context.Context, stones []tombstone) error {
+	var failures []error
+	for _, stone := range stones {
+		var live int
+		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM segments WHERE filepath=?`, stone.path).Scan(&live); err != nil {
+			return err
+		}
+		state := 1
+		switch {
+		case live > 0:
+			state = 2
+		case !withinRoot(s.Recordings, stone.path):
+			failures = append(failures, fmt.Errorf("tombstone %d is outside the recordings directory", stone.id))
+			continue
+		default:
+			if err := os.Remove(stone.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				failures = append(failures, fmt.Errorf("tombstone %d: %w", stone.id, err))
+				continue
+			}
+		}
+		if _, err := s.DB.ExecContext(ctx, `UPDATE go_retention_deletions SET file_removed=? WHERE id=?`, state, stone.id); err != nil {
+			return err
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// finishTombstones completes deletions interrupted between the database
+// commit and the file removal.
+func (s *Server) finishTombstones(ctx context.Context) error {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,filepath FROM go_retention_deletions WHERE file_removed=0 ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	var stones []tombstone
+	for rows.Next() {
+		var stone tombstone
+		if err := rows.Scan(&stone.id, &stone.path); err != nil {
+			rows.Close()
+			return err
+		}
+		stones = append(stones, stone)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	return s.removeTombstoned(ctx, stones)
+}
+
+// salvagedOriginal returns the unindexed interrupted file a salvaged copy was
+// made from, if it still exists next to it.
+func salvagedOriginal(path string) (string, int64, bool) {
+	name := filepath.Base(path)
+	rest, ok := strings.CutPrefix(name, "salvaged-")
+	if !ok {
+		return "", 0, false
+	}
+	original := filepath.Join(filepath.Dir(path), "segment-"+rest)
+	info, err := os.Lstat(original)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", 0, false
+	}
+	return original, info.Size(), true
+}
+
+func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []retentionCandidate) (int, int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+	// Protections are read again inside the transaction; a job committed
+	// after this snapshot makes the transaction's first write fail instead.
+	protections, err := loadProtections(ctx, tx, stationID)
+	if err != nil {
+		return 0, 0, err
+	}
+	now := s.clock().Format(time.RFC3339Nano)
+	var stones []tombstone
+	deleted, freed := 0, int64(0)
+	insert := func(path string, c retentionCandidate, size int64) error {
+		result, err := tx.ExecContext(ctx, `INSERT INTO go_retention_deletions
+			(station_id,filepath,start_time,end_time,size_bytes,deleted_at,file_removed) VALUES (?,?,?,?,?,?,0)`,
+			stationID, path, c.start.Format(time.RFC3339Nano), c.end.Format(time.RFC3339Nano), size, now)
+		if err != nil {
+			return err
+		}
+		id, err := result.LastInsertId()
+		stones = append(stones, tombstone{id, path})
+		return err
+	}
+	for _, c := range batch {
+		if protections.protects(c) {
+			continue
+		}
+		result, err := tx.ExecContext(ctx, `DELETE FROM segments WHERE id=? AND station_id=? AND filepath=?`, c.id, stationID, c.stored)
+		if err != nil {
+			return 0, 0, err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return 0, 0, err
+		} else if n != 1 {
+			continue
+		}
+		if err := insert(c.path, c, c.size); err != nil {
+			return 0, 0, err
+		}
+		deleted++
+		freed += c.size
+		if !c.salvaged {
+			continue
+		}
+		if path, size, ok := salvagedOriginal(c.path); ok {
+			var indexed int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM segments WHERE filepath=?`, path).Scan(&indexed); err != nil {
+				return 0, 0, err
+			}
+			if indexed == 0 {
+				if err := insert(path, c, size); err != nil {
+					return 0, 0, err
+				}
+				freed += size
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return deleted, freed, s.removeTombstoned(ctx, stones)
+}
+
+// RetentionPass applies every enabled station's policy once. Without
+// RetentionDelete it only logs what it would delete. Disk state never widens
+// what is deleted.
+func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
+	s.retentionMu.Lock()
+	defer s.retentionMu.Unlock()
+	pass := retentionPass{At: s.clock(), Mode: "report"}
+	if s.RetentionDelete {
+		pass.Mode = "delete"
+	}
+	var failures []error
+	if err := s.finishTombstones(ctx); err != nil {
+		failures = append(failures, fmt.Errorf("unfinished deletions: %w", err))
+	}
+	plan, err := s.RetentionPlan(ctx)
+	if err != nil {
+		failures = append(failures, err)
+	}
+	for _, station := range plan {
+		if !station.Enabled || station.Candidates == 0 {
+			continue
+		}
+		if !s.RetentionDelete {
+			log.Printf("retention station %d (report only): would delete %d segments, %d bytes, ended before %s",
+				station.StationID, station.Candidates, station.CandidateBytes, station.Cutoff.Format(time.RFC3339))
+			continue
+		}
+		deleted, freed := 0, int64(0)
+		for start := 0; start < len(station.candidates); start += retentionBatch {
+			end := min(start+retentionBatch, len(station.candidates))
+			n, bytes, err := s.deleteBatch(ctx, station.StationID, station.candidates[start:end])
+			deleted, freed = deleted+n, freed+bytes
+			if err != nil {
+				failures = append(failures, fmt.Errorf("station %d: %w", station.StationID, err))
+				break
+			}
+		}
+		pass.Deleted += deleted
+		pass.FreedBytes += freed
+		log.Printf("retention station %d: deleted %d segments, %d bytes, ended before %s",
+			station.StationID, deleted, freed, station.Cutoff.Format(time.RFC3339))
+	}
+	err = errors.Join(failures...)
+	pass.Failed = err != nil
+	s.retentionLast.Store(&pass)
+	return pass, err
+}
+
+// RunRetention runs a pass after initialDelay, so recovery can index earlier
+// runs first, and then at every interval.
+func (s *Server) RunRetention(ctx context.Context, initialDelay, interval time.Duration) error {
+	if interval <= 0 {
+		interval = time.Hour
+	}
+	timer := time.NewTimer(initialDelay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-timer.C:
+		}
+		if _, err := s.RetentionPass(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("retention: %v", err)
+		}
+		timer.Reset(interval)
+	}
+}
+
+func setRetentionPolicy(ctx context.Context, exec sqlExecer, stationID int64, enabled bool, now time.Time) error {
+	if !enabled {
+		_, err := exec.ExecContext(ctx, `DELETE FROM go_retention_policies WHERE station_id=?`, stationID)
+		return err
+	}
+	_, err := exec.ExecContext(ctx, `INSERT INTO go_retention_policies(station_id,enabled_at) VALUES (?,?)
+		ON CONFLICT(station_id) DO NOTHING`, stationID, now.Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *Server) retentionReport(w http.ResponseWriter, r *http.Request) {
+	plan, err := s.RetentionPlan(r.Context())
+	if err != nil {
+		log.Printf("retention preview: %v", err)
+		failure(w, http.StatusInternalServerError, "A megőrzési előnézet nem készíthető el")
+		return
+	}
+	var deleted, freed int64
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT count(*),COALESCE(sum(size_bytes),0) FROM go_retention_deletions
+		WHERE file_removed=1`).Scan(&deleted, &freed); err != nil {
+		failure(w, http.StatusInternalServerError, "A megőrzési napló nem olvasható")
+		return
+	}
+	last := s.retentionLast.Load()
+	if plan == nil {
+		plan = []StationRetention{}
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"delete_enabled": s.RetentionDelete, "stations": plan,
+		"last_pass": last, "deleted_files": deleted, "freed_bytes": freed})
+}

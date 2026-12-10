@@ -30,9 +30,10 @@ type config struct {
 	archiveAccess, archiveSecret                                                             string
 	telegramToken, telegramSecret, telegramBot, telegramUsers, telegramChats, telegramAdmins string
 	telegramWorkerSecret, telegramAlertChats, backendSecret, publicURL                       string
-	secureCookies, autoStart                                                                 bool
+	secureCookies, autoStart, retentionDelete                                                bool
 	whisperCLI, whisperModel, transcribeURL, transcribeKey, transcribeModel                  string
 	whisperThreads                                                                           int
+	minFree                                                                                  server.MinFree
 }
 
 func settings() (config, error) {
@@ -88,6 +89,12 @@ func settings() (config, error) {
 	}
 	if (c.transcribeURL == "") != (c.transcribeKey == "") || (c.transcribeURL == "") != (c.transcribeModel == "") {
 		return c, errors.New("OASA_TRANSCRIBE_API_URL, OASA_TRANSCRIBE_API_KEY and OASA_TRANSCRIBE_API_MODEL must be configured together")
+	}
+	if c.retentionDelete, err = envBool("OASA_RETENTION_DELETE", false); err != nil {
+		return c, err
+	}
+	if c.minFree, err = server.ParseMinFree(os.Getenv("OASA_DISK_MIN_FREE")); err != nil {
+		return c, err
 	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
 		return c, errors.New("both Archive.org keys must be configured together")
@@ -213,6 +220,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	manager := recorder.NewManager(workerCtx, db, recordings, cfg.ffmpeg, cfg.ffprobe)
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
+	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
 	if cfg.archiveAccess != "" {
 		app.Archive, err = internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
 		if err != nil {
@@ -325,10 +333,11 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 		}
 	}
 	queueErrors := make(chan error, 6)
-	workers := 3
+	workers := 4
 	go func() { queueErrors <- app.RunExports(workerCtx) }()
 	go func() { queueErrors <- app.RunRecorderIntents(workerCtx) }()
 	go func() { queueErrors <- app.RunLiveness(workerCtx, 30*time.Second, alerts) }()
+	go func() { queueErrors <- app.RunRetention(workerCtx, 2*time.Minute, time.Hour) }()
 	if app.Archive != nil {
 		workers++
 		go func() { queueErrors <- app.RunArchiveUploads(workerCtx) }()

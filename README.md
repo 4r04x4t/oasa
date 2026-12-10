@@ -36,6 +36,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
 - Kísérleti rögzítésfigyelés: a hitelesített állapotjelzés és opcionális
   Telegram-riasztás jelzi, ha egy rögzítendő állomás nem készít új lezárt
   szegmenst. A worker saját kiesését nem tudja jelezni.
+- Kísérleti tárhelyfigyelés becsült megtelési idővel és riasztással, valamint
+  alapból kikapcsolt, állomásonként és üzemeltetői szinten is külön
+  engedélyezendő megőrzési törlés előnézettel:
+  [megőrzés és tárhely](docs/experimental-go.md#megőrzés-és-tárhelyfigyelés).
 
 ## Fordítás
 

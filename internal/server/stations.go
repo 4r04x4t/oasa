@@ -35,6 +35,9 @@ type stationSettings struct {
 	SegmentMinutes int    `json:"segment_minutes"`
 	AutoStart      bool   `json:"auto_start"`
 	RetentionDays  int    `json:"retention_days"`
+	// RetentionEnabled opts the station into retention; omitted keeps the
+	// current choice. retention_days alone never deletes anything.
+	RetentionEnabled *bool `json:"retention_enabled,omitempty"`
 }
 
 func (request *stationSettings) valid() bool {
@@ -77,7 +80,13 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Érvénytelen állomásadatok")
 		return
 	}
-	result, err := s.DB.ExecContext(r.Context(), `INSERT INTO stations
+	tx, err := s.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "Az állomás nem menthető")
+		return
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(r.Context(), `INSERT INTO stations
 		(name,slug,stream_url,description,mode,transcode_codec,bitrate,segment_minutes,auto_start,retention_days,is_recording,created_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,0,?)`, request.Name, request.Slug, request.StreamURL, request.Description,
 		request.Mode, request.TranscodeCodec, request.Bitrate, request.SegmentMinutes, request.AutoStart, request.RetentionDays,
@@ -95,6 +104,16 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 	id, err := result.LastInsertId()
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "Az állomásazonosító nem olvasható")
+		return
+	}
+	if request.RetentionEnabled != nil && *request.RetentionEnabled {
+		if err := setRetentionPolicy(r.Context(), tx, id, true, s.clock()); err != nil {
+			failure(w, http.StatusInternalServerError, "Az állomás nem menthető")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		failure(w, http.StatusInternalServerError, "Az állomás nem menthető")
 		return
 	}
 	jsonResponse(w, http.StatusCreated, map[string]int64{"id": id})
@@ -118,7 +137,13 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 			failure(w, http.StatusBadRequest, "Érvénytelen állomásadatok")
 			return
 		}
-		result, updateErr := s.DB.ExecContext(r.Context(), `UPDATE stations SET name=?,stream_url=?,description=?,mode=?,
+		tx, updateErr := s.DB.BeginTx(r.Context(), nil)
+		if updateErr != nil {
+			failure(w, http.StatusInternalServerError, "Az állomás nem módosítható")
+			return
+		}
+		defer tx.Rollback()
+		result, updateErr := tx.ExecContext(r.Context(), `UPDATE stations SET name=?,stream_url=?,description=?,mode=?,
 			transcode_codec=?,bitrate=?,segment_minutes=?,auto_start=?,retention_days=? WHERE id=? AND slug=?`,
 			request.Name, request.StreamURL, request.Description, request.Mode, request.TranscodeCodec,
 			request.Bitrate, request.SegmentMinutes, request.AutoStart, request.RetentionDays, id, request.Slug)
@@ -134,6 +159,13 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		}
 		if n != 1 {
 			failure(w, http.StatusNotFound, "Az állomás vagy változatlan azonosítója nem található")
+			return
+		}
+		if request.RetentionEnabled != nil {
+			updateErr = setRetentionPolicy(r.Context(), tx, id, *request.RetentionEnabled, s.clock())
+		}
+		if updateErr != nil || tx.Commit() != nil {
+			failure(w, http.StatusInternalServerError, "Az állomás nem módosítható")
 			return
 		}
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "saved"})

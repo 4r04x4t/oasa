@@ -133,6 +133,17 @@ CREATE TABLE IF NOT EXISTS go_transcript_lines (
   job_id TEXT NOT NULL REFERENCES go_transcript_jobs(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
   start_epoch REAL NOT NULL, end_epoch REAL NOT NULL, text TEXT NOT NULL, PRIMARY KEY(job_id,seq)
 );
+CREATE TABLE IF NOT EXISTS go_retention_policies (
+  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+  enabled_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_retention_deletions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL, filepath TEXT NOT NULL,
+  start_time TEXT NOT NULL, end_time TEXT NOT NULL, size_bytes INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT NOT NULL, file_removed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_go_retention_pending ON go_retention_deletions(file_removed);
+CREATE INDEX IF NOT EXISTS idx_go_retention_path ON go_retention_deletions(filepath);
 CREATE TABLE IF NOT EXISTS go_station_intents (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   desired INTEGER NOT NULL CHECK(desired IN (0,1)),

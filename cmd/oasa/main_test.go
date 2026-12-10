@@ -185,3 +185,24 @@ func TestInvalidTelegramConfigDoesNotStartStations(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSettingsRetentionAndDiskGuard(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	cfg, err := settings()
+	if err != nil || cfg.retentionDelete || cfg.minFree != (server.MinFree{}) {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	t.Setenv("OASA_RETENTION_DELETE", "true")
+	t.Setenv("OASA_DISK_MIN_FREE", "20GiB")
+	if cfg, err = settings(); err != nil || !cfg.retentionDelete || cfg.minFree.Bytes != 20<<30 {
+		t.Fatalf("configured: %+v %v", cfg, err)
+	}
+	for key, value := range map[string]string{"OASA_RETENTION_DELETE": "yes please", "OASA_DISK_MIN_FREE": "lots"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, value)
+			if _, err := settings(); err == nil {
+				t.Fatalf("%s=%q accepted", key, value)
+			}
+		})
+	}
+}

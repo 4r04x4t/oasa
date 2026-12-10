@@ -53,11 +53,23 @@
           <div><label for="station-codec">Átkódolás formátuma</label><select id="station-codec" name="transcode_codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="aac">AAC</option></select></div>
           <div><label for="station-bitrate">Bitráta</label><input id="station-bitrate" name="bitrate" value="96k" required pattern="[0-9]{2,3}k"></div>
           <div><label for="segment-minutes">Szegmens hossza (perc)</label><input id="segment-minutes" name="segment_minutes" type="number" min="1" max="60" value="5" required></div>
-          <div><label for="retention-days">Megőrzési beállítás (nap)</label><input id="retention-days" name="retention_days" type="number" min="1" max="365" value="30" required><small>Az automatikus törlés még nem támogatott.</small></div>
+          <div><label for="retention-days">Megőrzés (nap)</label><input id="retention-days" name="retention_days" type="number" min="1" max="365" value="30" required><small>Önmagában nem töröl semmit.</small></div>
+          <div><input id="retention-enabled" name="retention_enabled" type="checkbox"><label for="retention-enabled">A megőrzési időnél régebbi felvételek automatikus törlése</label><small>Csak akkor töröl, ha az üzemeltető az <code>OASA_RETENTION_DELETE=true</code> beállítást is megadta; addig csak előnézet készül.</small></div>
           <div><input id="auto-start" name="auto_start" type="checkbox"><label for="auto-start">Indítás szerverindításkor</label></div>
           <div class="wide"><button>Állomás mentése</button> <button id="station-cancel" type="button">Új állomás</button></div>
         </form>
         <p>A módosítás a következő rögzítésindításkor lép életbe; a profil felülírhatja az egyéni kodekbeállítást.</p>
+      </details>
+      <details id="retention-details">
+        <summary>Megőrzés és tárhely</summary>
+        <p id="retention-mode"></p>
+        <p><button id="load-retention" type="button">Előnézet frissítése</button></p>
+        <div class="table-wrap">
+          <table><caption>Megőrzési előnézet: ennyi törlődne most</caption>
+            <thead><tr><th scope="col">Állomás</th><th scope="col">Szabály</th><th scope="col">Törlendő</th><th scope="col">Védett</th><th scope="col">Megjegyzés</th></tr></thead>
+            <tbody id="retention-rows"></tbody>
+          </table>
+        </div>
       </details>
     </section>
     <section aria-labelledby="archive-heading">
