@@ -815,6 +815,7 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	if err != nil {
 		return err
 	}
+	defer src.release()
 	if c.kind == "export" && message == "" {
 		if remote, err := exportStoredRemotely(ctx, s.DB, c.sourceID); err != nil {
 			return err

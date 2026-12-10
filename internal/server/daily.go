@@ -344,6 +344,11 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	// A retried day replaces its earlier, failed output.
 	_ = os.Remove(audioPath)
 	_ = os.Remove(notesPath)
+	release, err := s.materializeSpans(ctx, spans)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	if _, err := archive.RenderDay(ctx, s.Recordings, audioPath, rule.Format, spans, s.FFmpeg, s.FFprobe); err != nil {
 		return "", err
 	}

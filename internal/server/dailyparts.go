@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"log"
 	"math"
 	"path/filepath"
@@ -329,7 +330,11 @@ func (s *Server) deleteVerifiedRecordings(ctx context.Context, station int64, wi
 			continue
 		}
 		if c.path, err = archive.SafePath(s.Recordings, c.stored); err != nil {
-			continue
+			path, ok, offErr := s.offloadRemovedPath(ctx, s.DB, c.id, c.stored)
+			if offErr != nil || !ok || !errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			c.path = path
 		}
 		batch = append(batch, c)
 	}
@@ -341,7 +346,7 @@ func (s *Server) deleteVerifiedRecordings(ctx context.Context, station int64, wi
 	}
 	s.retentionMu.Lock()
 	defer s.retentionMu.Unlock()
-	deleted, freed, err := s.deleteBatch(ctx, station, batch)
+	deleted, freed, err := s.deleteBatch(ctx, station, batch, "daily", "")
 	if err == nil {
 		log.Printf("daily archive: station %d %s – %s verified; %d recordings deleted (%d bytes)", station,
 			window.start.Format(time.RFC3339), window.end.Format(time.RFC3339), deleted, freed)

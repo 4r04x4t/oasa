@@ -139,6 +139,11 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 		if err != nil {
 			return err
 		}
+		// Offloaded (or retention-deleted) files are already handled.
+		removed, err := retentionRemoved(ctx, db, dir)
+		if err != nil {
+			return err
+		}
 		trusted := time.Duration(anchor.TrustedUS) * time.Microsecond
 		limit := trusted + salvageSlack
 		last := time.Duration(0)
@@ -148,6 +153,11 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 			end := time.Duration(row.end * float64(time.Second))
 			if end <= trusted {
 				last = end
+				continue
+			}
+			if removed[row.name] {
+				last = end
+				result.Salvaged = append(result.Salvaged, row.name)
 				continue
 			}
 			if start > trusted || end > limit {
@@ -171,7 +181,10 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 				failures = append(failures, err)
 			} else if name != "" && limit-last >= 500*time.Millisecond {
 				target := filepath.Join(dir, fmt.Sprintf("salvaged-%09d%s", len(rows), filepath.Ext(name)))
-				if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+				if removed[filepath.Base(target)] {
+					// The salvaged copy was offloaded; it is not made again.
+					result.Salvaged = append(result.Salvaged, filepath.Base(target))
+				} else if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
 					err = remuxPartial(ctx, ffmpeg, filepath.Join(dir, name), target, limit-last)
 					if err != nil {
 						failures = append(failures, fmt.Errorf("%s: %w", name, err))
@@ -179,7 +192,7 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 				} else if err != nil {
 					failures = append(failures, err)
 				}
-				if len(failures) == 0 {
+				if len(failures) == 0 && !removed[filepath.Base(target)] {
 					duration, err := probeDuration(ctx, ffprobe, target)
 					if err == nil {
 						err = indexSalvaged(ctx, db, root, stationID, target, anchor.UTC.Add(last), duration, ffprobe,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -162,6 +163,14 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The segment status cannot be read")
 		return
 	}
+	var location map[int64][2]string
+	if windowed {
+		if location, err = s.offloadLocation(r.Context(), id); err != nil {
+			failure(w, http.StatusInternalServerError, "The segment status cannot be read")
+			return
+		}
+	}
+	remote := 0
 	result := make([]map[string]any, 0, len(segments))
 	var shown []archive.Segment
 	var earliest, latest any
@@ -184,6 +193,16 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 			"publishable": finalized[segment.ID], "salvaged": salvaged[segment.ID],
 			"format": strings.TrimPrefix(strings.ToLower(filepath.Ext(segment.Path)), "."), "size_bytes": segment.Size,
 			"download_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10) + "?download=1"})
+		if windowed {
+			where, ok := location[segment.ID]
+			if !ok {
+				where = [2]string{"local", ""}
+			}
+			if where[0] == "remote" {
+				remote++
+			}
+			result[len(result)-1]["stored"], result[len(result)-1]["offload"] = where[0], where[1]
+		}
 		shown = append(shown, segment)
 	}
 	query := `SELECT ` + trackColumns + ` FROM metadata_logs WHERE station_id=?`
@@ -238,6 +257,7 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		"segments": result, "tracks": tracks, "tracks_truncated": truncated, "earliest_time": earliest, "latest_time": latest,
 		"total_segments": len(result), "total_duration_sec": duration}
 	if windowed {
+		response["remote_segments"] = remote
 		if err := s.addTimelineWindow(r.Context(), response, id, segments, salvaged, windowStart, windowEnd,
 			time.Duration(segmentMinutes)*time.Minute); err != nil {
 			failure(w, http.StatusInternalServerError, "The track list cannot be read")
@@ -492,6 +512,15 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The segment cannot be read")
 		return
 	}
+	// A segment stored only at the offload destination is downloaded first;
+	// the browser is never sent to the bucket.
+	release, err := s.materialize(r.Context(), []archive.Segment{{ID: id, Path: path}})
+	if err != nil {
+		log.Printf("segment %d: %v", id, err)
+		failure(w, http.StatusNotFound, "The segment is not available")
+		return
+	}
+	defer release()
 	path, err = archive.SafePath(s.Recordings, path)
 	if err != nil {
 		failure(w, http.StatusNotFound, "The segment is not available")

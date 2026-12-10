@@ -231,6 +231,10 @@ are matched on kind, address and label; one removed from the list is only
 disabled, and its programmes are kept. `<OASA_STORAGE>/epg` (XMLTV files) is
 not part of any backup.
 
+For containers without a disk, combine an environment-declared destination
+with database backups, restore at startup and segment offload with local
+deletion; see [Backups and offload](#backups-and-offload).
+
 ### Free hosting
 
 [deploy/FREE-HOSTING.md](../deploy/FREE-HOSTING.md) compares free options
@@ -259,6 +263,181 @@ prior database and file backup. The old database may contain absolute file
 paths; copying it to another location does not rewrite them by itself. Keep
 the original paths, and verify the relocation separately before removing the
 old data. Do not rely on the Go locking as a backup.
+
+For ongoing protection, OASA can make encrypted database backups itself and
+restore them at startup; they cover recordings only when segment offload is
+on. See [Backups and offload](#backups-and-offload).
+
+## Backups and offload
+
+OASA can back up its database by itself and copy every recorded segment to
+a private destination as soon as it is indexed. Both use the S3 or FTP
+destination configured under [Private copies](#private-copies-s3-and-ftp)
+(`s3` or `ftp`); nothing is ever made public. Status: Stations → Backups
+and offload (admins), `backup_status`, `offload_status` and
+`offload_pending` in `/api/health`, the health line of the web interface,
+the Telegram command `/backups` and alerts to the alert chats.
+
+Only one OASA installation may use a destination prefix (`OASA_S3_PREFIX`
+or the FTP folder): backup pruning and the re-index treat everything under
+`backups/` and `segments/` as their own. Keep the bucket private; OASA never
+sets public ACLs, but a bucket policy could still publish the objects.
+
+These features are tested against in-process fake S3 and FTP servers only,
+not against real providers.
+
+### Database backups
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `OASA_BACKUP_DESTINATION` 🔒 | empty (off) | `s3` or `ftp` |
+| `OASA_BACKUP_KEY` 🔒 | – | encryption passphrase, at least 32 characters |
+| `OASA_BACKUP_INTERVAL` | `6h` | 15m to 168h |
+| `OASA_BACKUP_KEEP` 🔒 | `7` | backups kept at the destination, 2 to 365 |
+| `OASA_BACKUP_ON_SHUTDOWN` | `true` | best-effort backup when OASA stops |
+
+A backup is an online SQLite snapshot (`VACUUM INTO`, recording continues),
+compressed with gzip and encrypted with AES-256-GCM in 1 MiB chunks; the key
+is derived from `OASA_BACKUP_KEY` with PBKDF2-SHA-256 (600,000 rounds).
+Truncated, reordered or altered backups are refused. Backups are **always**
+encrypted, because the database holds password hashes, the secrets saved on
+the settings page (Telegram, Archive.org, S3, FTP) and share token hashes.
+**If the key is lost, the backups cannot be used**: keep a copy outside
+OASA (a password manager or the platform's secret store). A short or empty
+key is refused at startup.
+
+The object is `backups/oasa-YYYYMMDDTHHMMSSZ.sqlite.gz.enc`; next to it
+OASA stores `backups/oasa-….config.json`, the configuration export without
+secrets (see [Configuration export and import](#configuration-export-and-import)),
+readable without the key. After the upload the copy is verified (size and
+checksum, or reading it back on FTP). An unchanged database is not uploaded
+again (the run is listed as "unchanged, not uploaded"). After each verified
+backup the oldest ones beyond `OASA_BACKUP_KEEP` are deleted together with
+their configuration export; other objects are never touched, and the backup
+a database was restored from is kept for 24 hours.
+
+Backups run at the interval, on request (Stations → Backups and offload →
+Back up now, or `/backup` for Telegram admins) and when OASA stops (not on a
+settings restart, and not when the last backup is less than 5 minutes old;
+at most 20 seconds, so a platform with a short grace period may cut it). A
+backup needs free space of about twice the database in the data directory
+(`<OASA_STORAGE>/.backup`, emptied at every start); on RAM-backed container
+file systems this counts against memory. Two failed backups in a row, or
+none within twice the interval, send one alert; the recovery sends another.
+
+A backup covers the database only: titles, stations, settings, rules, the
+archive index and job states. Recordings are covered only with segment
+offload; clips, local day files and `<OASA_STORAGE>/epg` (XMLTV files) need
+daily archive destinations or private copies to survive the loss of the
+disk.
+
+### Restoring at startup
+
+`OASA_RESTORE_FROM` (environment only) restores at startup:
+
+- `s3` or `ftp`: the newest backup;
+- `s3:backups/oasa-20261210T060000Z.sqlite.gz.enc`: that backup;
+- `s3:config` or a `.config.json` key: only the configuration, imported into
+  a new database (stations, rules, settings; no history).
+
+It acts only when `<OASA_STORAGE>/data.db` is missing or empty; an existing
+database is never replaced, and a `data.db-wal` or `-shm` file without a
+database stops the start. The destination must be configured in the
+environment (`OASA_S3_*` or `OASA_FTP_*`), and `OASA_BACKUP_KEY` must be in
+the environment too, because saved settings are not available before the
+restore. The backup is decrypted, checked with `PRAGMA integrity_check`
+and moved into place; its own backup row is marked verified, a "restored"
+row is added and a re-index of the offload destination is queued.
+
+If the destination holds no backup, OASA logs "no backup found" and starts
+with a new database. Any other failure (network, wrong key, damaged file)
+is retried for up to 10 minutes, then the start fails and the process exits;
+an empty database is never created while backups exist, so later backups
+can never prune the good ones.
+
+Use the same `OASA_STORAGE` path as before: segment paths in the database
+are absolute (a warning is logged when they do not match). ICY metadata,
+Telegram state, sessions and settings changed after the last backup are lost
+on a restart without a disk; with offload, recordings made after the backup
+come back through the re-index. In the cloud, `OASA_BACKUP_INTERVAL=1h` is
+recommended.
+
+Manual restore: stop OASA, move `data.db`, `data.db-wal` and `data.db-shm`
+aside, and start once with `OASA_RESTORE_FROM=s3` (or
+`s3:backups/oasa-….sqlite.gz.enc`).
+
+### Segment offload
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `OASA_OFFLOAD_DESTINATION` 🔒 | empty (off) | `s3` or `ftp` |
+| `OASA_OFFLOAD_BACKFILL` | `false` | also upload segments recorded before offload was turned on |
+| `OASA_OFFLOAD_DELETE_LOCAL` 🔒 | `false` | delete verified local copies |
+| `OASA_OFFLOAD_LOCAL_KEEP` | `1h` | how long after its end a segment stays local, 0s to 720h |
+| `OASA_OFFLOAD_CACHE` | `1GiB` | space for segments downloaded again, at least 64MiB |
+| `OASA_OFFLOAD_DELETE_REMOTE` 🔒 | `false` | delete remote copies when retention or the daily archive deletes recordings |
+
+Every finalized or salvaged segment is copied right after indexing, outside
+the recorder (a failing destination never affects recording), to
+`segments/<slug>/YYYY/MM/DD/<UTC start>_<milliseconds>_<f|s>_<sha256>.<ext>`
+(UTC days, also for stations with another time zone). The SHA-256 is taken
+from the local file first; the copy is verified by size and checksum (S3) or
+read back (FTP). Network errors are retried with back-off (1 minute to 1
+hour) for ever, and the local copy is kept meanwhile; a local file that
+changed before the upload is marked failed. Only segments recorded after
+offload was turned on are copied unless `OASA_OFFLOAD_BACKFILL=true`, which
+uploads the whole archive and can take long and cost requests.
+
+With `OASA_OFFLOAD_DELETE_LOCAL=true` (for servers without lasting storage)
+a verified local copy is deleted `OASA_OFFLOAD_LOCAL_KEEP` after the end of
+the segment, through a crash-safe sequence that checks the remote copy
+again. A copy is kept while it is needed by an unfinished clip or
+transcript, an Archive.org segment upload, an unfinished private copy, a
+day the daily archive has not rendered yet, or while it is being played or
+exported.
+
+Segments stored only at the destination stay on the timeline (the segment
+list's "Stored" column shows local, remote or downloaded) and in the index.
+Playback, clips, daily archives, transcripts and Archive.org or private
+uploads download them back to their original path first, with their
+original checksum and modification time, at most two at a time. The browser
+is never sent to the bucket. Downloaded copies are removed after an hour or
+when they exceed `OASA_OFFLOAD_CACHE`. Playback and exports of old audio
+therefore cost egress and requests at the provider; prefer a provider with
+free egress if you play old audio a lot. An object deleted outside OASA
+makes its segment unplayable until retention removes it.
+
+Retention and the daily archive's recording deletion also delete
+remote-only segments. Their remote copies are kept and listed as kept,
+unless `OASA_OFFLOAD_DELETE_REMOTE=true`; then they are deleted by the
+offload worker, with retries. Recovery after a crash skips offloaded files.
+
+After a restore, and on request (Re-index from the destination, optionally
+from a given day at most 400 days back), OASA lists the destination day by
+day from the day of the last known upload (or two days before the restore)
+and adds index rows for segments the restored database does not know, under
+`<recordings>/<slug>/offloaded/`.
+
+### Configuration export and import
+
+Settings → Export and import the configuration (admins), the Telegram
+command `/config` (admins, private chat only) and the offline commands
+`oasa config export [--include-secrets]` and
+`oasa config import FILE [--dry-run]` export a JSON document
+(`{"oasa_config":1,...}`) with the settings saved on the settings page and
+every station with its options, extra streams (`parent`, `stream_label`),
+daily archive rule (including `rights_confirmed_at`), programme sources,
+retention (`{"days":30,"enabled":true}`) and recording intent. The
+`stations` array can be used as `OASA_STATIONS` as it is. Secrets are left
+out unless they are requested with the current password; such a file is
+marked `"contains_secrets": true` and the interface warns.
+
+An import is previewed first (settings, stations and rules that would
+change), then applied with the current password. It creates and updates;
+it never deletes stations, recordings or files, and imported programme
+sources are not marked as declared. Settings go through the same validation
+as the settings page and take effect after applying them; unknown keys are
+refused.
 
 ## Timeline, recording and sharing
 
@@ -1628,6 +1807,11 @@ does not switch the state on every check. The monitor runs every 30 seconds
 together with recording monitoring and, if an alert chat is configured, sends
 one Telegram message per degradation and on recovery, without URLs or file
 paths. The monitor never stops recording and never deletes anything.
+
+With segment offload and local deletion, the projection uses the net local
+growth (segments whose local copy was removed in the same 24 hours do not
+count), and retention also deletes remote-only segments; see
+[Backups and offload](#backups-and-offload).
 
 **Retention.** Automatic deletion is off by default and is enabled in two
 separate steps:

@@ -202,6 +202,14 @@ type uploadSource struct {
 	// MD5, SHA256 and Size are the file's fingerprint, taken now.
 	MD5, SHA256 string
 	Size        int64
+	// Release unpins a downloaded segment; nil when nothing is pinned.
+	Release func()
+}
+
+func (u uploadSource) release() {
+	if u.Release != nil {
+		u.Release()
+	}
 }
 
 // resolveUploadSource checks the local file of an upload source ("export",
@@ -254,6 +262,21 @@ func (s *Server) resolveUploadSource(ctx context.Context, kind, sourceID string)
 	}
 	if status != "completed" {
 		return src, "The local audio is no longer complete", nil
+	}
+	if kind == "segment" {
+		// A segment stored only at the offload destination is downloaded
+		// back first, with its finalized mtime, and pinned until released.
+		id, _ := strconv.ParseInt(sourceID, 10, 64)
+		release, err := s.materialize(ctx, []archive.Segment{{ID: id, Path: path}})
+		if err != nil {
+			return src, "", err
+		}
+		src.Release = release
+		defer func() {
+			if src.Path == "" {
+				release()
+			}
+		}()
 	}
 	path, err = archive.SafePath(root, path)
 	if err != nil {

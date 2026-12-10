@@ -180,6 +180,11 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 	}
 	path := filepath.Join(dir, item+"-"+part+ext)
 	_ = os.Remove(path)
+	release, err := s.materializeSpans(ctx, spans)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, err := archive.RenderDay(ctx, s.Recordings, path, rule.Format, spans, s.FFmpeg, s.FFprobe); err != nil {
 		return err
 	}

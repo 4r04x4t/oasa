@@ -248,6 +248,11 @@ A forrásokat típus, cím és felirat alapján párosítja; a listából kivett
 csak kikapcsolódik, az adásai megmaradnak. Az `<OASA_STORAGE>/epg` mappa
 (XMLTV-fájlok) egyik mentésnek sem része.
 
+Lemez nélküli konténerekhez a környezetben megadott célhelyet érdemes
+adatbázis-mentéssel, induláskori visszaállítással és a helyi példányokat
+törlő szegmens-tárolással együtt használni; lásd
+[Biztonsági mentés és távoli tárolás](#biztonsági-mentés-és-távoli-tárolás).
+
 ### Ingyenes üzemeltetés
 
 A [deploy/FREE-HOSTING.md](../deploy/FREE-HOSTING.md) összehasonlítja az
@@ -277,6 +282,192 @@ felhasználó jelszavát is módosítja. Visszalépéshez az előzetes adatbázi
 más helyre másolás önmagában nem írja át ezeket. Az eredeti útvonalakat
 őrizze meg, és az áthelyezést külön ellenőrizze, mielőtt a régi adatokat
 eltávolítaná. Ne támaszkodjon a Go zárolásra biztonsági mentésként.
+
+Folyamatos védelemként az OASA maga is készíthet titkosított
+adatbázis-mentést, és induláskor visszaállíthatja; a felvételeket csak a
+szegmensek távoli tárolásával együtt védi. Lásd
+[Biztonsági mentés és távoli tárolás](#biztonsági-mentés-és-távoli-tárolás).
+
+## Biztonsági mentés és távoli tárolás
+
+Az OASA magától is mentheti az adatbázisát, és minden rögzített szegmenst
+az indexelés után azonnal privát célhelyre másolhat. Mindkettő a
+[Privát másolatok](#privát-másolatok-s3-és-ftp) alatt beállított S3 vagy FTP
+célhelyet használja (`s3` vagy `ftp`); semmi sem lesz nyilvános. Állapot:
+Állomások → Biztonsági mentés és távoli tárolás (adminoknak), a
+`/api/health` `backup_status`, `offload_status` és `offload_pending` mezői,
+a webes felület állapotsora, a `/backups` Telegram-parancs és a riasztási
+csevegésekbe küldött riasztások.
+
+Egy célhely-előtagot (`OASA_S3_PREFIX` vagy az FTP-mappa) csak egy
+OASA-telepítés használhat: a régi mentések törlése és az újraindexelés
+mindent a sajátjának tekint a `backups/` és a `segments/` alatt. A tároló
+maradjon privát; az OASA sosem állít be nyilvános ACL-t, de egy
+tárolószabály ettől még nyilvánossá teheti az objektumokat.
+
+Ezeket a funkciókat csak folyamaton belüli ál-S3 és ál-FTP szerverekkel
+teszteltük, valódi szolgáltatóval nem.
+
+### Adatbázis-mentés
+
+| Beállítás | Alapérték | Jelentés |
+|---|---|---|
+| `OASA_BACKUP_DESTINATION` 🔒 | üres (ki) | `s3` vagy `ftp` |
+| `OASA_BACKUP_KEY` 🔒 | – | titkosítási jelmondat, legalább 32 karakter |
+| `OASA_BACKUP_INTERVAL` | `6h` | 15m és 168h között |
+| `OASA_BACKUP_KEEP` 🔒 | `7` | a célhelyen megtartott mentések, 2 és 365 között |
+| `OASA_BACKUP_ON_SHUTDOWN` | `true` | mentés leálláskor, lehetőség szerint |
+
+A mentés online SQLite-pillanatkép (`VACUUM INTO`, a felvétel közben
+folytatódik), gzip-pel tömörítve és AES-256-GCM-mel, 1 MiB-os darabokban
+titkosítva; a kulcs az `OASA_BACKUP_KEY`-ből PBKDF2-SHA-256-tal (600 000
+kör) készül. A csonkolt, átrendezett vagy módosított mentést elutasítja. A
+mentés **mindig** titkosított, mert az adatbázis jelszó-hasheket, a
+beállítások oldalon mentett titkos adatokat (Telegram, Archive.org, S3, FTP)
+és a megosztási tokenek hasheit tartalmazza. **Ha a kulcs elvész, a
+mentések használhatatlanok**: tartson róla másolatot az OASA-n kívül
+(jelszókezelőben vagy a platform titoktárában). Rövid vagy üres kulccsal az
+OASA nem indul el.
+
+Az objektum neve `backups/oasa-ÉÉÉÉHHNNTÓÓPPMMZ.sqlite.gz.enc`; mellé kerül
+a `backups/oasa-….config.json`, a titkos adatok nélküli beállításexport
+(lásd [Beállítások exportja és importja](#beállítások-exportja-és-importja)),
+amely kulcs nélkül is olvasható. Feltöltés után a példányt ellenőrzi (méret
+és ellenőrzőösszeg, FTP-n visszaolvasás). Változatlan adatbázist nem tölt
+fel újra (a futás „változatlan, nincs feltöltve” jelzést kap). Minden
+ellenőrzött mentés után az `OASA_BACKUP_KEEP` feletti legrégebbieket a
+beállításexportjukkal együtt törli; más objektumhoz nem nyúl, és azt a
+mentést, amelyből az adatbázist visszaállították, 24 órán át megtartja.
+
+Mentés készül az időközönként, kérésre (Állomások → Biztonsági mentés és
+távoli tárolás → Mentés most, vagy Telegram-adminoknak `/backup`) és az
+OASA leállásakor (beállítás-újraindításkor nem, és akkor sem, ha az utolsó
+mentés 5 percnél frissebb; legfeljebb 20 másodperc, ezért rövid leállítási
+idejű platform megszakíthatja). Egy mentéshez az adatkönyvtárban nagyjából
+az adatbázis kétszeresének megfelelő szabad hely kell
+(`<OASA_STORAGE>/.backup`, minden induláskor kiürül); memóriában tárolt
+konténer-fájlrendszeren ez a memóriából fogy. Két egymást követő sikertelen
+mentés, vagy az időköz kétszeresén belül elmaradt mentés egy riasztást küld;
+a helyreállás egy újabbat.
+
+A mentés csak az adatbázist tartalmazza: címeket, állomásokat,
+beállításokat, szabályokat, az archívum indexét és a feladatok állapotát. A
+felvételeket csak a szegmensek távoli tárolása védi; a részletekhez, a helyi
+napi fájlokhoz és a `<OASA_STORAGE>/epg` mappához (XMLTV-fájlok) napi
+archívum-célhely vagy privát másolat kell, hogy túléljék a lemez elvesztését.
+
+### Visszaállítás induláskor
+
+Az `OASA_RESTORE_FROM` (csak környezeti változó) induláskor visszaállít:
+
+- `s3` vagy `ftp`: a legújabb mentést;
+- `s3:backups/oasa-20261210T060000Z.sqlite.gz.enc`: azt a mentést;
+- `s3:config` vagy egy `.config.json` kulcs: csak a beállításokat, egy új
+  adatbázisba importálva (állomások, szabályok, beállítások; előzmények
+  nélkül).
+
+Csak akkor lép működésbe, ha a `<OASA_STORAGE>/data.db` hiányzik vagy üres;
+meglévő adatbázist sosem cserél le, és adatbázis nélküli `data.db-wal` vagy
+`-shm` fájl esetén nem indul el. A célhelyet a környezetben kell beállítani
+(`OASA_S3_*` vagy `OASA_FTP_*`), és az `OASA_BACKUP_KEY`-nek is a
+környezetben kell lennie, mert a mentett beállítások a visszaállítás előtt
+nem érhetők el. A mentést visszafejti, `PRAGMA integrity_check`-kel
+ellenőrzi és a helyére teszi; a saját mentési sorát ellenőrzöttnek jelöli,
+felvesz egy „visszaállítva” sort, és sorba állítja a távoli tároló
+újraindexelését.
+
+Ha a célhelyen nincs mentés, a naplóba írja, hogy nem talált mentést, és új
+adatbázissal indul. Minden más hibát (hálózat, rossz kulcs, sérült fájl)
+legfeljebb 10 percig újrapróbál, utána az indulás meghiúsul és a folyamat
+kilép; amíg vannak mentések, sosem hoz létre üres adatbázist, így a későbbi
+mentések sem törölhetik a jókat.
+
+Ugyanazt az `OASA_STORAGE` útvonalat használja, mint korábban: az
+adatbázisban a szegmensek útvonala abszolút (eltérés esetén figyelmeztetést
+naplóz). Lemez nélküli újraindításkor elvesznek az utolsó mentés óta
+rögzített ICY-metaadatok, a Telegram-állapot, a munkamenetek és a
+beállításváltozások; távoli tárolással a mentés utáni felvételek az
+újraindexeléssel visszakerülnek. Felhőben `OASA_BACKUP_INTERVAL=1h` ajánlott.
+
+Kézi visszaállítás: állítsa le az OASA-t, tegye félre a `data.db`,
+`data.db-wal` és `data.db-shm` fájlokat, és indítsa el egyszer
+`OASA_RESTORE_FROM=s3` (vagy `s3:backups/oasa-….sqlite.gz.enc`) értékkel.
+
+### Szegmensek távoli tárolása
+
+| Beállítás | Alapérték | Jelentés |
+|---|---|---|
+| `OASA_OFFLOAD_DESTINATION` 🔒 | üres (ki) | `s3` vagy `ftp` |
+| `OASA_OFFLOAD_BACKFILL` | `false` | a bekapcsolás előtt rögzített szegmenseket is feltölti |
+| `OASA_OFFLOAD_DELETE_LOCAL` 🔒 | `false` | az ellenőrzött helyi példányok törlése |
+| `OASA_OFFLOAD_LOCAL_KEEP` | `1h` | a szegmens vége után ennyi ideig marad helyben, 0s és 720h között |
+| `OASA_OFFLOAD_CACHE` | `1GiB` | hely az újra letöltött szegmenseknek, legalább 64MiB |
+| `OASA_OFFLOAD_DELETE_REMOTE` 🔒 | `false` | távoli példányok törlése, amikor a megőrzés vagy a napi archívum felvételt töröl |
+
+Minden lezárt vagy mentett szegmens az indexelés után azonnal, a rögzítőtől
+függetlenül (hibás célhely sosem zavarja a felvételt) ide másolódik:
+`segments/<slug>/ÉÉÉÉ/HH/NN/<UTC kezdet>_<ezredmásodperc>_<f|s>_<sha256>.<kit>`
+(UTC napok, más időzónájú állomásoknál is). A SHA-256 előbb a helyi fájlból
+készül; a példányt méret és ellenőrzőösszeg (S3) vagy visszaolvasás (FTP)
+alapján ellenőrzi. Hálózati hibánál a végtelenségig újrapróbál (1 perctől 1
+óráig növekvő várakozással), közben a helyi példány megmarad; a feltöltés
+előtt megváltozott helyi fájl sikertelen lesz. Csak a bekapcsolás után
+rögzített szegmensek kerülnek fel, hacsak nem `OASA_OFFLOAD_BACKFILL=true`,
+amely az egész archívumot feltölti – ez sokáig tarthat és kérésköltséggel
+jár.
+
+`OASA_OFFLOAD_DELETE_LOCAL=true` esetén (tartós tárhely nélküli
+szerverekhez) az ellenőrzött helyi példány a szegmens vége után
+`OASA_OFFLOAD_LOCAL_KEEP` idővel törlődik, összeomlásbiztos lépésekben, a
+távoli példány újbóli ellenőrzésével. A példány megmarad, amíg befejezetlen
+részlet vagy átirat, Archive.org-szegmensfeltöltés, befejezetlen privát
+másolat vagy a napi archívum által még el nem készített nap igényli, vagy
+amíg lejátsszák vagy exportálják.
+
+A csak távol tárolt szegmensek az idővonalon (a szegmenslista „Tárolás”
+oszlopa: helyi, távoli vagy letöltve) és az indexben maradnak. Lejátszás,
+részlet, napi archívum, átirat és Archive.org- vagy privát feltöltés előtt
+az eredeti helyükre töltődnek vissza, eredeti ellenőrzőösszeggel és
+módosítási idővel, egyszerre legfeljebb kettő. A böngészőt sosem irányítja a
+tárolóhoz. A letöltött példányok egy óra után vagy az `OASA_OFFLOAD_CACHE`
+túllépésekor törlődnek. A régi hang lejátszása és exportálása ezért
+adatforgalmi és kérésköltséggel jár a szolgáltatónál; sok lejátszáshoz
+ingyenes kimenő forgalmú szolgáltató ajánlott. Az OASA-n kívül törölt
+objektum szegmense lejátszhatatlan, amíg a megőrzés el nem távolítja.
+
+A megőrzés és a napi archívum felvételtörlése a csak távol tárolt
+szegmenseket is törli. Távoli példányaik megmaradnak és „megtartva”
+állapotúak, hacsak nem `OASA_OFFLOAD_DELETE_REMOTE=true`; ekkor a távoli
+tárolás feldolgozója törli őket, újrapróbálással. Összeomlás utáni
+helyreállításkor a távol tárolt fájlokat kihagyja.
+
+Visszaállítás után és kérésre (Újraindexelés a távoli tárhelyről,
+legfeljebb 400 nappal korábbi kezdőnappal) az OASA naponként listázza a
+célhelyet az utolsó ismert feltöltés napjától (vagy a visszaállítás előtti
+második naptól), és a visszaállított adatbázisból hiányzó szegmensekhez
+indexsorokat vesz fel a `<recordings>/<slug>/offloaded/` alatt.
+
+### Beállítások exportja és importja
+
+A Beállítások → Beállítások exportálása és importálása (adminoknak), a
+`/config` Telegram-parancs (adminoknak, csak privát csevegésben) és az
+offline `oasa config export [--include-secrets]` és
+`oasa config import FÁJL [--dry-run]` parancs JSON-dokumentumot
+(`{"oasa_config":1,...}`) exportál a beállítások oldalon mentett
+beállításokkal és minden állomással: beállításai, további adásfolyamai
+(`parent`, `stream_label`), napi archiválási szabálya
+(`rights_confirmed_at`-tel), műsorforrásai, megőrzése
+(`{"days":30,"enabled":true}`) és felvételi szándéka. A `stations` tömb
+változtatás nélkül használható `OASA_STATIONS`-ként. A titkos adatok csak a
+jelenlegi jelszóval kérve kerülnek bele; az ilyen fájl jelölése
+`"contains_secrets": true`, és a felület figyelmeztet.
+
+Az importálás előbb előnézetet mutat (a változó beállítások, állomások és
+szabályok), majd a jelenlegi jelszóval alkalmazható. Létrehoz és frissít;
+állomást, felvételt vagy fájlt sosem töröl, és az importált műsorforrások
+nem lesznek deklaráltak. A beállítások ugyanazon az ellenőrzésen mennek át,
+mint a beállítások oldalon, és alkalmazásuk után lépnek érvénybe; az
+ismeretlen kulcsokat elutasítja.
 
 ## Idővonal, rögzítés és megosztás
 
@@ -1683,6 +1874,11 @@ hely már a minimum alatt van; a küszöbök körüli ingadozás nem vált
 30 másodpercenként fut, és beállított riasztási chat esetén romlásonként
 és helyreálláskor egy Telegram-üzenetet küld, URL és fájlútvonal nélkül.
 A figyelő soha nem állítja le a rögzítést és nem töröl semmit.
+
+Szegmens-tárolással és helyi törléssel az előrejelzés a nettó helyi
+növekedést használja (az ugyanabban a 24 órában helyben törölt szegmensek
+nem számítanak), és a megőrzés a csak távol tárolt szegmenseket is törli;
+lásd [Biztonsági mentés és távoli tárolás](#biztonsági-mentés-és-távoli-tárolás).
 
 **Megőrzés.** Az automatikus törlés alapból ki van kapcsolva, és két
 külön lépéssel kapcsolható be:

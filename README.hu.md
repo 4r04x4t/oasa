@@ -87,6 +87,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) vagy
   FTP/FTPS kiszolgálóra, bármilyen helyi törlés előtt igazolva. Részletek:
   [privát másolatok](docs/experimental-go.hu.md#privát-másolatok-s3-és-ftp).
+- Titkosított, ütemezett adatbázis-mentés S3-ra vagy FTP-re, induláskori
+  automatikus visszaállítással, a szegmensek folyamatos távoli tárolása
+  választható helyi törléssel, valamint a beállítások exportja és importja.
+  Részletek: [biztonsági mentés és távoli tárolás](docs/experimental-go.hu.md#biztonsági-mentés-és-távoli-tárolás).
 - Lejáró, visszavonható helyi megosztások és külön jóváhagyott, **nyilvános**
   Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
 - Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot

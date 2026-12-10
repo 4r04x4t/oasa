@@ -56,19 +56,48 @@ Cloudflare Workers, free storage) see [../FREE-HOSTING.md](../FREE-HOSTING.md).
    (`auto`), day files and — if allowed — recordings are deleted once
    Archive.org has verified them. Archive.org storage is free.
 
+## Without a disk: backups, restore and offload
+
+To keep the database and every recording without a volume, declare a
+private destination in the environment (`OASA_S3_ENDPOINT`,
+`OASA_S3_BUCKET`, `OASA_S3_ACCESS_KEY`, `OASA_S3_SECRET_KEY`, or the
+`OASA_FTP_*` settings) and set:
+
+- `OASA_BACKUP_DESTINATION=s3` and `OASA_BACKUP_KEY` (at least 32
+  characters, a platform secret; without it the backups cannot be used) and
+  `OASA_BACKUP_INTERVAL=1h`;
+- `OASA_RESTORE_FROM=s3`: a new container without a database restores the
+  newest backup before it starts, and re-indexes the segments uploaded after
+  it;
+- `OASA_OFFLOAD_DESTINATION=s3`, `OASA_OFFLOAD_DELETE_LOCAL=true` and
+  `OASA_OFFLOAD_LOCAL_KEEP=15m`: every segment is copied right after
+  recording and removed locally 15 minutes later; playing or exporting old
+  audio downloads it back.
+
+The commented entries in `cloudrun.yaml` and `do-app.yaml` show this setup.
+Costs: playback, clips, daily re-renders and the re-index download from the
+bucket (egress and requests); a provider with free egress (Cloudflare R2)
+suits heavy playback. Keep one OASA per bucket prefix and keep the bucket
+private. Details:
+[backups and offload](../../docs/experimental-go.md#backups-and-offload).
+
 ## Limits — read before deploying
 
 - **One instance, always on.** Recording needs a single running instance
   with CPU allocated all the time (`minScale`/`maxScale` 1, no CPU
   throttling). Two instances would record twice into separate databases;
   scale-to-zero stops recording.
-- **Unarchived audio is at risk.** Everything not yet verified on
-  Archive.org (the current day plus the grace period) is lost when the
-  container restarts without a volume. On Cloud Run the container file
-  system lives in memory: size memory for one day of recordings plus the day
-  file (about 1.4 GB per day for a 128 kbit/s station) or mount a volume.
+- **Unarchived audio is at risk.** Without offload, everything not yet
+  verified on Archive.org (the current day plus the grace period) is lost
+  when the container restarts without a volume. On Cloud Run the container
+  file system lives in memory: size memory for one day of recordings plus the
+  day file (about 1.4 GB per day for a 128 kbit/s station) or mount a volume.
+  With segment offload (below), at most the segment being recorded plus the
+  upload backlog is at risk, and ICY metadata since the last database backup
+  is lost on a restart.
 - **Settings saved in the web interface** are stored in the database and are
-  lost with it; use environment attributes for anything that must survive.
+  lost with it unless database backups are on; use environment attributes for
+  anything that must survive.
 - Telegram webhooks through the frontend work when `OASA_TELEGRAM_SECRET` is
   set and the mode is `webhook`; register them in Settings → Telegram.
 - Not tested on the real platforms during development: the image was built

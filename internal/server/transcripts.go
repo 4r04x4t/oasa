@@ -407,7 +407,13 @@ func (s *Server) transcribeChunk(ctx context.Context, engine transcribe.Engine, 
 	}
 	defer os.RemoveAll(dir)
 	audio := filepath.Join(dir, "audio."+engine.AudioFormat())
-	if _, err := archive.RenderSpeech(ctx, s.Recordings, audio, engine.AudioFormat(), spans, s.FFmpeg); err != nil {
+	release, err := s.materializeSpans(ctx, spans)
+	if err != nil {
+		return nil, err
+	}
+	_, err = archive.RenderSpeech(ctx, s.Recordings, audio, engine.AudioFormat(), spans, s.FFmpeg)
+	release()
+	if err != nil {
 		return nil, err
 	}
 	return engine.Transcribe(ctx, audio, language)

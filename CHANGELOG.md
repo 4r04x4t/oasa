@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Database backups: scheduled, on request (web, Telegram `/backup`) and at
+  shutdown; an online SQLite snapshot (`VACUUM INTO`), compressed and
+  encrypted (`OASA_BACKUP_KEY`), uploaded to an S3 or FTP destination; the
+  newest `OASA_BACKUP_KEEP` copies are kept, unchanged databases are not
+  uploaded again.
+- Automatic restore at startup: with `OASA_RESTORE_FROM`, a worker without a
+  database restores the newest backup before starting; an existing database
+  is never replaced, and a failed restore stops the start instead of
+  creating an empty database. `OASA_RESTORE_FROM=s3:config` imports only the
+  configuration stored next to each backup.
+- Segment offload (`OASA_OFFLOAD_DESTINATION`): every finalized segment is
+  copied to the destination right after indexing and verified; local copies
+  can be deleted after `OASA_OFFLOAD_LOCAL_KEEP` (`OASA_OFFLOAD_DELETE_LOCAL`,
+  protected). Remote-only segments stay on the timeline and are downloaded on
+  demand for playback, clips, daily archives, transcripts and Archive.org
+  uploads; after a restore, later segments are re-indexed from the
+  destination.
+- Status in Stations → Backups and offload, `/api/health`, Telegram
+  `/backups` and alerts.
+- Configuration export and import: `GET /api/config/export` (with secrets
+  only on request and with the current password), `POST /api/config/import`
+  with a dry-run preview, Settings → Export and import the configuration,
+  the Telegram command `/config` (admins, private chat) and the offline
+  commands `oasa config export [--include-secrets]` and
+  `oasa config import FILE [--dry-run]`. Imports create and update stations,
+  rules and settings and never delete anything.
+
 - Archive indexes (`OASA_ARCHIVE_INDEXES`, on by default): next to every
   archived day, and for titles-only days, OASA writes `<base>-tracks.json`
   (every title change with UTC start and end, position in the day file, raw
@@ -408,6 +435,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Retention and the daily archive's recording deletion keep the offloaded
+  copies unless `OASA_OFFLOAD_DELETE_REMOTE` is enabled; every deletion is
+  logged with its reason (`retention` or `daily`).
+- `OASA_STATIONS` accepts `retention` (`{"days":30,"enabled":true}`),
+  `parent` and `stream_label` (extra streams), the profile `legacy`, and in
+  `archive` the fields `disabled`, `upload_indexes` and
+  `rights_confirmed_at`, so a configuration export can be pasted as it is.
 - Turning on deletion options of a daily archive rule, or switching it to
   hourly uploads while recordings are deleted, needs the current password.
 - Retrying a day no longer uploads already verified files again.
@@ -532,6 +566,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   does not upload index files; it lists `meta` rows as unknown day files
   and uploads pending ones with the day. Days archived before the upgrade
   get no metadata files afterwards.
+  New and existing databases also get the tables `go_backups`,
+  `go_segment_offloads`, `go_offload_remote_deletions` and
+  `go_offload_meta`, and `go_retention_deletions` gains the columns `reason`
+  and `op_id`; no existing row changes. An older binary ignores them: it
+  neither backs up nor offloads, and it cannot play, export or archive
+  segments whose local copy offload removed (they stay listed but their
+  files are missing), so turn `OASA_OFFLOAD_DELETE_LOCAL` off and download
+  them back before a downgrade.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

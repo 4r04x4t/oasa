@@ -386,6 +386,7 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	defer src.release()
 	if message != "" {
 		return true, s.archiveJobStatus(ctx, table, c.id, "failed", message)
 	}

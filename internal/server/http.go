@@ -139,6 +139,19 @@ type Server struct {
 	epgMu       sync.Mutex
 	epgTrackers map[int64]*hlsRun
 	epgWG       sync.WaitGroup
+	// Storage is the data directory (OASA_STORAGE); backups snapshot into
+	// <Storage>/.backup.
+	Storage string
+	// Backups makes encrypted database backups; nil turns them off.
+	Backups   *BackupConfig
+	backupMem backupMemory
+	// backupTick overrides the backup worker's one-minute check in tests.
+	backupTick time.Duration
+	// Offload copies segments to a private destination; nil turns it off.
+	Offload *OffloadConfig
+	offload offloadMemory
+	// offloadPoll overrides the offload worker's 30-second poll in tests.
+	offloadPoll time.Duration
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
@@ -326,6 +339,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.transcriptAction(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/shares/") && r.Method == http.MethodDelete:
 		s.revokeShare(w, r)
+	case r.URL.Path == "/api/backups" && r.Method == http.MethodGet:
+		s.backupsStatus(w, r, user)
+	case r.URL.Path == "/api/backups/run" && r.Method == http.MethodPost:
+		s.requestBackup(w, r, user)
+	case r.URL.Path == "/api/offload/retry" && r.Method == http.MethodPost:
+		s.retryOffload(w, r)
+	case r.URL.Path == "/api/offload/reindex" && r.Method == http.MethodPost:
+		s.requestReindex(w, r)
+	case r.URL.Path == "/api/config/export" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		s.exportConfig(w, r, user)
+	case r.URL.Path == "/api/config/import" && r.Method == http.MethodPost:
+		s.importConfig(w, r, user)
 	default:
 		http.NotFound(w, r)
 	}

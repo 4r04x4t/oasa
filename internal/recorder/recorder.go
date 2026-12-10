@@ -69,6 +69,9 @@ type Worker struct {
 	// OnProgress reports, about once a second, the audio bytes written so
 	// far in this capture (FFmpeg's own size report is N/A for segments).
 	OnProgress func(outputBytes int64)
+	// OnIndexed is called after new segments were indexed (finalized or
+	// salvaged), so the offload worker can copy them right away.
+	OnIndexed func(stationID int64)
 }
 
 func (w *Worker) ffmpeg() string {
@@ -462,8 +465,12 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		}
 		indexCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		before := len(indexed)
 		if err := indexManifest(indexCtx, w.DB, root, station.ID, dir, w.ffprobe(), indexed); err != nil {
 			w.logf("station %d indexing finalized segments: %v", station.ID, err)
+		}
+		if len(indexed) > before && w.OnIndexed != nil {
+			w.OnIndexed(station.ID)
 		}
 	}
 	// salvage runs only after FFmpeg has exited, so no file is still written.
@@ -472,6 +479,9 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		defer cancel()
 		if err := salvageRun(salvageCtx, w.DB, root, station.ID, dir, binary, w.ffprobe()); err != nil {
 			w.logf("station %d salvaging the end of an interrupted run: %v", station.ID, err)
+		}
+		if w.OnIndexed != nil {
+			w.OnIndexed(station.ID)
 		}
 	}
 	drain := func() error {

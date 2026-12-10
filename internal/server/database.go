@@ -119,6 +119,10 @@ var addedColumns = []struct{ table, column, ddl string }{
 	// archive-indexes: upload the day metadata files and the station index
 	// wherever the rule uploads.
 	{"go_daily_archive_rules", "upload_indexes", "INTEGER NOT NULL DEFAULT 1 CHECK(upload_indexes IN (0,1))"},
+	// backups-offload: why a recording was deleted (retention, daily,
+	// manual, moved, offload) and the operation that deleted it.
+	{"go_retention_deletions", "reason", "TEXT NOT NULL DEFAULT 'retention'"},
+	{"go_retention_deletions", "op_id", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
@@ -488,4 +492,30 @@ CREATE TABLE IF NOT EXISTS go_archive_index_files (
   UNIQUE(station_id,filename,revision)
 );
 CREATE INDEX IF NOT EXISTS idx_go_archive_index_files_status ON go_archive_index_files(status,next_attempt_at);
+CREATE TABLE IF NOT EXISTS go_backups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, destination TEXT NOT NULL, object_key TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('requested','running','verified','skipped','failed','pruned','restored')),
+  size_bytes INTEGER NOT NULL DEFAULT 0, db_bytes INTEGER NOT NULL DEFAULT 0, db_sha256 TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '', requested_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_backups_status ON go_backups(status,created_at);
+CREATE TABLE IF NOT EXISTS go_segment_offloads (
+  segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+  destination TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('pending','verified','failed')),
+  local_state TEXT NOT NULL DEFAULT 'present' CHECK(local_state IN ('present','removing','removed','hydrated')),
+  verify_grade TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, uploaded_at TEXT NOT NULL DEFAULT '', local_changed_at TEXT NOT NULL DEFAULT '',
+  UNIQUE(destination,object_key)
+);
+CREATE INDEX IF NOT EXISTS idx_go_offload_status ON go_segment_offloads(status,next_attempt_at);
+CREATE INDEX IF NOT EXISTS idx_go_offload_local ON go_segment_offloads(local_state,local_changed_at);
+CREATE TABLE IF NOT EXISTS go_offload_remote_deletions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, destination TEXT NOT NULL, object_key TEXT NOT NULL, station_id INTEGER NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending','kept','deleted','failed')),
+  attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_offload_remote_pending ON go_offload_remote_deletions(state);
+CREATE TABLE IF NOT EXISTS go_offload_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 `

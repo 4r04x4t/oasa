@@ -51,6 +51,25 @@
           </div>
         </form>
       </details>
+      <details id="config-details">
+        <summary>Export and import the configuration</summary>
+        <p>The export holds the settings saved here and every station with its options, extra streams, daily archive rule, programme sources and retention. Its stations list can be used as OASA_STATIONS. Secrets are left out unless you include them.</p>
+        <div class="grid">
+          <div><label><input id="config-secrets" type="checkbox"> Include secrets (needs your current password)</label></div>
+          <div><button id="config-export" type="button">Export</button></div>
+        </div>
+        <div class="grid">
+          <div><label for="config-file">Configuration file to import</label><input id="config-file" type="file" accept="application/json,.json"></div>
+          <div><button id="config-preview" type="button">Preview import</button></div>
+        </div>
+        <p id="config-secret-warning" class="warning" hidden>This file contains secrets (passwords and keys). Keep it safe and delete it when you no longer need it.</p>
+        <ul id="config-diff"></ul>
+        <div class="grid">
+          <div><label for="config-password">Current password</label><input id="config-password" type="password" autocomplete="current-password"></div>
+          <div><button id="config-apply" type="button" disabled>Apply import</button></div>
+        </div>
+        <p>Import creates and updates stations, rules and settings; it never deletes stations, recordings or files.</p>
+      </details>
     </section>
     <section aria-labelledby="stations-heading">
       <h2 id="stations-heading">Stations</h2>
@@ -136,6 +155,21 @@
             <tbody id="retention-rows"></tbody>
           </table>
         </div>
+      </details>
+      <details id="backup-details" hidden>
+        <summary>Backups and offload</summary>
+        <p id="backup-state"></p>
+        <p><button id="backup-run" type="button">Back up now</button> <button id="backup-refresh" type="button">Refresh</button></p>
+        <div class="table-wrap">
+          <table><caption>Recent backups</caption>
+            <thead><tr><th scope="col">Time</th><th scope="col" class="num">Size</th><th scope="col">Status</th><th scope="col">Note</th></tr></thead>
+            <tbody id="backup-rows"></tbody>
+          </table>
+        </div>
+        <p id="offload-state"></p>
+        <p><button id="offload-retry" type="button">Retry failed uploads</button> <button id="offload-reindex" type="button">Re-index from the destination</button></p>
+        <p id="restore-state" hidden></p>
+        <p>Configure destinations and these options in Settings → Backups and offload.</p>
       </details>
       <details id="epg-details" hidden>
         <summary>Programme guide sources</summary>

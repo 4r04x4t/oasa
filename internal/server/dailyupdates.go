@@ -923,6 +923,11 @@ func (s *Server) renderLatePart(ctx context.Context, station int64, day, part st
 	}
 	path := filepath.Join(dir, item+"-"+part+ext)
 	_ = os.Remove(path)
+	release, err := s.materializeSpans(ctx, spans)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if _, err := archive.RenderDay(ctx, s.Recordings, path, format, spans, s.FFmpeg, s.FFprobe); err != nil {
 		return err
 	}

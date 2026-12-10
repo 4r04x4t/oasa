@@ -83,6 +83,10 @@ systems or architectures has not been verified.
   DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) or
   FTP/FTPS, verified before any local deletion. Details:
   [private copies](docs/experimental-go.md#private-copies-s3-and-ftp).
+- Encrypted, scheduled database backups to S3 or FTP with automatic restore
+  at startup, live segment offload with optional local deletion, and a
+  configuration export and import. Details:
+  [backups and offload](docs/experimental-go.md#backups-and-offload).
 - Expiring, revocable local shares and separately approved, **public**
   Archive.org upload, with processing status tracked separately from
   acceptance.

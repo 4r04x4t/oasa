@@ -59,3 +59,28 @@ spec:
               valueFrom: {secretKeyRef: {name: oasa-admin-id, key: latest}}
             - name: OASA_ADMIN_PASSWORD
               valueFrom: {secretKeyRef: {name: oasa-admin-password, key: latest}}
+            # Disk-less setup (see README "Without a disk"): a private S3
+            # destination, encrypted database backups restored at startup and
+            # segment offload with local deletion.
+            # - name: OASA_S3_ENDPOINT
+            #   value: "https://ACCOUNT.r2.cloudflarestorage.com"
+            # - name: OASA_S3_BUCKET
+            #   value: "oasa-private"
+            # - name: OASA_S3_ACCESS_KEY
+            #   valueFrom: {secretKeyRef: {name: oasa-s3-access, key: latest}}
+            # - name: OASA_S3_SECRET_KEY
+            #   valueFrom: {secretKeyRef: {name: oasa-s3-secret, key: latest}}
+            # - name: OASA_BACKUP_DESTINATION
+            #   value: s3
+            # - name: OASA_BACKUP_KEY
+            #   valueFrom: {secretKeyRef: {name: oasa-backup-key, key: latest}}
+            # - name: OASA_BACKUP_INTERVAL
+            #   value: 1h
+            # - name: OASA_RESTORE_FROM
+            #   value: s3
+            # - name: OASA_OFFLOAD_DESTINATION
+            #   value: s3
+            # - name: OASA_OFFLOAD_DELETE_LOCAL
+            #   value: "true"
+            # - name: OASA_OFFLOAD_LOCAL_KEEP
+            #   value: 15m

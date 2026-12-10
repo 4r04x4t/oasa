@@ -259,6 +259,15 @@ func (s *Server) planStation(ctx context.Context, now time.Time, station *Statio
 			continue
 		}
 		c.path, err = archive.SafePath(s.Recordings, c.stored)
+		if errors.Is(err, fs.ErrNotExist) {
+			// A segment whose local copy offload removed is still deleted,
+			// with its remote copy tombstoned.
+			if path, ok, offErr := s.offloadRemovedPath(ctx, s.DB, c.id, c.stored); offErr != nil {
+				return offErr
+			} else if ok {
+				c.path, err = path, nil
+			}
+		}
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			// A missing file may be an unmounted volume; its row is kept.
@@ -366,7 +375,50 @@ func salvagedOriginal(path string) (string, int64, bool) {
 	return original, info.Size(), true
 }
 
-func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []retentionCandidate) (int, int64, error) {
+// offloadRemovedPath returns the cleaned stored path of a segment whose local
+// copy offload removed (or is removing), when it lies inside the
+// recordings directory.
+func (s *Server) offloadRemovedPath(ctx context.Context, q rowQuerier, segmentID int64, stored string) (string, bool, error) {
+	var state string
+	err := q.QueryRowContext(ctx, `SELECT local_state FROM go_segment_offloads WHERE segment_id=? AND object_key LIKE 'segments/%'`, segmentID).Scan(&state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	path := filepath.Clean(stored)
+	if (state != "removed" && state != "removing") || !filepath.IsAbs(path) || !withinRoot(s.Recordings, path) {
+		return "", false, nil
+	}
+	return path, true, nil
+}
+
+// tombstoneRemoteCopies records the offloaded copies of segments about to be
+// deleted. They are deleted by the offload worker only when
+// OASA_OFFLOAD_DELETE_REMOTE is on; otherwise they are kept. Every path
+// that deletes segment rows must call it first (deleteBatch does).
+func (s *Server) tombstoneRemoteCopies(ctx context.Context, tx *sql.Tx, stationID int64, segmentIDs []int64, reason string) error {
+	state := "kept"
+	if s.Offload != nil && s.Offload.DeleteRemote {
+		state = "pending"
+	}
+	now := s.clock().UTC().Format(time.RFC3339Nano)
+	for _, id := range segmentIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO go_offload_remote_deletions
+			(destination,object_key,station_id,size_bytes,reason,state,attempts,error,created_at,updated_at)
+			SELECT destination,object_key,?,size_bytes,?,?,0,'',?,? FROM go_segment_offloads WHERE segment_id=? AND object_key LIKE 'segments/%'`,
+			stationID, reason, state, now, now, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteBatch deletes segment rows and then their files, crash-safely. reason
+// is retention, daily, manual, moved or offload; opID names the operation
+// that asked for it, if any. Segments in use right now are skipped.
+func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []retentionCandidate, reason, opID string) (int, int64, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, err
@@ -383,8 +435,8 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 	deleted, freed := 0, int64(0)
 	insert := func(path string, c retentionCandidate, size int64) error {
 		result, err := tx.ExecContext(ctx, `INSERT INTO go_retention_deletions
-			(station_id,filepath,start_time,end_time,size_bytes,deleted_at,file_removed) VALUES (?,?,?,?,?,?,0)`,
-			stationID, path, c.start.Format(time.RFC3339Nano), c.end.Format(time.RFC3339Nano), size, now)
+			(station_id,filepath,start_time,end_time,size_bytes,deleted_at,file_removed,reason,op_id) VALUES (?,?,?,?,?,?,0,?,?)`,
+			stationID, path, c.start.Format(time.RFC3339Nano), c.end.Format(time.RFC3339Nano), size, now, reason, opID)
 		if err != nil {
 			return err
 		}
@@ -393,8 +445,11 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 		return err
 	}
 	for _, c := range batch {
-		if protections.protects(c) {
+		if protections.protects(c) || s.pinned(c.id) {
 			continue
+		}
+		if err := s.tombstoneRemoteCopies(ctx, tx, stationID, []int64{c.id}, reason); err != nil {
+			return 0, 0, err
 		}
 		result, err := tx.ExecContext(ctx, `DELETE FROM segments WHERE id=? AND station_id=? AND filepath=?`, c.id, stationID, c.stored)
 		if err != nil {
@@ -467,7 +522,7 @@ func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
 		deleted, freed := 0, int64(0)
 		for start := 0; start < len(station.candidates); start += retentionBatch {
 			end := min(start+retentionBatch, len(station.candidates))
-			n, bytes, err := s.deleteBatch(ctx, station.StationID, station.candidates[start:end])
+			n, bytes, err := s.deleteBatch(ctx, station.StationID, station.candidates[start:end], "retention", "")
 			deleted, freed = deleted+n, freed+bytes
 			if err != nil {
 				failures = append(failures, fmt.Errorf("station %d: %w", station.StationID, err))

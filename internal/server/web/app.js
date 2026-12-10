@@ -551,7 +551,9 @@ function renderTimeline(data) {
     const titleParams = new URLSearchParams({ date: titleDay, format });
     $(`titles-${format}`).href = `/api/stations/${encodeURIComponent(data.station.id)}/metadata-log?${titleParams}`;
   }
-  $("timeline-summary").textContent = t("{n} segments; {seconds} seconds.", { n: data.total_segments, seconds: Math.round(data.total_duration_sec) });
+  let summary = t("{n} segments; {seconds} seconds.", { n: data.total_segments, seconds: Math.round(data.total_duration_sec) });
+  if (data.remote_segments > 0) summary += " " + t("{n} segments are stored only at the offload destination; playing or exporting them downloads them first.", { n: data.remote_segments });
+  $("timeline-summary").textContent = summary;
   const segmentRows = $("segment-rows");
   segmentRows.replaceChildren();
   let previousEnd = NaN;
@@ -574,7 +576,8 @@ function renderTimeline(data) {
     cell(row, (segment.format || "").toUpperCase());
     cell(row, formatFileSize(segment.size_bytes)).className = "num";
     cell(row, segment.salvaged ? t("Salvaged") : segment.publishable ? t("Verified") : "");
-    cell(row, "");
+    const stored = { local: t("local"), remote: t("remote"), cached: t("downloaded") }[segment.stored] || "";
+    cell(row, segment.offload === "failed" ? `${stored}, ${t("upload failed")}` : stored);
     const actions = cell(row, "");
     if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
       actions.append(button(t("Play"), () => { setInstantInput($("play-time"), start.getTime()); if (timeline) timeline.setCursor(start.getTime()); }),
@@ -849,6 +852,9 @@ async function loadHealth() {
   else if (data.recording_status === "starting") text += " " + t("Recording is starting; no new finalized segment yet.");
   else if (data.recording_status === "ok") text += " " + t("Recording is producing new segments.");
   else if (data.recording_status === "unknown") text += " " + t("Recording progress cannot be checked.");
+  if (data.backup_status === "failing") text += " " + t("Backups are failing.");
+  else if (data.backup_status === "overdue") text += " " + t("No recent backup.");
+  if (data.offload_pending > 0 && data.offload_status !== "ok") text += " " + t("{n} segments wait for offload.", { n: data.offload_pending });
   if ($("health").textContent !== text) $("health").textContent = text;
 }
 
@@ -1453,6 +1459,7 @@ function showSettingsFor(user) {
   const admin = user && user.role === "admin";
   $("settings-section").hidden = !admin;
   $("epg-details").hidden = !admin;
+  $("backup-details").hidden = !admin;
   if (admin) loadSettings().catch(() => {});
 }
 
@@ -1480,7 +1487,7 @@ function settingInput(item) {
     for (const choice of item.choices) {
       const option = document.createElement("option");
       option.value = choice;
-      option.textContent = choice;
+      option.textContent = choice || t("off");
       input.appendChild(option);
     }
     input.value = item.value || item.default;
@@ -1747,6 +1754,161 @@ $("station-cancel").addEventListener("click", resetStationForm);
 $("load-retention").addEventListener("click", () => loadRetention().catch((err) => notice(err.message)));
 $("retention-details").addEventListener("toggle", () => {
   if ($("retention-details").open) loadRetention().catch((err) => notice(err.message));
+});
+
+// ---- Backups and offload (admins) ----
+function formatDuration(seconds) {
+  if (seconds % 3600 === 0) return `${seconds / 3600} h`;
+  if (seconds % 60 === 0) return `${seconds / 60} min`;
+  return `${seconds} s`;
+}
+
+const backupStatusTexts = { verified: "verified", skipped: "unchanged, not uploaded", failed: "failed", pruned: "removed by retention",
+  restored: "restored from this backup", requested: "queued", running: "running" };
+
+async function loadBackups() {
+  const data = await request("/api/backups");
+  const b = data.backup;
+  let state;
+  if (!b.enabled) state = t("Backups are not configured.");
+  else if (b.state === "failing") state = t("Backups are failing: {error}", { error: t(b.error || "details are in the server log") });
+  else {
+    state = t("Backups to {destination} every {interval}, keeping {keep} copies; last successful backup {time}.", {
+      destination: b.destination, interval: formatDuration(b.interval_sec), keep: b.keep,
+      time: b.last_success_at ? formatStamp(b.last_success_at, "UTC") : t("none") });
+    if (b.state === "overdue") state += " " + t("No recent backup.");
+  }
+  const backupState = $("backup-state");
+  backupState.textContent = state;
+  backupState.className = b.state === "failing" || b.state === "overdue" ? "warning" : "";
+  $("backup-run").disabled = !b.enabled || b.running;
+  const rows = $("backup-rows");
+  rows.replaceChildren();
+  for (const item of b.recent || []) {
+    const row = document.createElement("tr");
+    cell(row, formatStamp(item.created_at, "UTC")).title = item.object_key || "";
+    cell(row, formatFileSize(item.size_bytes)).className = "num";
+    cell(row, t(backupStatusTexts[item.status] || item.status));
+    cell(row, item.error ? t(item.error) : item.requested_by);
+    rows.appendChild(row);
+  }
+  const o = data.offload;
+  let offload;
+  if (!o.enabled) offload = t("Offload is not configured.");
+  else {
+    offload = t("Offload to {destination}: {verified} segments uploaded ({bytes}), {pending} waiting, {failed} failed.", {
+      destination: o.destination, verified: o.verified, bytes: formatBytes(o.remote_bytes), pending: o.pending, failed: o.failed });
+    offload += " " + (o.delete_local ? t("Local copies are deleted {keep} after recording.", { keep: formatDuration(o.local_keep_sec) }) : t("Local copies are kept."));
+    if (o.hydrated) offload += " " + t("Downloaded for playback: {n} ({bytes} of {limit}).", { n: o.hydrated, bytes: formatBytes(o.hydrated_bytes), limit: formatBytes(o.cache_limit_bytes) });
+    const d = o.remote_deletions || {};
+    if (d.kept || d.deleted) offload += " " + t("Remote copies of deleted recordings: {kept} kept, {deleted} deleted.", { kept: d.kept || 0, deleted: d.deleted || 0 });
+    if (o.error) offload += " " + t(o.error);
+    else if (o.last_error && (o.pending || o.failed)) offload += " " + t(o.last_error);
+  }
+  const offloadState = $("offload-state");
+  offloadState.textContent = offload;
+  offloadState.className = o.state === "backlog" || o.state === "failing" ? "warning" : "";
+  $("offload-retry").disabled = !o.enabled;
+  $("offload-reindex").disabled = !o.enabled;
+  const r = data.restore;
+  $("restore-state").hidden = !r.restored_from;
+  if (r.restored_from) {
+    $("restore-state").textContent = t("This database was restored from {source} at {time}; {n} later segments were re-indexed from the destination.", {
+      source: r.restored_from, time: r.restored_at ? formatStamp(r.restored_at, "UTC") : "–", n: r.reindexed_segments || 0 });
+  }
+}
+
+$("backup-details").addEventListener("toggle", () => {
+  if ($("backup-details").open) loadBackups().catch((err) => notice(err.message));
+});
+$("backup-refresh").addEventListener("click", () => loadBackups().catch((err) => notice(err.message)));
+$("backup-run").addEventListener("click", async () => {
+  try {
+    await request("/api/backups/run", "POST", {});
+    notice(t("A backup has been queued."));
+    await loadBackups();
+  } catch (err) { notice(err.message); }
+});
+$("offload-retry").addEventListener("click", async () => {
+  try {
+    const data = await request("/api/offload/retry", "POST", {});
+    notice(t("{n} uploads will be retried.", { n: data.segments }));
+    await loadBackups();
+  } catch (err) { notice(err.message); }
+});
+$("offload-reindex").addEventListener("click", async () => {
+  if (!confirm(t("The destination is listed day by day to find segments missing from this database. This makes requests to the storage provider. Continue?"))) return;
+  try {
+    await request("/api/offload/reindex", "POST", {});
+    notice(t("The re-index has been queued."));
+  } catch (err) { notice(err.message); }
+});
+
+// ---- Configuration export and import (admins) ----
+let configDocument = null;
+
+function saveJSON(name, value) {
+  const blob = new Blob([JSON.stringify(value, null, 2) + "\n"], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+$("config-export").addEventListener("click", async () => {
+  try {
+    const secrets = $("config-secrets").checked;
+    const data = secrets
+      ? await request("/api/config/export", "POST", { include_secrets: true, password: $("config-password").value })
+      : await request("/api/config/export");
+    saveJSON(`oasa-config-${new Date().toISOString().slice(0, 19).replace(/[-:]/g, "")}Z.json`, data);
+    $("config-secret-warning").hidden = !data.contains_secrets;
+    if (secrets) $("config-password").value = "";
+  } catch (err) { notice(err.message); }
+});
+
+function showConfigDiff(diff) {
+  const list = $("config-diff");
+  list.replaceChildren();
+  const add = (text) => { const item = document.createElement("li"); item.textContent = text; list.appendChild(item); };
+  for (const change of diff.settings) add(t("Setting {key}: {from} → {to}", { key: change.key, from: change.from || "–", to: change.to || "•••" }));
+  for (const change of diff.stations) {
+    if (change.action === "create") add(t("New station: {slug}", { slug: change.key }));
+    else add(t("Station {slug} changes: {fields}", { slug: change.key, fields: (change.fields || []).join(", ") }));
+  }
+  for (const change of diff.rules) add(t("Daily archive rule of {slug} changes", { slug: change.key }));
+  if (!list.children.length) add(t("Nothing to change."));
+}
+
+$("config-preview").addEventListener("click", async () => {
+  const file = $("config-file").files[0];
+  if (!file) { notice(t("Choose a configuration file first.")); return; }
+  try {
+    configDocument = JSON.parse(await file.text());
+  } catch { notice(t("The file is not an OASA configuration.")); return; }
+  try {
+    const data = await request("/api/config/import", "POST", { document: configDocument, dry_run: true });
+    showConfigDiff(data.diff);
+    $("config-secret-warning").hidden = !data.contains_secrets;
+    $("config-apply").disabled = false;
+  } catch (err) { configDocument = null; $("config-apply").disabled = true; notice(err.message); }
+});
+
+$("config-apply").addEventListener("click", async () => {
+  if (!configDocument) return;
+  try {
+    const data = await request("/api/config/import", "POST", { document: configDocument, dry_run: false, password: $("config-password").value });
+    $("config-password").value = "";
+    $("config-apply").disabled = true;
+    configDocument = null;
+    showConfigDiff(data.diff);
+    notice(data.restart_required ? t("Configuration imported. Apply the settings to take effect.") : t("Configuration imported."));
+    loadSettings().catch(() => {});
+    loadStations().catch(() => {});
+  } catch (err) { notice(err.message); }
 });
 
 $("load-timeline").addEventListener("click", () => { loadTimeline().catch((err) => notice(err.message)); });

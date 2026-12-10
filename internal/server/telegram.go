@@ -37,6 +37,10 @@ type TelegramCommands struct {
 	Downloads string
 	// Destinations are the configured private destinations for /send.
 	Destinations map[string]bool
+	// Backups and Offload report whether database backups and segment
+	// offload are configured (/backup, /backups).
+	Backups func() bool
+	Offload func() bool
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -64,6 +68,9 @@ var helpLines = []string{
 	"/programme_clip PROGRAMME - MP3 clip of a programme (admin)",
 	"/send JOB s3|ftp - private copy of a clip (admin)",
 	"/refresh ID DATE - update the day on Archive.org (admin)",
+	"/backups - backups and offload",
+	"/backup - back up the database now (admin)",
+	"/config - configuration export without secrets (admin, private chat)",
 }
 
 func (h *TelegramCommands) help() string {
@@ -90,6 +97,8 @@ func (h *TelegramCommands) HandleReply(ctx context.Context, tx *sql.Tx, update t
 		return h.getDay(ctx, tx, update)
 	case "metalog":
 		return h.metalog(ctx, tx, update)
+	case "config":
+		return h.configExport(ctx, tx, update)
 	}
 	text, err := h.handleText(ctx, tx, update)
 	return telegram.Reply{Text: text}, err
@@ -123,6 +132,10 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.queueSend(ctx, tx, update.Argument)
 	case "refresh":
 		return h.refreshDay(ctx, tx, update.Argument)
+	case "backup":
+		return h.queueBackup(ctx, tx, update)
+	case "backups":
+		return h.backupsReport(ctx, tx)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)

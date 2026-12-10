@@ -375,6 +375,13 @@ func (s *Server) processNextExport(ctx context.Context) error {
 				err = fmt.Errorf("%w: %s instead of %s", archive.ErrMixedFormats, current, ext)
 			}
 		}
+		var release func()
+		if err == nil {
+			// Remote-only segments are downloaded first.
+			if release, err = s.materializeSpans(ctx, spans); err == nil {
+				defer release()
+			}
+		}
 		if err == nil {
 			err = archive.ExportWithOptions(ctx, s.Recordings, path, opts, spans, s.FFmpeg, s.FFprobe, func(tempPath string) error {
 				// Clips get the day files' tags before they are fingerprinted.
@@ -446,6 +453,8 @@ func (s *Server) failExport(id string, cause error) error {
 // paths; anything unexpected points to the server log.
 func exportFailure(err error) string {
 	switch {
+	case errors.Is(err, errHydrate):
+		return "Remote audio could not be downloaded"
 	case errors.Is(err, archive.ErrMixedSources):
 		return "The selected recordings use different codecs or audio settings; choose MP3, Opus or FLAC"
 	case errors.Is(err, archive.ErrMixedFormats):
