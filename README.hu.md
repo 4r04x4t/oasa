@@ -64,6 +64,25 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   engedélyezendő megőrzési törlés előnézettel:
   [megőrzés és tárhely](docs/experimental-go.hu.md#megőrzés-és-tárhelyfigyelés).
 
+## Telepítés (Linux, systemd)
+
+```sh
+./install.sh --dry-run    # minden lépés kiírása változtatás nélkül
+sudo ./install.sh         # fordítás, telepítés és a szolgáltatás indítása
+```
+
+A telepítő ellenőrzi az FFmpeg-et (Opus és MP3 kódolóval), a Go-t és a C
+fordítót (`--install-deps` az apt, dnf vagy pacman segítségével telepíti a
+hiányzó csomagokat), lefordítja az `oasa` programot, létrehozza az `oasa`
+rendszerfelhasználót, a `/var/lib/oasa` könyvtárat és az `/etc/oasa/oasa.env`
+fájlt, telepít egy `127.0.0.1:8000` címen figyelő, megerősített systemd
+szolgáltatást, elindítja, és egyszer megmutatja a generált első
+adminisztrátort. Újrafuttatva frissíti a programot, az adatokat és a
+beállításokat megtartja; a `sudo ./install.sh --uninstall` eltávolítja a
+szolgáltatást és a programot, a felvételeket, az adatbázist és a
+beállításokat soha. Részletek:
+[telepítés](docs/experimental-go.hu.md#telepítés).
+
 ## Fordítás
 
 Go 1.24, C fordító és CGO, valamint futtatáskor FFmpeg és ffprobe szükséges.

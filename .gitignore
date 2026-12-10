@@ -23,3 +23,4 @@
 *.wav
 *.pem
 *.key
+/build/
