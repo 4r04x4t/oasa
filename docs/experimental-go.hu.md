@@ -122,6 +122,26 @@ a talált stream rögzítésének jogszerűségét az üzemeltetőnek kell megí
 Érvénytelen fejlécet (például vezérlőkaraktert) küldő szerver jelöltje
 hibásként jelenik meg.
 
+### Kiegészítő streamek állomásonként
+
+A különböző állomások mindig egyszerre, külön rögzítővel rögzítenek. Egy
+állomás saját streamjei közül is rögzíthet többet párhuzamosan, például az
+MP3 és AAC változatot vagy a fő és a tartalék szervert: fő állomás
+szerkesztésekor a „Kiegészítő stream” mezők (címke, URL, profil) adnak hozzá
+egyet, a stream-kereső találatai pedig „Hozzáadás kiegészítő streamként”
+gombot kínálnak.
+
+A kiegészítő stream külön állomássorként tárolódik (`<azonosító>-<címke>`,
+„Állomás (címke)” néven), a fő állomáshoz kapcsolva, saját rögzítővel,
+idővonallal, metaadatokkal, profillal, napi archívum-szabállyal és
+megőrzéssel. Hozzáadáskor a fő állomás szegmenshosszát, megőrzését és
+leírását veszi át. A fő állomás indítása vagy leállítása a kiegészítő
+streameket is indítja vagy leállítja (a rögzítés közben hozzáadott stream
+azonnal indul); minden stream külön is indítható és leállítható. Kiegészítő
+streamnek nem lehet kiegészítő streamje. Az állomáslista a fő állomás alatt
+mutatja őket. A különböző streamek felvételeit nem fűzzük össze és nem
+hasonlítjuk össze; az egyik stream hézagát nem töltjük ki a másikból.
+
 ### Formátumválasztás
 
 Minden indításkor és újracsatlakozáskor az ffprobe külön kapcsolaton
@@ -416,6 +436,35 @@ névvel jelölt tartós kötetet ne törölje frissítéskor; meglévő adattár
 használatakor a 10001-es UID-nek írási jog kell. A képfájlt és az ideiglenes
 adattáras helyi indítást Linuxon ellenőriztük; a tartós kötet, Compose-os
 üzem és konkrét felhőszolgáltatói telepítés még nincs validálva.
+
+### Kapacitás és korlátok
+
+Az állomásrész „Kapacitás és terhelés” része mutatja, hány rögzítő fut,
+mekkora részét használják az összes CPU-magnak, mekkora a bejövő
+sávszélességük (a vizsgált forrásbitráták) és mennyit írnak másodpercenként,
+rögzítőnként és összesen, valamint a gép mért Opus-sebességét. A CPU-t minden
+FFmpeg folyamatnál a `/proc`-ból olvassuk (csak Linuxon; máshol ismeretlen);
+a kiírt mennyiség a futás hangfájljainak átlagos növekedése a rögzítés
+indulása óta, ezért a sok szerver által csatlakozáskor küldött löket miatt az
+első percekben magasabbnak látszik.
+
+Új rögzítő indítását elutasítjuk, ha valamelyik korlát betelt:
+
+- `OASA_MAX_RECORDERS`: egyszerre futó rögzítők legnagyobb száma
+  (alapértelmezés `0`, nincs korlát);
+- `OASA_MAX_RECORDER_CPU`: a futó rögzítők mért CPU-használata az összes mag
+  százalékában (alapértelmezés `80`; `0` kikapcsolja);
+- `OASA_MAX_INPUT_KBPS`: teljes bejövő sávszélesség az új állomás utoljára
+  ismert bitrátájával együtt (alapértelmezés `0`, nincs korlát).
+
+Az elutasított indítás az állomásnál látszik („Nem indult el: elérte a
+rögzítési kapacitás korlátját”), és a tartós indítási kérés 30
+másodpercenként újrapróbálja, így a kapacitás felszabadulásakor elindul. A
+futó felvételt korlát miatt sosem állítjuk le, és a futó rögzítő
+újracsatlakozását sem korlátozzuk. A CPU-érték mért, nem előrejelzett: a még
+csatlakozó rögzítők mellett induló újabb rögzítő egy ideig a korlát fölé
+viheti az összeget. A kódolási erőfeszítés (lásd formátumválasztás) ettől
+függetlenül a magok negyede alatt tartja a tervezett kódolási terhelést.
 
 ### Rögzítés haladásának figyelése
 

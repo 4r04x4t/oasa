@@ -28,3 +28,4 @@ audio { width: 100%; margin-top: 1rem; }
 #notice { min-height: 1.5em; }
 header label { margin-top: 0; font-weight: 400; }
 header select#language { width: auto; }
+tr.extra-stream td:first-child { padding-left: 1.5rem; }

@@ -158,6 +158,27 @@ func TestEncoderAndDailyArchiveSettings(t *testing.T) {
 	}
 }
 
+func TestRecorderLimitSettings(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	c, err := settings()
+	if err != nil || c.limits.MaxRecorders != 0 || c.limits.MaxCPUPercent != 80 || c.limits.MaxInputKbps != 0 {
+		t.Fatalf("defaults: %+v %v", c.limits, err)
+	}
+	t.Setenv("OASA_MAX_RECORDERS", "6")
+	t.Setenv("OASA_MAX_RECORDER_CPU", "50")
+	t.Setenv("OASA_MAX_INPUT_KBPS", "2000")
+	if c, err = settings(); err != nil || c.limits.MaxRecorders != 6 || c.limits.MaxCPUPercent != 50 || c.limits.MaxInputKbps != 2000 {
+		t.Fatalf("explicit: %+v %v", c.limits, err)
+	}
+	for key, value := range map[string]string{"OASA_MAX_RECORDERS": "-1", "OASA_MAX_RECORDER_CPU": "101", "OASA_MAX_INPUT_KBPS": "lots"} {
+		t.Setenv(key, value)
+		if _, err := settings(); err == nil {
+			t.Errorf("%s=%q accepted", key, value)
+		}
+		t.Setenv(key, "")
+	}
+}
+
 func TestLanguageSetting(t *testing.T) {
 	t.Setenv("OASA_STORAGE", t.TempDir())
 	if c, err := settings(); err != nil || c.language != "en" {

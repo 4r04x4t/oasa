@@ -121,6 +121,25 @@ operator must judge whether recording the found stream is lawful.
 A candidate from a server that sends an invalid header (for example a control
 character) is shown as failed.
 
+### Extra streams per station
+
+Different stations always record at the same time, each with its own
+recorder. A station can also record more than one of its own streams in
+parallel, for example its MP3 and AAC versions or a main and a backup server:
+while editing a main station, the "Extra stream" fields (label, URL, profile)
+add one, and the stream finder's results offer "Add as extra stream".
+
+An extra stream is stored as its own station row (`<slug>-<label>`, named
+"Station (label)"), linked to the main station, with its own recorder,
+timeline, metadata, profile, daily archive rule and retention. It copies the
+main station's segment length, retention and description when added. Starting
+or stopping the main station starts or stops its extra streams too (a stream
+added while the station records starts immediately); each stream can still be
+started and stopped on its own. Extra streams cannot have extra streams.
+The station list shows them under their main station. Recordings of the
+different streams are not merged or compared; a gap in one stream is not
+filled from another.
+
 ### Format selection
 
 On every start and reconnect, ffprobe probes the source over a separate
@@ -421,6 +440,35 @@ using an existing data store, UID 10001 needs write access. The image and a
 local start with a temporary data store were checked on Linux; the
 persistent volume, Compose-based operation and any specific cloud provider
 deployment have not been validated yet.
+
+### Capacity and limits
+
+The "Capacity and load" part of the station section shows how many recorders
+run, the CPU share of all cores they use, their incoming bandwidth (the probed
+source bitrates) and what they write per second, per recorder and in total,
+plus the measured Opus speed of the machine. CPU is read from `/proc` for each
+FFmpeg process (Linux only; elsewhere it is shown as unknown); the written
+rate is the average growth of the run's audio files since the capture
+started, so the burst many servers send on connect makes it read high for
+the first minutes.
+
+A new recorder start is refused when a limit is reached:
+
+- `OASA_MAX_RECORDERS`: most recorders at the same time (default `0`, no
+  limit);
+- `OASA_MAX_RECORDER_CPU`: measured CPU of the running recorders as a
+  percentage of all cores (default `80`; `0` disables it);
+- `OASA_MAX_INPUT_KBPS`: total incoming bandwidth including the new
+  station's last known bitrate (default `0`, no limit).
+
+A refused start is shown on the station ("Not started: the recorder capacity
+limit is reached") and retried every 30 seconds through its durable start
+request, so it starts once capacity is free. Running recordings are never
+stopped because of a limit, and reconnects of a running recorder are not
+limited. The CPU figure is measured, not predicted: a recorder that starts
+while others are still connecting can push the total above the limit for a
+while. The encoder effort (see format selection) separately keeps planned
+encoder load below a quarter of the cores.
 
 ### Monitoring recording progress
 

@@ -41,6 +41,7 @@ type config struct {
 	language                                                                                 string
 	encoderEffort                                                                            string
 	dailyGrace                                                                               time.Duration
+	limits                                                                                   recorder.Limits
 }
 
 func settings() (config, error) {
@@ -118,6 +119,29 @@ func settings() (config, error) {
 		if err != nil {
 			return c, errors.New("OASA_ENCODER_EFFORT must be auto or a number from 0 to 10")
 		}
+	}
+	c.limits.MaxCPUPercent = 80
+	for key, target := range map[string]*int64{"OASA_MAX_RECORDERS": nil, "OASA_MAX_INPUT_KBPS": &c.limits.MaxInputKbps} {
+		value := os.Getenv(key)
+		if value == "" {
+			continue
+		}
+		number, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || number < 0 || number > 1_000_000 {
+			return c, fmt.Errorf("%s must be a whole number from 0 (no limit) to 1000000", key)
+		}
+		if target == nil {
+			c.limits.MaxRecorders = int(number)
+		} else {
+			*target = number
+		}
+	}
+	if value := os.Getenv("OASA_MAX_RECORDER_CPU"); value != "" {
+		percent, err := strconv.ParseFloat(value, 64)
+		if err != nil || percent < 0 || percent > 100 {
+			return c, errors.New("OASA_MAX_RECORDER_CPU must be a percentage from 0 (no limit) to 100")
+		}
+		c.limits.MaxCPUPercent = percent
 	}
 	c.dailyGrace = 2 * time.Hour
 	if value := os.Getenv("OASA_ARCHIVE_DAILY_GRACE"); value != "" {
@@ -197,12 +221,12 @@ func directories(value string) ([]string, error) {
 
 // encoderEffort returns the effort chooser for the recorders. "auto" measures
 // this machine's Opus speed once at startup.
-func encoderEffort(ctx context.Context, cfg config) func(int) recorder.Effort {
+func encoderEffort(ctx context.Context, cfg config) (func(int) recorder.Effort, float64) {
 	if cfg.encoderEffort != "auto" {
 		level, _ := strconv.Atoi(cfg.encoderEffort)
 		fixed, _ := recorder.FixedEffort(level)
 		log.Printf("encoder effort: %s", fixed.Reason)
-		return func(int) recorder.Effort { return fixed }
+		return func(int) recorder.Effort { return fixed }, 0
 	}
 	adaptive, err := recorder.NewAdaptiveEffort(ctx, cfg.ffmpeg)
 	if err != nil {
@@ -210,7 +234,7 @@ func encoderEffort(ctx context.Context, cfg config) func(int) recorder.Effort {
 	} else {
 		log.Printf("encoder benchmark: %d cores, Opus level 10 runs %.0fx real time on one core", adaptive.Cores, adaptive.Speed)
 	}
-	return adaptive.For
+	return adaptive.For, adaptive.Speed
 }
 
 func envBool(key string, fallback bool) (bool, error) {
@@ -299,10 +323,13 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	manager := recorder.NewManager(workerCtx, db, recordings, cfg.ffmpeg, cfg.ffprobe)
-	manager.Effort = encoderEffort(workerCtx, cfg)
+	var opusSpeed float64
+	manager.Effort, opusSpeed = encoderEffort(workerCtx, cfg)
+	manager.Limits = cfg.limits
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
 	app.Language = cfg.language
+	app.OpusSpeed = opusSpeed
 	app.DailyGrace = cfg.dailyGrace
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
 	if cfg.streamFinder {

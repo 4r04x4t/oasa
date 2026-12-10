@@ -25,6 +25,12 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   (másolat vagy FLAC), a géphez igazított kódolási erőfeszítésű Opus profilok
   és MP3/AAC/Opus átkódolás. Részletek és veszteségmentesség:
   [formátumválasztás](docs/experimental-go.hu.md#formátumválasztás).
+- Állomásonként több stream párhuzamos rögzítése (pl. MP3 és AAC, vagy
+  tartalék szerver), mindegyik külön sávként; kapacitásáttekintés (CPU,
+  sávszélesség rögzítőnként) és korlátok, amelyek betelésekor új rögzítő nem
+  indul. Részletek:
+  [kiegészítő streamek](docs/experimental-go.hu.md#kiegészítő-streamek-állomásonként),
+  [kapacitás](docs/experimental-go.hu.md#kapacitás-és-korlátok).
 - Megszakításálló rögzítés: önálló szegmensek, azonnali kiírás, `fsync`, és a
   leállított vagy megszakadt felvétel végének mentése az eredeti módosítása
   nélkül.

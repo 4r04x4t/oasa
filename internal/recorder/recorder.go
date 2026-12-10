@@ -49,6 +49,12 @@ type Worker struct {
 	// Effort returns the encoder effort for the next capture attempt; nil
 	// means DefaultEffort.
 	Effort func() Effort
+	// OnProcess reports the FFmpeg process ID when a capture starts, and 0
+	// when it has exited.
+	OnProcess func(pid int)
+	// OnProgress reports, about once a second, the audio bytes written so
+	// far in this capture (FFmpeg's own size report is N/A for segments).
+	OnProgress func(outputBytes int64)
 }
 
 func (w *Worker) ffmpeg() string {
@@ -313,7 +319,10 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err != nil {
+	if err := cmd.Start(); err == nil && w.OnProcess != nil {
+		w.OnProcess(cmd.Process.Pid)
+		defer w.OnProcess(0)
+	} else if err != nil {
 		return err
 	}
 	if w.OnEvent != nil {
@@ -472,6 +481,9 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 				index()
 			}
 			size, err := totalAudioBytes(dir, ext)
+			if err == nil && w.OnProgress != nil {
+				w.OnProgress(size)
+			}
 			if err != nil {
 				cause = err
 			} else if size != lastSize {

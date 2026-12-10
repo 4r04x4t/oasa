@@ -55,6 +55,13 @@
             <small>Directory search sends the name you enter to radio-browser.info and rcast.net. Only a few seconds of each candidate are read to check it; nothing is recorded or saved. Whether recording a stream is lawful is for you to judge.</small>
             <div id="finder-results" aria-live="polite"></div>
           </div>
+          <div id="extra-stream" class="wide grid" hidden>
+            <div><label for="extra-label">Extra stream label</label><input id="extra-label" maxlength="40" placeholder="AAC 128k"></div>
+            <div class="wide"><label for="extra-url">Extra stream URL</label><input id="extra-url" maxlength="2048" autocomplete="off"></div>
+            <div><label for="extra-profile">Extra stream profile</label><select id="extra-profile"></select></div>
+            <div><button id="extra-add" type="button">Add extra stream</button></div>
+            <small class="wide">An extra stream (e.g. another format or a backup server of this station) is recorded in parallel as its own track with its own timeline, and starts and stops with this station.</small>
+          </div>
           <div class="wide"><label for="station-description">Description</label><input id="station-description" name="description" maxlength="2000"></div>
           <div><label for="station-mode">Recording</label><select id="station-mode" name="mode"><option value="bypass">Copy original (bit-identical)</option><option value="transcode">Transcode</option></select></div>
           <div><label for="station-codec">Transcode format</label><select id="station-codec" name="transcode_codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="aac">AAC</option></select></div>
@@ -66,6 +73,16 @@
           <div class="wide"><button>Save station</button> <button id="station-cancel" type="button">New station</button></div>
         </form>
         <p>Changes take effect the next time recording starts; the profile can override the custom codec settings.</p>
+      </details>
+      <details id="capacity-details">
+        <summary>Capacity and load</summary>
+        <p id="capacity-summary"></p>
+        <div class="table-wrap">
+          <table><caption>Running recorders</caption>
+            <thead><tr><th scope="col">Station</th><th scope="col">Status</th><th scope="col">Encoding</th><th scope="col">CPU (100% = one core)</th><th scope="col">Incoming</th><th scope="col">Written</th></tr></thead>
+            <tbody id="capacity-rows"></tbody>
+          </table>
+        </div>
       </details>
       <details id="retention-details">
         <summary>Retention and storage</summary>
