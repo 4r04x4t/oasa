@@ -115,6 +115,8 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.listProgrammes(ctx, tx, update.Argument)
 	case "programme_clip":
 		return h.queueProgrammeClip(ctx, tx, update.Argument)
+	case "servers", "server", "mount", "observe", "unobserve":
+		return h.observerCommand(ctx, tx, update)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)

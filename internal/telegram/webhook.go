@@ -335,6 +335,8 @@ func parseCommand(text, botName string) (string, string, bool) {
 			name = "stop"
 		}
 		return name, argument, true
+	case "servers", "server", "mount", "observe", "unobserve":
+		return parseObserverCommand(name, fields)
 	default:
 		return "", "", false
 	}
@@ -405,7 +407,7 @@ func (i *Inbox) adminOnly(command string) bool {
 	if command == "get" {
 		return i.DownloadPolicy() != "users"
 	}
-	return adminCommands[command]
+	return adminCommands[command] || observerAdminCommand(command)
 }
 
 // DownloadPolicy is the effective downloads policy: "off", "admins" or
@@ -549,6 +551,8 @@ func parseCallback(data string) (string, string, bool) {
 	case "now", "start", "stop":
 		id, err := strconv.ParseInt(argument, 10, 64)
 		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument
+	case "server", "mount":
+		return parseObserverCallback(name, argument)
 	default:
 		return "", "", false
 	}

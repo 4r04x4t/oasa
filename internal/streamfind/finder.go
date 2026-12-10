@@ -95,6 +95,9 @@ type Candidate struct {
 	// Directory holds per-channel details from a directory that lists
 	// several channels per station (onlinestream.live).
 	Directory *DirectoryInfo `json:"directory,omitempty"`
+	// StreamServer is "icecast" or "shoutcast" when the stream's server
+	// software is known (icecast-observer: "Show all mounts on this server").
+	StreamServer string `json:"stream_server,omitempty"`
 }
 
 // Link is a directory page the operator can open in their own browser.
@@ -572,6 +575,7 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool, ua string)
 		return []Candidate{c}
 	}
 	c.ContentType = resp.ContentType
+	c.StreamServer = StreamServerKind(resp.Header)
 	if name := resp.Header.Get("icy-name"); name != "" {
 		c.Name = cleanText(name, 200)
 	}

@@ -873,6 +873,120 @@ visszadátumozáshoz `icy-br` kell; az Ogg és az adásba ágyazott ID3 címek a
 kapcsolódáskor `late` jelölést kapnak. Ha egy dal két változata összevonódik,
 az adatbázis frissül, de a szövegfájlba már kiírt sor marad.
 
+### Figyelt Icecast- és SHOUTcast-szerverek
+
+A „Figyelt szerverek” rész más üzemeltetők Icecast- és SHOUTcast-szervereit
+figyeli a **nyilvános** állapotoldalaik alapján: milyen csatolási pontok
+(mountok) vannak, hány hallgatójuk van, és mi szól rajtuk. Sosem olvas
+`/admin/` oldalt, sosem küld hitelesítő adatot, és sosem nyitja meg a hangot.
+
+Az adminisztrátorok a szerver címével adnak hozzá szervert (maga a szerver,
+egy rajta lévő stream vagy egy állapotoldal; egy stream címéből, például
+`/live.mp3` vagy `/stream/1/`, a szerver gyökércíme lesz, egy állapotoldal
+vagy egy `/` végű cím viszont megtartja a könyvtárát, ha a szerver egy proxy
+útvonala mögött van), megadhatnak címkét, lekérdezési időközt (alapértelmezés 30 másodperc,
+legalább 10) és User-Agentet; a bejelentkezett felhasználók mindent láthatnak.
+Az állapotoldal fajtáját az első lekérdezés deríti ki, ebben a sorrendben
+(az a fajta nyer, amelynek oldala csatolási pontokat sorol fel, az üres
+oldalú előtt):
+
+- Icecast 2.4+ `status-json.xsl`; a régebbi Icecast által üres mezőkre írt
+  hibás JSON-t (és a címekben escape nélküli idézőjeleket) kijavítja, és egy
+  forrást és forráslistát is olvas;
+- SHOUTcast v2 `/statistics?json=1`, majd `/stats?sid=1&json=1`; egy
+  `…/stats?sid=N` cím közvetlenül az N. streamet figyeli;
+- régebbi Icecast `status.xsl` (a HTML-táblázat, csak a „Mount Point”
+  fejlécek és a „Címke:” cellák alapján);
+- SHOUTcast v1 `/7.html`;
+- Centova Cast, csak ha a cím a nyilvános
+  `rpc.php?m=streaminfo.get&username=…`. Az általa jelzett, helyi vagy
+  magánhálózati gépre mutató hallgatási címet elveti (kivéve, ha maga a panel
+  is ilyen gépen van).
+
+A fajtát újra megállapítja a „Lekérdezés most” után, a szerver mentése után
+és három egymást követő hiba után (a szervert közben frissíthették).
+
+Csatolási pontonként megőrzi a hallgatási címet, a nevet, a leírást, a
+műfajt, a kodeket és a tartalomtípust, a bitrátát, a mintavételi
+frekvenciát, a csatornák számát, a hallgatókat, a csúcsot, az aktuális címet,
+a stream indulását és az állomás webcímét, valamint az első és utolsó
+észlelés idejét. A lekérdezés feltételes kéréseket használ (ETag,
+Last-Modified), ha a szerver támogatja; hiba után minden alkalommal
+megduplázza a várakozást, legfeljebb 30 percig (de sosem vár kevesebbet
+magánál az időköznél); az állapotoldalt 2 MiB-ban
+korlátozza, és a stream-cím kereső időkorlátait és címszabályait használja:
+csak nyilvános cím, minden átirányítás újra ellenőrizve, hacsak az
+`OASA_STREAM_FINDER_ALLOW_PRIVATE` nincs bekapcsolva. A User-Agent a szerver
+sajátja, ha nincs, a webes adatgyűjtés globális User-Agentje, végül
+`oasa-observer/1.0`. A SHOUTcast v1 a `/7.html` oldalt csak olyan kliensnek
+küldi el, amelynek User-Agentje tartalmazza a „Mozilla” szót, a többinek
+hangot küld, ezért ha nincs megadott User-Agent, az OASA ezt az oldalt
+`Mozilla/5.0 (compatible; oasa-observer/1.0)` néven olvassa. Az Ön által
+megadott User-Agentet változatlanul küldi; ha minden cím hanggal válaszol, az
+OASA azonnal leáll, és azt jelzi, hogy „A cím hangot adott vissza, nem
+állapotoldalt”; ilyenkor segíthet egy böngészőszerű User-Agent az adott
+szerverhez.
+
+Előzmények: lekérdezésenként egy hallgatói minta marad meg 48 óráig, utána
+óránként a maximum és az átlag. Az `OASA_OBSERVER_RETENTION_DAYS` (alapból 90)
+napnál régebbi mintákat és címeket törli, és azokat a csatolási pontokat is,
+amelyek ennyi ideje nem elérhetők, és nincs hozzájuk kapcsolt állomás. A
+táblázat 48 órás hallgatói kisgrafikont (beágyazott SVG, félórás maximumok,
+legfeljebb percenként frissítve) mutat; csatolási
+pontonként CSV vagy JSON export kérhető (hallgatók vagy címek).
+
+Csatolási pontokból állomás:
+
+- **Hozzáadás állomásként**: kitölti az állomás űrlapját a csatolási pont
+  címével, nevével és leírásával; mentés után az állomás a csatolási ponthoz
+  kapcsolódik.
+- **Hozzáadás kiegészítő streamként**: a mellette kiválasztott fő állomáshoz
+  adja és kapcsolja.
+- **Címek kapcsolása**: meglévő állomást kapcsol hozzá.
+
+A kapcsolt állomás műsorváltozásai közé bekerülnek a csatolási pont
+címváltásai. Pontosságuk a lekérdezési időköz; rögzítő állomásnál a streamből
+olvasott címek mellé kerülnek (az egymást követő azonos cím egyszer tárolódik).
+
+A **Csak a címek gyűjtése** olyan csak metaadatos állomást hozna létre, amely
+sosem nyitja meg a hangot, és a címeit az állapotoldalról veszi (címforrás:
+„status”), illetve a streamre vált, ha az állapotoldalon nincs cím: a
+csatolási pont hiányzik róla, vagy maga az állapotoldal nem olvasható. Ehhez egy
+későbbi kiadás csak metaadatos állomásai kellenek; addig a gomb rejtett, és az
+API 501-et ad.
+
+A stream-cím kereső az Icecast vagy SHOUTcast által kiszolgált jelöltnél
+felajánlja **A szerver összes csatolási pontjának megjelenítése** lehetőséget:
+egyszer elolvassa az állapotoldalt (semmit sem ment), és a csatolási pontokat
+csatornanév szerint csoportosítja, a bitráta-változatokat egymás mellett, ami
+a többcsatornás és többféle bitrátájú állomásoknál segít. „A szerver
+figyelése” felveszi a szervert.
+
+Telegram: `/servers`, `/server ID [OLDAL]` (csatolási pontok címmel és
+hallgatókkal, lapozógombokkal), `/mount ID`; adminoknak `/observe URL` és
+`/unobserve ID`. A bot csak eltárolja a szervert; az első lekérdezés
+másodperceken belül következik.
+
+Beállítások: `OASA_OBSERVER` (alapból igaz; kikapcsolva a szerverek
+megmaradnak, de nincs lekérdezés), `OASA_OBSERVER_RETENTION_DAYS` (1–3650), és
+konténerekhez az `OASA_SERVERS`, egy JSON-lista, amely az `OASA_STATIONS`-höz
+hasonlóan minden indításkor érvényesül:
+
+```json
+[{"base_url": "https://radio.example:8000/", "label": "Example", "interval": 30,
+  "enabled": true, "user_agent": ""}]
+```
+
+A megadott szerverek jelölve vannak a listában, és ott nem távolíthatók el; ha
+egyet kivesz az `OASA_SERVERS`-ből, a következő indításkor közönséges szerver
+lesz.
+
+Korlátok: az elemzőket minden formátumot utánzó, mesterséges állapotoldalakon
+teszteltük, valódi szervereken nem; az állapotoldalak verziónként és
+tárhelypanelenként eltérnek, ezért egy szerver kézi ellenőrzést igényelhet.
+Egyes magyar szolgáltatók `api/info.cgi` formája nem támogatott. A
+hallgatószám az, amit a szerver jelent.
+
 ### Formátumválasztás
 
 Minden indításkor és újracsatlakozáskor az ffprobe külön kapcsolaton

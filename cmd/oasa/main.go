@@ -57,6 +57,8 @@ type config struct {
 	epg, epgPrivate  bool
 	epgRefresh       time.Duration
 	epgDaysAhead     int
+
+	observer observerConfig
 }
 
 func settings() (config, error) {
@@ -218,6 +220,9 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, errors.New("backend proxy mode requires OASA_SECURE_COOKIES=true")
 	}
 	if c.stations, err = server.ParseStationSpecs(get("OASA_STATIONS")); err != nil {
+		return c, err
+	}
+	if c.observer, err = observerSettings(get); err != nil {
 		return c, err
 	}
 	c.telegramMode = strings.ToLower(strings.TrimSpace(get("OASA_TELEGRAM_MODE")))
@@ -665,6 +670,10 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 		log.Printf("%d stations declared in OASA_STATIONS are in place", len(cfg.stations))
 	}
+	observerService, err := startObserver(ctx, cfg, db, app)
+	if err != nil {
+		return err
+	}
 	if cfg.autoStart {
 		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
 			WHERE COALESCE(i.desired,s.auto_start)=1 ORDER BY s.id`)
@@ -716,6 +725,9 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	}
 	if app.EPG != nil {
 		workersToRun = append(workersToRun, func() error { return app.RunEPG(workerCtx, time.Minute) })
+	}
+	if observerService != nil {
+		workersToRun = append(workersToRun, func() error { return observerService.Run(workerCtx) })
 	}
 	queueErrors := make(chan error, len(workersToRun))
 	workers := len(workersToRun)

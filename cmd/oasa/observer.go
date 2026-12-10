@@ -1,0 +1,69 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log"
+	"strconv"
+	"time"
+
+	"onlineaudiostreamarchiver/internal/observer"
+	"onlineaudiostreamarchiver/internal/server"
+	"onlineaudiostreamarchiver/internal/streamfind"
+)
+
+// observerConfig holds the icecast-observer settings.
+type observerConfig struct {
+	enabled       bool
+	retentionDays int
+	servers       []observer.ServerSpec
+}
+
+func observerSettings(get func(string) string) (observerConfig, error) {
+	var c observerConfig
+	var err error
+	if c.enabled, err = envBool(get, "OASA_OBSERVER", true); err != nil {
+		return c, err
+	}
+	c.retentionDays = observer.DefaultRetentionDays
+	if value := get("OASA_OBSERVER_RETENTION_DAYS"); value != "" {
+		if c.retentionDays, err = strconv.Atoi(value); err != nil || c.retentionDays < 1 || c.retentionDays > 3650 {
+			return c, errors.New("OASA_OBSERVER_RETENTION_DAYS must be a whole number of days from 1 to 3650")
+		}
+	}
+	if c.servers, err = observer.ParseServerSpecs(get("OASA_SERVERS")); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+// startObserver declares the OASA_SERVERS servers and connects the observer
+// to the server. It returns the polling service, or nil when OASA_OBSERVER
+// is off.
+func startObserver(ctx context.Context, cfg config, db *sql.DB, app *server.Server) (*observer.Service, error) {
+	// Synced on every start, also with an empty OASA_SERVERS, so that a
+	// server removed from it is no longer marked declared and can be
+	// removed in the interface.
+	if err := observer.SyncServers(ctx, db, cfg.observer.servers, time.Now()); err != nil {
+		return nil, err
+	}
+	if len(cfg.observer.servers) > 0 {
+		log.Printf("%d servers declared in OASA_SERVERS are observed", len(cfg.observer.servers))
+	}
+	// The status pages are read with the stream finder's address rules: only
+	// public addresses unless OASA_STREAM_FINDER_ALLOW_PRIVATE is on.
+	fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
+	global := func() string { return cfg.scraperUserAgent }
+	control := &server.ObserverControl{GlobalUserAgent: global}
+	if cfg.streamFinder {
+		control.Getter = fetcher
+	}
+	app.Observer = control
+	if !cfg.observer.enabled {
+		return nil, nil
+	}
+	control.Service = &observer.Service{DB: db, Getter: fetcher, GlobalUserAgent: global, RetentionDays: cfg.observer.retentionDays,
+		Sink: &server.ObserverTitleSink{DB: db, Control: control}}
+	return control.Service, nil
+}

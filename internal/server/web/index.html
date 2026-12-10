@@ -8,6 +8,7 @@
   <script src="/assets/time.js" defer></script>
   <script src="/assets/timeline.js" defer></script>
   <script src="/assets/app.js" defer></script>
+  <script src="/assets/observer.js" defer></script>
 </head>
 <body>
 <header><div class="wrap toolbar"><div><h1>OASA</h1><p>Audio archive and playback</p></div><div><label for="language">Language / Nyelv</label><select id="language" translate="no"><option value="en">English</option><option value="hu">Magyar</option></select></div></div></header>
@@ -191,6 +192,38 @@
           <div class="wide"><button id="epg-test" type="button">Test source</button> <button>Save source</button> <button id="epg-cancel" type="button">New source</button></div>
         </form>
         <div id="epg-test-result" aria-live="polite"></div>
+      </details>
+    </section>
+    <section id="observer-section" aria-labelledby="observer-heading">
+      <h2 id="observer-heading">Observed servers</h2>
+      <p>Other Icecast and SHOUTcast servers, read from their public status pages: mounts, listeners and current titles. Admin pages and audio are never read.</p>
+      <details id="observer-details">
+        <summary>Servers and mounts</summary>
+        <p id="observer-state" role="status"></p>
+        <div class="table-wrap">
+          <table><caption>Observed servers</caption>
+            <thead><tr><th scope="col">Server</th><th scope="col">State</th><th scope="col">Mounts</th><th scope="col">Actions</th></tr></thead>
+            <tbody id="observer-rows"></tbody>
+          </table>
+        </div>
+        <form id="observer-form" class="grid" hidden>
+          <div class="wide"><label for="observer-url">Server address</label><input id="observer-url" name="base_url" maxlength="2048" required autocomplete="off" spellcheck="false" translate="no"><small>The server's address, a stream on it or its status page. Only public status pages are read, never <code>/admin/</code>.</small></div>
+          <div><label for="observer-label">Label</label><input id="observer-label" name="label" maxlength="200"></div>
+          <div><label for="observer-interval">Polling interval (seconds, at least 10)</label><input id="observer-interval" name="interval" type="number" min="10" max="86400" value="30" required></div>
+          <div class="wide"><label for="observer-user-agent">User-Agent for this server</label><input id="observer-user-agent" name="user_agent" maxlength="256" pattern="[ -~]*" autocomplete="off" spellcheck="false"><small>Empty: the global User-Agent for web scraping, or <code>oasa-observer/1.0</code>. Some SHOUTcast v1 servers answer only browser-like User-Agents.</small></div>
+          <div><input id="observer-enabled" name="enabled" type="checkbox" checked><label for="observer-enabled">Poll this server</label></div>
+          <div class="wide"><button>Save server</button> <button id="observer-cancel" type="button">New server</button></div>
+        </form>
+        <div id="observer-mounts" hidden>
+          <h3 id="observer-mounts-heading"></h3>
+          <p id="observer-mounts-note"></p>
+          <div class="table-wrap">
+            <table><caption>Mounts</caption>
+              <thead><tr><th scope="col">Mount</th><th scope="col">Listeners (48 hours)</th><th scope="col">Current title</th><th scope="col">Format</th><th scope="col">Actions</th></tr></thead>
+              <tbody id="observer-mount-rows"></tbody>
+            </table>
+          </div>
+        </div>
       </details>
     </section>
     <section aria-labelledby="archive-heading">

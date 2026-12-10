@@ -1131,6 +1131,7 @@ function finderVariant(c, groupName) {
       $("extra-label").focus();
     }));
   }
+  if (c.stream_server && typeof observerMountsButton === "function") item.appendChild(observerMountsButton(c.url));
   return item;
 }
 
@@ -1386,7 +1387,7 @@ $("station-form").addEventListener("submit", async (event) => {
     for (const pattern of titleIgnore) {
       try { new RegExp(pattern, "i"); } catch { throw new Error(t("Not a valid regular expression: {pattern}", { pattern })); }
     }
-    await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
+    const saved = await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
       segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
@@ -1395,6 +1396,7 @@ $("station-form").addEventListener("submit", async (event) => {
       capture: data.get("capture") || "audio", metadata_log: data.get("metadata_log") || "timestamps",
       title_order: data.get("title_order") || "artist-title", title_ignore: titleIgnore
     });
+    document.dispatchEvent(new CustomEvent("oasa:station-saved", { detail: { id: editing ? Number(editing) : saved.id, created: !editing } }));
     resetStationForm();
     notice(editing ? t("Station saved; the change takes effect at the next start.") : t("Station saved; recording can be started separately."));
     await loadStations();

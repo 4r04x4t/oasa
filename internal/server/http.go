@@ -109,6 +109,9 @@ type Server struct {
 	epgMu       sync.Mutex
 	epgTrackers map[int64]*hlsRun
 	epgWG       sync.WaitGroup
+
+	// Observer connects the observed Icecast/SHOUTcast servers.
+	Observer *ObserverControl
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
@@ -273,6 +276,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.transcriptAction(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/shares/") && r.Method == http.MethodDelete:
 		s.revokeShare(w, r)
+	case r.URL.Path == "/api/observer" || strings.HasPrefix(r.URL.Path, "/api/observer/"):
+		s.observerAPI(w, r, user)
 	default:
 		http.NotFound(w, r)
 	}

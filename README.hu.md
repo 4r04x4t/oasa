@@ -91,6 +91,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   egy állomás címtárbeli csatornáit egymás mellett mutatja. Privát hálózatot nem
   ér el, semmit nem ment; részletek:
   [stream-cím keresése](docs/experimental-go.hu.md#stream-cím-keresése).
+- Figyelt Icecast- és SHOUTcast-szerverek: csatolási pontjaik, hallgatóik és
+  aktuális címeik a nyilvános állapotoldalakról, előzményekkel, exporttal és
+  a csatolási pontok állomásokhoz kapcsolásával; részletek:
+  [figyelt szerverek](docs/experimental-go.hu.md#figyelt-icecast--és-shoutcast-szerverek).
 - Kísérleti rögzítésfigyelés: a hitelesített állapotjelzés és opcionális
   Telegram-riasztás jelzi, ha egy rögzítendő állomás nem készít új lezárt
   szegmenst. A worker saját kiesését nem tudja jelezni.
