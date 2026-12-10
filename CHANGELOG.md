@@ -35,10 +35,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (web interface, Telegram `/observe URL`, or `OASA_SERVERS` in the
   environment); OASA detects the public status page (Icecast 2.4+
   `status-json.xsl`, including the invalid JSON of older versions, older
-  Icecast `status.xsl`, SHOUTcast v2 `/statistics` and `/stats`, SHOUTcast v1
-  `/7.html`, Centova Cast `rpc.php` stream info) and polls it every 30 s by
-  default (at least 10 s), with conditional requests, backoff up to 30
-  minutes, a 2 MiB cap and the stream finder's private-address rules. Never
+  Icecast `status.xsl`, SHOUTcast v2 `/statistics` and `/stats?sid=N`,
+  SHOUTcast v1 `/7.html`, Centova Cast `rpc.php` stream info) and polls it
+  every 30 s by default (at least 10 s), with conditional requests, backoff up
+  to 30 minutes (never shorter than the interval), a 2 MiB cap and the stream
+  finder's private-address rules; a stream address is reduced to the server's
+  root, and the kind is detected again after errors or a manual poll. Never
   `/admin/` pages, credentials or audio. The "Observed servers" section lists
   servers and mounts with a listeners sparkline, title, codec and bitrate,
   and CSV/JSON exports of listeners and titles; "Add as station", "Add as
@@ -259,13 +261,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for now the custom User-Agent). No existing records are changed; a station
   without a row keeps the defaults. An older binary ignores the table, so a
   downgrade keeps working but records with the default User-Agents again.
-
-- Database changes in this release: new tables `go_observed_servers`,
-  `go_observed_mounts`, `go_observed_samples`, `go_observed_titles` and
-  `go_observed_links` are created at startup. No existing records are
-  changed. An older binary ignores them, so a downgrade keeps working without
-  the observed servers; titles already added to stations' track histories
-  stay there.
+  The new tables `go_observed_servers`, `go_observed_mounts`,
+  `go_observed_samples`, `go_observed_titles` and `go_observed_links` are
+  created at startup too. No existing records are changed. An older binary
+  ignores them, so a downgrade keeps working without the observed servers;
+  titles already added to stations' track histories stay there.
 
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.

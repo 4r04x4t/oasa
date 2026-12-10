@@ -56,4 +56,13 @@ func TestStartObserverDeclaresServers(t *testing.T) {
 	if service, err = startObserver(ctx, cfg, db, app); err != nil || service != nil || app.Observer.Getter != nil {
 		t.Fatalf("disabled: %v %v", service, err)
 	}
+	// OASA_SERVERS emptied: the server is an ordinary one again and can be
+	// removed.
+	cfg.observer.servers = nil
+	if _, err := startObserver(ctx, cfg, db, app); err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.DeleteServer(ctx, db, servers[0].ID); err != nil {
+		t.Fatalf("server still declared: %v", err)
+	}
 }

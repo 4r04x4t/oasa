@@ -337,9 +337,29 @@ func ListMounts(ctx context.Context, q execer, serverID int64, limit, offset int
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	for i := range mounts {
-		if mounts[i].Links, err = mountLinks(ctx, q, mounts[i].ID); err != nil {
+	// The links of all the server's mounts in one query.
+	rows, err = q.QueryContext(ctx, `SELECT l.mount_id,l.station_id,s.name,l.title_source FROM go_observed_links l
+		JOIN stations s ON s.id=l.station_id JOIN go_observed_mounts m ON m.id=l.mount_id
+		WHERE m.server_id=? ORDER BY s.name,s.id`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byMount := map[int64][]Link{}
+	for rows.Next() {
+		var mount int64
+		var l Link
+		if err := rows.Scan(&mount, &l.StationID, &l.StationName, &l.TitleSource); err != nil {
 			return nil, err
+		}
+		byMount[mount] = append(byMount[mount], l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range mounts {
+		if links := byMount[mounts[i].ID]; links != nil {
+			mounts[i].Links = links
 		}
 	}
 	return mounts, nil
@@ -456,6 +476,40 @@ func Samples(ctx context.Context, q execer, mountID int64, from time.Time, limit
 	return samples, rows.Err()
 }
 
+// ListenerSparks returns, per mount, the most listeners in each span of
+// seconds since from, oldest first: [span start, listeners] pairs for the
+// sparklines. It aggregates in SQL for all mounts of a server at once
+// (mountID 0) or for one mount, so no raw samples leave the database.
+func ListenerSparks(ctx context.Context, q execer, serverID, mountID int64, from time.Time, span int64) (map[int64][][2]int64, error) {
+	if span < 1 {
+		span = 1
+	}
+	start := from.Unix()
+	query := `SELECT s.mount_id,?+((s.at-?)/?)*?,max(s.listeners) FROM go_observed_samples s
+		WHERE s.mount_id IN (SELECT id FROM go_observed_mounts WHERE server_id=?) AND s.at>=?
+		GROUP BY s.mount_id,(s.at-?)/? ORDER BY 1,2`
+	args := []any{start, start, span, span, serverID, start, start, span}
+	if mountID != 0 {
+		query = `SELECT s.mount_id,?+((s.at-?)/?)*?,max(s.listeners) FROM go_observed_samples s
+			WHERE s.mount_id=? AND s.at>=? GROUP BY s.mount_id,(s.at-?)/? ORDER BY 1,2`
+		args = []any{start, start, span, span, mountID, start, start, span}
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sparks := map[int64][][2]int64{}
+	for rows.Next() {
+		var mount, at, listeners int64
+		if err := rows.Scan(&mount, &at, &listeners); err != nil {
+			return nil, err
+		}
+		sparks[mount] = append(sparks[mount], [2]int64{at, listeners})
+	}
+	return sparks, rows.Err()
+}
+
 // TitleEntry is one title change of a mount.
 type TitleEntry struct {
 	At    int64  `json:"at"`
@@ -492,15 +546,18 @@ type TitleEvent struct {
 	At          time.Time
 }
 
-// RecordFailure stores a failed poll and returns the new error count.
-func RecordFailure(ctx context.Context, db *sql.DB, serverID int64, message string) (int, error) {
+// RecordFailure stores a failed poll of baseURL and returns the new error
+// count. When the server's address has changed since the poll started (or
+// baseURL is "" and the server is gone), nothing is stored and ErrNotFound
+// is returned; baseURL "" skips the address check.
+func RecordFailure(ctx context.Context, db *sql.DB, serverID int64, baseURL, message string) (int, error) {
 	if len(message) > 500 {
 		message = message[:500]
 	}
 	message = strings.ToValidUTF8(message, "")
 	var failures int
-	err := db.QueryRowContext(ctx, `UPDATE go_observed_servers SET last_error=?,failures=failures+1 WHERE id=? RETURNING failures`,
-		message, serverID).Scan(&failures)
+	err := db.QueryRowContext(ctx, `UPDATE go_observed_servers SET last_error=?,failures=failures+1 WHERE id=? AND (?='' OR base_url=?)
+		RETURNING failures`, message, serverID, baseURL, baseURL).Scan(&failures)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -509,7 +566,9 @@ func RecordFailure(ctx context.Context, db *sql.DB, serverID int64, message stri
 
 // RecordResult stores a successful poll: the server state, every mount's
 // fields, one listener sample per online mount, and title changes. It
-// returns the title events of linked stations.
+// returns the title events of linked stations. When result.BaseURL is set
+// and the server's address has changed since the poll started, nothing is
+// stored and ErrNotFound is returned.
 func RecordResult(ctx context.Context, db *sql.DB, serverID int64, result Result, now time.Time) ([]TitleEvent, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -518,7 +577,8 @@ func RecordResult(ctx context.Context, db *sql.DB, serverID int64, result Result
 	defer tx.Rollback()
 	at := now.Unix()
 	res, err := tx.ExecContext(ctx, `UPDATE go_observed_servers SET last_ok_at=?,last_error='',failures=0,
-		kind=CASE WHEN ?<>'' THEN ? ELSE kind END WHERE id=?`, stamp(now), result.Kind, result.Kind, serverID)
+		kind=CASE WHEN ?<>'' THEN ? ELSE kind END WHERE id=? AND (?='' OR base_url=?)`,
+		stamp(now), result.Kind, result.Kind, serverID, result.BaseURL, result.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -611,17 +671,37 @@ func RecordResult(ctx context.Context, db *sql.DB, serverID int64, result Result
 		if _, err := tx.ExecContext(ctx, `UPDATE go_observed_mounts SET online=0,listeners=0 WHERE id=?`, id); err != nil {
 			return nil, err
 		}
-		links, err := linkSources(ctx, tx, id)
-		if err != nil {
+	}
+	// Status-title stations whose mount is not on the page (gone now, or
+	// already offline before a restart) have no title: they fall back.
+	missing, err := StatusLinkEvents(ctx, tx, serverID, seen, now)
+	if err != nil {
+		return nil, err
+	}
+	return append(events, missing...), tx.Commit()
+}
+
+// StatusLinkEvents returns a Missing title event for every title_source
+// "status" station linked to a mount of the server, except the mounts in
+// skip. It is used when a poll fails or a mount is not on the status page.
+func StatusLinkEvents(ctx context.Context, q execer, serverID int64, skip map[int64]bool, now time.Time) ([]TitleEvent, error) {
+	rows, err := q.QueryContext(ctx, `SELECT l.station_id,l.mount_id FROM go_observed_links l
+		JOIN go_observed_mounts m ON m.id=l.mount_id WHERE m.server_id=? AND l.title_source='status' ORDER BY l.mount_id,l.station_id`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []TitleEvent
+	for rows.Next() {
+		var station, mount int64
+		if err := rows.Scan(&station, &mount); err != nil {
 			return nil, err
 		}
-		for _, link := range links {
-			if link.TitleSource == "status" {
-				events = append(events, TitleEvent{StationID: link.StationID, MountID: id, TitleSource: link.TitleSource, Missing: true, At: now})
-			}
+		if !skip[mount] {
+			events = append(events, TitleEvent{StationID: station, MountID: mount, TitleSource: "status", Missing: true, At: now})
 		}
 	}
-	return events, tx.Commit()
+	return events, rows.Err()
 }
 
 func linkSources(ctx context.Context, tx *sql.Tx, mountID int64) ([]Link, error) {

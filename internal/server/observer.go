@@ -47,6 +47,8 @@ type ObserverControl struct {
 	// TODO(merge): metadata-dynamics' metadata-only tracker implements it.
 	StatusTitleMissing func(stationID int64, missing bool)
 	busy               atomic.Bool
+	sparkMu            sync.Mutex
+	sparks             map[int64]sparkEntry
 }
 
 func (c *ObserverControl) globalUA() string {
@@ -247,28 +249,17 @@ func (s *Server) saveObservedServer(w http.ResponseWriter, r *http.Request, id i
 	jsonResponse(w, status, map[string]any{"id": id, "base_url": request.BaseURL})
 }
 
-// sparkPoints reduces samples to at most n points (the maximum of each
-// span) for the listeners sparkline.
-func sparkPoints(samples []observer.Sample, from, to time.Time, n int) [][2]int64 {
-	if len(samples) == 0 || n <= 0 || !to.After(from) {
-		return [][2]int64{}
-	}
-	span := (to.Unix() - from.Unix() + int64(n) - 1) / int64(n)
-	if span < 1 {
-		span = 1
-	}
-	var points [][2]int64
-	for _, sample := range samples {
-		bucket := from.Unix() + (sample.At-from.Unix())/span*span
-		if len(points) > 0 && points[len(points)-1][0] == bucket {
-			if int64(sample.Listeners) > points[len(points)-1][1] {
-				points[len(points)-1][1] = int64(sample.Listeners)
-			}
-			continue
-		}
-		points = append(points, [2]int64{bucket, int64(sample.Listeners)})
-	}
-	return points
+// sparkBuckets is how many points a listeners sparkline has.
+const sparkBuckets = 96
+
+// sparkCacheAge is how long a server's sparklines are reused: the mount
+// table is refreshed every 30 seconds, but one sparkline point spans 30
+// minutes, so the open tabs need not each aggregate 48 hours of samples.
+const sparkCacheAge = time.Minute
+
+type sparkEntry struct {
+	at     time.Time
+	sparks map[int64][][2]int64
 }
 
 type mountView struct {
@@ -276,19 +267,58 @@ type mountView struct {
 	Spark [][2]int64 `json:"spark"`
 }
 
-func (s *Server) mountViews(ctx context.Context, mounts []observer.StoredMount) ([]mountView, error) {
+// mountViews adds the 48-hour listeners sparkline to each mount. With
+// serverID set the sparklines of all its mounts are aggregated in one query
+// and cached briefly; otherwise each mount is aggregated on its own.
+func (s *Server) mountViews(ctx context.Context, serverID int64, mounts []observer.StoredMount) ([]mountView, error) {
 	now := s.clock()
 	from := now.Add(-observer.RawSampleAge)
-	views := make([]mountView, 0, len(mounts))
-	for _, m := range mounts {
-		samples, err := observer.Samples(ctx, s.DB, m.ID, from, 20000)
-		if err != nil {
+	span := (now.Unix() - from.Unix() + sparkBuckets - 1) / sparkBuckets
+	var sparks map[int64][][2]int64
+	if serverID != 0 && s.Observer != nil {
+		s.Observer.sparkMu.Lock()
+		defer s.Observer.sparkMu.Unlock()
+		if entry, ok := s.Observer.sparks[serverID]; ok && now.Sub(entry.at) >= 0 && now.Sub(entry.at) < sparkCacheAge {
+			sparks = entry.sparks
+		}
+	}
+	if sparks == nil && serverID != 0 {
+		var err error
+		if sparks, err = observer.ListenerSparks(ctx, s.DB, serverID, 0, from, span); err != nil {
 			return nil, err
 		}
-		views = append(views, mountView{StoredMount: m, Spark: sparkPoints(samples, from, now, 96)})
+		if s.Observer != nil {
+			if s.Observer.sparks == nil {
+				s.Observer.sparks = map[int64]sparkEntry{}
+			}
+			for id, entry := range s.Observer.sparks {
+				if now.Sub(entry.at) >= sparkCacheAge {
+					delete(s.Observer.sparks, id)
+				}
+			}
+			s.Observer.sparks[serverID] = sparkEntry{at: now, sparks: sparks}
+		}
+	}
+	views := make([]mountView, 0, len(mounts))
+	for _, m := range mounts {
+		spark := sparks[m.ID]
+		if serverID == 0 {
+			one, err := observer.ListenerSparks(ctx, s.DB, m.ServerID, m.ID, from, span)
+			if err != nil {
+				return nil, err
+			}
+			spark = one[m.ID]
+		}
+		if spark == nil {
+			spark = [][2]int64{}
+		}
+		views = append(views, mountView{StoredMount: m, Spark: spark})
 	}
 	return views, nil
 }
+
+// maxListedMounts bounds the mount table; offline mounts are listed last.
+const maxListedMounts = 1000
 
 func (s *Server) observedMounts(w http.ResponseWriter, r *http.Request, id int64) {
 	server, err := observer.GetServer(r.Context(), s.DB, id)
@@ -296,12 +326,12 @@ func (s *Server) observedMounts(w http.ResponseWriter, r *http.Request, id int64
 		observerFailure(w, err, "The mounts cannot be read")
 		return
 	}
-	mounts, err := observer.ListMounts(r.Context(), s.DB, id, 0, 0)
+	mounts, err := observer.ListMounts(r.Context(), s.DB, id, maxListedMounts, 0)
 	if err != nil {
 		observerFailure(w, err, "The mounts cannot be read")
 		return
 	}
-	views, err := s.mountViews(r.Context(), mounts)
+	views, err := s.mountViews(r.Context(), id, mounts)
 	if err != nil {
 		observerFailure(w, err, "The mounts cannot be read")
 		return
@@ -339,7 +369,7 @@ func (s *Server) observedMount(w http.ResponseWriter, r *http.Request, id int64)
 		observerFailure(w, err, "The mount cannot be read")
 		return
 	}
-	views, err := s.mountViews(r.Context(), []observer.StoredMount{m})
+	views, err := s.mountViews(r.Context(), 0, []observer.StoredMount{m})
 	if err != nil {
 		observerFailure(w, err, "The mount cannot be read")
 		return

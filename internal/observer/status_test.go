@@ -202,9 +202,15 @@ func TestNormalizeBaseURL(t *testing.T) {
 	for raw, want := range map[string]string{
 		"http://Radio.example:8000":                   "http://radio.example:8000/",
 		"http://radio.example:8000/status-json.xsl":   "http://radio.example:8000/",
-		"https://radio.example/icecast/live.mp3?x=1":  "https://radio.example/icecast/",
+		"https://radio.example/icecast/live.mp3?x=1":  "https://radio.example/",
 		"https://radio.example/icecast/#frag":         "https://radio.example/icecast/",
 		"http://radio.example:8000/statistics?json=1": "http://radio.example:8000/",
+		// Stream addresses are reduced to the server's root.
+		"http://radio.example:8000/stream/1/":         "http://radio.example:8000/",
+		"http://radio.example:8000/live/stream.mp3":   "http://radio.example:8000/",
+		"http://radio.example:8000/;":                 "http://radio.example:8000/",
+		"https://radio.example/proxy/status-json.xsl": "https://radio.example/proxy/",
+		"https://radio.example/proxy/7.html":          "https://radio.example/proxy/",
 	} {
 		got, kind, err := NormalizeBaseURL(raw)
 		if err != nil || got != want || kind != "" {
@@ -215,7 +221,18 @@ func TestNormalizeBaseURL(t *testing.T) {
 	if err != nil || kind != KindCentova || got != "https://panel.example/rpc.php?m=streaminfo.get&username=test" {
 		t.Errorf("centova: %q %q %v", got, kind, err)
 	}
-	for _, bad := range []string{"", "ftp://radio.example/", "http://user:pw@radio.example/", "http://radio.example/admin/stats",
+	// SHOUTcast v2's one-stream page keeps its SID.
+	got, kind, err = NormalizeBaseURL("http://radio.example:8000/stats?sid=2&json=1")
+	if err != nil || kind != KindShoutcast2SID || got != "http://radio.example:8000/stats?sid=2" {
+		t.Errorf("sid: %q %q %v", got, kind, err)
+	}
+	if status, _ := StatusURL(got, KindShoutcast2SID); status != "http://radio.example:8000/stats?sid=2&json=1" {
+		t.Errorf("sid status URL: %q", status)
+	}
+	if status, _ := StatusURL("http://radio.example:8000/", KindShoutcast2SID); status != "http://radio.example:8000/stats?sid=1&json=1" {
+		t.Errorf("default sid status URL: %q", status)
+	}
+	for _, bad := range []string{"", "ftp://radio.example/", "http://radio.example/stats?sid=x", "http://radio.example/stats?sid=0", "http://user:pw@radio.example/", "http://radio.example/admin/stats",
 		"http://radio.example/admin.cgi", "https://panel.example/rpc.php?m=server.getstatus&username=x", "javascript:alert(1)"} {
 		if _, _, err := NormalizeBaseURL(bad); err == nil {
 			t.Errorf("%q accepted", bad)

@@ -372,40 +372,53 @@ listeners each has and what is playing. It never reads `/admin/` pages, never
 sends credentials and never opens the audio.
 
 Administrators add a server with its address (the server itself, a stream on
-it or a status page; the address is reduced to the server's base URL),
+it or a status page; a stream address such as `/live.mp3` or `/stream/1/` is
+reduced to the server's root, while a status page address, or one ending in
+`/`, keeps its directory for a server behind a proxy path),
 optionally a label, a polling interval (default 30 seconds, at least 10) and a
 User-Agent; logged-in users can view everything. The kind of status page is
-detected at the first poll, in this order:
+detected at the first poll, in this order (a kind whose page lists mounts
+wins over one whose page is empty):
 
 - Icecast 2.4+ `status-json.xsl`; the invalid JSON that older Icecast writes
   for empty fields (and unescaped quotes in titles) is repaired, and both a
   single source and a list of sources are read;
-- SHOUTcast v2 `/statistics?json=1`, then `/stats?sid=1&json=1`;
+- SHOUTcast v2 `/statistics?json=1`, then `/stats?sid=1&json=1`; an address
+  `…/stats?sid=N` observes stream N directly;
 - older Icecast `status.xsl` (the HTML table, read only by its "Mount Point"
   headings and "Label:" cells);
 - SHOUTcast v1 `/7.html`;
 - Centova Cast, only when the address is its public
-  `rpc.php?m=streaminfo.get&username=…`.
+  `rpc.php?m=streaminfo.get&username=…`. A listen URL it reports on a local
+  or private host is dropped (unless the panel itself is on one).
+
+The kind is detected again after "Poll now", after saving the server, and
+after three errors in a row (the server may have been upgraded).
 
 For each mount OASA keeps the listen URL, name, description, genre, codec and
 content type, bitrate, sample rate, channels, listeners, peak, current title,
 stream start and the station's web address, plus when it was first and last
 seen. Polling uses conditional requests (ETag, Last-Modified) when the server
-supports them, doubles the wait after each error up to 30 minutes, caps a
+supports them, doubles the wait after each error up to 30 minutes (never
+waiting less than the interval itself), caps a
 status page at 2 MiB and uses the stream finder's timeouts and address rules:
 only public addresses, every redirect checked again, unless
 `OASA_STREAM_FINDER_ALLOW_PRIVATE` is on. The User-Agent is the server's own
 one, otherwise the global User-Agent for web scraping, otherwise
-`oasa-observer/1.0`. Some SHOUTcast v1 servers answer non-browser clients with
-audio; OASA stops at once and reports it, and a browser-like User-Agent for
-that server may help.
+`oasa-observer/1.0`. SHOUTcast v1 sends `/7.html` only to clients whose
+User-Agent contains "Mozilla" and audio to all others, so with no User-Agent
+set OASA reads that page as `Mozilla/5.0 (compatible; oasa-observer/1.0)`. A
+User-Agent you set is sent unchanged; when every address answers with audio,
+OASA stops at once and reports "The address returned audio, not a status
+page", and a browser-like User-Agent for that server may help.
 
 History: one listener sample per poll is kept for 48 hours, then each hour is
 reduced to its maximum and average. Samples and titles older than
 `OASA_OBSERVER_RETENTION_DAYS` (default 90) are deleted, as are mounts offline
 for that long that no station is linked to. The mount table shows a
-48-hour listeners sparkline (inline SVG); each mount can be exported as CSV or
-JSON (listeners or titles).
+48-hour listeners sparkline (inline SVG, half-hour maxima, refreshed at most
+once a minute); each mount can be exported as CSV or JSON (listeners or
+titles).
 
 Turning mounts into stations:
 
@@ -422,7 +435,8 @@ records, they are added next to the titles read from the stream itself
 
 **Collect titles only** is meant to create a metadata-only station that never
 opens the audio and takes its titles from the status page (title source
-"status"), falling back to the stream when the status has no title. It needs
+"status"), falling back to the stream when the status has no title: the
+mount is missing from it, or the status page cannot be read at all. It needs
 the metadata-only stations of a later release; until then the button is hidden
 and the API answers 501.
 

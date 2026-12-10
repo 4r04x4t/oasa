@@ -338,3 +338,84 @@ func TestObserverLinkStoresCurrentTitle(t *testing.T) {
 		t.Fatalf("poll now: %d", w.Code)
 	}
 }
+
+func TestObserverSparklinesAggregatedAndCached(t *testing.T) {
+	s, db := observerTestServer(t)
+	s.Observer = &ObserverControl{}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	ctx := context.Background()
+	settings := observer.ServerSettings{BaseURL: "http://radio.example/", Enabled: true}
+	if err := settings.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	id, err := observer.CreateServer(ctx, db, settings, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := observer.RecordResult(ctx, db, id, observer.Result{Mounts: []observer.Mount{{Mount: "/a"}, {Mount: "/b"}}}, now.Add(-49*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := observer.SetLink(ctx, db, 1, 2, "stream", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DELETE FROM go_observed_samples`); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(mount int64, at time.Time, listeners int) {
+		t.Helper()
+		if _, err := db.Exec(`INSERT INTO go_observed_samples(mount_id,at,listeners,listeners_avg,hourly) VALUES(?,?,?,?,0)`,
+			mount, at.Unix(), listeners, listeners); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(1, now.Add(-49*time.Hour), 500) // before the 48 hours: not shown
+	insert(1, now.Add(-10*time.Hour), 5)
+	insert(1, now.Add(-45*time.Minute), 3)
+	insert(1, now.Add(-40*time.Minute), 9)
+	insert(2, now.Add(-time.Minute), 7)
+	read := func() map[int64]mountView {
+		t.Helper()
+		w := observerCall(s, "viewer", http.MethodGet, "/api/observer/servers/1/mounts", "")
+		var body struct {
+			Mounts []mountView `json:"mounts"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		views := map[int64]mountView{}
+		for _, v := range body.Mounts {
+			views[v.ID] = v
+		}
+		return views
+	}
+	views := read()
+	a, b := views[1].Spark, views[2].Spark
+	if len(a) != 2 || a[0][1] != 5 || a[1][1] != 9 || len(b) != 1 || b[0][1] != 7 {
+		t.Fatalf("sparks: %v %v", a, b)
+	}
+	from := now.Add(-observer.RawSampleAge).Unix()
+	if (a[1][0]-from)%1800 != 0 {
+		t.Fatalf("bucket start: %v", a)
+	}
+	if len(views[2].Links) != 1 || views[2].Links[0].StationName != "Main" || len(views[1].Links) != 0 {
+		t.Fatalf("links: %+v %+v", views[1].Links, views[2].Links)
+	}
+	// Within a minute the sparklines are reused; later they are read again.
+	insert(2, now.Add(-30*time.Second), 70)
+	if b := read()[2].Spark; b[len(b)-1][1] != 7 {
+		t.Fatalf("not cached: %v", b)
+	}
+	now = now.Add(2 * time.Minute)
+	if b := read()[2].Spark; b[len(b)-1][1] != 70 {
+		t.Fatalf("stale cache: %v", b)
+	}
+	// One mount's page aggregates that mount only.
+	w := observerCall(s, "viewer", http.MethodGet, "/api/observer/mounts/1", "")
+	var one struct {
+		Mount mountView `json:"mount"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &one) != nil || len(one.Mount.Spark) != 2 || one.Mount.Spark[1][1] != 9 {
+		t.Fatalf("mount: %d %s", w.Code, w.Body)
+	}
+}

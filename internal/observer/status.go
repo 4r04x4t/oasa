@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html"
 	"math"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -180,8 +181,11 @@ func listenURL(base *url.URL, reported, mount string) string {
 	if mount == "" {
 		return ""
 	}
-	path := strings.TrimSuffix(base.Path, "/") + "/" + strings.TrimPrefix(mount, "/")
-	u := url.URL{Scheme: base.Scheme, Host: base.Host, Path: path}
+	dir := base.Path[:strings.LastIndex(base.Path, "/")+1]
+	if dir == "" {
+		dir = "/"
+	}
+	u := url.URL{Scheme: base.Scheme, Host: base.Host, Path: dir + strings.TrimPrefix(mount, "/")}
 	return u.String()
 }
 
@@ -320,20 +324,79 @@ func num(m map[string]any, keys ...string) int {
 // empty values (`"title":,`), a bare `-`, unescaped quotes and control
 // characters inside strings, invalid escapes and trailing commas. Valid
 // input passes through unchanged.
+//
+// An unescaped quote is told from a closing one by what follows: a key ends
+// before ":", a value before "}" or "]", or before "," when a well-formed
+// next member follows (a `"key":` in an object, a value in an array). So
+// `"title":"Song "Live", 2020",` keeps the whole title.
 func RepairJSON(in []byte) []byte {
 	var out bytes.Buffer
 	out.Grow(len(in) + 64)
-	nextSignificant := func(i int) byte {
+	skip := func(i int) int {
 		for ; i < len(in); i++ {
 			switch in[i] {
 			case ' ', '\t', '\r', '\n':
 				continue
 			}
+			return i
+		}
+		return i
+	}
+	at := func(i int) byte {
+		if i < len(in) {
 			return in[i]
 		}
 		return 0
 	}
+	nextSignificant := func(i int) byte { return at(skip(i)) }
+	// nextKey reports whether a `"key":` starts at i (after spaces).
+	nextKey := func(i int) bool {
+		i = skip(i)
+		if at(i) != '"' {
+			return false
+		}
+		for j := i + 1; j < len(in) && j < i+200; j++ {
+			switch in[j] {
+			case '\\':
+				j++
+			case '"':
+				return nextSignificant(j+1) == ':'
+			case '\n', '{', '}', '[', ']':
+				return false
+			}
+		}
+		return false
+	}
+	// closes reports whether the quote at i ends the current string.
+	var stack []byte
+	isKey := false
+	closes := func(i int) bool {
+		j := skip(i + 1)
+		next := at(j)
+		inArray := len(stack) > 0 && stack[len(stack)-1] == '['
+		if isKey {
+			return next == ':'
+		}
+		switch next {
+		case 0:
+			return true
+		case '}', ']':
+			after := nextSignificant(j + 1)
+			return after == ',' || after == '}' || after == ']' || after == 0
+		case ',':
+			if after := nextSignificant(j + 1); after == '}' || after == ']' || after == 0 {
+				return true // a trailing comma
+			}
+			if inArray {
+				after := nextSignificant(j + 1)
+				return after != 0 && strings.IndexByte(`{["-0123456789tfn`, after) >= 0
+			}
+			return nextKey(j + 1)
+		}
+		return false
+	}
 	inString := false
+	expectKey := false
 	for i := 0; i < len(in); i++ {
 		c := in[i]
 		if inString {
@@ -347,11 +410,10 @@ func RepairJSON(in []byte) []byte {
 					out.WriteString(`\\`)
 				}
 			case c == '"':
-				switch nextSignificant(i + 1) {
-				case ',', ':', '}', ']', 0:
+				if closes(i) {
 					inString = false
 					out.WriteByte(c)
-				default:
+				} else {
 					out.WriteString(`\"`)
 				}
 			case c < 0x20:
@@ -364,8 +426,20 @@ func RepairJSON(in []byte) []byte {
 		switch c {
 		case '"':
 			inString = true
+			isKey = expectKey && len(stack) > 0 && stack[len(stack)-1] == '{'
+			expectKey = false
+			out.WriteByte(c)
+		case '{', '[':
+			stack = append(stack, c)
+			expectKey = c == '{'
+			out.WriteByte(c)
+		case '}', ']':
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
 			out.WriteByte(c)
 		case ':':
+			expectKey = false
 			out.WriteByte(c)
 			next := nextSignificant(i + 1)
 			if next == ',' || next == '}' || next == ']' || next == 0 {
@@ -385,6 +459,7 @@ func RepairJSON(in []byte) []byte {
 			if next := nextSignificant(i + 1); next == '}' || next == ']' {
 				continue
 			}
+			expectKey = len(stack) > 0 && stack[len(stack)-1] == '{'
 			out.WriteByte(c)
 		default:
 			out.WriteByte(c)
@@ -399,6 +474,10 @@ var (
 	mountHeading = regexp.MustCompile(`(?i)<h3[^>]*>\s*Mount\s*Point\s*:?\s*([^<]*?)\s*</h3>`)
 	labelValue   = regexp.MustCompile(`(?is)<td[^>]*>\s*([A-Za-z][A-Za-z ()]{1,40}?)\s*:\s*</td>\s*<td[^>]*>(.*?)</td>`)
 	anyTag       = regexp.MustCompile(`(?s)<[^>]*>`)
+	// icecastPage is the title or heading of Icecast's own status page; an
+	// empty page is accepted only with it, not for any page that mentions
+	// Icecast (a station's web site saying "powered by Icecast").
+	icecastPage = regexp.MustCompile(`(?is)<(title|h1|h2)[^>]*>[^<]*(icecast streaming media server|icecast2? status)[^<]*</`)
 )
 
 // ParseIcecastHTML reads the HTML table of status.xsl in Icecast 2.3 and
@@ -411,7 +490,7 @@ func ParseIcecastHTML(base *url.URL, body []byte) ([]Mount, error) {
 	}
 	headings := mountHeading.FindAllStringSubmatchIndex(text, -1)
 	if len(headings) == 0 {
-		if strings.Contains(strings.ToLower(text), "icecast") && strings.Contains(strings.ToLower(text), "<html") {
+		if icecastPage.MatchString(text) {
 			return []Mount{}, nil
 		}
 		return nil, ErrNotRecognized
@@ -469,6 +548,7 @@ func ParseShoutcast2(base *url.URL, body []byte) ([]Mount, error) {
 		return nil, ErrNotRecognized
 	}
 	var streams []map[string]any
+	single := false
 	if list, ok := doc["streams"].([]any); ok {
 		for _, item := range list {
 			if s, ok := item.(map[string]any); ok {
@@ -476,10 +556,10 @@ func ParseShoutcast2(base *url.URL, body []byte) ([]Mount, error) {
 			}
 		}
 	} else if _, ok := doc["songtitle"]; ok {
-		streams = append(streams, doc)
+		streams, single = append(streams, doc), true
 	} else if _, ok := doc["currentlisteners"]; ok {
 		if _, total := doc["totalstreams"]; !total {
-			streams = append(streams, doc)
+			streams, single = append(streams, doc), true
 		}
 	} else {
 		return nil, ErrNotRecognized
@@ -487,6 +567,10 @@ func ParseShoutcast2(base *url.URL, body []byte) ([]Mount, error) {
 	mounts := make([]Mount, 0, len(streams))
 	for i, s := range streams {
 		sid := num(s, "id")
+		if n, err := strconv.Atoi(base.Query().Get("sid")); single && sid == 0 && err == nil && n > 0 {
+			// /stats?sid=N describes stream N.
+			sid = n
+		}
 		if sid == 0 {
 			sid = i + 1
 		}
@@ -578,7 +662,8 @@ func ParseCentova(base *url.URL, body []byte) ([]Mount, error) {
 			m.Codec = "aac"
 		}
 		u, err := url.Parse(listen)
-		if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.User == nil && u.Host != "" {
+		if err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.User == nil && u.Host != "" &&
+			(strings.EqualFold(u.Hostname(), base.Hostname()) || !internalHost(u.Hostname()) || internalHost(base.Hostname())) {
 			m.ListenURL = u.String()
 		}
 		mounts = append(mounts, m)
@@ -587,4 +672,30 @@ func ParseCentova(base *url.URL, body []byte) ([]Mount, error) {
 		mounts = []Mount{}
 	}
 	return mounts, nil
+}
+
+// internalHost reports whether a host is plainly not on the public internet:
+// a loopback, private, link-local, shared or unspecified IP address, or a
+// local name. Centova reports its listen URLs on other hosts than the panel,
+// so they cannot be held to the panel's host; this keeps a hostile panel
+// from pointing OASA (and the stations made from its mounts) inward. A panel
+// that is itself internal (OASA_STREAM_FINDER_ALLOW_PRIVATE) may name
+// internal hosts.
+func internalHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() ||
+			addr.IsMulticast() || addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() ||
+			netip.MustParsePrefix("100.64.0.0/10").Contains(addr) || netip.MustParsePrefix("0.0.0.0/8").Contains(addr)
+	}
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".internal", ".lan", ".home.arpa", ".intranet", ".corp"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
 }

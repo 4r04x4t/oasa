@@ -45,10 +45,13 @@ func observerSettings(get func(string) string) (observerConfig, error) {
 // to the server. It returns the polling service, or nil when OASA_OBSERVER
 // is off.
 func startObserver(ctx context.Context, cfg config, db *sql.DB, app *server.Server) (*observer.Service, error) {
+	// Synced on every start, also with an empty OASA_SERVERS, so that a
+	// server removed from it is no longer marked declared and can be
+	// removed in the interface.
+	if err := observer.SyncServers(ctx, db, cfg.observer.servers, time.Now()); err != nil {
+		return nil, err
+	}
 	if len(cfg.observer.servers) > 0 {
-		if err := observer.SyncServers(ctx, db, cfg.observer.servers, time.Now()); err != nil {
-			return nil, err
-		}
 		log.Printf("%d servers declared in OASA_SERVERS are observed", len(cfg.observer.servers))
 	}
 	// The status pages are read with the stream finder's address rules: only

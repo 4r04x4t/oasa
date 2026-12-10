@@ -37,6 +37,7 @@ type Service struct {
 	running    map[int64]bool
 	validators map[int64][2]string
 	requested  map[int64]bool
+	redetect   map[int64]bool
 	wake       chan struct{}
 }
 
@@ -55,14 +56,17 @@ func (s *Service) init() {
 		s.running = map[int64]bool{}
 		s.validators = map[int64][2]string{}
 		s.requested = map[int64]bool{}
+		s.redetect = map[int64]bool{}
 		s.wake = make(chan struct{}, 1)
 	}
 }
 
 // Backoff is the wait after the given number of consecutive errors: the
-// interval doubled per error, at most 30 minutes.
+// interval doubled per error, at most 30 minutes, but never less than the
+// interval itself (a server polled hourly is not polled more often because
+// it fails).
 func Backoff(interval time.Duration, failures int) time.Duration {
-	if failures <= 0 {
+	if failures <= 0 || interval >= MaxBackoff {
 		return interval
 	}
 	wait := interval
@@ -75,8 +79,12 @@ func Backoff(interval time.Duration, failures int) time.Duration {
 	return wait
 }
 
+// RedetectAfter is how many consecutive errors make a server's status page
+// kind be detected again (it may have been upgraded or moved).
+const RedetectAfter = 3
+
 // PollNow makes a server due at once (for example after it was added or
-// edited).
+// edited), and detects its status page kind again.
 func (s *Service) PollNow(id int64) {
 	if s == nil {
 		return
@@ -84,6 +92,7 @@ func (s *Service) PollNow(id int64) {
 	s.init()
 	s.mu.Lock()
 	s.next[id] = time.Time{}
+	s.redetect[id] = true
 	if s.running[id] {
 		s.requested[id] = true
 	}
@@ -198,12 +207,17 @@ func (s *Service) due(ctx context.Context, now time.Time) ([]pollTarget, error) 
 			continue
 		}
 		s.running[t.id] = true
+		if s.redetect[t.id] || t.failures >= RedetectAfter {
+			delete(s.redetect, t.id)
+			t.kind = KindAuto
+		}
 		targets = append(targets, t)
 	}
 	for id := range s.next {
 		if !present[id] && !s.running[id] {
 			delete(s.next, id)
 			delete(s.validators, id)
+			delete(s.redetect, id)
 		}
 	}
 	return targets, nil
@@ -252,15 +266,17 @@ func (s *Service) PollOnce(ctx context.Context, id int64, baseURL, kind, serverU
 		return 0, ctx.Err()
 	}
 	if err != nil {
-		failures, recordErr := RecordFailure(context.WithoutCancel(ctx), s.DB, id, describe(err))
+		failures, recordErr := RecordFailure(context.WithoutCancel(ctx), s.DB, id, baseURL, describe(err))
 		if recordErr != nil && !errors.Is(recordErr, ErrNotFound) {
 			log.Printf("observer: server %d: %v", id, recordErr)
 		}
+		if recordErr == nil {
+			// The status cannot be read, so it has no title for the
+			// title_source=status stations either: they fall back.
+			s.send(ctx, s.missingEvents(ctx, id))
+		}
 		return failures, err
 	}
-	s.mu.Lock()
-	s.validators[id] = [2]string{result.ETag, result.LastModified}
-	s.mu.Unlock()
 	events, err := RecordResult(context.WithoutCancel(ctx), s.DB, id, result, s.now())
 	if err != nil {
 		if !errors.Is(err, ErrNotFound) {
@@ -268,6 +284,25 @@ func (s *Service) PollOnce(ctx context.Context, id int64, baseURL, kind, serverU
 		}
 		return 0, err
 	}
+	s.mu.Lock()
+	s.validators[id] = [2]string{result.ETag, result.LastModified}
+	s.mu.Unlock()
+	s.send(ctx, events)
+	return 0, nil
+}
+
+func (s *Service) missingEvents(ctx context.Context, id int64) []TitleEvent {
+	if s.Sink == nil {
+		return nil
+	}
+	events, err := StatusLinkEvents(context.WithoutCancel(ctx), s.DB, id, nil, s.now())
+	if err != nil {
+		log.Printf("observer: server %d: %v", id, err)
+	}
+	return events
+}
+
+func (s *Service) send(ctx context.Context, events []TitleEvent) {
 	if s.Sink != nil {
 		for _, event := range events {
 			if err := s.Sink.ObservedTitle(ctx, event); err != nil && ctx.Err() == nil {
@@ -275,7 +310,6 @@ func (s *Service) PollOnce(ctx context.Context, id int64, baseURL, kind, serverU
 			}
 		}
 	}
-	return 0, nil
 }
 
 // describe turns a poll error into a short, stable message for the
