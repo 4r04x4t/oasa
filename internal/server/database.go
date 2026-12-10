@@ -122,6 +122,17 @@ CREATE TABLE IF NOT EXISTS go_salvaged_segments (
   segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
   reason TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS go_transcript_jobs (
+  id TEXT PRIMARY KEY, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  start_time TEXT NOT NULL, end_time TEXT NOT NULL, language TEXT NOT NULL, engine TEXT NOT NULL,
+  status TEXT NOT NULL, chunks_done INTEGER NOT NULL DEFAULT 0, chunks_total INTEGER NOT NULL,
+  error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_transcript_status ON go_transcript_jobs(status,created_at);
+CREATE TABLE IF NOT EXISTS go_transcript_lines (
+  job_id TEXT NOT NULL REFERENCES go_transcript_jobs(id) ON DELETE CASCADE, seq INTEGER NOT NULL,
+  start_epoch REAL NOT NULL, end_epoch REAL NOT NULL, text TEXT NOT NULL, PRIMARY KEY(job_id,seq)
+);
 CREATE TABLE IF NOT EXISTS go_retention_policies (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   enabled_at TEXT NOT NULL

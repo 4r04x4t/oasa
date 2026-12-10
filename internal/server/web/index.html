@@ -118,6 +118,24 @@
       </div>
       <p id="share-result"></p>
     </section>
+    <section aria-labelledby="transcripts-heading">
+      <h2 id="transcripts-heading">Átirat (beszédfelismerés)</h2>
+      <p id="transcript-engines">Átírás nincs beállítva.</p>
+      <form id="transcript-form" class="grid">
+        <div><label for="transcript-start">Kezdet (UTC)</label><input id="transcript-start" type="datetime-local" step="1" required></div>
+        <div><label for="transcript-end">Vég (UTC, legfeljebb 4 óra)</label><input id="transcript-end" type="datetime-local" step="1" required></div>
+        <div><label for="transcript-language">Nyelv</label><select id="transcript-language"><option value="auto">Automatikus</option><option value="hu">Magyar</option><option value="en">Angol</option><option value="de">Német</option></select></div>
+        <div><label for="transcript-engine">Motor</label><select id="transcript-engine"></select></div>
+        <p id="transcript-warning" class="wide" hidden>Figyelem: a külső szolgáltató megkapja a kijelölt hangot.</p>
+        <div class="wide"><button>Átirat kérése</button></div>
+      </form>
+      <div class="table-wrap">
+        <table><caption>Átiratok</caption>
+          <thead><tr><th scope="col">Tartomány (UTC)</th><th scope="col">Motor</th><th scope="col">Állapot</th><th scope="col">Műveletek</th></tr></thead>
+          <tbody id="transcript-rows"></tbody>
+        </table>
+      </div>
+    </section>
     <section aria-labelledby="publish-heading">
       <h2 id="publish-heading">Archive.org közzététel</h2>
       <p>Az Archive.org feltöltések nyilvánosak. A feltöltés elfogadása még nem jelenti a feldolgozás végét.</p>

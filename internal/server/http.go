@@ -18,6 +18,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/metadata"
+	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
 const sessionCookie = "stream_archiver_session"
@@ -54,7 +55,12 @@ type Server struct {
 	FFprobe    string
 	Recorders  RecorderManager
 	Archive    ArchivePublisher
-	Secure     bool
+	// Transcribers maps "local" and, only when explicitly configured,
+	// "cloud" to speech-to-text engines.
+	Transcribers map[string]transcribe.Engine
+	// transcriptChunk overrides the 10-minute transcription chunk in tests.
+	transcriptChunk time.Duration
+	Secure          bool
 	// MinFree is the free-space threshold for the storage guard.
 	MinFree MinFree
 	// RetentionDelete allows retention to delete recordings; without it,
@@ -187,6 +193,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.downloadExport(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/share") && r.Method == http.MethodPost:
 		s.createShare(w, r)
+	case r.URL.Path == "/api/transcripts" && r.Method == http.MethodGet:
+		s.listTranscripts(w, r)
+	case r.URL.Path == "/api/transcripts" && r.Method == http.MethodPost:
+		s.createTranscript(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/transcripts/"):
+		s.transcriptAction(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/shares/") && r.Method == http.MethodDelete:
 		s.revokeShare(w, r)
 	default:

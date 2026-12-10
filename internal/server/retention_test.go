@@ -189,8 +189,9 @@ func TestRetentionKeepsProtectedSegments(t *testing.T) {
 		t.Fatal(err)
 	}
 	start, end = span(38)
-	if _, err := f.s.DB.Exec(`CREATE TABLE go_transcript_jobs(id TEXT, station_id INTEGER, start_time TEXT, end_time TEXT, status TEXT);
-		INSERT INTO go_transcript_jobs VALUES ('tr',1,?,?,'interrupted')`, start, end); err != nil {
+	if _, err := f.s.DB.Exec(`INSERT INTO go_transcript_jobs
+		(id,station_id,start_time,end_time,language,engine,status,chunks_total,created_at,updated_at)
+		VALUES ('tr',1,?,?,'auto','local','interrupted',1,'x','x')`, start, end); err != nil {
 		t.Fatal(err)
 	}
 	if station := f.station(t); station.Protected != 3 || station.Candidates != 1 {

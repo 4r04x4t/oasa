@@ -295,6 +295,51 @@ async function loadClips() {
   updateOptions($("publish-clip"), available);
 }
 
+async function loadTranscripts() {
+  const data = await request("/api/transcripts");
+  const engines = data.engines || [];
+  const form = $("transcript-form");
+  form.hidden = engines.length === 0;
+  $("transcript-engines").textContent = engines.length === 0 ? "Átírás nincs beállítva."
+    : `Elérhető: ${engines.map((engine) => engine.external ? "külső szolgáltató" : "helyi (a hang nem hagyja el a gépet)").join(", ")}.`;
+  updateOptions($("transcript-engine"), engines.map((engine) => [engine.name, engine.external ? "Külső szolgáltató" : "Helyi"]));
+  $("transcript-warning").hidden = !engines.some((engine) => engine.name === $("transcript-engine").value && engine.external);
+  const rows = $("transcript-rows");
+  if (rows.contains(document.activeElement)) return;
+  rows.replaceChildren();
+  for (const job of data.jobs) {
+    const row = document.createElement("tr");
+    cell(row, `${job.start_time.replace("T", " ").slice(0, 19)} – ${job.end_time.replace("T", " ").slice(11, 19)}`);
+    cell(row, job.engine === "local" ? "Helyi" : "Külső");
+    const progress = job.status === "completed" ? "kész" : `${job.status} (${job.chunks_done}/${job.chunks_total})`;
+    cell(row, job.error ? `${progress}: ${job.error}` : progress);
+    const actions = cell(row, "");
+    if (job.status === "completed") {
+      for (const format of ["txt", "srt", "vtt"]) {
+        const link = document.createElement("a");
+        link.href = `/api/transcripts/${encodeURIComponent(job.id)}/download?format=${format}`;
+        link.textContent = format.toUpperCase();
+        actions.append(link, " ");
+      }
+    }
+    if (job.status === "interrupted" || job.status === "failed") {
+      actions.append(button("Folytatás", async () => {
+        if (job.engine !== "local" && !confirm("A folytatás ismét elküldi a hangot a külső szolgáltatónak. Folytatja?")) return;
+        await request(`/api/transcripts/${encodeURIComponent(job.id)}/resume`, "POST", {});
+        await loadTranscripts();
+      }));
+    }
+    if (job.status !== "running") {
+      actions.append(button("Törlés", async () => {
+        if (!confirm("Törli az átiratot? A hangfelvétel megmarad.")) return;
+        await request(`/api/transcripts/${encodeURIComponent(job.id)}`, "DELETE");
+        await loadTranscripts();
+      }));
+    }
+    rows.appendChild(row);
+  }
+}
+
 async function loadPublishing() {
   const data = await request("/api/archiveorg/jobs");
   $("publish-state").textContent = data.configured ? "A közzététel be van állítva." : "Az Archive.org nincs beállítva a szerveren.";
@@ -335,7 +380,7 @@ async function loadHealth() {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth()]); }
+  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -447,6 +492,24 @@ $("clip-form").addEventListener("submit", async (event) => {
       end_time: end, title: $("clip-title").value, format: $("clip-format").value });
     notice("A részlet bekerült a feldolgozási sorba.");
     await loadClips();
+  } catch (err) { notice(err.message); }
+});
+
+$("transcript-engine").addEventListener("change", () => loadTranscripts().catch((err) => notice(err.message)));
+
+$("transcript-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const start = dateISO($("transcript-start").value);
+    const end = dateISO($("transcript-end").value);
+    if (Date.parse(end) <= Date.parse(start)) throw new Error("A vég legyen később, mint a kezdet.");
+    const engine = $("transcript-engine").value;
+    const external = !$("transcript-warning").hidden;
+    if (external && !confirm("A kijelölt hang a külső szolgáltatóhoz kerül. Folytatja?")) return;
+    await request("/api/transcripts", "POST", { station_id: Number($("station-select").value), start_time: start,
+      end_time: end, language: $("transcript-language").value, engine });
+    notice("Az átirat bekerült a feldolgozási sorba.");
+    await loadTranscripts();
   } catch (err) { notice(err.message); }
 });
 

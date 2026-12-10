@@ -106,6 +106,25 @@ func TestSettingsRejectsRemoteBind(t *testing.T) {
 	}
 }
 
+func TestSettingsRequireCompleteTranscriptionConfig(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"model without executable": {"OASA_WHISPER_MODEL": "/tmp/model.bin"},
+		"invalid threads":          {"OASA_WHISPER_CLI": "whisper-cli", "OASA_WHISPER_MODEL": "/tmp/m", "OASA_WHISPER_THREADS": "0"},
+		"key without endpoint":     {"OASA_TRANSCRIBE_API_KEY": "test-key-123", "OASA_TRANSCRIBE_API_MODEL": "m"},
+		"endpoint without model":   {"OASA_TRANSCRIBE_API_URL": "https://example.test/v1", "OASA_TRANSCRIBE_API_KEY": "test-key-123"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("OASA_STORAGE", t.TempDir())
+			for key, value := range env {
+				t.Setenv(key, value)
+			}
+			if _, err := settings(); err == nil {
+				t.Fatal("incomplete transcription configuration accepted")
+			}
+		})
+	}
+}
+
 func TestSettingsRejectsAlertChatsWithoutTelegram(t *testing.T) {
 	t.Setenv("OASA_STORAGE", t.TempDir())
 	t.Setenv("OASA_TELEGRAM_ALERT_CHATS", "12345")

@@ -25,6 +25,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   tartó visszajátszás és legfeljebb 12 órás MP3/Opus részletek.
 - ICY címváltozások és történeti műsorlista; a külön metadata-kapcsolat
   pufferelése miatt a címek időzítése hozzávetőleges. Sok adó nem ad címet.
+- Kísérleti, kérésre készülő átirat (legfeljebb 4 órás tartomány) helyi
+  whisper.cpp-vel, vagy kifejezett beállítással külső OpenAI-kompatibilis
+  szolgáltatóval; TXT/SRT/VTT letöltés. Részletek:
+  [átirat](docs/experimental-go.md#átirat-beszédfelismerés).
 - Lejáró, visszavonható helyi megosztások és külön jóváhagyott, **nyilvános**
   Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
 - Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot

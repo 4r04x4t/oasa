@@ -22,6 +22,7 @@ import (
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
 	"onlineaudiostreamarchiver/internal/telegram"
+	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
 type config struct {
@@ -30,6 +31,8 @@ type config struct {
 	telegramToken, telegramSecret, telegramBot, telegramUsers, telegramChats, telegramAdmins string
 	telegramWorkerSecret, telegramAlertChats, backendSecret, publicURL                       string
 	secureCookies, autoStart, retentionDelete                                                bool
+	whisperCLI, whisperModel, transcribeURL, transcribeKey, transcribeModel                  string
+	whisperThreads                                                                           int
 	minFree                                                                                  server.MinFree
 }
 
@@ -45,6 +48,9 @@ func settings() (config, error) {
 		telegramWorkerSecret: os.Getenv("OASA_TELEGRAM_WORKER_SECRET"),
 		telegramAlertChats:   os.Getenv("OASA_TELEGRAM_ALERT_CHATS"),
 		backendSecret:        os.Getenv("OASA_BACKEND_SECRET"), publicURL: os.Getenv("OASA_PUBLIC_URL"),
+		whisperCLI: os.Getenv("OASA_WHISPER_CLI"), whisperModel: os.Getenv("OASA_WHISPER_MODEL"),
+		transcribeURL: os.Getenv("OASA_TRANSCRIBE_API_URL"), transcribeKey: os.Getenv("OASA_TRANSCRIBE_API_KEY"),
+		transcribeModel: os.Getenv("OASA_TRANSCRIBE_API_MODEL"),
 	}
 	if c.storage == "" {
 		return c, errors.New("OASA_STORAGE must be set explicitly")
@@ -72,6 +78,17 @@ func settings() (config, error) {
 	}
 	if c.autoStart, err = envBool("OASA_AUTOSTART", true); err != nil {
 		return c, err
+	}
+	if (c.whisperCLI == "") != (c.whisperModel == "") {
+		return c, errors.New("OASA_WHISPER_CLI and OASA_WHISPER_MODEL must be configured together")
+	}
+	if threads := os.Getenv("OASA_WHISPER_THREADS"); threads != "" {
+		if c.whisperThreads, err = strconv.Atoi(threads); err != nil || c.whisperThreads < 1 || c.whisperThreads > 256 {
+			return c, errors.New("OASA_WHISPER_THREADS must be between 1 and 256")
+		}
+	}
+	if (c.transcribeURL == "") != (c.transcribeKey == "") || (c.transcribeURL == "") != (c.transcribeModel == "") {
+		return c, errors.New("OASA_TRANSCRIBE_API_URL, OASA_TRANSCRIBE_API_KEY and OASA_TRANSCRIBE_API_MODEL must be configured together")
 	}
 	if c.retentionDelete, err = envBool("OASA_RETENTION_DELETE", false); err != nil {
 		return c, err
@@ -210,6 +227,22 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 			return err
 		}
 	}
+	app.Transcribers = make(map[string]transcribe.Engine)
+	if cfg.whisperCLI != "" {
+		engine, err := transcribe.NewWhisperCPP(cfg.whisperCLI, cfg.whisperModel, cfg.whisperThreads)
+		if err != nil {
+			return err
+		}
+		app.Transcribers["local"] = engine
+	}
+	if cfg.transcribeURL != "" {
+		engine, err := transcribe.NewOpenAICompatible(cfg.transcribeURL, cfg.transcribeKey, cfg.transcribeModel)
+		if err != nil {
+			return err
+		}
+		app.Transcribers["cloud"] = engine
+		log.Printf("external transcription is configured: audio of requested ranges is sent to the configured provider")
+	}
 	var inbox *telegram.Inbox
 	var dispatcher *telegram.Dispatcher
 	var alerts server.LivenessNotifier
@@ -249,7 +282,8 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 				return err
 			}
 		}
-		dispatcher = &telegram.Dispatcher{Inbox: inbox, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports}, Sender: client}
+		dispatcher = &telegram.Dispatcher{Inbox: inbox, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports,
+			Transcribers: app.Transcribers}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {
@@ -307,6 +341,10 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	if app.Archive != nil {
 		workers++
 		go func() { queueErrors <- app.RunArchiveUploads(workerCtx) }()
+	}
+	if len(app.Transcribers) > 0 {
+		workers++
+		go func() { queueErrors <- app.RunTranscripts(workerCtx) }()
 	}
 	if dispatcher != nil {
 		workers++
