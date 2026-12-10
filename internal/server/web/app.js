@@ -577,6 +577,7 @@ $("login-form").addEventListener("submit", async (event) => {
     const data = await request("/api/auth/login", "POST", { identifier: $("identifier").value, password: $("password").value });
     $("password").value = "";
     $("identity").textContent = t("Logged in: {identifier}", { identifier: data.user.identifier });
+  showSettingsFor(data.user);
     $("login-section").hidden = true;
     $("app").hidden = false;
     authenticated = true;
@@ -730,6 +731,206 @@ $("station-form").addEventListener("submit", async (event) => {
   } catch (err) { notice(err.message); }
 });
 
+
+// ---- Settings (admins) ----
+function showSettingsFor(user) {
+  const admin = user && user.role === "admin";
+  $("settings-section").hidden = !admin;
+  if (admin) loadSettings().catch(() => {});
+}
+
+let settingsData = null;
+
+function settingSourceText(item) {
+  if (item.bootstrap) return t("environment only");
+  return { web: t("saved here"), environment: t("from environment"), default: t("default") }[item.source] || item.source;
+}
+
+function settingInput(item) {
+  const id = `setting-${item.key}`;
+  let input;
+  if (item.kind === "bool") {
+    input = document.createElement("select");
+    for (const [value, label] of [["true", t("on")], ["false", t("off")]]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      input.appendChild(option);
+    }
+    input.value = item.value === "true" ? "true" : "false";
+  } else if (item.kind === "choice") {
+    input = document.createElement("select");
+    for (const choice of item.choices) {
+      const option = document.createElement("option");
+      option.value = choice;
+      option.textContent = choice;
+      input.appendChild(option);
+    }
+    input.value = item.value || item.default;
+  } else {
+    input = document.createElement("input");
+    input.autocomplete = "off";
+    if (item.kind === "secret") {
+      input.type = "password";
+      input.autocomplete = "new-password";
+      input.placeholder = item.is_set ? t("set; type to replace") : t("not set");
+      input.value = "";
+    } else {
+      input.value = item.value || "";
+      if (item.default) input.placeholder = item.default;
+    }
+  }
+  input.id = id;
+  input.dataset.key = item.key;
+  input.dataset.initial = input.value;
+  if (item.bootstrap) input.disabled = true;
+  return input;
+}
+
+function renderSettings(data) {
+  settingsData = data;
+  const loadError = $("settings-load-error");
+  loadError.hidden = !data.load_error;
+  loadError.textContent = data.load_error ? t(data.load_error) : "";
+  $("settings-pending").hidden = !data.restart_pending;
+  $("settings-apply").disabled = !data.can_apply;
+  const groups = $("settings-groups");
+  if (groups.contains(document.activeElement)) return;
+  groups.replaceChildren();
+  let fieldset = null;
+  let current = "";
+  for (const item of data.settings) {
+    if (item.group !== current) {
+      current = item.group;
+      fieldset = document.createElement("fieldset");
+      fieldset.className = "settings-group";
+      const legend = document.createElement("legend");
+      legend.textContent = t(item.group);
+      fieldset.appendChild(legend);
+      if (item.group === "Telegram") {
+        const panel = document.createElement("div");
+        panel.id = "telegram-panel";
+        fieldset.appendChild(panel);
+      }
+      groups.appendChild(fieldset);
+    }
+    const row = document.createElement("div");
+    row.className = "setting";
+    const label = document.createElement("label");
+    label.htmlFor = `setting-${item.key}`;
+    label.textContent = (item.sensitive ? "🔒 " : "") + t(item.label);
+    const code = document.createElement("code");
+    code.textContent = item.key;
+    label.append(document.createElement("br"), code);
+    const input = settingInput(item);
+    const side = document.createElement("div");
+    const source = document.createElement("span");
+    source.className = "source";
+    source.textContent = settingSourceText(item);
+    side.appendChild(source);
+    if (item.kind === "secret" && item.is_set && !item.bootstrap) {
+      const clear = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.dataset.clear = item.key;
+      clear.append(box, " " + t("clear"));
+      side.appendChild(clear);
+    }
+    if (item.source === "web" && !item.bootstrap) {
+      side.appendChild(button(item.environment_set ? t("Use environment") : t("Use default"), () => saveSettings({ reset: [item.key] })));
+    }
+    row.append(label, input, side);
+    if (item.help) {
+      const help = document.createElement("small");
+      help.textContent = t(item.help);
+      row.appendChild(help);
+    }
+    fieldset.appendChild(row);
+  }
+  loadTelegramPanel().catch(() => {});
+}
+
+async function loadSettings() {
+  renderSettings(await request("/api/settings"));
+}
+
+async function saveSettings(extra) {
+  const values = {};
+  for (const input of $("settings-groups").querySelectorAll("[data-key]")) {
+    if (input.disabled) continue;
+    if (input.value !== input.dataset.initial) values[input.dataset.key] = input.value;
+  }
+  for (const box of $("settings-groups").querySelectorAll("[data-clear]")) {
+    if (box.checked) values[box.dataset.clear] = "";
+  }
+  const body = { values, reset: (extra && extra.reset) || [], password: $("settings-password").value };
+  if (!Object.keys(values).length && !body.reset.length) throw new Error(t("Nothing was changed."));
+  await request("/api/settings", "POST", body);
+  $("settings-password").value = "";
+  notice(t("Settings saved. Apply them to take effect."));
+  await loadSettings();
+}
+
+async function applySettings() {
+  if (!confirm(t("Applying restarts the worker: recordings pause for a few seconds and resume by themselves. Continue?"))) return;
+  const listen = settingsData && settingsData.settings.find((item) => item.key === "OASA_LISTEN");
+  await request("/api/settings/apply", "POST", {});
+  notice(t("Applying the settings…"));
+  for (let i = 0; i < 60; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      await request("/api/auth/me");
+      location.reload();
+      return;
+    } catch { /* still restarting, or the address changed */ }
+  }
+  notice(t("The worker did not answer here. If you changed the listen address, open it: {address}", { address: listen ? listen.value : "" }));
+}
+
+async function loadTelegramPanel() {
+  const panel = $("telegram-panel");
+  if (!panel) return;
+  const data = await request("/api/telegram");
+  panel.replaceChildren();
+  const status = document.createElement("p");
+  if (!data.configured) {
+    status.textContent = t("The bot is off: set a bot token, allowed users and chats, then save and apply.");
+    panel.appendChild(status);
+    return;
+  }
+  const parts = [data.bot ? t("Bot: @{name}", { name: data.bot }) : t("Bot check failed: {error}", { error: data.bot_error || "" }),
+    t("Mode: {mode}", { mode: data.mode })];
+  if (data.webhook) {
+    parts.push(data.webhook.url ? t("Registered webhook: {url}", { url: data.webhook.url }) : t("No webhook is registered."));
+    if (data.webhook.pending_update_count) parts.push(t("{n} updates waiting", { n: data.webhook.pending_update_count }));
+    if (data.webhook.last_error_message) parts.push(t("Last delivery error: {error}", { error: data.webhook.last_error_message }));
+  }
+  status.textContent = parts.join(" · ");
+  panel.appendChild(status);
+  if (data.mode === "webhook") {
+    panel.appendChild(button(t("Register webhook: {url}", { url: data.webhook_url || "?" }), async () => {
+      await request("/api/telegram/webhook", "POST", {});
+      notice(t("Webhook registered."));
+      await loadTelegramPanel();
+    }));
+  }
+  if (data.alerts) {
+    panel.appendChild(button(t("Send test message"), async () => {
+      await request("/api/telegram/test", "POST", {});
+      notice(t("Test message sent to the alert chats."));
+    }));
+  }
+}
+
+$("settings-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveSettings().catch((err) => notice(err.message));
+});
+$("settings-apply").addEventListener("click", () => applySettings().catch((err) => notice(err.message)));
+$("settings-details").addEventListener("toggle", () => {
+  if ($("settings-details").open) loadSettings().catch((err) => notice(err.message));
+});
+
 function resetStationForm() {
   const form = $("station-form");
   form.reset();
@@ -871,6 +1072,7 @@ loadLanguage().then(() => request("/api/auth/me")).then((data) => {
   $("login-section").hidden = true;
   $("app").hidden = false;
   $("identity").textContent = t("Logged in: {identifier}", { identifier: data.user.identifier });
+  showSettingsFor(data.user);
   return refresh().then(applyStationLink);
 }).catch((err) => { if (err.message !== t("Login required")) notice(err.message); });
 setInterval(refresh, 10000);

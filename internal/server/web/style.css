@@ -20,6 +20,12 @@ table { border-collapse: collapse; width: 100%; text-align: left; }
 caption { text-align: left; font-weight: 600; padding: .5rem 0; }
 th, td { padding: .5rem; border-bottom: 1px solid #c6cedb; border-bottom-color: light-dark(#c6cedb, #5b687b); vertical-align: top; }
 small { display: block; }
+.warning { padding: .5rem .75rem; border-left: 4px solid #b26b00; background: light-dark(#fff4e0, #3a2c12); }
+fieldset.settings-group { border: 1px solid #c6cedb; border-color: light-dark(#c6cedb, #5b687b); border-radius: .25rem; margin: 1rem 0; }
+.setting { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(12rem, 1.4fr) auto; gap: .5rem 1rem; align-items: start; padding: .5rem 0; border-bottom: 1px dashed #c6cedb; }
+.setting small { grid-column: 1 / -1; opacity: .85; }
+.setting .source { font-size: .85em; white-space: nowrap; }
+@media (max-width: 40rem) { .setting { grid-template-columns: 1fr; } }
 .finder-list { padding-left: 1.25rem; }
 .finder-list li { margin: .5rem 0; }
 .finder-list code { word-break: break-all; }

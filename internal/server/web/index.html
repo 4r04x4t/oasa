@@ -34,6 +34,22 @@
         <div class="wide"><button>Change login details</button></div>
       </form>
     </details>
+    <section id="settings-section" aria-labelledby="settings-heading" hidden>
+      <h2 id="settings-heading">Settings</h2>
+      <p id="settings-load-error" class="warning" hidden></p>
+      <p id="settings-pending" class="warning" hidden>Saved changes take effect after applying. <button id="settings-apply" type="button">Apply now</button></p>
+      <details id="settings-details">
+        <summary>All settings</summary>
+        <p>Values saved here override the environment (oasa.env); "Use default" removes the saved value. Settings marked 🔒 protect data or hold credentials and need your current password. Secrets are never shown, only whether they are set.</p>
+        <form id="settings-form">
+          <div id="settings-groups"></div>
+          <div class="grid">
+            <div><label for="settings-password">Current password (for 🔒 settings)</label><input id="settings-password" type="password" autocomplete="current-password"></div>
+            <div><button>Save settings</button></div>
+          </div>
+        </form>
+      </details>
+    </section>
     <section aria-labelledby="stations-heading">
       <h2 id="stations-heading">Stations</h2>
       <div class="table-wrap">
