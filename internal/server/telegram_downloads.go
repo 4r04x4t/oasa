@@ -337,7 +337,7 @@ func (h *TelegramCommands) getDay(ctx context.Context, tx *sql.Tx, u telegram.Ac
 		return telegram.Reply{Text: telegramText(h.Language, lines[0], lines[1:])}, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,kind,filename,path,sha256,size_bytes,status,item_id FROM go_daily_archive_files f
-		WHERE station_id=? AND day=? AND status!='superseded' AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n
+		WHERE station_id=? AND day=? AND status!='superseded' AND kind!='meta' AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n
 		WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision) ORDER BY kind DESC,filename`, id, day)
 	if err != nil {
 		return telegram.Reply{}, err

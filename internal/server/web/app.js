@@ -11,6 +11,7 @@ let polling = false;
 let dailyRules = [];
 let stationList = [];
 let dailyConfigured = false;
+let dailyIndexes = false;
 let destinationList = [];
 // Times are shown and typed in the station's time zone, or in UTC; the
 // choice is remembered per browser.
@@ -855,6 +856,7 @@ async function loadDaily() {
   const data = await request("/api/daily-archive");
   dailyRules = data.rules;
   dailyConfigured = data.archive_configured;
+  dailyIndexes = Boolean(data.indexes);
   $("daily-state").textContent = t(data.archive_configured
     ? "A day is archived {hours} hours after it ends (UTC). Archive.org uploads are available."
     : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured, so days are kept locally only.", { hours: data.grace_hours });
@@ -1006,6 +1008,9 @@ function fillDailyForm() {
   $("daily-late-transcripts").checked = rule ? rule.late_transcripts : false;
   $("daily-late-audio").checked = rule ? rule.late_audio : false;
   $("daily-skip-partial").checked = rule ? rule.skip_partial : false;
+  $("daily-upload-indexes").checked = rule ? rule.upload_indexes !== false : true;
+  $("daily-index-links").hidden = !dailyIndexes || !id;
+  for (const format of ["html", "json", "csv"]) $(`daily-index-${format}`).href = `/api/stations/${id}/index.${format}`;
   $("daily-rights").checked = false;
   $("daily-password").value = "";
   for (const box of $("daily-destinations").querySelectorAll("input[type=checkbox]")) {
@@ -1075,6 +1080,14 @@ const queueReasons = { min_interval: "minimum interval", item_spacing: "spacing 
 function dailyFileLabel(file) {
   if (file.kind === "audio" && /^h\d\d$/.test(file.part || "")) return t("Hour {hour}", { hour: file.part.slice(1) });
   if (file.kind === "audio" && /^late\d\d$/.test(file.part || "")) return t("Later addition {n}", { n: Number(file.part.slice(4)) });
+  if (file.kind === "meta") {
+    const name = file.filename || "";
+    if (name.endsWith("-tracks.json")) return t("Track list (JSON)");
+    if (name.endsWith("-programmes.json")) return t("Programmes (JSON)");
+    if (name.endsWith("-guide.xmltv")) return t("Programme guide (XMLTV)");
+    if (name.endsWith(".cue")) return t("CUE sheet");
+    return t("Metadata file");
+  }
   return t({ audio: "Audio", notes: "Notes", transcript: "Transcript", subtitles: "Subtitles" }[file.kind] || "Notes");
 }
 $("daily-form").addEventListener("submit", async (event) => {
@@ -1099,7 +1112,8 @@ $("daily-form").addEventListener("submit", async (event) => {
       rights_confirmed: upload && $("daily-rights").checked, destinations,
       password: $("daily-password-field").hidden ? "" : $("daily-password").value,
       period, update_metadata: upload && $("daily-update-metadata").checked, late_transcripts: lateTranscripts, late_audio: lateAudio,
-      skip_partial: upload && $("daily-skip-partial").checked
+      skip_partial: upload && $("daily-skip-partial").checked,
+      upload_indexes: $("daily-upload-indexes").checked
     });
     $("daily-password").value = "";
     notice(t("Daily archive settings saved."));
@@ -1118,6 +1132,7 @@ function copySource(source) {
   const [kind, id] = String(source).split(":");
   if (kind === "export") return t("Clip {id}", { id });
   if (kind === "segment") return t("Segment {id}", { id });
+  if (kind === "index") return t("Archive index");
   return t("Day file");
 }
 

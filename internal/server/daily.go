@@ -66,6 +66,9 @@ type dailyRule struct {
 	// SkipPartial skips a day that is already on Archive.org except for
 	// less than 10 % of it.
 	SkipPartial bool `json:"skip_partial"`
+	// UploadIndexes also uploads the day metadata files and the station's
+	// archive index wherever the rule uploads.
+	UploadIndexes bool `json:"upload_indexes"`
 }
 
 // parseDestinationList splits the stored comma-separated destinations,
@@ -155,13 +158,16 @@ func (s *Server) dailyPass(ctx context.Context) error {
 			return err
 		}
 	}
-	return s.maybeScanDailyUpdates(ctx)
+	if err := s.maybeScanDailyUpdates(ctx); err != nil {
+		return err
+	}
+	return s.maybeRunIndexes(ctx)
 }
 
 func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, error) {
 	rows, err := q.QueryContext(ctx, `SELECT r.station_id,s.name,r.enabled,r.upload,r.item_prefix,r.format,r.first_day,
 		r.delete_after_verify,r.rights_confirmed_at,r.delete_recordings,r.destinations,r.period,r.update_metadata,r.late_transcripts,r.late_audio,
-		r.skip_partial FROM go_daily_archive_rules r JOIN stations s ON s.id=r.station_id ORDER BY s.name,s.id`)
+		r.skip_partial,r.upload_indexes FROM go_daily_archive_rules r JOIN stations s ON s.id=r.station_id ORDER BY s.name,s.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +178,7 @@ func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, err
 		var destinations string
 		if err := rows.Scan(&r.StationID, &r.Station, &r.Enabled, &r.Upload, &r.ItemPrefix, &r.Format, &r.FirstDay,
 			&r.DeleteAfterVerify, &r.RightsConfirmedAt, &r.DeleteRecordings, &destinations, &r.Period, &r.UpdateMetadata, &r.LateTranscripts,
-			&r.LateAudio, &r.SkipPartial); err != nil {
+			&r.LateAudio, &r.SkipPartial, &r.UploadIndexes); err != nil {
 			return nil, err
 		}
 		r.Destinations = parseDestinationList(destinations)
@@ -279,9 +285,9 @@ type dayTrack struct {
 func (s *Server) renderDay(ctx context.Context, station int64, day string) (string, error) {
 	var name, slug, description, destinations string
 	var rule dailyRule
-	err := s.DB.QueryRowContext(ctx, `SELECT s.name,s.slug,COALESCE(s.description,''),r.upload,r.item_prefix,r.format,r.destinations
-		FROM stations s JOIN go_daily_archive_rules r ON r.station_id=s.id WHERE s.id=?`, station).
-		Scan(&name, &slug, &description, &rule.Upload, &rule.ItemPrefix, &rule.Format, &destinations)
+	err := s.DB.QueryRowContext(ctx, `SELECT s.name,s.slug,COALESCE(s.description,''),r.upload,r.item_prefix,r.format,r.destinations,
+		r.upload_indexes FROM stations s JOIN go_daily_archive_rules r ON r.station_id=s.id WHERE s.id=?`, station).
+		Scan(&name, &slug, &description, &rule.Upload, &rule.ItemPrefix, &rule.Format, &destinations, &rule.UploadIndexes)
 	if err != nil {
 		return "", err
 	}
@@ -341,6 +347,8 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if _, err := archive.RenderDay(ctx, s.Recordings, audioPath, rule.Format, spans, s.FFmpeg, s.FFprobe); err != nil {
 		return "", err
 	}
+	// Tags are embedded before the file is fingerprinted.
+	tagKind := s.tagArchiveFile(ctx, station, audioPath, dayTitle(name, day), day)
 	tracks, err := s.dayTracks(ctx, station, start, end)
 	if err != nil {
 		return "", err
@@ -364,6 +372,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if !location.empty() {
 		layout.Location = &location
 	}
+	layout.Tags = tagKind
 	info := dayInfo{station: name, about: description, day: day, start: start, tracks: tracks, notesName: filepath.Base(notesPath),
 		zone: zone, loc: loc, location: location, programmes: programmes}.withParts([]storedPart{{Name: "day", Status: "rendered", Layout: layout}})
 	if err := writeSynced(notesPath, []byte(info.notes())); err != nil {
@@ -374,6 +383,10 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 		title = string([]rune(title)[:200])
 	}
 	status, fileStatus := dayStatuses(upload, rule)
+	metaFiles, err := s.dayMetaFiles(ctx, station, day, dir, item, &info)
+	if err != nil {
+		return "", err
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -407,6 +420,9 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 			Status: fileStatus, Part: "day", NoDerive: file.kind == "audio"}, rule, s.clock()); err != nil {
 			return "", err
 		}
+	}
+	if err := s.insertDayMetaFiles(ctx, tx, metaFiles, station, day, slug, rule, itemID, fileStatus, title); err != nil {
+		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_days SET item_id=? WHERE station_id=? AND day=?`, itemID, station, day); err != nil {
 		return "", err
@@ -487,6 +503,9 @@ type dayInfo struct {
 	extras   []string
 	progress string
 	overlaps []string
+	// dayFile is the file name of the "day" part; tags is the tag format
+	// embedded into the audio files (empty: not recorded, no notes line).
+	dayFile, tags string
 }
 
 // withParts fills the day's file layouts from its stored parts. With a
@@ -500,11 +519,13 @@ func (d dayInfo) withParts(parts []storedPart) dayInfo {
 		case p.Name == "day" && p.Layout.V > 0:
 			d.spans, d.gaps = p.Layout.spans(), p.Layout.gaps()
 			d.format, d.ext, d.source = p.Layout.Format, p.Layout.Ext, p.Layout.Source
+			d.dayFile, d.tags = p.Layout.File, p.Layout.Tags
 		case strings.HasPrefix(p.Name, "h") && p.Status == "empty":
 			hourGaps = append(hourGaps, archive.Gap{Start: p.Window.start, End: p.Window.end})
 		case strings.HasPrefix(p.Name, "h") && p.Layout.V > 0 && (p.Status == "rendered" || p.Status == "verified"):
 			if len(d.hours) == 0 {
 				d.format, d.ext, d.source = p.Layout.Format, p.Layout.Ext, p.Layout.Source
+				d.tags = p.Layout.Tags
 			}
 			d.hours = append(d.hours, p.Layout)
 			hourGaps = append(hourGaps, p.Layout.gaps()...)
@@ -713,6 +734,9 @@ func (d dayInfo) notes() string {
 	fmt.Fprintf(&b, "Coverage: %s.\nFile format: %s.\n", d.coverage(), d.formatText())
 	if d.source != "" {
 		fmt.Fprintf(&b, "Source and recording: %s.\n", d.source)
+	}
+	if line := tagsNotesLine(d.tags); line != "" {
+		fmt.Fprintf(&b, "%s\n", line)
 	}
 	if d.local() {
 		b.WriteString("Times are estimated recording times, shown in station time and in UTC, not the broadcaster's exact times.\n" +
@@ -1322,7 +1346,7 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]any{"archive_configured": s.Archive != nil,
 		"grace_hours": s.dailyGrace().Hours(), "rules": rules, "days": days, "destinations": destinations,
 		"update_days": s.ArchiveUpdates.Days, "metadata_limit": s.ArchiveUpdates.MetadataPerDay, "metadata_writes_24h": writes,
-		"hour_grace_minutes": s.hourGrace().Minutes(), "archive_queue": s.archiveQueueState(ctx)})
+		"hour_grace_minutes": s.hourGrace().Minutes(), "archive_queue": s.archiveQueueState(ctx), "indexes": s.ArchiveIndexes})
 }
 
 func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User) {
@@ -1343,6 +1367,7 @@ func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User
 		LateTranscripts   bool     `json:"late_transcripts"`
 		LateAudio         bool     `json:"late_audio"`
 		SkipPartial       bool     `json:"skip_partial"`
+		UploadIndexes     *bool    `json:"upload_indexes"`
 	}
 	if decodeJSON(w, r, &request) != nil || request.StationID <= 0 || (request.Format != "auto" && request.Format != "flac" && request.Format != "original") {
 		failure(w, http.StatusBadRequest, "Invalid daily archive settings")
@@ -1438,7 +1463,7 @@ func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User
 		ItemPrefix: request.ItemPrefix, Format: request.Format, FirstDay: request.FirstDay, DeleteAfterVerify: request.DeleteAfterVerify,
 		DeleteRecordings: request.DeleteRecordings, RightsConfirmedAt: confirmed, Destinations: request.Destinations, Period: request.Period,
 		UpdateMetadata: request.UpdateMetadata, LateTranscripts: request.LateTranscripts, LateAudio: request.LateAudio,
-		SkipPartial: request.SkipPartial}, s.clock())
+		SkipPartial: request.SkipPartial, UploadIndexes: request.UploadIndexes == nil || *request.UploadIndexes}, s.clock())
 	if err != nil {
 		log.Printf("daily archive rule: %v", err)
 		failure(w, http.StatusInternalServerError, "The daily archive settings cannot be saved")
@@ -1460,16 +1485,18 @@ func saveRule(ctx context.Context, exec sqlExecer, rule dailyRule, now time.Time
 		rule.UpdateMetadata, rule.LateTranscripts, rule.LateAudio, rule.SkipPartial = false, false, false, false
 	}
 	return exec.ExecContext(ctx, `INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,
-		delete_after_verify,rights_confirmed_at,updated_at,delete_recordings,destinations,period,update_metadata,late_transcripts,late_audio,skip_partial)
-		SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM stations WHERE id=?
+		delete_after_verify,rights_confirmed_at,updated_at,delete_recordings,destinations,period,update_metadata,late_transcripts,late_audio,skip_partial,
+		upload_indexes)
+		SELECT id,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? FROM stations WHERE id=?
 		ON CONFLICT(station_id) DO UPDATE SET enabled=excluded.enabled,upload=excluded.upload,item_prefix=excluded.item_prefix,
 		format=excluded.format,first_day=excluded.first_day,delete_after_verify=excluded.delete_after_verify,
 		rights_confirmed_at=excluded.rights_confirmed_at,updated_at=excluded.updated_at,delete_recordings=excluded.delete_recordings,
 		destinations=excluded.destinations,period=excluded.period,update_metadata=excluded.update_metadata,
-		late_transcripts=excluded.late_transcripts,late_audio=excluded.late_audio,skip_partial=excluded.skip_partial`,
+		late_transcripts=excluded.late_transcripts,late_audio=excluded.late_audio,skip_partial=excluded.skip_partial,
+		upload_indexes=excluded.upload_indexes`,
 		rule.Enabled, rule.Upload, rule.ItemPrefix, rule.Format, rule.FirstDay, rule.DeleteAfterVerify,
 		rule.RightsConfirmedAt, now.Format(time.RFC3339Nano), rule.DeleteRecordings, strings.Join(parseDestinationList(strings.Join(rule.Destinations, ",")), ","),
-		rule.Period, rule.UpdateMetadata, rule.LateTranscripts, rule.LateAudio, rule.SkipPartial, rule.StationID)
+		rule.Period, rule.UpdateMetadata, rule.LateTranscripts, rule.LateAudio, rule.SkipPartial, rule.UploadIndexes, rule.StationID)
 }
 
 func (s *Server) dailyDayAction(w http.ResponseWriter, r *http.Request) {

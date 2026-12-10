@@ -127,6 +127,12 @@ type Server struct {
 	authMu        sync.Mutex
 	loginFailures map[string]loginFailure
 	sessions      map[string]session
+	// ArchiveIndexes writes the station archive indexes, the per-day
+	// metadata files and the tags of day files and clips
+	// (OASA_ARCHIVE_INDEXES).
+	ArchiveIndexes bool
+	indexMu        sync.Mutex
+	indexPassAt    time.Time
 	// EPG enables the programme guide; nil turns it off.
 	EPG         *EPGConfig
 	epgBusy     atomic.Bool
@@ -227,6 +233,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && strings.HasSuffix(r.URL.Path, "/metadata-log") &&
 		(r.Method == http.MethodGet || r.Method == http.MethodHead):
 		s.metadataLog(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/stations/") && strings.Contains(r.URL.Path, "/index.") &&
+		(r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.stationIndexFile(w, r)
 	case r.URL.Path == "/api/stream-finder" && r.Method == http.MethodPost:
 		s.findStream(w, r)
 	case r.URL.Path == "/api/settings" && r.Method == http.MethodGet:

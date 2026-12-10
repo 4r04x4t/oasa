@@ -116,6 +116,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"go_archive_segment_jobs", "next_check_at", "TEXT NOT NULL DEFAULT ''"},
 	{"go_archive_segment_jobs", "staged_at", "TEXT NOT NULL DEFAULT ''"},
 	{"go_archive_segment_jobs", "duplicate_of", "TEXT NOT NULL DEFAULT ''"},
+	// archive-indexes: upload the day metadata files and the station index
+	// wherever the rule uploads.
+	{"go_daily_archive_rules", "upload_indexes", "INTEGER NOT NULL DEFAULT 1 CHECK(upload_indexes IN (0,1))"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
@@ -472,4 +475,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_go_destination_active ON go_destination_up
 CREATE INDEX IF NOT EXISTS idx_go_destination_queue ON go_destination_uploads(status,next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_go_destination_source ON go_destination_uploads(source_kind,source_id);
 CREATE INDEX IF NOT EXISTS idx_go_destination_day ON go_destination_uploads(station_id,day) WHERE day!='';
+CREATE TABLE IF NOT EXISTS go_archive_indexes (
+  station_id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL DEFAULT '', changed_at TEXT NOT NULL DEFAULT '',
+  written_at TEXT NOT NULL DEFAULT '', uploaded_day TEXT NOT NULL DEFAULT '', uploaded_sha256 TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS go_archive_index_files (
+  id TEXT PRIMARY KEY, station_id INTEGER NOT NULL, item_id TEXT NOT NULL DEFAULT '', filename TEXT NOT NULL, path TEXT NOT NULL,
+  sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, md5 TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1,
+  attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '', next_check_at TEXT NOT NULL DEFAULT '',
+  staged_at TEXT NOT NULL DEFAULT '', duplicate_of TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  UNIQUE(station_id,filename,revision)
+);
+CREATE INDEX IF NOT EXISTS idx_go_archive_index_files_status ON go_archive_index_files(status,next_attempt_at);
 `

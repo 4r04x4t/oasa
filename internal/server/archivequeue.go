@@ -213,7 +213,7 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 		return errors.New("Archive.org is not configured")
 	}
 	now := s.clock()
-	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files"} {
+	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
 		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
 			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`,
 			copyStamp(now), now.Format(time.RFC3339Nano)); err != nil {
@@ -250,7 +250,7 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 	if err != nil || worked {
 		return err
 	}
-	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files"} {
+	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
 		if err := s.verifyArchiveUpload(ctx, table); err != nil {
 			return err
 		}
@@ -292,8 +292,12 @@ func (s *Server) nextArchiveCandidate(ctx context.Context, now time.Time) (archi
 			'','',f.created_at,f.derive FROM go_daily_archive_files f WHERE f.status='pending' AND f.next_attempt_at<=?
 			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day
 				AND n.filename=f.filename AND n.revision>f.revision)
+		UNION ALL
+		SELECT 'index',x.id,x.id,x.item_id,x.filename,x.title,x.description,0,'','','index',x.revision,0,'','',x.created_at,0
+			FROM go_archive_index_files x WHERE x.status='pending' AND x.item_id!='' AND x.next_attempt_at<=?
+			AND NOT EXISTS (SELECT 1 FROM go_archive_index_files n WHERE n.station_id=x.station_id AND n.filename=x.filename AND n.revision>x.revision)
 		) WHERE ?='' OR item_id NOT IN (SELECT item_id FROM go_archive_puts WHERE sent_at>?)
-		ORDER BY seq,created_at,id LIMIT 1`, stamp, stamp, stamp, spacing, spacing).
+		ORDER BY seq,created_at,id LIMIT 1`, stamp, stamp, stamp, stamp, spacing, spacing).
 		Scan(&c.kind, &c.id, &c.sourceID, &c.item, &c.name, &c.title, &c.description, &c.station, &c.day, &c.part, &c.fileKind,
 			&c.revision, &c.derive, &start, &end)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -314,7 +318,8 @@ func (s *Server) idleReason(ctx context.Context, now time.Time) {
 	_ = s.DB.QueryRowContext(ctx, `SELECT count(*),min(next_attempt_at) FROM (
 		SELECT next_attempt_at FROM go_archive_jobs WHERE status='pending' UNION ALL
 		SELECT next_attempt_at FROM go_archive_segment_jobs WHERE status='pending' UNION ALL
-		SELECT next_attempt_at FROM go_daily_archive_files WHERE status='pending')`).Scan(&waiting, &next)
+		SELECT next_attempt_at FROM go_daily_archive_files WHERE status='pending' UNION ALL
+		SELECT next_attempt_at FROM go_archive_index_files WHERE status='pending' AND item_id!='')`).Scan(&waiting, &next)
 	switch {
 	case waiting == 0:
 		s.setQueueState(time.Time{}, "idle")
@@ -375,7 +380,8 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 		s.idleReason(ctx, now)
 		return false, nil
 	}
-	table := map[string]string{"export": "go_archive_jobs", "segment": "go_archive_segment_jobs", "daily": "go_daily_archive_files"}[c.kind]
+	table := map[string]string{"export": "go_archive_jobs", "segment": "go_archive_segment_jobs", "daily": "go_daily_archive_files",
+		"index": "go_archive_index_files"}[c.kind]
 	src, message, err := s.resolveUploadSource(ctx, c.kind, c.sourceID)
 	if err != nil {
 		return false, err
@@ -569,7 +575,9 @@ func (s *Server) itemIsOurs(ctx context.Context, item string) bool {
 	var n int
 	_ = s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_daily_archive_files WHERE item_id=? AND status IN ('staged','uncertain','verified','removed','superseded'))
 		+ (SELECT count(*) FROM go_archive_jobs WHERE item_id=? AND status IN ('staged','uncertain','verified'))
-		+ (SELECT count(*) FROM go_archive_segment_jobs WHERE item_id=? AND status IN ('staged','uncertain','verified'))`, item, item, item).Scan(&n)
+		+ (SELECT count(*) FROM go_archive_segment_jobs WHERE item_id=? AND status IN ('staged','uncertain','verified'))
+		+ (SELECT count(*) FROM go_archive_index_files WHERE item_id=? AND status IN ('staged','uncertain','verified','removed','superseded'))`,
+		item, item, item, item).Scan(&n)
 	return n > 0
 }
 
@@ -621,11 +629,23 @@ func (s *Server) checkArchiveDuplicates(ctx context.Context, c archiveCandidate,
 					break
 				}
 			}
+			if c.kind == "index" {
+				// An index item holds only OASA's own index files: an
+				// earlier revision of ours is replaced (Archive.org keeps
+				// the old version), anything else is never overwritten.
+				var earlier int
+				_ = s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_index_files WHERE item_id=? AND filename=? AND revision<?
+					AND md5=?`, c.item, c.name, c.revision, f.MD5).Scan(&earlier)
+				if earlier > 0 {
+					plan.keepOld = true
+					break
+				}
+			}
 			_, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='conflict',md5=?,size_bytes=?,error=?,updated_at=? WHERE id=?`, md5, size,
 				"Archive.org already has a different file with this name; it is never overwritten. Upload it as a revision or skip it", stamp, c.id)
 			return plan, true, err
 		}
-		if c.kind == "daily" && c.revision > 1 {
+		if c.kind == "daily" && c.revision > 1 || c.kind == "index" && c.revision > 1 {
 			plan.keepOld = true
 		}
 		return plan, false, nil
@@ -643,6 +663,9 @@ func (s *Server) checkArchiveDuplicates(ctx context.Context, c archiveCandidate,
 		if plan.sizeHint < size {
 			plan.sizeHint = size
 		}
+	}
+	if c.kind == "index" {
+		return plan, false, nil
 	}
 	hits := s.cachedSearchSource(ctx, source, now)
 	if len(hits) == 0 || c.start.IsZero() && c.kind != "daily" {
@@ -769,6 +792,9 @@ func (s *Server) uploadMetadata(ctx context.Context, c archiveCandidate, source,
 	metadata := internetarchive.Metadata{Title: c.title, Description: c.description}
 	hash := ""
 	extra := map[string]string{}
+	if c.kind == "index" {
+		metadata.Subjects = []string{"radio", "archive index"}
+	}
 	if c.kind == "daily" {
 		var name string
 		if err := s.DB.QueryRowContext(ctx, `SELECT name FROM stations WHERE id=?`, c.station).Scan(&name); err != nil {
@@ -832,6 +858,10 @@ func (s *Server) verifyArchiveUpload(ctx context.Context, table string) error {
 	newest := ""
 	if table == "go_daily_archive_files" {
 		newest = ` AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=t.station_id AND n.day=t.day
+			AND n.filename=t.filename AND n.revision>t.revision)`
+	}
+	if table == "go_archive_index_files" {
+		newest = ` AND NOT EXISTS (SELECT 1 FROM go_archive_index_files n WHERE n.station_id=t.station_id
 			AND n.filename=t.filename AND n.revision>t.revision)`
 	}
 	err := s.DB.QueryRowContext(ctx, `SELECT id,item_id,filename,md5,size_bytes,staged_at,attempts FROM `+table+` t

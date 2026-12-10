@@ -392,7 +392,7 @@ func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station in
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT kind,part,status FROM go_daily_archive_files f WHERE station_id=? AND day=? AND status!='superseded'
 		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename
-		AND n.revision>f.revision) AND (kind!='audio' OR part NOT LIKE 'h%') ORDER BY kind,part LIMIT 20`, station, day)
+		AND n.revision>f.revision) AND (kind!='audio' OR part NOT LIKE 'h%') AND kind!='meta' ORDER BY kind,part LIMIT 20`, station, day)
 	if err != nil {
 		return nil, err
 	}

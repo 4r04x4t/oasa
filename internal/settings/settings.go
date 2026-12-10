@@ -70,6 +70,8 @@ var Definitions = []Definition{
 		Help: "For example 20GiB or 10%. Empty: 1 GiB or 5%, whichever is larger."},
 	{Key: "OASA_RETENTION_DELETE", Group: "Storage", Label: "Allow retention to delete recordings", Kind: Bool, Default: "false", Sensitive: true,
 		Help: "Without it, retention only previews. Deletion cannot be undone."},
+	{Key: "OASA_ARCHIVE_INDEXES", Group: "Storage", Label: "Archive indexes, metadata files and tags", Kind: Bool, Default: "true",
+		Help: "Writes an archive index per station (JSON, CSV, HTML), track, programme and CUE files next to each archived day, and tags into FLAC and MP3 day files and clips. They are uploaded only where a daily archive rule allows it."},
 	{Key: "OASA_STREAM_FINDER", Group: "Stream finder", Label: "Stream finder", Kind: Bool, Default: "true",
 		Help: "Scan web pages and directories for stream addresses in the station form."},
 	{Key: "OASA_STREAM_DIRECTORIES", Group: "Stream finder", Label: "Directories to search", Kind: Text, Default: "radio-browser,rcast",

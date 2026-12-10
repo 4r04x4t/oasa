@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Archive indexes (`OASA_ARCHIVE_INDEXES`, on by default): next to every
+  archived day, and for titles-only days, OASA writes `<base>-tracks.json`
+  (every title change with UTC start and end, position in the day file, raw
+  text, artist, title, URL, source and the flapping flag), a CUE sheet
+  `<base>.cue` (TITLE and PERFORMER per title, gaps as comments), and, when
+  the programme guide knows programmes of the day, `<base>-programmes.json`
+  and the XMLTV file `<base>-guide.xmltv`. They go into the day's item or
+  destination prefix through the same paced queue; for days kept up to date
+  a changed file is added as a revision only when its content changed.
+- FLAC day files get Vorbis comments and MP3 day files ID3v2.4 tags
+  (station, date, location, source address without credentials, "Recorded
+  by OASA"), written with FFmpeg stream copy into a temporary file, checked
+  and renamed before the file is fingerprinted; clips in FLAC or MP3 get the
+  same tags. ADTS AAC and Ogg files are not tagged, and the notes say so.
+- A station archive index (`index.json`, `index.csv` and a static
+  `index.html` without scripts) lists every day, clip and titles-only day
+  with its local status, Archive.org item, S3/FTP keys, duration, coverage,
+  gaps, format, size and MD5. It is rebuilt at most every 10 minutes into
+  `<exports>/index/<slug>/`, served to logged-in users at
+  `/api/stations/{id}/index.{json,csv,html}` (linked under the daily archive
+  form), and uploaded at most once per UTC day when it changed: to
+  `index/<slug>/` on S3/FTP and into the public Archive.org item
+  `<item_prefix>-index`. A global `index/index.json` of all stations goes to
+  S3/FTP only. The daily rule option `upload_indexes` (on by default) turns
+  the uploads of metadata files and indexes off.
+
 - Daily archive: uploaded days can keep their Archive.org title and
   description up to date (new titles, transcripts, station name), detected
   by hash and rate limited (`OASA_ARCHIVE_METADATA_LIMIT`,
@@ -497,6 +523,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   binary ignores the new tables and columns, but it re-uploads every
   revision row it finds pending, sees hourly and updating days as unknown
   states, and may delete recordings of a verified day with its older rule.
+  Archive indexes add the tables `go_archive_indexes` and
+  `go_archive_index_files` (created at startup) and the rule column
+  `go_daily_archive_rules.upload_indexes` (added at startup, default on).
+  Day file rows of the new kind `meta` hold the per-day metadata files, and
+  the MD5 of day files that were never uploaded to Archive.org is filled in
+  the background. An older binary ignores the new tables and column and
+  does not upload index files; it lists `meta` rows as unknown day files
+  and uploads pending ones with the day. Days archived before the upgrade
+  get no metadata files afterwards.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

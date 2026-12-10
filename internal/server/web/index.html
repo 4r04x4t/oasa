@@ -323,10 +323,12 @@
         <div id="daily-after-fields" class="wide grid" hidden>
           <div class="wide"><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after every selected destination has verified them (recordings are kept)</label></div>
           <div class="wide"><input id="daily-delete-recordings" type="checkbox"><label for="daily-delete-recordings">Also delete the day's recordings after every selected destination has verified the upload</label><small>For servers without lasting storage. Works only when deleting recordings is allowed in the settings; cannot be undone.</small></div>
+          <div id="daily-indexes-field" class="wide"><input id="daily-upload-indexes" type="checkbox"><label for="daily-upload-indexes">Also upload the day metadata files (tracks, programmes, CUE sheet) and the station's archive index</label><small>With Archive.org uploading, the index goes into the public item PREFIX-index; on S3 and FTP it is stored under index/.</small></div>
           <div id="daily-password-field" hidden><label for="daily-password">Current password (to enable deletion)</label><input id="daily-password" type="password" autocomplete="current-password" maxlength="1024"></div>
         </div>
         <div class="wide"><button>Save daily archive settings</button></div>
       </form>
+      <p id="daily-index-links" hidden><span>Archive index of this station:</span> <a id="daily-index-html" target="_blank" rel="noopener">HTML</a> · <a id="daily-index-json">JSON</a> · <a id="daily-index-csv">CSV</a></p>
       <div class="table-wrap">
         <table><caption>Archived days</caption>
           <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Station</th><th scope="col">Recorded</th><th scope="col">Status</th><th scope="col">Archive.org description</th><th scope="col">Files and actions</th></tr></thead>

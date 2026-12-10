@@ -377,6 +377,8 @@ func (s *Server) processNextExport(ctx context.Context) error {
 		}
 		if err == nil {
 			err = archive.ExportWithOptions(ctx, s.Recordings, path, opts, spans, s.FFmpeg, s.FFprobe, func(tempPath string) error {
+				// Clips get the day files' tags before they are fingerprinted.
+				s.tagClip(ctx, stationID, tempPath, ext, start, end)
 				hash, size, err := exportFingerprint(ctx, tempPath)
 				if err != nil {
 					return err

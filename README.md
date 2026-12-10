@@ -74,8 +74,11 @@ systems or architectures has not been verified.
   optionally uploaded to a public Archive.org item per day with a rich
   description; optionally hourly uploads, later additions (transcripts,
   recovered audio) and automatic description updates of uploaded days, paced
-  for Archive.org and without uploading what is already there. Details:
-  [daily archive](docs/experimental-go.md#daily-archive).
+  for Archive.org and without uploading what is already there. Each day
+  also gets a JSON track list, a CUE sheet, programme files (JSON, XMLTV),
+  tags in FLAC/MP3 files, and each station an archive index (JSON, CSV,
+  HTML). Details: [daily archive](docs/experimental-go.md#daily-archive) and
+  [archive indexes](docs/experimental-go.md#archive-indexes).
 - Private copies to S3-compatible storage (AWS S3, Cloudflare R2,
   DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) or
   FTP/FTPS, verified before any local deletion. Details:

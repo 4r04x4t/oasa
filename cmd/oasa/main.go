@@ -60,6 +60,7 @@ type config struct {
 	// names.
 	scraperUserAgent string
 	epg, epgPrivate  bool
+	archiveIndexes   bool
 	epgRefresh       time.Duration
 	epgDaysAhead     int
 	// destinations are the configured private copy destinations ("s3",
@@ -227,6 +228,9 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, errors.New("OASA_SCRAPER_USER_AGENT must be at most 256 printable ASCII characters without line breaks")
 	}
 	if c.epg, err = envBool(get, "OASA_EPG", true); err != nil {
+		return c, err
+	}
+	if c.archiveIndexes, err = envBool(get, "OASA_ARCHIVE_INDEXES", true); err != nil {
 		return c, err
 	}
 	if c.epgPrivate, err = envBool(get, "OASA_EPG_ALLOW_PRIVATE", false); err != nil {
@@ -610,6 +614,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	app.ArchiveUpdates = server.ArchiveUpdatePolicy{Days: cfg.archiveUpdateDays, MetadataPerDay: cfg.archiveMetadataLimit, HourGrace: cfg.hourGrace}
 	app.ArchivePacing = server.ArchivePacing{MinInterval: cfg.archiveMinInterval, ItemSpacing: cfg.archiveItemSpacing, DailyFileCap: cfg.archiveDailyFileCap}
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
+	app.ArchiveIndexes = cfg.archiveIndexes
 	if cfg.streamFinder {
 		fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
 		// The scraping User-Agent is the finder's default for station pages

@@ -1284,6 +1284,92 @@ kereshetőségét és azt, hogy az Archive.org mit kezd a későbbi feltöltése
 metaadat-fejléceivel, a nyilvános dokumentáció alapján valósítottuk meg, és
 csak hamisított szolgáltatással teszteltük.
 
+### Archívumindexek
+
+Az `OASA_ARCHIVE_INDEXES` beállítással (Tárhely csoport, alapból be) az OASA
+egyszerű, újrahasználható fájlokban írja le az archívumát. Kikapcsolva az
+alábbiak egyike sem készül; a már megírt fájlok megmaradnak.
+
+**Napi metaadatfájlok.** Minden archivált nap mellé
+(`<exports>/daily/<slug>/`, a nap alapnevével, pl. `PREFIX-20260301`) ezek
+kerülnek:
+
+- `<alapnév>-tracks.json`: az UTC-nap minden címváltása kezdettel és véggel
+  (UTC), fájllal és pozícióval az archivált hangban (null, ha nem rögzült),
+  nyers szöveggel, előadóval, címmel, URL-lel, forrással (`icy`, `id3`, …) és
+  a villódzás, cím nélküli, figyelmen kívül hagyott és késői jelzővel;
+- `<alapnév>.cue`: CUE-lap a napi fájlhoz (óránkénti napnál az órafájlokhoz),
+  címenként TITLE és PERFORMER mezővel, ott indexelve, ahol a hangja kezdődik,
+  minden hézag `REM GAP` megjegyzésként;
+- `<alapnév>-programmes.json` és `<alapnév>-guide.xmltv` (a nap adásai
+  XMLTV-ben), csak ha a műsorújság ismer adást azon a napon. Az Archive.org
+  által fenntartott `<azonosító>_meta.xml` és `_files.xml` neveket soha nem
+  használja.
+
+A csak címeket gyűjtő állomások ugyanezeket a fájlokat kapják hang nélkül
+(CUE-lap és pozíciók nélkül). A fájlok `meta` fajtájú napi fájlok: ugyanazon
+az ütemezett soron kerülnek a nap Archive.org elemébe és a nap S3/FTP
+előtagja alá, és a webes felületen a nap fájljai között látszanak (a
+Telegram `/day` parancs nem küldi őket). A naprakészen tartott napoknál
+(`update_metadata` vagy Frissítés) a fájlok újraépülnek, és egy megváltozott
+fájl csak akkor kerül fel új változatként, ha a tartalma változott; az
+Archive.org megtartja az előzőt. A frissítés előtt archivált napok utólag
+nem kapják meg őket.
+
+**Címkék.** A FLAC napi fájlok Vorbis-megjegyzéseket, az MP3 napi fájlok
+ID3v2.4 címkéket kapnak: cím, állomás (előadó és album), dátum, helyszín, a
+forráscím felhasználónév, jelszó, lekérdezés és töredék nélkül, valamint a
+„Recorded by OASA” megjegyzés. Az FFmpeg újrakódolás nélkül egy ideiglenes
+fájlba másolja a hangot, a másolat ellenőrzése (ugyanaz a kodek és hossz,
+megvannak a címkék) után ez kerül az eredeti helyére, még az ujjlenyomat
+számítása előtt, így egy már igazoltan feltöltött fájl sosem változik. Az
+órafájlok, az utólagos kiegészítések és a FLAC vagy MP3 részletek ugyanezeket
+a címkéket kapják. A nyers ADTS `.aac` és az Ogg/Opus fájlok címke nélkül
+maradnak; a jegyzet ekkor ezt írja: „Embedded tags: none”. Ha a címkézés nem
+sikerül, a fájl címke nélkül archiválódik, az okot a kiszolgálónapló írja le.
+
+**Állomás-archívumindex.** Minden állomás, amelynek van archivált tartalma
+vagy bekapcsolt napi szabálya, `index.json`, `index.csv` és `index.html`
+(szkript nélküli, statikus oldal) fájlt kap az `<exports>/index/<slug>/`
+mappában, mellé egy összesítő `<exports>/index/index.json` készül. Minden
+bejegyzés (nap, csak címeket tartalmazó nap, részlet) tartalmazza az
+állapotot, a helyi állapotot (`present`, `removed`, …), az Archive.org elem
+címét, az S3/FTP kulcsokat, a hosszt, a lefedettséget százalékban, a
+hézagokat, a formátumot, a méretet és az MD5-öt (az Archive.org-ra soha fel
+nem töltött fájlok MD5-je a háttérben, néhány fájlonként készül el). A
+fájlok legfeljebb 10 percenként épülnek újra, ha valami változott. A
+bejelentkezett felhasználók a `GET /api/stations/{id}/index.json`, `.csv`
+vagy `.html` címen nyithatják meg az aktuális indexet; a napi archívum
+szakasza a kiválasztott állomáshoz hivatkozik rájuk.
+
+**Indexek feltöltése.** A napi szabály „A nap metaadatfájljainak (számok,
+műsorok, CUE-lap) és az állomás archívumindexének feltöltése is” beállítása
+(`upload_indexes`, alapból be) szabályozza a funkció minden feltöltését.
+Bekapcsolva az állomásindex UTC naponként legfeljebb egyszer, és csak ha
+változott, oda kerül fel, ahová a szabály feltölt:
+
+- S3/FTP: `index/<slug>/index.json`, `.csv` és `.html`, az előző másolat
+  helyére; az összesítő `index/index.json` minden ilyen szabály által
+  használt célhelyre felkerül. Az összesítő index sosem kerül az
+  Archive.org-ra.
+- Archive.org: állomásonként egy elem, `<item_prefix>-index`, csak a
+  szabály jogosultsági megerősítésével jön létre. A napi elemekhez hasonlóan
+  **nyilvános**, ugyanazon az ütemezett soron megy, és beleszámít a napi
+  fájlkorlátba. Az OASA csak a saját indexfájljait írja bele (az újabb
+  változat megtartja a régit); egy nem az OASA által létrehozott, már létező
+  elembe nem ír.
+
+Kikapcsolva a metaadatfájlok helyben maradnak (nem tartják vissza a nap
+feltöltését), és index sem kerül fel.
+
+Korlátok: a CUE-lap a nap minden címét felsorolja; a 99-nél több címet
+tartalmazó vagy 99 percnél hosszabb nap túllépi a klasszikus CUE-korlátokat,
+és egyes lejátszók elutasítják. A részletekhez az index nem ad lefedettséget
+és hézagot. Az FTP egy azonos méretű indexfájlt csak akkor cserél le, ha a
+kiszolgáló engedi a meglévő fájlra való átnevezést. Az Archive.org indexelemet
+a valódi szolgáltatással nem próbáltuk ki; a többi Archive.org kódhoz
+hasonlóan csak utánzatokkal teszteltük.
+
 ## Privát másolatok: S3 és FTP
 
 Az OASA a napi archívum fájljairól, a részletekről és a lezárt szegmensekről

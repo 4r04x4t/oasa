@@ -48,6 +48,10 @@ type partLayout struct {
 	// Location is the station location at render time, so a later change
 	// of it does not rewrite old items automatically.
 	Location *stationLocation `json:"location,omitempty"`
+	// Tags is the tag format embedded into the file (archive.TagsVorbis,
+	// TagsID3 or TagsNone); empty for files rendered without tagging, so
+	// their notes stay byte-identical.
+	Tags string `json:"tags,omitempty"`
 }
 
 func newPartLayout(window timeRange, spans []archive.Span, gaps []archive.Gap, format, ext, source, file string) partLayout {

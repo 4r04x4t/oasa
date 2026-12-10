@@ -275,6 +275,11 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 					}
 				}
 			}
+			if (rule.UpdateMetadata || forced) && d.status != "hourly" {
+				if err := s.reviseDayMetaFiles(ctx, rule, d.day); err != nil {
+					log.Printf("daily archive: metadata files of station %d day %s: %v", rule.StationID, d.day, err)
+				}
+			}
 			if rule.UpdateMetadata || forced {
 				if err := s.syncDayMetadata(ctx, rule.StationID, d.day, d.item, forced); err != nil {
 					log.Printf("daily archive: description of station %d day %s: %v", rule.StationID, d.day, err)
@@ -521,6 +526,13 @@ func (s *Server) processArchiveMetadata(ctx context.Context) error {
 // one, and queues it for the day's item. Revision N >= 2 keeps the same
 // published name and is uploaded keeping the old version.
 func (s *Server) writeTextRevision(ctx context.Context, station int64, day, kind, part, filename string, body []byte) (bool, error) {
+	return s.writeDayFileRevision(ctx, station, day, kind, part, filename, body, true)
+}
+
+// writeDayFileRevision is writeTextRevision; without publish the file is
+// kept locally only (no item, no destination copies, the day's status is
+// unchanged).
+func (s *Server) writeDayFileRevision(ctx context.Context, station int64, day, kind, part, filename string, body []byte, publish bool) (bool, error) {
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
 	var latest int
@@ -541,6 +553,9 @@ func (s *Server) writeTextRevision(ctx context.Context, station int64, day, kind
 		return false, err
 	}
 	rule.StationID, rule.Destinations = station, parseDestinationList(destinations)
+	if !publish {
+		item, rule.Upload, rule.Destinations = "", false, nil
+	}
 	revision := latest + 1
 	local := filename
 	if revision > 1 {
@@ -573,6 +588,9 @@ func (s *Server) writeTextRevision(ctx context.Context, station int64, day, kind
 		Filename: filename, Path: path, SHA256: digest, Size: int64(len(body)), Title: dayTitle(name, day), Status: status, Part: part,
 		Revision: revision, NoDerive: kind != "notes"}, rule, s.clock()); err != nil {
 		return false, err
+	}
+	if !publish {
+		return true, tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='updating',updated_at=? WHERE station_id=? AND day=? AND status='verified'`,
 		s.clock().Format(time.RFC3339Nano), station, day); err != nil {
@@ -909,6 +927,7 @@ func (s *Server) renderLatePart(ctx context.Context, station int64, day, part st
 		return err
 	}
 	layout.Format, layout.Ext, layout.File = format, ext, filepath.Base(path)
+	layout.Tags = s.tagArchiveFile(ctx, station, path, dayTitle(name, day), day)
 	sum, size, err := fileDigest(path)
 	if err != nil {
 		return err

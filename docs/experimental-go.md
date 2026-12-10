@@ -1243,6 +1243,86 @@ changes" answer), the searchability of `oasa-*` fields and Archive.org's
 handling of metadata headers on later uploads are implemented from the
 public documentation and tested only against fakes.
 
+### Archive indexes
+
+With `OASA_ARCHIVE_INDEXES` (Storage group, on by default) OASA describes
+its archive in plain, reusable files. Turning it off stops all of the
+following; nothing already written is removed.
+
+**Per-day metadata files.** Next to every archived day (in
+`<exports>/daily/<slug>/`, named after the day's base name, e.g.
+`PREFIX-20260301`) OASA writes:
+
+- `<base>-tracks.json`: every title change of the UTC day with start and end
+  (UTC), file and offset in the archived audio (null when it was not
+  recorded), raw text, artist, title, URL, source (`icy`, `id3`, …) and the
+  flapping, no-title, ignored and late flags;
+- `<base>.cue`: a CUE sheet for the day file (or the hour files of an hourly
+  day) with TITLE and PERFORMER per title, indexed where its audio starts,
+  and every gap as a `REM GAP` comment;
+- `<base>-programmes.json` and `<base>-guide.xmltv` (XMLTV of the day's
+  programmes), only when the programme guide knows programmes of the day.
+  The names `<identifier>_meta.xml` and `_files.xml`, which Archive.org
+  reserves, are never used.
+
+Titles-only stations get the same files without audio (no CUE sheet, no
+offsets). The files are day files of kind `meta`: they are uploaded into the
+day's Archive.org item and copied under the day's S3/FTP prefix through the
+same paced queue, and they are listed with the day's files in the web
+interface (not sent by the Telegram `/day` command). For days that are kept
+up to date (`update_metadata`, or a Refresh) the files are rebuilt and a
+changed file is added as a new revision only when its content changed;
+Archive.org keeps the previous version. Days archived before the upgrade do
+not get them afterwards.
+
+**Tags.** FLAC day files get Vorbis comments and MP3 day files ID3v2.4 tags:
+title, station (artist and album), date, location, the source address
+without user name, password, query or fragment, and the comment "Recorded by
+OASA". FFmpeg copies the audio without re-encoding into a temporary file,
+the copy is probed (same codec, same duration, tags present) and only then
+renamed over the original, before the file is fingerprinted, so an already
+verified uploaded file is never changed. Hour files, later additions and
+clips in FLAC or MP3 get the same tags. Raw ADTS `.aac` and Ogg/Opus files
+are not tagged; the notes then say "Embedded tags: none". If tagging fails,
+the file is archived untagged and the server log says why.
+
+**Station archive index.** Every station with archived content or an
+enabled daily rule gets `index.json`, `index.csv` and `index.html` (a static
+page without scripts) in `<exports>/index/<slug>/`, plus a global
+`<exports>/index/index.json`. Each entry (day, titles-only day, clip) has its
+status, local state (`present`, `removed`, …), Archive.org item URL, S3/FTP
+keys, duration, coverage percent, gaps, format, size and MD5 (for files never
+uploaded to Archive.org the MD5 is computed in the background, a few files at
+a time). The files are rebuilt at most every 10 minutes when something
+changed. Logged-in users can open the current index at
+`GET /api/stations/{id}/index.json`, `.csv` or `.html`; the daily archive
+section links them for the selected station.
+
+**Index uploads.** The daily rule option "Also upload the day metadata files
+and the station's archive index" (`upload_indexes`, on by default) controls
+all uploads of this feature. When it is on, the station index is uploaded at
+most once per UTC day, and only when it changed, wherever the rule uploads:
+
+- S3/FTP: `index/<slug>/index.json`, `.csv` and `.html`, replacing the
+  previous copy; the global `index/index.json` goes to every destination
+  used by such a rule. The global index is never uploaded to Archive.org.
+- Archive.org: one item per station, `<item_prefix>-index`, created only
+  with the rule's rights confirmation. It is **public** like the day items,
+  goes through the same paced queue and counts toward the daily file cap.
+  OASA writes only its own index files there (a newer revision keeps the
+  old version); an existing item not created by OASA is not written to.
+
+With the option off, metadata files stay local (they do not hold the day's
+upload) and no index is uploaded.
+
+Limitations: CUE sheets list every title of the day; a day with more than 99
+titles or longer than 99 minutes exceeds the classic CUE limits and some
+players reject it. Clips have no coverage or gap figures in the index. FTP
+replaces an index file of the same size only if the server allows renaming
+over an existing file. The Archive.org index item has not been tried against
+the real service; it was tested only with fakes, like the rest of the
+Archive.org code.
+
 ## Private copies: S3 and FTP
 
 OASA can keep **private** copies of daily archive files, clips and finalized

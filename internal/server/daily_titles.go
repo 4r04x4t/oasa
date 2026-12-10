@@ -69,6 +69,10 @@ func (s *Server) renderTitleDay(ctx context.Context, station int64, day string, 
 	if err != nil {
 		return "", err
 	}
+	metaFiles, err := s.dayMetaFiles(ctx, station, day, dir, item, nil)
+	if err != nil {
+		return "", err
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -80,6 +84,9 @@ func (s *Server) renderTitleDay(ctx context.Context, station int64, day string, 
 	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: "day-" + random, StationID: station, Slug: slug, Day: day, Kind: "notes",
 		ItemID: itemID, Filename: filepath.Base(path), Path: path, SHA256: sum, Size: size, Title: title, Description: b.String(),
 		Status: fileStatus}, rule, s.clock()); err != nil {
+		return "", err
+	}
+	if err := s.insertDayMetaFiles(ctx, tx, metaFiles, station, day, slug, rule, itemID, fileStatus, title); err != nil {
 		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_days SET item_id=? WHERE station_id=? AND day=?`, itemID, station, day); err != nil {

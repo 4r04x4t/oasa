@@ -190,6 +190,7 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 	if location, err := loadStationLocation(ctx, s.DB, station); err == nil && !location.empty() {
 		layout.Location = &location
 	}
+	layout.Tags = s.tagArchiveFile(ctx, station, path, dayTitle(name, day), day)
 	sum, size, err := fileDigest(path)
 	if err != nil {
 		return err
@@ -304,6 +305,9 @@ func (s *Server) finishHourlyDay(ctx context.Context, station int64, day, item s
 		return err
 	}
 	if _, err := s.writeTextRevision(ctx, station, day, "notes", "day", item+"-notes.txt", []byte(info.notes())); err != nil {
+		return err
+	}
+	if err := s.writeDayMetaRevisions(ctx, station, day, item, &info); err != nil {
 		return err
 	}
 	if err := s.setDayStatus(ctx, station, day, "uploading", ""); err != nil {

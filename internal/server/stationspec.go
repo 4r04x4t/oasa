@@ -312,6 +312,7 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		rule := dailyRule{StationID: id, Enabled: true, Upload: a.Upload, ItemPrefix: a.ItemPrefix, Format: a.Format, FirstDay: first,
 			DeleteAfterVerify: (a.Upload || len(a.Destinations) > 0) && !a.KeepDayFiles, DeleteRecordings: a.DeleteRecordings,
 			RightsConfirmedAt: confirmed, Destinations: append([]string{}, a.Destinations...), Period: a.Period, UpdateMetadata: a.UpdateMetadata,
+			UploadIndexes:   true,
 			LateTranscripts: a.LateTranscripts, LateAudio: a.LateAudio, SkipPartial: a.SkipPartial}
 		if _, err := saveRule(ctx, tx, rule, now); err != nil {
 			return err

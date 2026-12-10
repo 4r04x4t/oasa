@@ -78,8 +78,11 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   feltöltve, részletes leírással; kérésre óránkénti feltöltéssel, utólagos
   kiegészítésekkel (leiratok, előkerült hang) és a feltöltött napok leírásának
   automatikus frissítésével, az Archive.org-hoz igazított ütemezéssel és a már
-  ott lévő tartalom feltöltése nélkül. Részletek:
-  [napi archívum](docs/experimental-go.hu.md#napi-archívum).
+  ott lévő tartalom feltöltése nélkül. Minden nap mellé JSON számlista,
+  CUE-lap, műsorfájlok (JSON, XMLTV) és FLAC/MP3 címkék, minden állomáshoz
+  archívumindex (JSON, CSV, HTML) is készül. Részletek:
+  [napi archívum](docs/experimental-go.hu.md#napi-archívum) és
+  [archívumindexek](docs/experimental-go.hu.md#archívumindexek).
 - Privát másolatok S3-kompatibilis tárolóba (AWS S3, Cloudflare R2,
   DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) vagy
   FTP/FTPS kiszolgálóra, bármilyen helyi törlés előtt igazolva. Részletek:

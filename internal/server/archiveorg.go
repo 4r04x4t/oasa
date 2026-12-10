@@ -236,6 +236,13 @@ func (s *Server) resolveUploadSource(ctx context.Context, kind, sourceID string)
 		if err == nil && status != "removed" {
 			status = "completed"
 		}
+	case "index":
+		root, status = filepath.Join(s.Exports, "index"), "completed"
+		err = s.DB.QueryRowContext(ctx, `SELECT path,sha256,size_bytes,status FROM go_archive_index_files WHERE id=?`, sourceID).
+			Scan(&path, &src.ExpectSHA256, &src.ExpectSize, &status)
+		if err == nil && status != "removed" {
+			status = "completed"
+		}
 	default:
 		return src, "", fmt.Errorf("unknown upload source %q", kind)
 	}
@@ -267,7 +274,7 @@ func (s *Server) resolveUploadSource(ctx context.Context, kind, sourceID string)
 	if err != nil || statErr != nil || !os.SameFile(before, after) || before.Size() != size || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
 		return src, "The local audio has changed or cannot be read", nil
 	}
-	if (kind == "daily" || kind == "export" && src.ExpectSHA256 != "") && (strongHash != src.ExpectSHA256 || size != src.ExpectSize) {
+	if (kind == "daily" || kind == "index" || kind == "export" && src.ExpectSHA256 != "") && (strongHash != src.ExpectSHA256 || size != src.ExpectSize) {
 		return src, "The local export differs from the original", nil
 	}
 	src.Path, src.Before, src.MD5, src.SHA256, src.Size = path, before, checksum, strongHash, size
