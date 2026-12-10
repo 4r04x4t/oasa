@@ -674,7 +674,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 		log.Printf("%d stations declared in OASA_STATIONS are in place", len(cfg.stations))
 	}
-	observerService, err := startObserver(ctx, cfg, db, app)
+	observerService, err := startObserver(ctx, cfg, db, app, manager)
 	if err != nil {
 		return err
 	}

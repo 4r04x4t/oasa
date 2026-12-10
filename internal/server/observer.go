@@ -34,20 +34,23 @@ type ObserverControl struct {
 	GlobalUserAgent func() string
 	// CreateTitleOnlyStation creates a metadata-only station (capture
 	// 'metadata') for an observed mount inside tx and returns its ID; nil
-	// means this build has no metadata-only stations and "Collect titles
-	// only" is unavailable.
-	// TODO(merge): metadata-dynamics provides capture='metadata'; create the
-	// station with it, auto_start on, and the mount's listen URL.
+	// means "Collect titles only" is unavailable. Main sets it to
+	// CreateTitleOnlyStation.
 	CreateTitleOnlyStation func(ctx context.Context, tx *sql.Tx, mount observer.StoredMount, name, slug string) (int64, error)
 	// StatusTitleMissing is told when a title_source=status station's mount
-	// has no title in its status (true) or has one again (false), so its
-	// tracker can fall back to the stream-based path with audio to the null
-	// output.
-	// TODO(merge): metadata-dynamics' metadata-only tracker implements it.
+	// has no title in its status, or its status cannot be read (true, on
+	// every such poll), or has a title again (false), so its recorder can
+	// fall back to the stream-based path with audio to the null output.
+	// Main sets it to the recorder manager's StatusTitleMissing.
 	StatusTitleMissing func(stationID int64, missing bool)
-	busy               atomic.Bool
-	sparkMu            sync.Mutex
-	sparks             map[int64]sparkEntry
+	// StatusTitle hands a status title to the station's running recorder;
+	// it reports false when the station is not running, in which case the
+	// sink stores the title itself. Main sets it to the recorder manager's
+	// ObserveStatusTitle.
+	StatusTitle func(ctx context.Context, stationID int64, title string, at time.Time) (bool, error)
+	busy        atomic.Bool
+	sparkMu     sync.Mutex
+	sparks      map[int64]sparkEntry
 }
 
 func (c *ObserverControl) globalUA() string {
@@ -57,56 +60,106 @@ func (c *ObserverControl) globalUA() string {
 	return c.GlobalUserAgent()
 }
 
-// ObserverTitleSink writes the titles of linked stations into the normal
-// metadata change store.
+// CreateTitleOnlyStation creates a metadata-only station (capture
+// 'metadata', auto-start on) that reads the mount's listen URL, inside tx,
+// and asks for it to start. The caller links it to the mount.
+func CreateTitleOnlyStation(ctx context.Context, tx *sql.Tx, mount observer.StoredMount, name, slug string) (int64, error) {
+	u, err := url.Parse(mount.ListenURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return 0, errors.New("the mount has no usable listen address")
+	}
+	now := time.Now().UTC()
+	result, err := tx.ExecContext(ctx, `INSERT INTO stations(name,slug,stream_url,description,mode,transcode_codec,bitrate,
+		segment_minutes,auto_start,retention_days,is_recording,created_at) VALUES(?,?,?,'','bypass','opus','96k',5,1,30,0,?)`,
+		name, slug, mount.ListenURL, now.Format(time.RFC3339Nano))
+	if err != nil {
+		return 0, err
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	options := defaultTitleOptions()
+	options.Capture = "metadata"
+	if err := setTitleOptions(ctx, tx, id, options, now); err != nil {
+		return 0, err
+	}
+	return id, recordIntent(ctx, tx, id, true)
+}
+
+// ObserverTitleSink writes the titles of linked stations into the metadata
+// change store with the source "icecast-status", applying the station's
+// title rules (artist/title order, ignore list, blank and flapping rules).
+// A running metadata-only station with title_source=status gets its titles
+// through Control.StatusTitle, so they also reach its text log.
 type ObserverTitleSink struct {
 	DB      *sql.DB
 	Control *ObserverControl
 	mu      sync.Mutex
-	// since is when each station's status titles became continuous; a
-	// repeated title within that span is not stored twice.
-	since   map[int64]time.Time
 	missing map[int64]bool
+	// observers apply the change rules for stations not running here; one
+	// lives as long as the station's status titles are continuous.
+	observers map[int64]*metadata.Observer
 }
 
-// ObservedTitle stores one title change. TODO(merge): pass the source
-// "icecast-status" and use metadata-dynamics' artist/title split and change
-// rules once the change store has them.
+// ObservedTitle stores one title change.
 func (k *ObserverTitleSink) ObservedTitle(ctx context.Context, e observer.TitleEvent) error {
 	k.mu.Lock()
-	if k.since == nil {
-		k.since, k.missing = map[int64]time.Time{}, map[int64]bool{}
+	if k.missing == nil {
+		k.missing, k.observers = map[int64]bool{}, map[int64]*metadata.Observer{}
+	}
+	var missingHook func(int64, bool)
+	var statusTitle func(context.Context, int64, string, time.Time) (bool, error)
+	if k.Control != nil {
+		missingHook, statusTitle = k.Control.StatusTitleMissing, k.Control.StatusTitle
 	}
 	if e.Missing {
-		changed := !k.missing[e.StationID]
 		k.missing[e.StationID] = true
-		delete(k.since, e.StationID)
+		delete(k.observers, e.StationID)
 		k.mu.Unlock()
-		if changed && k.Control != nil && k.Control.StatusTitleMissing != nil {
-			k.Control.StatusTitleMissing(e.StationID, true)
+		// Sent on every poll: the recorder ignores repeats, and one started
+		// after the first signal needs it again.
+		if missingHook != nil {
+			missingHook(e.StationID, true)
 		}
 		return nil
 	}
 	wasMissing := k.missing[e.StationID]
 	delete(k.missing, e.StationID)
-	since, ok := k.since[e.StationID]
-	if !ok {
-		since = e.At
-		k.since[e.StationID] = since
-	}
 	k.mu.Unlock()
-	if wasMissing && k.Control != nil && k.Control.StatusTitleMissing != nil {
-		k.Control.StatusTitleMissing(e.StationID, false)
+	if wasMissing && missingHook != nil {
+		missingHook(e.StationID, false)
 	}
-	track := metadata.Track{Raw: e.Title, Title: e.Title}
-	if artist, title, found := strings.Cut(e.Title, " - "); found && strings.TrimSpace(artist) != "" && strings.TrimSpace(title) != "" {
-		track.Artist, track.Title = strings.TrimSpace(artist), strings.TrimSpace(title)
+	if statusTitle != nil {
+		handled, err := statusTitle(ctx, e.StationID, e.Title, e.At)
+		if handled {
+			k.mu.Lock()
+			delete(k.observers, e.StationID)
+			k.mu.Unlock()
+			return err
+		}
 	}
-	_, err := metadata.Store(ctx, k.DB, e.StationID, track, e.At, since)
-	if err != nil && strings.Contains(err.Error(), "predates") {
-		// The stream tracker stored a later title already.
-		return nil
+	k.mu.Lock()
+	o := k.observers[e.StationID]
+	k.mu.Unlock()
+	if o == nil {
+		options, err := loadTitleOptions(ctx, k.DB, e.StationID)
+		if err != nil {
+			return err
+		}
+		rules := metadata.Rules{Order: options.TitleOrder}
+		if rules.Ignore, err = metadata.CompileIgnore(options.TitleIgnore); err != nil {
+			rules.Ignore = nil
+		}
+		o = &metadata.Observer{DB: k.DB, Station: e.StationID, Rules: rules}
+		if err := o.Begin(ctx, 0, e.At); err != nil {
+			return err
+		}
+		k.mu.Lock()
+		k.observers[e.StationID] = o
+		k.mu.Unlock()
 	}
+	_, _, err := o.Observe(ctx, metadata.Observation{At: e.At, Raw: e.Title, Source: metadata.SourceStatus})
 	return err
 }
 

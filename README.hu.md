@@ -96,8 +96,9 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   ér el, semmit nem ment; részletek:
   [stream-cím keresése](docs/experimental-go.hu.md#stream-cím-keresése).
 - Figyelt Icecast- és SHOUTcast-szerverek: csatolási pontjaik, hallgatóik és
-  aktuális címeik a nyilvános állapotoldalakról, előzményekkel, exporttal és
-  a csatolási pontok állomásokhoz kapcsolásával; részletek:
+  aktuális címeik a nyilvános állapotoldalakról, előzményekkel, exporttal, a
+  csatolási pontok állomásokhoz kapcsolásával és a hangot sosem megnyitó,
+  csak címeket gyűjtő állomásokkal; részletek:
   [figyelt szerverek](docs/experimental-go.hu.md#figyelt-icecast--és-shoutcast-szerverek).
 - Kísérleti rögzítésfigyelés: a hitelesített állapotjelzés és opcionális
   Telegram-riasztás jelzi, ha egy rögzítendő állomás nem készít új lezárt

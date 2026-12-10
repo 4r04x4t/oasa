@@ -54,6 +54,9 @@ type runningStation struct {
 	// bytes counts the stream bytes of a metadata-only station.
 	bytes   *atomic.Int64
 	started time.Time
+	// titles is set for a metadata-only station whose titles come from an
+	// observed status page.
+	titles *statusTitles
 }
 
 // Manager ensures only one worker is started for each station in this process.
@@ -69,8 +72,14 @@ type Manager struct {
 	// Limits refuse new recorder starts when reached; zero values disable
 	// a limit.
 	Limits Limits
-	mu     sync.Mutex
-	runs   map[int64]*runningStation
+	// TitleSource, when set, tells where a metadata-only station gets its
+	// titles: TitleSourceStatus (with the linked mount's current title, ""
+	// when none) opens no audio connection and takes the titles from
+	// ObserveStatusTitle; anything else reads the stream. It is consulted
+	// at every start.
+	TitleSource func(ctx context.Context, stationID int64) (source, current string, err error)
+	mu          sync.Mutex
+	runs        map[int64]*runningStation
 }
 
 func NewManager(ctx context.Context, db *sql.DB, root, ffmpeg, ffprobe string) *Manager {
@@ -324,7 +333,10 @@ func setMetadataStatus(status *Status, state string, track *metadata.Track, caus
 // startTitlesOnly runs a metadata-only station: the title tracker reads the
 // stream and discards the audio as it arrives; no FFmpeg capture runs and no
 // segment is written. Titles go to the database and to the plain-text log
-// <root>/<slug>/metadata/YYYY-MM-DD.txt. m.mu is held.
+// <root>/<slug>/metadata/YYYY-MM-DD.txt. When TitleSource says "status",
+// no audio connection is opened at all: the titles come from the observed
+// status page, and the stream is read only while the page has no title.
+// m.mu is held.
 func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat string, rules metadata.Rules) error {
 	if err := checkCapacity(m.Limits, m.usageLocked(time.Now()), 0, Cores()); err != nil {
 		return err
@@ -340,23 +352,52 @@ func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat str
 	if err != nil {
 		return err
 	}
+	// The address is checked before anything is opened.
+	if _, err := metadata.NewTracker(m.DB, id, station.URL); err != nil {
+		return err
+	}
+	source, current := TitleSourceStream, ""
+	if m.TitleSource != nil {
+		if source, current, err = m.TitleSource(m.Context, id); err != nil {
+			log.Printf("station %d title source: %v", id, err)
+			source, current = TitleSourceStream, ""
+		}
+	}
 	textLog, err := metadata.OpenTextLog(filepath.Join(stationDir, "metadata"), name, station.URL, logFormat)
 	if err != nil {
 		return err
 	}
-	tracker, err := metadata.NewTracker(m.DB, id, station.URL)
-	if err != nil {
-		textLog.Close()
-		return err
-	}
-	tracker.UserAgent = station.UserAgent
-	tracker.Observer.Rules = rules
-	tracker.Observer.Log = textLog
+	observer := &metadata.Observer{DB: m.DB, Station: id, Rules: rules, Log: textLog}
 	runCtx, cancel := context.WithCancel(m.Context)
 	run := &runningStation{cancel: cancel, done: make(chan struct{}), rules: rules, bytes: &atomic.Int64{}, started: time.Now(),
 		status: Status{State: StateTracking, Capture: "metadata", MetadataState: "connecting"}}
+	newTracker := func() (*metadata.Tracker, error) {
+		tracker, err := metadata.NewTracker(m.DB, id, station.URL)
+		if err != nil {
+			return nil, err
+		}
+		tracker.UserAgent = station.UserAgent
+		tracker.Observer = observer
+		tracker.Bytes = run.bytes
+		return tracker, nil
+	}
+	if _, err := m.DB.ExecContext(m.Context, "UPDATE stations SET is_recording=0 WHERE id=?", id); err != nil {
+		log.Printf("station %d status update: %v", id, err)
+	}
+	if source == TitleSourceStatus {
+		run.titles = &statusTitles{ctx: runCtx, observer: observer, newTracker: newTracker}
+		run.status.MetadataState, run.status.MetadataSource = "connected", metadata.SourceStatus
+		m.runs[id] = run
+		go m.runStatusTitles(runCtx, id, run, textLog, current)
+		return nil
+	}
+	tracker, err := newTracker()
+	if err != nil {
+		cancel()
+		textLog.Close()
+		return err
+	}
 	m.runs[id] = run
-	tracker.Bytes = run.bytes
 	tracker.OnStatus = func(state string, track *metadata.Track, cause error) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -369,9 +410,6 @@ func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat str
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		run.status.MetadataSource = source
-	}
-	if _, err := m.DB.ExecContext(m.Context, "UPDATE stations SET is_recording=0 WHERE id=?", id); err != nil {
-		log.Printf("station %d status update: %v", id, err)
 	}
 	go func() {
 		tracker.Run(runCtx)

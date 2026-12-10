@@ -23,7 +23,9 @@ const (
 	MaxMinLength        = time.Hour
 	// version changes when normalisation changes (including SplitHook and
 	// NoTitleHook), so cached days are rebuilt. 2: NFC for every plane.
-	version = "2"
+	// 3: metadata-dynamics columns (artist/title split, no_title, ignored,
+	// durations) and the title order.
+	version = "3"
 )
 
 // ErrInvalidIgnore is returned for an ignore list that is too long or has a
@@ -39,8 +41,13 @@ type Options struct {
 	MinLength time.Duration
 	// Ignore are case-insensitive regular expressions matched against the
 	// raw text (after NFC); a match excludes the entry.
+	// The list is the station's title ignore list (title_ignore), shared
+	// with the recorder, which also marks matching rows as ignored.
 	Ignore []string
 	ignore []*regexp.Regexp
+	// Order is the station's title order (title_order), used to split rows
+	// stored without an artist/title split.
+	Order string
 }
 
 // DefaultOptions are the options of a station that has none saved.
@@ -90,7 +97,7 @@ func (o *Options) Prepare() error {
 
 // hash identifies the options in cached days.
 func (o Options) hash() string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("v%s|%s|%t|%d|%q", version, unicodeVersion, o.StripQualifiers, o.MinLength/time.Second, o.Ignore)))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("v%s|%s|%t|%d|%q|%s", version, unicodeVersion, o.StripQualifiers, o.MinLength/time.Second, o.Ignore, o.Order)))
 	return hex.EncodeToString(sum[:8])
 }
 
@@ -152,30 +159,33 @@ func split(text string) (string, string) {
 	return "", strings.TrimSpace(text)
 }
 
-// SplitHook splits a change into display artist and title. The stored
-// artist and title columns win when the artist is set; otherwise the raw
-// text is split on the first " - " after unifying dashes.
-//
-// TODO(merge): metadata-dynamics stores its own artist/title split (on the
-// first unambiguous " - "); once it is merged, prefer its columns for every
-// row and drop the fallback when they are always filled. Bump version in the
-// same change, or finished days cached with the old split keep their old
-// keys.
-var SplitHook = func(raw, artist, title string) (string, string) {
-	if strings.TrimSpace(artist) != "" && strings.TrimSpace(title) != "" {
+// SplitHook splits a change into display artist and title. The artist and
+// title columns stored by metadata-dynamics win whenever the title is set:
+// they already follow the station's title order, and an ambiguous text
+// (no or more than one " - ") is stored as a title without artist. Rows
+// without them (from before metadata-dynamics) split the raw text on the
+// first " - " after unifying dashes, in the station's title order.
+var SplitHook = func(raw, artist, title, order string) (string, string) {
+	if strings.TrimSpace(title) != "" {
 		return strings.TrimSpace(artist), strings.TrimSpace(title)
 	}
-	return split(collapse(dashes.Replace(raw)))
+	a, t := split(collapse(dashes.Replace(raw)))
+	if order == OrderTitleArtist && a != "" {
+		a, t = t, a
+	}
+	return a, t
 }
+
+// OrderTitleArtist is the title order of stations that send "Title -
+// Artist" (go_station_options.title_order).
+const OrderTitleArtist = "title-artist"
 
 func collapse(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 // NoTitleHook reports whether a change is a "no title" entry, which ends the
-// previous track and is never counted.
-//
-// TODO(merge): metadata-dynamics stores an explicit "no title" entry for
-// blanks and station-ID style ads; use its marker here once it is merged,
-// and bump version in the same change so cached days are rebuilt.
+// previous track and is never counted. metadata-dynamics marks blanks with
+// no_title (Change.NoTitle); this also catches older rows and placeholder
+// texts such as "n/a".
 var NoTitleHook = func(normalized string) bool {
 	switch normalized {
 	case "", "-", "no title", "notitle", "n/a", "untitled":
@@ -228,7 +238,7 @@ func (o Options) Identify(raw, artist, title string) (Track, bool) {
 	if NoTitleHook(Normalize(raw)) {
 		return Track{}, false
 	}
-	displayArtist, displayTitle := SplitHook(raw, artist, title)
+	displayArtist, displayTitle := SplitHook(raw, artist, title, o.Order)
 	artistKey, titleKey := Normalize(displayArtist), Normalize(displayTitle)
 	if o.StripQualifiers {
 		titleKey = stripQualifiers(titleKey)

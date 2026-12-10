@@ -8,6 +8,13 @@ type Change struct {
 	Raw    string
 	Artist string
 	Title  string
+	// NoTitle and Ignored are metadata-dynamics' markers: a blank title, or
+	// one matching the ignore list when it was stored.
+	NoTitle bool
+	Ignored bool
+	// Duration is the stored length of the entry in seconds; 0 when it is
+	// not known (the last entry of a connection, or older rows).
+	Duration float64
 }
 
 // Play is one counted play of a track: from the change that started it to
@@ -19,12 +26,14 @@ type Play struct {
 	End   float64
 }
 
-// BuildPlays turns changes, ordered by time, into plays. end closes the last
-// change (normally the current time). Blank, "no title" and ignored entries
-// end the previous track and are not counted. A repeated announcement of the
-// same track continues it. Plays shorter than MinLength are dropped, and a
-// track interrupted by less than MinLength (flapping, A→B→A) continues
-// instead of counting twice.
+// BuildPlays turns changes, ordered by time, into plays. Each change lasts
+// until the next one (end for the last, normally the current time), or for
+// its stored duration when that is shorter. Blank, "no title" and ignored
+// entries (by the stored markers or the ignore list) end the previous track
+// and are not counted.
+// A repeated announcement of the same track continues it. Plays shorter
+// than MinLength are dropped, and a track interrupted by less than
+// MinLength (flapping, A→B→A) continues instead of counting twice.
 func (o Options) BuildPlays(changes []Change, end float64) []Play {
 	var candidates []Play
 	for i, c := range changes {
@@ -32,8 +41,14 @@ func (o Options) BuildPlays(changes []Change, end float64) []Play {
 		if i+1 < len(changes) {
 			stop = changes[i+1].At
 		}
+		if c.Duration > 0 && c.At+c.Duration < stop {
+			stop = c.At + c.Duration
+		}
 		if stop < c.At {
 			stop = c.At
+		}
+		if c.NoTitle || c.Ignored {
+			continue
 		}
 		track, ok := o.Identify(c.Raw, c.Artist, c.Title)
 		if !ok {

@@ -460,3 +460,22 @@ func (t *Tracker) fetchFunc(ua string) FetchFunc {
 		return data, resp.Request.URL.String(), nil
 	}
 }
+
+// SourceStatus is the title source of titles read from an observed
+// Icecast/SHOUTcast status page (icecast-observer) instead of the stream.
+const SourceStatus = "icecast-status"
+
+// StartCoverage records the start of verified title coverage that does not
+// come from a stream connection, such as status polling. It returns the
+// coverage row to pass to Observer.Begin and ExtendCoverage.
+func StartCoverage(ctx context.Context, db *sql.DB, station int64, at time.Time) (int64, error) {
+	return startCoverage(ctx, db, station, at)
+}
+
+// ExtendCoverage moves the end of a coverage row to at.
+func ExtendCoverage(ctx context.Context, db *sql.DB, coverageID int64, at time.Time) error {
+	if _, err := db.ExecContext(ctx, "UPDATE go_metadata_coverage SET end_epoch=? WHERE id=? AND end_epoch<?", epochOf(at), coverageID, epochOf(at)); err != nil {
+		return errors.New("metadata coverage persistence failed")
+	}
+	return nil
+}

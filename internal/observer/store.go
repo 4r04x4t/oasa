@@ -435,9 +435,9 @@ func RemoveLink(ctx context.Context, q execer, stationID, mountID int64) error {
 
 // StationTitleSource returns how a station gets its titles: "stream" (the
 // default, also for unlinked stations) or "status", with the linked mount.
-// TODO(merge): the recorder of a metadata-only station (metadata-dynamics,
-// capture='metadata') calls this before starting; with "status" it opens no
-// audio connection at all and relies on the observer's titles.
+// The recorder of a metadata-only station (capture='metadata') consults it
+// at every start (through recorder.Manager.TitleSource): with "status" it
+// opens no audio connection at all and relies on the observer's titles.
 func StationTitleSource(ctx context.Context, q execer, stationID int64) (string, int64, error) {
 	var source string
 	var mount int64

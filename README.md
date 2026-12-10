@@ -95,8 +95,8 @@ systems or architectures has not been verified.
   not reach private networks and saves nothing; details:
   [finding a stream URL](docs/experimental-go.md#finding-a-stream-url).
 - Observed Icecast and SHOUTcast servers: their mounts, listeners and current
-  titles from public status pages, with history, exports and linking of
-  mounts to stations; details:
+  titles from public status pages, with history, exports, linking of mounts
+  to stations and title-only stations that never open the audio; details:
   [observed servers](docs/experimental-go.md#observed-icecast-and-shoutcast-servers).
 - Experimental recording monitoring: the authenticated status indicator and
   an optional Telegram alert signal when a station that should be recording

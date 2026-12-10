@@ -155,14 +155,14 @@ func (e *Engine) loadChanges(ctx context.Context, from, to float64) ([]Change, e
 		defer rows.Close()
 		for rows.Next() {
 			var c Change
-			if err := rows.Scan(&c.ID, &c.At, &c.Raw, &c.Artist, &c.Title); err != nil {
+			if err := rows.Scan(&c.ID, &c.At, &c.Raw, &c.Artist, &c.Title, &c.NoTitle, &c.Ignored, &c.Duration); err != nil {
 				return err
 			}
 			out = append(out, c)
 		}
 		return rows.Err()
 	}
-	const columns = `SELECT id,timestamp_epoch,raw_text,COALESCE(artist,''),COALESCE(title,'') FROM metadata_logs`
+	const columns = `SELECT id,timestamp_epoch,raw_text,COALESCE(artist,''),COALESCE(title,''),no_title,ignored,COALESCE(duration_sec,0) FROM metadata_logs`
 	if err := scan(`SELECT * FROM (`+columns+` WHERE station_id=? AND timestamp_epoch<? ORDER BY timestamp_epoch DESC,id DESC LIMIT ?)
 		ORDER BY timestamp_epoch,id`, e.Station, from, contextChanges); err != nil {
 		return nil, err

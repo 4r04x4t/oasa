@@ -214,7 +214,9 @@ func TestObserverTitleSinkWritesTrackHistory(t *testing.T) {
 	if strings.Join(got, ";") != "Artist|Song|Artist - Song;Next|One|Next - One" {
 		t.Fatalf("%q", got)
 	}
-	if len(missing) != 2 || !missing[0] || missing[1] {
+	// "Missing" is signalled on every poll (the recorder ignores repeats, and
+	// one started later needs it), "back" once.
+	if len(missing) != 3 || !missing[0] || !missing[1] || missing[2] {
 		t.Fatalf("fallback signals: %v", missing)
 	}
 }

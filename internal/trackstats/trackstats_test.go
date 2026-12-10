@@ -147,7 +147,7 @@ func openDB(t *testing.T) *sql.DB {
 	if _, err := db.Exec(`CREATE TABLE stations(id INTEGER PRIMARY KEY, name TEXT);
 		CREATE TABLE metadata_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
 		  artist TEXT DEFAULT '', title TEXT DEFAULT '', raw_text TEXT NOT NULL, timestamp TEXT NOT NULL, timestamp_epoch REAL NOT NULL,
-		  duration_sec REAL DEFAULT 0, created_at TEXT NOT NULL);
+		  duration_sec REAL DEFAULT 0, created_at TEXT NOT NULL, no_title INTEGER NOT NULL DEFAULT 0, ignored INTEGER NOT NULL DEFAULT 0);
 		INSERT INTO stations VALUES(1,'One'),(2,'Two');` + Schema); err != nil {
 		t.Fatal(err)
 	}
@@ -387,5 +387,40 @@ func TestNFCReference(t *testing.T) {
 	}
 	if cases < 4000 || failures > 0 {
 		t.Fatalf("%d of %d reference cases failed", failures, cases)
+	}
+}
+
+// TestMetadataDynamicsColumns: the stored artist/title split, no_title and
+// ignored markers and durations of metadata-dynamics are used; rows without
+// a split follow the title order.
+func TestMetadataDynamicsColumns(t *testing.T) {
+	o := prepared(t, Options{MinLength: 60 * time.Second})
+	plays := o.BuildPlays([]Change{
+		// Stored split of a title-artist station.
+		{At: 0, Raw: "Song - Singer", Artist: "Singer", Title: "Song", Duration: 200},
+		// Ignored when stored (the list may have changed since).
+		{At: 200, Raw: "Promo", Title: "Promo", Ignored: true, Duration: 120},
+		// A no-title marker ends the previous track.
+		{At: 320, NoTitle: true},
+		// An ambiguous text was stored as a title without artist.
+		{At: 400, Raw: "A - B - C", Title: "A - B - C", Duration: 100},
+		// The stored duration ends the play before a gap in coverage.
+		{At: 1000, Raw: "Singer - Song", Artist: "Singer", Title: "Song", Duration: 90},
+		{At: 5000, Raw: "X - Y", Artist: "X", Title: "Y"},
+	}, 5100)
+	if len(plays) != 4 {
+		t.Fatalf("%+v", plays)
+	}
+	if plays[0].Key != "singer - song" || plays[0].End != 200 || plays[1].ArtistKey != "" || plays[1].Key != "a - b - c" ||
+		plays[2].Key != "singer - song" || plays[2].End != 1090 || plays[3].Key != "x - y" {
+		t.Fatalf("%+v", plays)
+	}
+	// Rows without a stored split use the station's title order.
+	swapped := prepared(t, Options{Order: OrderTitleArtist})
+	if track, ok := swapped.Identify("Song - Singer", "", ""); !ok || track.Key != "singer - song" || track.Artist != "Singer" {
+		t.Fatalf("%+v", track)
+	}
+	if prepared(t, Options{Order: OrderTitleArtist}).hash() == prepared(t, Options{}).hash() {
+		t.Fatal("the title order does not change the cache fingerprint")
 	}
 }

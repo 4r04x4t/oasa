@@ -152,8 +152,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `/servers`, `/server ID [PAGE]`, `/mount ID`, `/unobserve ID`. Settings:
   `OASA_OBSERVER`, `OASA_OBSERVER_RETENTION_DAYS` (default 90; one sample per
   poll for 48 hours, then hourly maximum and average). "Collect titles only"
-  (metadata-only stations with titles from the status page) is prepared but
-  stays unavailable until metadata-only stations exist.
+  creates a metadata-only station linked with the title source "status": it
+  opens no audio connection, takes its titles (and its text log) from the
+  status page, and reads the stream with the audio discarded only while the
+  status has no title. Status titles are stored with the source
+  `icecast-status` and the station's title rules.
 
 - Settings page: every runtime setting can be viewed and changed in the web
   interface (admins), grouped, with its source. Saved values override the
@@ -418,6 +421,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Track statistics use the title rules of metadata-dynamics: the stored
+  artist/title split (rows without one follow the station's title order),
+  the "no title" and ignored markers and the stored durations; the ignore
+  list is the station's title ignore list, so the statistics panel and the
+  station form edit one list. Cached days are rebuilt once. Metadata-only
+  stations are counted like any other.
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a
   reconnect while it is still playing (the new connection carries it, so the
@@ -519,7 +528,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the cache tables `go_track_stats_daily` and `go_track_stats_days`.
   Older binaries ignore them; the cache holds only aggregates of the stored
   title changes and can be deleted at any time.
-
+  The statistics no longer use `track_stats_ignore`: on startup its patterns
+  are merged into `title_ignore` (up to 20) and it is cleared. An older
+  binary then sees an empty statistics ignore list; the patterns stay in the
+  title ignore list.
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,
   for now the custom User-Agent). No existing records are changed; a station

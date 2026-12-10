@@ -435,7 +435,7 @@
           <div class="wide"><input id="stats-enabled" type="checkbox"><label for="stats-enabled">Count track plays for this station</label></div>
           <div class="wide"><input id="stats-strip" type="checkbox"><label for="stats-strip">Ignore trailing qualifiers such as "(Radio Edit)", "[Clean]" or "- Remastered 2011"</label></div>
           <div><label for="stats-min">Minimum play length (seconds)</label><input id="stats-min" type="number" min="0" max="3600" step="1" required><small>Shorter plays are not counted; this also filters titles that flap back and forth.</small></div>
-          <div class="wide"><label for="stats-ignore">Ignore list: one regular expression per line, at most 20</label><textarea id="stats-ignore" rows="4" spellcheck="false" translate="no" placeholder="^Station ID"></textarea><small>Matched case-insensitively against the title as broadcast, e.g. for station IDs, jingles, ads or news.</small></div>
+          <div class="wide"><label for="stats-ignore">Ignore list: one regular expression per line, at most 20</label><textarea id="stats-ignore" rows="4" spellcheck="false" translate="no" placeholder="^Station ID"></textarea><small>The same list as the station's title ignore list. Matched case-insensitively against the title as broadcast, e.g. for station IDs, jingles, ads or news. A running station applies a change at its next start.</small></div>
           <div class="wide"><button>Save statistics settings</button></div>
         </form>
       </details>

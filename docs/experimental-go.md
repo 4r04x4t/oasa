@@ -894,16 +894,22 @@ Turning mounts into stations:
 - **Link titles** links an existing station.
 
 A linked station receives the mount's title changes in its normal track
-history. Their resolution is the polling interval, and for a station that also
-records, they are added next to the titles read from the stream itself
-(identical consecutive titles are stored once).
+history, with the source `icecast-status` and the station's title rules
+(artist/title order, ignore list, blank titles). Their resolution is the
+polling interval. While the station runs with its own stream connection (it
+records, or collects titles from the stream), the stream's titles are kept and
+the status titles are not stored for it.
 
-**Collect titles only** is meant to create a metadata-only station that never
-opens the audio and takes its titles from the status page (title source
-"status"), falling back to the stream when the status has no title: the
-mount is missing from it, or the status page cannot be read at all. It needs
-the metadata-only stations of a later release; until then the button is hidden
-and the API answers 501.
+**Collect titles only** creates a metadata-only station (capture "metadata",
+started at once and on every start of OASA) on the mount's listen address,
+linked with the title source "status". It never opens the audio: its titles
+come from the status page and also go to its plain-text title log. When the
+status has no title (the mount has none, is missing from the page, or the page
+cannot be read), it reads the stream for its titles, discarding the audio as
+it arrives, until the status has a title again. With `OASA_OBSERVER` off, or
+while the mount's server is disabled, such a station reads the stream from
+its start; a changed title source or server takes effect at the station's
+next start. Untested against real Icecast servers so far.
 
 In the stream finder, a candidate served by Icecast or SHOUTcast offers **Show
 all mounts on this server**: the status page is read once (nothing is stored)
@@ -1062,15 +1068,24 @@ How plays are counted:
   Repeated announcements of the same track continue it.
 - For counting only, titles are normalised: Unicode NFC, case folding
   (including ß → ss and final sigma), collapsed whitespace, and unified
-  dashes (–, —) and apostrophes (’). Artist and title are split on the first
-  " - ". The raw text is never changed, and tables show it as broadcast.
+  dashes (–, —) and apostrophes (’). Artist and title are the split stored
+  with each title (it follows the station's title order, and an ambiguous
+  text is a title without artist); older titles stored without one are split
+  on the first " - " in the station's title order. The raw text is never
+  changed, and tables show it as broadcast.
 - Trailing qualifiers such as "(Radio Edit)", "[Clean]", "(Explicit)",
   "(2011 Remaster)" or "- Remastered 2011" are ignored (per-station switch,
   default on). "(Live)", "(Remix)" and similar stay part of the title,
   because they are different recordings.
 - Blanks and "no title" entries end the previous track and are not counted.
-- The ignore list (at most 20 regular expressions of at most 200
-  characters, one per line) excludes station IDs, jingles, ads or news. The
+  A play also ends when its stored duration ends (for example at a gap in
+  the title connection).
+- The ignore list is the station's title ignore list (`title_ignore`); the
+  statistics panel and the station form edit the same list. Titles stored
+  as ignored are never counted. The list (at most 20 regular expressions of
+  at most 200 characters, one per line) excludes station IDs, jingles, ads
+  or news. A list saved by the statistics of an earlier development build is
+  merged into it once when the database is opened. The
   expressions are RE2 (linear time) and match the raw title
   case-insensitively, e.g. `^Station ID` or `hírek$`. A matching entry also
   ends the previous track.

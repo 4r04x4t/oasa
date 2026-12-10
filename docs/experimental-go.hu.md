@@ -945,15 +945,23 @@ Csatolási pontokból állomás:
 - **Címek kapcsolása**: meglévő állomást kapcsol hozzá.
 
 A kapcsolt állomás műsorváltozásai közé bekerülnek a csatolási pont
-címváltásai. Pontosságuk a lekérdezési időköz; rögzítő állomásnál a streamből
-olvasott címek mellé kerülnek (az egymást követő azonos cím egyszer tárolódik).
+címváltásai, `icecast-status` forrással és az állomás címszabályaival
+(előadó/cím sorrend, kizárási lista, üres címek). Pontosságuk a lekérdezési
+időköz. Amíg az állomás saját streamkapcsolattal fut (rögzít, vagy a streamből
+gyűjti a címeket), a stream címei maradnak, az állapotoldal címei nem
+tárolódnak hozzá.
 
-A **Csak a címek gyűjtése** olyan csak metaadatos állomást hozna létre, amely
-sosem nyitja meg a hangot, és a címeit az állapotoldalról veszi (címforrás:
-„status”), illetve a streamre vált, ha az állapotoldalon nincs cím: a
-csatolási pont hiányzik róla, vagy maga az állapotoldal nem olvasható. Ehhez egy
-későbbi kiadás csak metaadatos állomásai kellenek; addig a gomb rejtett, és az
-API 501-et ad.
+A **Csak a címek gyűjtése** csak metaadatos állomást hoz létre („metadata”
+rögzítési mód, azonnal és az OASA minden indulásakor elindul) a csatolási pont
+hallgatási címével, „status” címforrással kapcsolva. Sosem nyitja meg a hangot:
+a címei az állapotoldalról jönnek, és a szöveges címnaplóba is bekerülnek. Ha
+az állapotoldalon nincs cím (a csatolási pontnak nincs, hiányzik az oldalról,
+vagy az oldal nem olvasható), a streamből olvassa a címeket, a hangot érkezéskor
+eldobva, amíg az állapotoldalon újra van cím. Kikapcsolt `OASA_OBSERVER`
+mellett, vagy amíg a csatolási pont szervere le van tiltva, az ilyen állomás
+indulásától a streamet olvassa; a címforrás vagy a szerver módosítása az
+állomás következő indulásakor lép életbe. Valódi Icecast-szervereken még nem
+volt kipróbálva.
 
 A stream-cím kereső az Icecast vagy SHOUTcast által kiszolgált jelöltnél
 felajánlja **A szerver összes csatolási pontjának megjelenítése** lehetőséget:
@@ -1116,15 +1124,23 @@ A lejátszások számlálása:
 - Csak a számláláshoz a címek egységesítésre kerülnek: Unicode NFC,
   kis- és nagybetűk összevonása (ß → ss és a záró szigma is), szóközök
   összevonása, a kötőjelek (–, —) és az aposztrófok (’) egységesítése. Az
-  előadó és a cím az első „ - ” mentén válik szét. A nyers szöveg sosem
-  változik, a táblázatok a sugárzott formájában mutatják.
+  előadó és a cím az egyes címekkel tárolt szétválasztás (az állomás
+  címsorrendjét követi, a nem egyértelmű szöveg előadó nélküli cím); a
+  szétválasztás nélkül tárolt régebbi címek az első „ - ” mentén, az állomás
+  címsorrendje szerint válnak szét. A nyers szöveg sosem változik, a
+  táblázatok a sugárzott formájában mutatják.
 - A cím végi kiegészítések, például „(Radio Edit)”, „[Clean]”, „(Explicit)”,
   „(2011 Remaster)” vagy „- Remastered 2011” nem számítanak (állomásonkénti
   kapcsoló, alapból bekapcsolva). A „(Live)”, „(Remix)” és hasonlók a cím
   részei maradnak, mert más felvételek.
 - Az üres és a „no title” bejegyzések lezárják az előző műsorszámot, és nem
-  számítanak.
-- A kizárási lista (legfeljebb 20, egyenként legfeljebb 200 karakteres
+  számítanak. A lejátszás a tárolt hossza végén is véget ér (például a
+  címkapcsolat kimaradásánál).
+- A kizárási lista az állomás címkizárási listája (`title_ignore`); a
+  statisztika panel és az állomás űrlapja ugyanazt a listát szerkeszti. A
+  kizártként tárolt címek sosem számítanak. Egy korábbi fejlesztői változat
+  statisztikája által mentett lista az adatbázis megnyitásakor egyszer
+  beleolvad. A lista (legfeljebb 20, egyenként legfeljebb 200 karakteres
   reguláris kifejezés, soronként egy) kiszűri az állomásazonosítókat, a
   jingle-öket, a reklámokat vagy a híreket. A kifejezések RE2 szerintiek
   (lineáris idejűek), és a nyers címre illeszkednek a kis- és nagybetűk

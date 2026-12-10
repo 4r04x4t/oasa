@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/observer"
+	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
 	"onlineaudiostreamarchiver/internal/streamfind"
 )
@@ -41,7 +42,7 @@ func observerSettings(get func(string) string) (observerConfig, error) {
 // startObserver declares the OASA_SERVERS servers and connects the observer
 // to the server. It returns the polling service, or nil when OASA_OBSERVER
 // is off.
-func startObserver(ctx context.Context, cfg config, db *sql.DB, app *server.Server) (*observer.Service, error) {
+func startObserver(ctx context.Context, cfg config, db *sql.DB, app *server.Server, manager *recorder.Manager) (*observer.Service, error) {
 	// Synced on every start, also with an empty OASA_SERVERS, so that a
 	// server removed from it is no longer marked declared and can be
 	// removed in the interface.
@@ -55,7 +56,13 @@ func startObserver(ctx context.Context, cfg config, db *sql.DB, app *server.Serv
 	// public addresses unless OASA_STREAM_FINDER_ALLOW_PRIVATE is on.
 	fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
 	global := func() string { return cfg.scraperUserAgent }
-	control := &server.ObserverControl{GlobalUserAgent: global}
+	control := &server.ObserverControl{GlobalUserAgent: global, CreateTitleOnlyStation: server.CreateTitleOnlyStation}
+	if manager != nil {
+		// Status-sourced metadata-only stations open no audio connection
+		// while polling runs; with OASA_OBSERVER off they read the stream.
+		manager.TitleSource = statusTitleSource(db, cfg.observer.enabled)
+		control.StatusTitleMissing, control.StatusTitle = manager.StatusTitleMissing, manager.ObserveStatusTitle
+	}
 	if cfg.streamFinder {
 		control.Getter = fetcher
 	}
@@ -66,4 +73,33 @@ func startObserver(ctx context.Context, cfg config, db *sql.DB, app *server.Serv
 	control.Service = &observer.Service{DB: db, Getter: fetcher, GlobalUserAgent: global, RetentionDays: cfg.observer.retentionDays,
 		Sink: &server.ObserverTitleSink{DB: db, Control: control}}
 	return control.Service, nil
+}
+
+// statusTitleSource tells the recorder where a metadata-only station gets
+// its titles. A station linked with title_source=status uses the status
+// page (with the mount's last seen title) while polling runs and its
+// server is enabled; otherwise it reads the stream.
+func statusTitleSource(db *sql.DB, polling bool) func(context.Context, int64) (string, string, error) {
+	return func(ctx context.Context, stationID int64) (string, string, error) {
+		if !polling {
+			return recorder.TitleSourceStream, "", nil
+		}
+		source, mountID, err := observer.StationTitleSource(ctx, db, stationID)
+		if err != nil || source != "status" {
+			return recorder.TitleSourceStream, "", err
+		}
+		mount, err := observer.GetMount(ctx, db, mountID)
+		if err != nil {
+			return recorder.TitleSourceStream, "", err
+		}
+		srv, err := observer.GetServer(ctx, db, mount.ServerID)
+		if err != nil || !srv.Enabled {
+			return recorder.TitleSourceStream, "", err
+		}
+		current := ""
+		if mount.Online {
+			current = mount.Title
+		}
+		return recorder.TitleSourceStatus, current, nil
+	}
 }
