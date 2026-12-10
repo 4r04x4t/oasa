@@ -310,19 +310,19 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 		coverage.touch(ctx, now)
 		return nil
 	}
-	// observe stamps a title by its position in the audio received so far:
-	// during the connect burst the audio runs ahead of the clock, and the
-	// title belongs to audio that was already broadcast.
+	// observe applies the connection's timestamp and persists the title.
 	observe := func(obs Observation, audioBytes int64) error {
 		now := time.Now().UTC()
-		obs.At = now
+		if obs.At.IsZero() {
+			obs.At = now
+		}
 		elapsed := now.Sub(connected)
-		if bitrate > 0 {
+		if bitrate > 0 && obs.Source != SourceICY {
 			lead := time.Duration(float64(audioBytes) * 8 / float64(bitrate*1000) * float64(time.Second))
 			if ahead := lead - elapsed; ahead > 500*time.Millisecond {
 				obs.At = now.Add(-min(ahead, time.Minute))
 			}
-		} else if elapsed < burstWindow {
+		} else if bitrate == 0 && elapsed < burstWindow {
 			obs.Late = true
 		}
 		track, _, err := observer.Observe(ctx, obs)
@@ -334,12 +334,57 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 	}
 	switch kind {
 	case SourceICY:
-		return readICY(body, interval, func(meta *icyMeta, audio int64) error {
+		type pendingICY struct {
+			obs   Observation
+			audio int64
+			seen  time.Time
+		}
+		clock := icyClock{bitrate: bitrate, start: connected}
+		var pending []pendingICY
+		flush := func(uncertain bool) error {
+			anchor := clock.anchor
+			if anchor.Before(connected.Add(-time.Minute)) {
+				anchor = connected.Add(-time.Minute)
+				uncertain = true
+			}
+			for _, item := range pending {
+				item.obs.At = anchor.Add(clock.position(item.audio))
+				if item.obs.At.After(item.seen) {
+					item.obs.At = item.seen
+				}
+				item.obs.Late = uncertain
+				if err := observe(item.obs, item.audio); err != nil {
+					return err
+				}
+			}
+			pending = nil
+			return nil
+		}
+		err := readICY(body, interval, func(meta *icyMeta, audio int64) error {
+			now := time.Now().UTC()
+			if bitrate > 0 && !clock.settled {
+				clock.update(now, audio)
+				if meta != nil && meta.hasTitle {
+					pending = append(pending, pendingICY{Observation{Raw: meta.title, StreamURL: meta.streamURL, Source: SourceICY}, audio, now})
+				}
+				if clock.settled || len(pending) >= 1024 {
+					uncertain := !clock.settled || clock.uncertain
+					clock.settled = true
+					return flush(uncertain)
+				}
+				return checkpoint(now, false)
+			}
 			if meta == nil || !meta.hasTitle {
-				return checkpoint(time.Now().UTC(), false)
+				return checkpoint(now, false)
 			}
 			return observe(Observation{Raw: meta.title, StreamURL: meta.streamURL, Source: SourceICY}, audio)
 		})
+		if len(pending) > 0 {
+			if flushErr := flush(true); flushErr != nil {
+				return flushErr
+			}
+		}
+		return err
 	case SourceOgg:
 		var found atomic.Bool
 		stop := t.giveUpTimer(resp.Body, &found)

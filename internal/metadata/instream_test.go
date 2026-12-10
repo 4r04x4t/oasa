@@ -240,6 +240,23 @@ func TestTrackerReadsOggCommentsWithoutICY(t *testing.T) {
 	}
 }
 
+func TestTrackerSplitsOggFLACTitleWithoutArtist(t *testing.T) {
+	stream := oggPage(7, 0x02, []byte("\x7fFLAC\x01\x00\x00\x01fLaC\x00\x00\x00\x22"))
+	block := vorbisComments("TITLE=Lady Gaga - Alejandro")
+	header := []byte{0x84, byte(len(block) >> 16), byte(len(block) >> 8), byte(len(block))}
+	stream = append(stream, oggPage(7, 0, append(header, block...))...)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "audio/ogg")
+		_, _ = w.Write(stream)
+	}))
+	defer server.Close()
+	rows, sources := trackerRows(t, server)
+	if len(rows) != 1 || rows[0].artist != "Lady Gaga" || rows[0].title != "Alejandro" ||
+		len(sources) == 0 || sources[0] != SourceOgg {
+		t.Fatalf("rows %+v, sources %v", rows, sources)
+	}
+}
+
 func TestTrackerReadsHLSDateRangeTitles(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

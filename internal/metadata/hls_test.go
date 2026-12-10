@@ -35,6 +35,82 @@ func TestParsePlaylist(t *testing.T) {
 	}
 }
 
+func TestPlaylistProgrammeDateTimes(t *testing.T) {
+	base, _ := url.Parse("https://radio.example/live.m3u8")
+	p, err := ParsePlaylist(base, []byte("#EXTM3U\n"+
+		"#EXT-X-PROGRAM-DATE-TIME:2026-10-25T02:59:54+02:00\n"+
+		"#EXTINF:6,\na.aac\n#EXTINF:5.5,\nb.aac\n"+
+		"#EXT-X-DISCONTINUITY\n#EXTINF:6,\nc.aac\n"+
+		"#EXT-X-PROGRAM-DATE-TIME:2026-10-25T02:00:06+01:00\n#EXTINF:6,\nd.aac\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := time.Date(2026, 10, 25, 0, 59, 54, 0, time.UTC)
+	if len(p.SegmentTimes) != 4 || !p.SegmentTimes[0].Equal(first) ||
+		!p.SegmentTimes[1].Equal(first.Add(6*time.Second)) || !p.SegmentTimes[2].IsZero() ||
+		!p.SegmentTimes[3].Equal(first.Add(12*time.Second)) {
+		t.Fatalf("segment times: %v", p.SegmentTimes)
+	}
+}
+
+func TestHLSInitialRangeUsesStartTime(t *testing.T) {
+	db := dynamicsDB(t)
+	start := time.Now().UTC().Add(-40 * time.Second).Truncate(time.Second)
+	fetch := func(_ context.Context, address string, _ int64) ([]byte, string, error) {
+		if strings.HasSuffix(address, ".m3u8") {
+			playlist := fmt.Sprintf("#EXTM3U\n#EXT-X-DATERANGE:ID=\"old\",START-DATE=\"%s\",X-TITLE=\"Old\"\n"+
+				"#EXT-X-DATERANGE:ID=\"current\",START-DATE=\"%s\",X-ARTIST=\"Artist\",X-TITLE=\"Song\"\n"+
+				"#EXT-X-DATERANGE:ID=\"future\",START-DATE=\"%s\",X-TITLE=\"Future\"\n"+
+				"#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF:6,\nsegment.aac\n#EXT-X-ENDLIST\n",
+				start.Add(-time.Minute).Format(time.RFC3339), start.Format(time.RFC3339),
+				start.Add(time.Minute).Format(time.RFC3339), start.Add(-6*time.Second).Format(time.RFC3339))
+			return []byte(playlist), address, nil
+		}
+		return id3Tag(map[string]string{"TPE1": "Artist", "TIT2": "Old"}), address, nil
+	}
+	tracker := &HLSTracker{DB: db, Station: 1, URL: "https://radio.example/live.m3u8",
+		Fetch: fetch, StoreTracks: true, Observer: &Observer{DB: db, Station: 1}}
+	_ = tracker.readOnce(context.Background())
+	var epoch float64
+	var raw string
+	if err := db.QueryRow("SELECT timestamp_epoch,raw_text FROM metadata_logs").Scan(&epoch, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if !epochTime(epoch).Equal(start) || raw != "Artist - Song" {
+		t.Fatalf("initial title %q at %v, want %v", raw, epochTime(epoch), start)
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM metadata_logs").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("count %d: %v", count, err)
+	}
+}
+
+func TestHLSInitialSegmentTitleUsesProgrammeTime(t *testing.T) {
+	db := dynamicsDB(t)
+	start := time.Now().UTC().Add(-12 * time.Second).Truncate(time.Second)
+	var frameAt time.Time
+	fetch := func(_ context.Context, address string, _ int64) ([]byte, string, error) {
+		if strings.HasSuffix(address, ".m3u8") {
+			return []byte(fmt.Sprintf("#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:%s\n#EXTINF:6,\nsegment.aac\n#EXT-X-ENDLIST\n", start.Format(time.RFC3339))), address, nil
+		}
+		return id3Tag(map[string]string{"TPE1": "Artist", "TIT2": "Song"}), address, nil
+	}
+	tracker := &HLSTracker{DB: db, Station: 1, URL: "https://radio.example/live.m3u8",
+		Fetch: fetch, StoreTracks: true, Observer: &Observer{DB: db, Station: 1}, Frame: "TIT2",
+		OnFrame: func(at time.Time, _ string) error { frameAt = at; return nil }}
+	_ = tracker.readOnce(context.Background())
+	var epoch float64
+	if err := db.QueryRow("SELECT timestamp_epoch FROM metadata_logs").Scan(&epoch); err != nil {
+		t.Fatal(err)
+	}
+	if !epochTime(epoch).Equal(start) {
+		t.Fatalf("segment title at %v, want %v", epochTime(epoch), start)
+	}
+	if frameAt.Before(start.Add(10 * time.Second)) {
+		t.Fatalf("programme guide timestamp unexpectedly backdated: %v", frameAt)
+	}
+}
+
 // liveHLS is a fake live station: every playlist request advances the
 // sliding window by one packed-audio segment with an ID3 head.
 type liveHLS struct {

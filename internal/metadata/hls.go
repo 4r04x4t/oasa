@@ -26,12 +26,14 @@ type Variant struct {
 // MediaPlaylist is a parsed HLS playlist. A master playlist has Variants
 // and no segments.
 type MediaPlaylist struct {
-	Sequence  int64
-	Target    time.Duration
-	Segments  []string
-	Ended     bool
-	Encrypted bool
-	Variants  []Variant
+	Sequence int64
+	Target   time.Duration
+	Segments []string
+	// SegmentTimes contains the programme date/time of each segment, when known.
+	SegmentTimes []time.Time
+	Ended        bool
+	Encrypted    bool
+	Variants     []Variant
 	// DateRanges are the EXT-X-DATERANGE entries that carry a title
 	// (X-TITLE and/or X-ARTIST; both empty when the title is cleared), at
 	// most 100.
@@ -117,6 +119,8 @@ func ParsePlaylist(base *url.URL, body []byte) (MediaPlaylist, error) {
 	var p MediaPlaylist
 	pendingVariant := int64(-1)
 	segmentNext := false
+	var segmentTime time.Time
+	var segmentDuration time.Duration
 	for _, line := range lines[1:] {
 		line = strings.TrimSpace(line)
 		switch {
@@ -133,6 +137,10 @@ func ParsePlaylist(base *url.URL, body []byte) (MediaPlaylist, error) {
 			if n, err := strconv.ParseInt(strings.TrimPrefix(line, "#EXT-X-MEDIA-SEQUENCE:"), 10, 64); err == nil && n >= 0 {
 				p.Sequence = n
 			}
+		case line == "#EXT-X-DISCONTINUITY":
+			segmentTime = time.Time{}
+		case strings.HasPrefix(line, "#EXT-X-PROGRAM-DATE-TIME:"):
+			segmentTime, _ = time.Parse(time.RFC3339Nano, strings.TrimPrefix(line, "#EXT-X-PROGRAM-DATE-TIME:"))
 		case strings.HasPrefix(line, "#EXT-X-DATERANGE:"):
 			list := strings.TrimPrefix(line, "#EXT-X-DATERANGE:")
 			r := DateRange{ID: attribute(list, "ID"), Artist: DecodeText([]byte(attribute(list, "X-ARTIST"))),
@@ -155,6 +163,11 @@ func ParsePlaylist(base *url.URL, body []byte) (MediaPlaylist, error) {
 			}
 		case strings.HasPrefix(line, "#EXTINF:"):
 			segmentNext = true
+			seconds, _ := strconv.ParseFloat(strings.SplitN(strings.TrimPrefix(line, "#EXTINF:"), ",", 2)[0], 64)
+			segmentDuration = 0
+			if seconds > 0 && seconds < 3600 {
+				segmentDuration = time.Duration(seconds * float64(time.Second))
+			}
 		case strings.HasPrefix(line, "#"):
 		default:
 			resolved, ok := resolveURI(base, line)
@@ -170,6 +183,12 @@ func ParsePlaylist(base *url.URL, body []byte) (MediaPlaylist, error) {
 				}
 				if len(p.Segments) < maxPlaylistSegments {
 					p.Segments = append(p.Segments, resolved)
+					p.SegmentTimes = append(p.SegmentTimes, segmentTime)
+				}
+				if segmentDuration == 0 {
+					segmentTime = time.Time{}
+				} else if !segmentTime.IsZero() {
+					segmentTime = segmentTime.Add(segmentDuration)
 				}
 				segmentNext = false
 			}
@@ -359,6 +378,7 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 	last := p.Sequence + int64(len(p.Segments)) - 2
 	lastFrame, haveFrame := "", false
 	lastTrack := ""
+	var lastRangeAt time.Time
 	withoutTags := 0
 	seenRanges := map[string]bool{}
 	firstPlaylist := true
@@ -373,6 +393,9 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 				if seenRanges[r.ID] {
 					continue
 				}
+				if !r.Start.IsZero() && r.Start.After(now) {
+					continue
+				}
 				if len(seenRanges) > 1000 {
 					seenRanges = map[string]bool{}
 				}
@@ -384,15 +407,15 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 					continue
 				}
 				at := now
-				// The announced start is used when it is plausible; titles of
-				// the first playlist were already playing.
-				if !r.Start.IsZero() && r.Start.Before(now) && now.Sub(r.Start) < 10*time.Minute && !firstPlaylist {
+				// Never invent old coverage from a stale playlist.
+				if !r.Start.IsZero() && !r.Start.After(now) && now.Sub(r.Start) < 10*time.Minute {
 					at = r.Start.UTC()
 				}
 				track, _, err := t.Observer.Observe(ctx, Observation{At: at, Artist: r.Artist, Title: r.Title, Source: SourceHLS})
 				if err != nil {
 					return errors.New("metadata persistence failed")
 				}
+				lastRangeAt = at
 				if t.OnTrack != nil {
 					t.OnTrack(track)
 				}
@@ -413,6 +436,11 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 				return err
 			}
 			seen := time.Now().UTC()
+			trackAt := seen
+			if i < len(p.SegmentTimes) && !p.SegmentTimes[i].IsZero() &&
+				!p.SegmentTimes[i].After(seen) && seen.Sub(p.SegmentTimes[i]) < 10*time.Minute {
+				trackAt = p.SegmentTimes[i].UTC()
+			}
 			if !tagged {
 				if withoutTags++; withoutTags >= 5 && len(seenRanges) == 0 {
 					return ErrNoTimedID3
@@ -432,17 +460,23 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 				_, hasTitle := frames["TIT2"]
 				// Empty title frames are a "no title" entry that ends the
 				// previous track, as in every other source.
-				if t.Observer != nil && (hasArtist || hasTitle) {
-					track, _, err := t.Observer.Observe(ctx, Observation{At: seen, Artist: artist, Title: title,
-						StreamURL: frames["WXXX"], Source: SourceHLS})
-					if err != nil {
-						return errors.New("metadata persistence failed")
-					}
-					if t.OnTrack != nil {
-						t.OnTrack(track)
+				if t.Observer != nil {
+					if (hasArtist || hasTitle) && (lastRangeAt.IsZero() || !trackAt.Before(lastRangeAt)) {
+						track, _, err := t.Observer.Observe(ctx, Observation{At: trackAt, Artist: artist, Title: title,
+							StreamURL: frames["WXXX"], Source: SourceHLS})
+						if err != nil {
+							return errors.New("metadata persistence failed")
+						}
+						if t.OnTrack != nil {
+							t.OnTrack(track)
+						}
 					}
 				} else if raw != "" && raw != lastTrack {
-					if _, err := Store(ctx, t.DB, t.Station, Track{Raw: raw, Artist: artist, Title: title}, seen, continuityStart); err != nil {
+					start := continuityStart
+					if trackAt.Before(start) {
+						start = trackAt
+					}
+					if _, err := Store(ctx, t.DB, t.Station, Track{Raw: raw, Artist: artist, Title: title}, trackAt, start); err != nil {
 						return errors.New("metadata persistence failed")
 					}
 					lastTrack = raw
@@ -525,7 +559,11 @@ func currentDateRange(ranges []DateRange, now time.Time) int {
 		}
 	}
 	if current < 0 {
-		current = len(ranges) - 1
+		for i := len(ranges) - 1; i >= 0; i-- {
+			if ranges[i].Start.IsZero() {
+				return i
+			}
+		}
 	}
 	return current
 }

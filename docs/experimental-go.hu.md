@@ -992,8 +992,10 @@ adásba ágyazott címkékből (a hang eldobva)”). Rögzítő állomásnál az
 adást, amelyben egyáltalán nincs címcímke, 15 percenként feladja, hogy ne
 töltse le kétszer feleslegesen.
 
-**Változási szabályok.** Minden változás a megfigyelés idejével tárolódik
-(érkezési idő, nem a műsorszóró időbélyege). Az egymás után ismétlődő cím
+**Változási szabályok.** A változások általában a megfigyelés idejével
+tárolódnak. HLS esetén az érvényes `EXT-X-DATERANGE` kezdőidő vagy a szegmens
+`EXT-X-PROGRAM-DATE-TIME` ideje szolgál időbélyegként, ha rendelkezésre áll.
+Az egymás után ismétlődő cím
 nem tárolódik újra, újrakapcsolódás vagy újraindítás után sem, amíg még
 szól; az új kapcsolat ilyenkor átviszi, így a mostani cím ismert marad. Az
 A→B→A váltás 3 másodpercen belül tárolódik, de villogásként jelölve, és a
@@ -1004,8 +1006,10 @@ kis- és nagybetűkkel vagy fordított sorrendben egyszer marad meg, a rendes
 írásmódú változat előnyével; a kis- és nagybetű, az írásjelek, valamint az „&”
 és az „and” közti különbség nem számít („PANIC AT THE DISCO - HIGH HOPES” és
 „High Hopes - Panic! At The Disco” ugyanaz a dal). A kapcsolódáskori pufferben érkező címek már
-lejátszott hanghoz tartoznak: `icy-br` fejléc esetén a puffer hosszával
-korábbra kerülnek, egyébként `late` jelölést kapnak. A szöveg UTF-8 marad, ha
+lejátszott hanghoz tartoznak: `icy-br` fejléc esetén a kezdeti médiaóra
+beállásáig várnak, majd a hangbeli pozíciójuk idejét kapják. Ha a kapcsolat
+előbb megszakad, a becslés `late` jelölésű; bitráta nélkül a kezdeti címek
+érkezési ideje marad meg `late` jelöléssel. A szöveg UTF-8 marad, ha
 érvényes, egyébként Windows-1252, majd Latin-1 szerint olvasódik, így az
 ékezetek sosem válnak „�”-vé; a NUL-kitöltés és a vezérlőkarakterek
 eltűnnek, a sortörések szóközzé válnak, és egy cím legfeljebb 1000 bájt. A
@@ -1115,16 +1119,11 @@ megőrzési időnél régebbi napok címfájljait csak engedélyezett megőrzés
 állomásoknál és csak `OASA_RETENTION_DELETE` mellett törli; az adatbázisban
 lévő címek megmaradnak.
 
-Korlátok: az Ogg-, az adásba ágyazott ID3- és a HLS-olvasót csak helyi
-utánzatokkal és FFmpeg által készített Ogg FLAC-kal teszteltük, valódi
-Triton-, iHeart- vagy Danubius-adással nem. A pufferidő szerinti
-visszadátumozáshoz `icy-br` kell; az Ogg és az adásba ágyazott ID3 címek a
-kapcsolódáskor `late` jelölést kapnak. Hosszú csatlakozási löketet küldő
-szerveren minden ICY-cím körülbelül a löket hosszával (Danubiuson kb. 26 s)
-megelőzheti a rögzített hangot: a címfigyelő kapcsolat az élő szélt olvassa,
-míg a rögzítő kapcsolata a saját löketével még hátrébb jár. Ma csak a
-löketben visszajátszott címek kerülnek korábbra; az állandó előresietés nem
-javítódik. Ha egy dal két változata összevonódik,
+Korlátok: a löket időzítése az `icy-br` szerinti állandó bitrátából és a
+címkapcsolatból becsül; ez eltérhet a rögzítő kapcsolatától. Az Ogg- és az
+adásba ágyazott ID3-címek a kapcsolódáskor `late` jelölést kapnak. A HLS
+10 percnél régebbi vagy jövőbeli időpontokat nem használ; használható dátum
+hiányában az időpont becslés. Ha egy dal két változata összevonódik,
 az adatbázis frissül, de a szövegfájlba már kiírt sor marad.
 
 ### Figyelt Icecast- és SHOUTcast-szerverek

@@ -1060,6 +1060,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- ICY title connections now settle a media-time anchor during the initial
+  burst and place queued titles at their audio offsets. Once the stream is
+  paced, titles use their observation time instead of remaining a burst
+  length too early. If the connection ends before the anchor settles, those
+  estimates are marked late. HLS title ranges use plausible start dates even
+  in the first playlist; segment ID3 titles use programme date/time when
+  present, including across timezone changes. Ogg FLAC title-only comments
+  have an additional end-to-end parsing regression test.
 - FLAC segments are rewritten as standalone files when they are indexed.
   FFmpeg's segment muxer shares one encoder over the run, so every segment
   but the last had STREAMINFO total_samples 0 and no MD5, the last one had
