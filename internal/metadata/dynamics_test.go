@@ -61,6 +61,12 @@ func TestICYBlockParsing(t *testing.T) {
 		// losing the text after them; line breaks and tabs become spaces.
 		{"StreamTitle='A\x00B\x07C - D';\x00\x00", "ABC - D", "", true},
 		{"StreamTitle='A\r\nB\tC - D';", "A  B C - D", "", true},
+		// A reused buffer: stale bytes of an older, longer title after the
+		// NUL that ends the block are not part of the title.
+		{"StreamTitle='New';\x00\x00\x00stale tail of an older longer title';", "New", "", true},
+		{"StreamTitle='New';\x00StreamTitle='Old long title';", "New", "", true},
+		{"StreamTitle='New';\x00tle='Old Longer Title';\x00\x00\x00", "New", "", true},
+		{"StreamTitle='New';StreamUrl='http://x.example/e'; \x00StreamUrl='http://old.example/';", "New", "http://x.example/e", true},
 		// Windows-1252 bytes inside an ICY block.
 		{"StreamTitle='Don\x92t \x96 Stop';", "Don’t – Stop", "", true},
 	} {

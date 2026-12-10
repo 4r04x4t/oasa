@@ -311,7 +311,9 @@ func TestDispatcherDocumentCrashAndUncertainty(t *testing.T) {
 	if _, err := db.Exec(`UPDATE go_telegram_inbox SET status='delivery_uncertain' WHERE update_id=3`); err != nil {
 		t.Fatal(err)
 	}
-	runCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	// One pass of Run (its ticker is 1 s); 50 ms was too short on a loaded
+	// machine for the recovery and the first pass.
+	runCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	sender.calls = nil
 	if err := d.Run(runCtx); err != nil {

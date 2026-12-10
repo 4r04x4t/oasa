@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -117,7 +118,31 @@ type Observer struct {
 	coverageID int64
 	connected  time.Time
 	pending    []pendingRow
+	// carry is the entry of an earlier connection this connection carries;
+	// it is linked to the coverage row (carried_id) once both rows exist.
+	carry *change
+	// widen is the earliest back-dated title time the coverage row still
+	// has to be widened to.
+	widen time.Time
+	// held is the text line of the latest entry while another version of
+	// the same song may still replace it (see mergeSong).
+	held *heldLine
+	// learned is the order "auto" learned from the last pair of versions;
+	// "" until one arrives.
+	learned       string
+	learnedLoaded bool
 }
+
+// heldLine is a text line kept back for holdTime.
+type heldLine struct {
+	entry  LogEntry
+	change *change
+	timer  *time.Timer
+}
+
+// holdTime is how long a text line that another version of the same song
+// may still change is kept back: a little longer than sameSongWindow.
+const holdTime = sameSongWindow + time.Second
 
 // Begin starts a connection whose coverage row is coverageID: the latest
 // stored entry of the station is loaded, so a reconnect does not store the
@@ -129,7 +154,10 @@ func (o *Observer) Begin(ctx context.Context, coverageID int64, connected time.T
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.coverageID, o.connected = coverageID, connected.UTC()
+	o.carry, o.widen = nil, time.Time{}
+	o.flushHeldLocked()
 	o.retryLocked(ctx)
+	o.loadLearnedLocked(ctx)
 	if len(o.pending) > 0 {
 		// The in-memory entries are newer than the database; they belong
 		// to the previous connection now.
@@ -165,11 +193,126 @@ func (o *Observer) endConnectionLocked() {
 }
 
 // SetCoverage sets the coverage row of the connection when it could only
-// be created after Begin (the database was failing at connect time).
-func (o *Observer) SetCoverage(coverageID int64) {
+// be created after Begin (the database was failing at connect time). The
+// carried title and the back-dated start that could not be stored on a
+// missing row are applied now.
+func (o *Observer) SetCoverage(ctx context.Context, coverageID int64) {
 	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.coverageID = coverageID
-	o.mu.Unlock()
+	o.applyCoverageLocked(ctx)
+}
+
+// applyCoverageLocked stores the carried_id link and the widened start of
+// the coverage row once the rows exist; a failure is retried later.
+func (o *Observer) applyCoverageLocked(ctx context.Context) {
+	if o.coverageID <= 0 {
+		return
+	}
+	if o.carry != nil && o.carry.id > 0 {
+		if _, err := o.DB.ExecContext(ctx, `UPDATE go_metadata_coverage SET carried_id=? WHERE id=?`, o.carry.id, o.coverageID); err != nil {
+			// Only the coverage link is late; the title stays current.
+			LogLimited(o.Station, "title storage (retrying)", err)
+		} else {
+			o.carry = nil
+		}
+	}
+	if !o.widen.IsZero() {
+		// Back-dated burst titles widen the verified coverage to match.
+		if _, err := o.DB.ExecContext(ctx, `UPDATE go_metadata_coverage SET start_epoch=? WHERE id=? AND start_epoch>?`,
+			epochOf(o.widen), o.coverageID, epochOf(o.widen)); err != nil {
+			LogLimited(o.Station, "title coverage (retrying)", err)
+		} else {
+			o.widen = time.Time{}
+		}
+	}
+}
+
+// loadLearnedLocked reads the order "auto" learned before a restart from
+// the latest stored entries: a proper-case entry stored as Title - Artist
+// can only come from a learned title-artist order.
+func (o *Observer) loadLearnedLocked(ctx context.Context) {
+	if o.Rules.Order != OrderAuto || o.learnedLoaded || o.learned != "" {
+		return
+	}
+	rows, err := o.DB.QueryContext(ctx, `SELECT raw_text,artist,title FROM metadata_logs
+		WHERE station_id=? AND no_title=0 AND artist<>'' AND title<>'' ORDER BY timestamp_epoch DESC,id DESC LIMIT 50`, o.Station)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw, artist, title string
+		if rows.Scan(&raw, &artist, &title) != nil {
+			return
+		}
+		if !upperCase(raw) && raw == title+" - "+artist && raw != artist+" - "+title {
+			o.learned = OrderTitleArtist
+			break
+		}
+	}
+	if rows.Err() == nil {
+		o.learnedLoaded = true
+	}
+}
+
+// orderOf is the order raw is read in: the station's order, or for "auto"
+// ARTIST - TITLE for a version in capitals and the learned order (default
+// artist-title) for any other.
+func (o *Observer) orderOf(raw string) string {
+	if o.Rules.Order != OrderAuto {
+		return o.Rules.Order
+	}
+	if upperCase(raw) || o.learned == "" {
+		return OrderArtistTitle
+	}
+	return o.learned
+}
+
+// DisplayText is the text of an entry in title logs: "Artist - Title" when
+// the text was split, else the raw text.
+func DisplayText(raw, artist, title string) string {
+	if artist != "" && title != "" {
+		return CleanText(artist + " - " + title)
+	}
+	return CleanText(raw)
+}
+
+func (c *change) display() string { return DisplayText(c.raw, c.artist, c.title) }
+
+// appendLocked writes a text line now.
+func (o *Observer) appendLocked(e LogEntry) {
+	if o.Log == nil {
+		return
+	}
+	if err := o.Log.Append(e); err != nil {
+		LogLimited(o.Station, "title log", err)
+	}
+}
+
+// holdLocked keeps the text line of c back until holdTime has passed or
+// the next entry arrives.
+func (o *Observer) holdLocked(e LogEntry, c *change) {
+	h := &heldLine{entry: e, change: c}
+	h.timer = time.AfterFunc(holdTime, func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if o.held == h {
+			o.flushHeldLocked()
+		}
+	})
+	o.held = h
+}
+
+// flushHeldLocked writes the held text line.
+func (o *Observer) flushHeldLocked() {
+	h := o.held
+	if h == nil {
+		return
+	}
+	o.held = nil
+	h.timer.Stop()
+	o.appendLocked(h.entry)
 }
 
 func epochTime(epoch float64) time.Time {
@@ -194,12 +337,22 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 		default:
 			raw = artist
 		}
+		if artist == "" {
+			// A TITLE comment such as "DJ Bobo - Freedom" without ARTIST
+			// (Ogg, ID3) is split like an ICY title.
+			artist, title = SplitTitle(raw, o.orderOf(raw))
+		}
 	} else {
-		artist, title = SplitTitle(raw, o.Rules.Order)
+		artist, title = SplitTitle(raw, o.orderOf(raw))
 	}
 	noTitle := isBlank(raw)
 	if noTitle {
 		raw, artist, title = "", "", ""
+		if o.last == nil {
+			// Nothing to end: a station that sends no title at all gets no
+			// lone "-" entry.
+			return Track{}, false, nil
+		}
 	}
 	ignored := false
 	if !noTitle {
@@ -220,13 +373,13 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 	}
 	last := o.last
 	if last != nil && last.noTitle == noTitle && last.raw == raw {
-		if !last.current && !noTitle && last.id > 0 && o.coverageID > 0 {
-			if _, err := o.DB.ExecContext(ctx, `UPDATE go_metadata_coverage SET carried_id=? WHERE id=?`, last.id, o.coverageID); err != nil {
-				// Only the coverage link is lost; the title stays current.
-				LogLimited(o.Station, "title storage", err)
-			}
+		if !last.current && !noTitle {
+			// The coverage row links the carried entry as soon as both
+			// rows exist (also when one is still queued or missing).
+			o.carry = last
 		}
 		last.current = true
+		o.applyCoverageLocked(ctx)
 		if streamURL != "" && streamURL != last.streamURL && last.id == 0 {
 			last.streamURL = streamURL // still queued: stored with the row
 		} else if streamURL != "" && streamURL != last.streamURL {
@@ -253,17 +406,22 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 			}
 		}
 	}
-	if obs.At.Before(o.connected) && o.coverageID > 0 {
-		// Back-dated burst titles widen the verified coverage to match.
-		if _, err := o.DB.ExecContext(ctx, `UPDATE go_metadata_coverage SET start_epoch=? WHERE id=? AND start_epoch>?`,
-			epochOf(at), o.coverageID, epochOf(at)); err != nil {
-			log.Printf("station %d metadata coverage: %v", o.Station, err)
-		}
+	if flap && o.held != nil && o.held.change == last {
+		o.held.entry.Flap = true
+	}
+	if obs.At.Before(o.connected) && (o.widen.IsZero() || at.Before(o.widen)) {
+		o.widen = at
 	}
 	entry := &change{at: at, raw: raw, artist: artist, title: title, noTitle: noTitle, streamURL: streamURL, current: true}
 	if o.Log != nil {
-		if err := o.Log.Append(LogEntry{At: at, Raw: raw, NoTitle: noTitle, Flap: flap, Ignored: ignored}); err != nil {
-			LogLimited(o.Station, "title log", err)
+		// Lines stay in order: a held line is written before the next one.
+		o.flushHeldLocked()
+		line := LogEntry{At: at, Raw: entry.display(), NoTitle: noTitle, Flap: flap, Ignored: ignored}
+		if !noTitle && !ignored && (upperCase(raw) || o.Rules.Order == OrderAuto) {
+			// Another version of this song may still replace it.
+			o.holdLocked(line, entry)
+		} else {
+			o.appendLocked(line)
 		}
 	}
 	row := pendingRow{entry: entry, flap: flap, late: obs.Late, ignored: ignored, source: obs.Source}
@@ -275,26 +433,46 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 		LogLimited(o.Station, "title storage (retrying)", storeErr)
 	}
 	o.prev, o.last = last, entry
+	o.applyCoverageLocked(ctx)
 	return entry.track(), true, nil
 }
 
 // mergeSong keeps one entry for a song that arrived twice within 5 seconds
 // in another case or order. The proper-case version wins; in "auto" order
 // the version in capitals is read as ARTIST - TITLE, which tells which
-// part of the other version is the artist.
+// part of the other version is the artist; the order learned this way is
+// also used for later titles that come without a version in capitals.
+//
+// The text line of the entry is held back for holdTime (see Observe), so
+// the file gets the merged version, as the database does. When the line
+// was already written, an update that would change its text is skipped,
+// so the file and downloads rendered from the database never disagree.
 func (o *Observer) mergeSong(ctx context.Context, last *change, raw string, swapped bool) (Track, bool, error) {
 	updated := *last
 	lastUpper, newUpper := upperCase(last.raw), upperCase(raw)
+	_, _, split := splitParts(raw)
+	auto := o.Rules.Order == OrderAuto && split
+	// The order of the proper-case version, told by the one in capitals.
+	proper := OrderArtistTitle
+	if swapped {
+		proper = OrderTitleArtist
+	}
 	if lastUpper && !newUpper {
 		updated.raw = raw
-		updated.artist, updated.title = SplitTitle(raw, o.Rules.Order)
-		if o.Rules.Order == OrderAuto && swapped {
-			updated.artist, updated.title = SplitTitle(raw, OrderTitleArtist)
+		updated.artist, updated.title = SplitTitle(raw, o.orderOf(raw))
+		if auto {
+			o.learned = proper
+			updated.artist, updated.title = SplitTitle(raw, proper)
 		}
-	} else if o.Rules.Order == OrderAuto && newUpper && !lastUpper && swapped {
-		updated.artist, updated.title = SplitTitle(last.raw, OrderTitleArtist)
+	} else if auto && newUpper && !lastUpper {
+		o.learned = proper
+		updated.artist, updated.title = SplitTitle(last.raw, proper)
 	}
 	if updated == *last {
+		return last.track(), false, nil
+	}
+	held := o.held != nil && o.held.change == last
+	if o.Log != nil && !held && updated.display() != last.display() {
 		return last.track(), false, nil
 	}
 	if last.id > 0 {
@@ -306,24 +484,48 @@ func (o *Observer) mergeSong(ctx context.Context, last *change, raw string, swap
 		}
 	}
 	*last = updated
+	if held {
+		o.held.entry.Raw = last.display()
+	}
 	return last.track(), false, nil
 }
 
 // sameSong reports whether a and b name the same song in another case or
-// order, and whether the order is swapped.
+// order, and whether the order is swapped. Case, punctuation and "&" versus
+// "and" do not count ("PANIC AT THE DISCO" is "Panic! At The Disco").
 func sameSong(a, b string) (swapped, same bool) {
 	a1, a2, okA := splitParts(a)
 	b1, b2, okB := splitParts(b)
 	if !okA || !okB {
-		return false, strings.EqualFold(a, b)
+		return false, songKey(a) == songKey(b)
 	}
-	if strings.EqualFold(a1, b1) && strings.EqualFold(a2, b2) {
+	a1, a2, b1, b2 = songKey(a1), songKey(a2), songKey(b1), songKey(b2)
+	if a1 == "" || a2 == "" {
+		return false, false
+	}
+	if a1 == b1 && a2 == b2 {
 		return false, true
 	}
-	if strings.EqualFold(a1, b2) && strings.EqualFold(a2, b1) {
+	if a1 == b2 && a2 == b1 {
 		return true, true
 	}
 	return false, false
+}
+
+// songKey is s in lower case with "&" read as "and", apostrophes removed
+// and other punctuation as spaces between words.
+func songKey(s string) string {
+	s = strings.ReplaceAll(strings.ToLower(s), "&", " and ")
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '\'' || r == '’' || r == '`':
+			return -1
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			return r
+		}
+		return ' '
+	}, s)
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func (c *change) track() Track {
@@ -388,6 +590,7 @@ func (o *Observer) insert(ctx context.Context, row pendingRow, before *change) e
 func (o *Observer) Checkpoint(ctx context.Context) {
 	o.mu.Lock()
 	o.retryLocked(ctx)
+	o.applyCoverageLocked(ctx)
 	o.mu.Unlock()
 	if o.Log != nil {
 		if err := o.Log.Sync(false); err != nil {
@@ -408,6 +611,8 @@ func (o *Observer) Pending() int {
 func (o *Observer) Flush(ctx context.Context) {
 	o.mu.Lock()
 	o.retryLocked(ctx)
+	o.applyCoverageLocked(ctx)
+	o.flushHeldLocked()
 	o.mu.Unlock()
 	if o.Log != nil {
 		if err := o.Log.Sync(true); err != nil {
@@ -444,7 +649,7 @@ func logLimited(key, line string) {
 	log.Print(redactCredentials(line))
 }
 
-var urlCredentials = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/?#@\s]*@`)
+var urlCredentials = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/?#\s]*@`)
 
 // redactCredentials removes the user information of URLs in s.
 func redactCredentials(s string) string {

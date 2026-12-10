@@ -34,7 +34,7 @@ type trackRow struct {
 
 // entry is the row as the text log sees it.
 func (r trackRow) entry() metadata.LogEntry {
-	return metadata.LogEntry{At: epochTime(r.Epoch), Raw: r.Raw, NoTitle: r.NoTitle || r.Raw == "", Flap: r.Flap, Ignored: r.Ignored}
+	return metadata.LogEntry{At: epochTime(r.Epoch), Raw: metadata.DisplayText(r.Raw, r.Artist, r.Title), NoTitle: r.NoTitle || r.Raw == "", Flap: r.Flap, Ignored: r.Ignored}
 }
 
 // flags lists the change flags of a row for exports.

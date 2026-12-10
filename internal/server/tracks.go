@@ -118,7 +118,7 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 			}
 			// Older rows may hold control characters, tabs or line breaks:
 			// one line per title whatever the row holds.
-			text := metadata.CleanText(row.Raw)
+			text := metadata.DisplayText(row.Raw, row.Artist, row.Title)
 			if row.NoTitle || text == "" {
 				text = "-"
 			}

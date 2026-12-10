@@ -667,7 +667,9 @@ listák összevonják. Az üres vagy csak írásjelekből álló cím (reklám,
 állomásazonosító) kifejezett „nincs cím” bejegyzés, amely lezárja az előző
 számot; exportban sosem üres sor. Ugyanaz a dal 5 másodpercen belül más
 kis- és nagybetűkkel vagy fordított sorrendben egyszer marad meg, a rendes
-írásmódú változat előnyével. A kapcsolódáskori pufferben érkező címek már
+írásmódú változat előnyével; a kis- és nagybetű, az írásjelek, valamint az „&”
+és az „and” közti különbség nem számít („PANIC AT THE DISCO - HIGH HOPES” és
+„High Hopes - Panic! At The Disco” ugyanaz a dal). A kapcsolódáskori pufferben érkező címek már
 lejátszott hanghoz tartoznak: `icy-br` fejléc esetén a puffer hosszával
 korábbra kerülnek, egyébként `late` jelölést kapnak. A szöveg UTF-8 marad, ha
 érvényes, egyébként Windows-1252, majd Latin-1 szerint olvasódik, így az
@@ -688,7 +690,10 @@ egyszer kerülnek a naplóba, címek nélkül.
 - Előadó és cím sorrendje (`title_order`): `artist-title` (alapértelmezés),
   `title-artist` vagy `auto`. Az `auto` a váltakozó forrásokhoz való, például
   ha csupa nagybetűs „ELŐADÓ - CÍM” után „Cím - Előadó” jön: a nagybetűs
-  változat előadóval kezdődőnek számít, és a rendes írásmódú marad meg.
+  változat előadóval kezdődőnek számít, és a rendes írásmódú marad meg. Az
+  ilyen párból megállapított sorrend érvényes a nagybetűs változat nélkül
+  érkező címekre is, újraindítás után is; az első pár megérkezéséig (új,
+  dal közben kapcsolódó állomásnál) a címek előadó-cím sorrendűnek számítanak.
 - Kizárólista (`title_ignore`): legfeljebb 20 reguláris kifejezés (RE2,
   kis- és nagybetűtől függetlenül, egyenként legfeljebb 200 karakter)
   szlogenekhez és állomásazonosítókhoz, például `^www\.` vagy `Hudba na
@@ -713,14 +718,22 @@ nélkül), és jelzi, hogy az idők UTC-ben vannak:
 2026-12-10T08:18:00Z	-
 ```
 
-Egy sor `idő<TAB>szöveg`, cím nélküli időnél `-`. A műsorlista formátum
+Egy sor `idő<TAB>szöveg`, cím nélküli időnél `-` (kivéve, ha az állomás még
+sosem küldött címet). A szöveg a tárolt előadóból és címből képzett
+`Előadó - Cím`, ha a cím szétválasztható volt, így a sorrend-beállítás
+érvényesül; egyébként a nyers szöveg. A letöltések ugyanígy készülnek. Az a
+sor, amelyet ugyanannak a dalnak egy másik változata még lecserélhet
+(nagybetűs változat, vagy `auto` esetén bármely cím), kb. 6 másodperccel
+később íródik ki, így a fájl mindig megegyezik az adatbázisból készített
+letöltéssel. A műsorlista formátum
 soronként egy `Előadó - Cím` sort ír, üres bejegyzés, villogás és egymás
 utáni ismétlés nélkül (a 3 másodpercnél rövidebb szünet után visszatérő cím
 ugyanaz a lejátszás). Az éjfél után létrejövő fájl `# Playing at …`
 megjegyzéssel kezdődik a még szóló címről, ami folytatja, nem ismétli azt.
 Állomásonként egy író fűzi hozzá a sorokat, soronként egyetlen írással egy
 nyitva tartott, éjfélkor (UTC) váltott `O_APPEND` fájlba; a sorok 10
-másodpercen belül és leállításkor fsync-et kapnak. Összeomlás után a
+másodpercen belül és leállításkor fsync-et kapnak, az új fájl
+könyvtárbejegyzésével együtt. Összeomlás után a
 megszakadt utolsó sort sortörés zárja le; a fájlok sosem rövidülnek. Az
 adatbázishiba sosem veszíti el a szöveges sort (a sor újra próbálkozik), és a
 címkapcsolat akkor is fut, ha az adatbázis nem írható. A megtelt lemez sosem
@@ -728,8 +741,13 @@ akasztja meg az adatbázist (percenként egyszer naplózódik); sikertelen írá
 után a fájl újra megnyílik, és a megszakadt sort sortörés zárja le. A forrás
 által törölt cím (üres ICY `StreamTitle`, üres ID3-címkeret, üres `X-TITLE`
 értékű HLS `EXT-X-DATERANGE`, `TITLE`/`ARTIST` nélküli új Ogg-lánc) lezárja
-az előző számot. A címet hordozni nem képes adást a program 10 percenként
-próbálja újra.
+az előző számot; a csonka Ogg-megjegyzésblokk (nagy borítókép) nem. Az első
+HLS-lejátszási listában már szereplő címek közül csak a kapcsolódáskor szóló
+tárolódik. A „DJ Bobo - Freedom”-hoz hasonló, `ARTIST` nélküli Ogg- és ID3
+`TITLE` értékek az ICY-címekhez hasonlóan válnak szét. A címet hordozni nem
+képes adást a program a harmadik egymást követő ilyen válasz után 10
+percenként próbálja újra (egyetlen tartalék- vagy karbantartási oldal után a
+szokásos várakozás jár).
 
 A csak címeket gyűjtő állomás állapota `tracking`, a listában „Csak címeket,
 hangot nem” jelölést kap, és az indítás/leállítás, az automatikus indítás, a

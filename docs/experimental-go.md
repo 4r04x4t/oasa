@@ -635,7 +635,9 @@ known. A→B→A within 3 seconds is stored but marked as flapping, and lists
 collapse it. An empty or punctuation-only title (ads, station IDs) is stored
 as an explicit "no title" entry that ends the previous track; it is never a
 blank line in an export. The same song again within 5 seconds in another case
-or order is kept once, preferring the proper-case version. Titles that arrive
+or order is kept once, preferring the proper-case version; case, punctuation
+and "&" versus "and" do not count ("PANIC AT THE DISCO - HIGH HOPES" and
+"High Hopes - Panic! At The Disco" are one song). Titles that arrive
 in the connect burst describe audio that was already played: with an
 `icy-br` header they are back-dated by the burst's length, otherwise they
 are marked `late`. Text is kept as UTF-8 when it is valid and read as
@@ -656,7 +658,10 @@ brackets):
 - Artist and title order (`title_order`): `artist-title` (default),
   `title-artist` or `auto`. `auto` is for sources that alternate, such as
   "ARTIST - TITLE" in capitals followed by "Title - Artist": the capitalised
-  variant is read as artist first, and the proper-case version is kept.
+  variant is read as artist first, and the proper-case version is kept. The
+  order learned from such a pair is used for titles that come without a
+  version in capitals, also after a restart; until the first pair arrives
+  (a new station connected mid-song) titles are read as artist-title.
 - Ignore list (`title_ignore`): up to 20 regular expressions (RE2 syntax,
   case-insensitive, at most 200 characters each) for slogans and station
   IDs, for example `^www\.` or `Hudba na maximum`. Matching titles are stored
@@ -680,14 +685,21 @@ user name, password or query) and saying that times are UTC:
 2026-12-10T08:18:00Z	-
 ```
 
-A line is `time<TAB>text`, with `-` for a time without a title. The track
+A line is `time<TAB>text`, with `-` for a time without a title (not for a
+station that has never sent one). The text is `Artist - Title` from the
+stored artist and title when the title could be split, so the order setting
+applies, otherwise the raw text; downloads are rendered the same way. A line
+that another version of the same song may still replace (a version in
+capitals, or any title under `auto`) is written about 6 seconds late, so the
+file always equals the download rendered from the database. The track
 list format writes one `Artist - Title` per line, without blanks, flapping or
 consecutive repeats (a title that comes back after a blank of less than 3
 seconds is the same play). A file created after midnight starts with a
 `# Playing at …` comment for the title still playing, which continues it
 rather than repeating it. One writer per station appends each line with a
 single write to an `O_APPEND` file kept open and rotated at midnight UTC;
-lines are fsynced within 10 seconds and on stop. After a crash a torn last
+lines are fsynced within 10 seconds and on stop, together with the
+directory entry of a new file. After a crash a torn last
 line is closed with a line break; files are never truncated. A database
 error never loses the text line (the row is retried), and the title
 connection keeps running while the database cannot be written. A full disk
@@ -695,8 +707,12 @@ never blocks the database (it is logged once a minute); after a failed write
 the file is reopened and the torn line closed. A title cleared by the source
 (an empty ICY `StreamTitle`, empty ID3 title frames, an HLS `EXT-X-DATERANGE`
 with an empty `X-TITLE`, a new Ogg chain without `TITLE`/`ARTIST`) ends the
-previous track. A stream that cannot carry titles is retried every 10
-minutes.
+previous track; a cut Ogg comment block (a large cover picture) does not. Of
+the titles already listed in the first HLS playlist only the one playing at
+connect is stored. Ogg and ID3 `TITLE` values such as "DJ Bobo - Freedom"
+without `ARTIST` are split like ICY titles. A stream that cannot carry titles
+is retried every 10 minutes, from the third such answer in a row (a single
+failover page gets the normal backoff).
 
 The state of a titles-only station is `tracking`, its list row has a "Titles
 only" badge, and Start/Stop, autostart, Telegram `/start_recording` and

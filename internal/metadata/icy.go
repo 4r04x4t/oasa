@@ -78,8 +78,11 @@ func readICY(r io.Reader, interval int, onBlock func(*icyMeta, int64) error) err
 // parseICYBlock reads StreamTitle and StreamUrl from a metadata block. NUL
 // padding is removed first, and nothing but the parsed values is kept.
 func parseICYBlock(block []byte) icyMeta {
-	// Only the trailing padding is cut here; a NUL inside a value is removed
-	// by DecodeText, so the text after it is not lost.
+	// The block ends at the first NUL that follows a closed value ("';"):
+	// some servers reuse their metadata buffer, so stale text of an older,
+	// longer title can follow the padding. A NUL inside a value is removed
+	// by DecodeText instead, so the text after it is not lost.
+	block = cutAfterClosedValue(block)
 	block = bytes.TrimRight(block, "\x00")
 	var meta icyMeta
 	if raw, ok := icyValue(block, "StreamTitle"); ok {
@@ -89,6 +92,23 @@ func parseICYBlock(block []byte) icyMeta {
 		meta.streamURL = DecodeText(raw)
 	}
 	return meta
+}
+
+// cutAfterClosedValue cuts block at the first NUL that comes right after
+// "';" (spaces allowed in between), the end of the last real value.
+func cutAfterClosedValue(block []byte) []byte {
+	for from := 0; from < len(block); {
+		i := bytes.IndexByte(block[from:], 0)
+		if i < 0 {
+			break
+		}
+		i += from
+		if bytes.HasSuffix(bytes.TrimRight(block[:i], " "), []byte("';")) {
+			return block[:i]
+		}
+		from = i + 1
+	}
+	return block
 }
 
 // streamTitle returns the decoded StreamTitle of a block.

@@ -465,21 +465,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     keeps its backslash; the quote before the next key always closes the
     value. A NUL inside an ICY block no longer cuts the title there: only the
     trailing padding is cut, and NULs and control characters inside are
-    removed.
+    removed. The block still ends at the first NUL after a closed value, so
+    stale text a server leaves in a reused buffer never reaches the title.
   - A database that cannot be written no longer ends the title connection:
     titles keep going to the text file and the retry queue, the coverage row
     is created at a later checkpoint, and a failed link, address or merge
     update is logged (once a minute) instead of dropping the connection.
+    A coverage row created late still gets the carried title and the
+    back-dated start of burst titles.
   - A cleared title ends the previous track in every source, not only ICY:
     empty ID3 title frames (in-band and in HLS segments), an HLS
     `EXT-X-DATERANGE` with an empty `X-TITLE` or `X-ARTIST`, and a new Ogg
-    chain without `TITLE`/`ARTIST`.
+    chain without `TITLE`/`ARTIST`. A cut or partial Ogg comment block (a
+    large cover picture, a lost page) is not read as a cleared title. A
+    station that has never sent a title gets no lone `-` entry.
   - A stream that cannot carry titles is retried every 10 minutes instead
-    of being re-opened every 30 seconds.
+    of being re-opened every 30 seconds; a single such answer (a failover
+    or maintenance page) only gets the normal backoff, and the 10 minutes
+    apply from the third in a row.
   - Every line of the title text file is fsynced within 10 seconds even when
     nothing follows it; after a failed write (a full disk) the file is
-    reopened and the torn line closed. Metadata log lines never show URL
-    credentials.
+    reopened and the torn line closed. The directory entry of a new day file
+    (and a new `metadata` directory) is fsynced too. Metadata log lines never
+    show URL credentials, also when a password holds an unencoded `@`.
+  - `title_order=auto` (Europa 2): the two versions of a song are merged
+    also when they differ in punctuation or `&` versus "and" ("PANIC AT THE
+    DISCO - HIGH HOPES" and "High Hopes - Panic! At The Disco"), so a song
+    is no longer logged twice with artist and title swapped. The order
+    learned from such a pair is used for titles that come without a version
+    in capitals, and is read back from the database after a restart; the very
+    first title of a new station (connected mid-song) can still be split in
+    the default artist-title order.
+  - The text file, the title log downloads and the TXT track export write
+    `Artist - Title` from the stored artist and title when the text was
+    split, so the order setting applies to them (before, the raw text was
+    written, e.g. "Perfect Man - Teddy Swims"). A line that another version of the same song may still
+    replace (a version in capitals, or any title under `auto`) is written
+    about 6 seconds late, so the file and the downloads rendered from the
+    database stay equal.
+  - Ogg and ID3 `TITLE` values such as "DJ Bobo - Freedom" without an
+    `ARTIST` are split into artist and title like ICY titles.
+  - HLS: of the titles already listed in the first playlist only the one
+    playing at connect is stored; titles that had ended are no longer
+    stamped at the connect time as 1 ms tracks.
   - Track exports are named `<slug>-<YYYY-MM-DD or all>-tracks.<ext>`
     instead of `tracks.<ext>`, accept `format=tracklist|timestamps` (with a
     `date`, the day's title log) and `bom=1`, and the TXT export cleans

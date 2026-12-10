@@ -360,7 +360,11 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 	for {
 		now := time.Now().UTC()
 		if t.StoreTracks && t.Observer != nil {
-			for _, r := range p.DateRanges {
+			current := -1
+			if firstPlaylist {
+				current = currentDateRange(p.DateRanges, now)
+			}
+			for i, r := range p.DateRanges {
 				if seenRanges[r.ID] {
 					continue
 				}
@@ -368,6 +372,12 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 					seenRanges = map[string]bool{}
 				}
 				seenRanges[r.ID] = true
+				if firstPlaylist && i != current {
+					// Titles of the first playlist that a later one replaced
+					// had ended before the tracker started: they are not
+					// stamped at the connect time as if they had just played.
+					continue
+				}
 				at := now
 				// The announced start is used when it is plausible; titles of
 				// the first playlist were already playing.
@@ -491,4 +501,24 @@ func (t *HLSTracker) fetchMedia(ctx context.Context, media string) (MediaPlaylis
 // (as a "no title" mark); such empty values are not frame changes.
 func emptyTitleFrame(frame string) bool {
 	return frame == "TIT2" || frame == "TPE1" || frame == "TALB"
+}
+
+// currentDateRange is the index of the title playing at now among the
+// date ranges of a playlist: the one with the latest start not after now,
+// or the last one listed when none has a usable start. -1 when there are
+// none.
+func currentDateRange(ranges []DateRange, now time.Time) int {
+	current := -1
+	for i, r := range ranges {
+		if r.Start.IsZero() || r.Start.After(now) {
+			continue
+		}
+		if current < 0 || !r.Start.Before(ranges[current].Start) {
+			current = i
+		}
+	}
+	if current < 0 {
+		current = len(ranges) - 1
+	}
+	return current
 }

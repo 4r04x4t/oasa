@@ -140,6 +140,7 @@ func (t *Tracker) Run(ctx context.Context) {
 		}
 	}()
 	backoff := time.Second
+	noMetadata := 0
 	for ctx.Err() == nil {
 		t.status("connecting", nil, nil)
 		started := time.Now()
@@ -154,14 +155,21 @@ func (t *Tracker) Run(ctx context.Context) {
 		if time.Since(started) > time.Minute {
 			backoff = time.Second
 		}
+		if errors.Is(err, ErrNoMetadata) {
+			noMetadata++
+		} else {
+			noMetadata = 0
+		}
 		wait := backoff
 		switch {
 		case errors.Is(err, ErrNoInStreamTags) && t.GiveUp > 0:
 			wait = t.GiveUp
-		case errors.Is(err, ErrNoTimedID3), errors.Is(err, ErrEncrypted), errors.Is(err, ErrNoMetadata):
+		case errors.Is(err, ErrNoTimedID3), errors.Is(err, ErrEncrypted):
 			// A stream that cannot carry titles is not re-opened every
 			// 30 seconds.
 			wait = 10 * time.Minute
+		case errors.Is(err, ErrNoMetadata):
+			wait = noMetadataWait(noMetadata, backoff)
 		}
 		timer := time.NewTimer(wait)
 		select {
@@ -496,10 +504,21 @@ func (c *coverageRow) touch(ctx context.Context, now time.Time) {
 		}
 		c.id = id
 		if c.observer != nil {
-			c.observer.SetCoverage(id)
+			c.observer.SetCoverage(ctx, id)
 		}
 	}
 	if _, err := c.db.ExecContext(ctx, "UPDATE go_metadata_coverage SET end_epoch=? WHERE id=?", epochOf(now), c.id); err != nil {
 		LogLimited(c.station, "title coverage (retrying)", err)
 	}
+}
+
+// noMetadataWait is the wait after the n-th response in a row that carried
+// no supported title metadata. One such response may be a short failover
+// or maintenance page, so the normal backoff applies first; only a stream
+// that keeps answering this way is re-opened every 10 minutes.
+func noMetadataWait(n int, backoff time.Duration) time.Duration {
+	if n >= 3 {
+		return 10 * time.Minute
+	}
+	return backoff
 }
