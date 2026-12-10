@@ -975,6 +975,14 @@ adásba ágyazott címeket olvassa:
 - HLS szegmensek időzített ID3 címkéi (minden szegmensnek csak az eleje
   töltődik le) és az `X-TITLE`/`X-ARTIST` mezős `EXT-X-DATERANGE` sorok.
 
+A címkapcsolat a stream-kereső címszabályait követi: a stream címének, minden
+átirányításnak és minden HLS-változat- vagy szegmenscímnek nyilvános címre
+kell feloldódnia (az ellenőrzés minden kapcsolat feloldott címén fut, így a
+befelé mutató DNS-válasz is elutasított), különben a címek állapota
+"metadata address is not on the public internet". Helyi hálózati állomás
+címei csak `OASA_STREAM_FINDER_ALLOW_PRIVATE=true` mellett érkeznek; magát a
+rögzítést ez nem érinti.
+
 Az állomáslista mutatja, honnan jönnek a címek („címek ICY-ból”, „címek az
 adásba ágyazott címkékből (a hang eldobva)”). Rögzítő állomásnál az olyan
 adást, amelyben egyáltalán nincs címcímke, 15 percenként feladja, hogy ne

@@ -153,6 +153,10 @@ type Manager struct {
 	// Limits refuse new recorder starts when reached; zero values disable
 	// a limit.
 	Limits Limits
+	// AllowPrivate lets the title connections reach loopback, private and
+	// link-local addresses (OASA_STREAM_FINDER_ALLOW_PRIVATE); see
+	// metadata.Tracker.AllowPrivate. Recording itself is not affected.
+	AllowPrivate bool
 	// TitleSource, when set, tells where a metadata-only station gets its
 	// titles: TitleSourceStatus (with the linked mount's current title, ""
 	// when none) opens no audio connection and takes the titles from
@@ -365,6 +369,7 @@ func (m *Manager) startMetadata(parent context.Context, id int64, source, userAg
 	if err == nil {
 		tracker.UserAgent = userAgent
 		tracker.Observer.Rules = run.rules
+		tracker.AllowPrivate = m.AllowPrivate
 		// An audio station's separate title connection stops reading a
 		// stream that carries no title tags for a while.
 		tracker.GiveUp = 15 * time.Minute
@@ -482,6 +487,7 @@ func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat str
 		}
 		tracker.UserAgent = station.UserAgent
 		tracker.Observer = observer
+		tracker.AllowPrivate = m.AllowPrivate
 		tracker.Bytes = run.bytes
 		return tracker, nil
 	}

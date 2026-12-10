@@ -46,6 +46,7 @@ func TestStatusSourcedTitlesOnlyStation(t *testing.T) {
 	root := t.TempDir()
 	ctx := context.Background()
 	manager := NewManager(ctx, db, root, "missing-ffmpeg", "missing-ffprobe")
+	manager.AllowPrivate = true // the test streams are on loopback
 	var asked atomic.Int32
 	manager.TitleSource = func(_ context.Context, id int64) (string, string, error) {
 		asked.Add(1)
@@ -145,6 +146,7 @@ func TestStreamSourcedTitlesOnlyIgnoresStatusTitles(t *testing.T) {
 	defer server.Close()
 	db := titlesOnlyDB(t, server.URL, "timestamps")
 	manager := NewManager(context.Background(), db, t.TempDir(), "missing-ffmpeg", "missing-ffprobe")
+	manager.AllowPrivate = true // the test streams are on loopback
 	manager.TitleSource = func(context.Context, int64) (string, string, error) { return TitleSourceStream, "", nil }
 	if err := manager.Start(1); err != nil {
 		t.Fatal(err)
@@ -180,6 +182,7 @@ func TestStatusSourcedStartWithoutTitle(t *testing.T) {
 	db := titlesOnlyDB(t, server.URL, "timestamps")
 	ctx := context.Background()
 	manager := NewManager(ctx, db, t.TempDir(), "missing-ffmpeg", "missing-ffprobe")
+	manager.AllowPrivate = true // the test streams are on loopback
 	manager.TitleSource = func(context.Context, int64) (string, string, error) { return TitleSourceStatus, "", nil }
 	if err := manager.Start(1); err != nil {
 		t.Fatal(err)
@@ -209,6 +212,7 @@ func TestStatusTitlesDuringStop(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	manager := NewManager(ctx, db, root, "missing-ffmpeg", "missing-ffprobe")
+	manager.AllowPrivate = true // the test streams are on loopback
 	manager.TitleSource = func(context.Context, int64) (string, string, error) { return TitleSourceStatus, "First - One", nil }
 	if err := manager.Start(1); err != nil {
 		t.Fatal(err)

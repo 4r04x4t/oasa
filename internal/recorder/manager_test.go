@@ -67,6 +67,7 @@ func TestManagerStartsOneWorkerAndStops(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := NewManager(context.Background(), db, filepath.Join(dir, "recordings"), "", "")
+	manager.AllowPrivate = true // the test streams are on loopback
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

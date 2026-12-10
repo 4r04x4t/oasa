@@ -76,6 +76,7 @@ func TestTrackerKeepsTitlesWhileCaptureDropsSourceTags(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager := NewManager(ctx, db, "", "", "")
+	manager.AllowPrivate = true // the test streams are on loopback
 	run := &runningStation{}
 	manager.runs[1] = run
 	manager.startMetadata(ctx, 1, server.URL, "", run)

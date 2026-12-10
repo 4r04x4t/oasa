@@ -109,6 +109,7 @@ func TestTrackerKeepsReadingWhenTheDatabaseFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracker.AllowPrivate = true // the test server is on loopback
 	defer tracker.client.CloseIdleConnections()
 	tracker.Observer.Log = log
 	if err := tracker.readOnce(context.Background()); err == nil || !strings.Contains(err.Error(), "EOF") {

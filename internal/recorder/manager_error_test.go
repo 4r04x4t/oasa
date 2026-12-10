@@ -40,6 +40,7 @@ func TestStopClearsRecorderError(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := NewManager(context.Background(), db, filepath.Join(dir, "recordings"), "", "")
+	manager.AllowPrivate = true // the test streams are on loopback
 	for round := 0; round < 2; round++ {
 		if err := manager.Start(1); err != nil {
 			t.Fatal(err)

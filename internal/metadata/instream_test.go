@@ -202,6 +202,7 @@ func trackerRows(t *testing.T, server *httptest.Server) ([]storedRow, []string) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracker.AllowPrivate = true // the test server is on loopback
 	var sources []string
 	tracker.OnSource = func(s string) { sources = append(sources, s) }
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -258,6 +259,7 @@ func TestTrackerReadsHLSDateRangeTitles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracker.AllowPrivate = true // the test server is on loopback
 	var sources []string
 	tracker.OnSource = func(s string) { sources = append(sources, s) }
 	_ = tracker.readOnce(context.Background())

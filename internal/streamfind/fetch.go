@@ -12,13 +12,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/netguard"
 	"onlineaudiostreamarchiver/internal/useragent"
 )
 
@@ -26,39 +26,12 @@ import (
 // empty.
 const userAgent = "oasa-stream-finder/1.0"
 
-// ErrBlockedAddress is returned when a request would reach a loopback,
-// private, link-local or otherwise non-public address.
-var ErrBlockedAddress = errors.New("address is not on the public internet")
+// ErrBlockedAddress is netguard.ErrBlockedAddress: a request would reach a
+// loopback, private, link-local or otherwise non-public address.
+var ErrBlockedAddress = netguard.ErrBlockedAddress
 
 // ErrInvalidInput marks a malformed URL or search text.
 var ErrInvalidInput = errors.New("invalid input")
-
-var blockedPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("2001:db8::/32"),
-}
-
-func publicAddress(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
-		return false
-	}
-	for _, prefix := range blockedPrefixes {
-		if prefix.Contains(addr) {
-			return false
-		}
-	}
-	return true
-}
 
 // checkURL accepts only http(s) URLs without credentials or fragments.
 func checkURL(raw string) (*url.URL, error) {
@@ -121,15 +94,7 @@ func NewFetcher(allowPrivate bool) *Fetcher {
 		if f.AllowPrivate {
 			return nil
 		}
-		host, _, err := net.SplitHostPort(address)
-		if err != nil {
-			return err
-		}
-		addr, err := netip.ParseAddr(host)
-		if err != nil || !publicAddress(addr) {
-			return ErrBlockedAddress
-		}
-		return nil
+		return netguard.CheckDial(address)
 	}}
 	transport := &http.Transport{
 		Proxy: nil,

@@ -47,6 +47,7 @@ func titlesOnlyDB(t *testing.T, url, logFormat string) *sql.DB {
 func runTitlesOnly(t *testing.T, db *sql.DB, root string, want int) {
 	t.Helper()
 	manager := NewManager(context.Background(), db, root, "missing-ffmpeg", "missing-ffprobe")
+	manager.AllowPrivate = true // the test streams are on loopback
 	if err := manager.Start(1); err != nil {
 		t.Fatal(err)
 	}

@@ -55,6 +55,7 @@ func TestStartGateRefusesBeforeAnythingStarts(t *testing.T) {
 	}
 	defer db.Close()
 	m := NewManager(t.Context(), db, t.TempDir(), "ffmpeg", "ffprobe")
+	m.AllowPrivate = true // the test streams are on loopback
 	m.StartGate = func(int64) error { return fmt.Errorf("%w: storage", ErrCapReached) }
 	if err := m.Start(1); !errors.Is(err, ErrCapReached) {
 		t.Fatalf("gate: %v", err)

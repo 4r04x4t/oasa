@@ -922,6 +922,14 @@ titles carried inside the stream:
 - Timed ID3 tags of HLS segments (only the start of each segment is read) and
   `EXT-X-DATERANGE` entries with `X-TITLE`/`X-ARTIST`.
 
+The title connection follows the stream finder's address rules: the stream
+address, every redirect and every HLS variant or segment address must resolve
+to a public address (checked on the resolved address of each connection, so a
+DNS answer pointing inward is refused too), otherwise the title status shows
+"metadata address is not on the public internet". A station on the local
+network gets its titles only with `OASA_STREAM_FINDER_ALLOW_PRIVATE=true`;
+recording itself is not affected.
+
 The station list shows where the titles come from ("titles from ICY",
 "titles from in-stream tags (audio discarded)"). For a recording station, a
 stream that carries no title tag at all is given up for 15 minutes at a

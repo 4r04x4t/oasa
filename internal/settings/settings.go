@@ -77,7 +77,7 @@ var Definitions = []Definition{
 	{Key: "OASA_STREAM_DIRECTORIES", Group: "Stream finder", Label: "Directories to search", Kind: Text, Default: "radio-browser,rcast,onlinestream",
 		Help: "radio-browser, rcast, onlinestream (comma-separated) or none. The searched name is sent to these services."},
 	{Key: "OASA_STREAM_FINDER_ALLOW_PRIVATE", Group: "Stream finder", Label: "Allow local and private network addresses", Kind: Bool, Default: "false", Sensitive: true,
-		Help: "Lets admins probe addresses inside your network; enable only with trusted administrators."},
+		Help: "Lets admins probe addresses inside your network, and lets the title connections and the server observer reach local stations; enable only with trusted administrators."},
 	{Key: "OASA_SCRAPER_USER_AGENT", Group: "Stream finder", Label: "User-Agent for web scraping", Kind: Text,
 		Help: "Sent when OASA reads web pages: station page scans, programme guide pages and feeds, and the radio-browser, rcast and onlinestream.live directories (radio-browser asks for a descriptive application name). Empty uses the built-in names; a station's or programme source's own User-Agent takes precedence."},
 	{Key: "OASA_ONLINESTREAM_USER_AGENT", Group: "Stream finder", Label: "User-Agent for onlinestream.live", Kind: Text,

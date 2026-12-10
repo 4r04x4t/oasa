@@ -32,6 +32,7 @@ func TestTrackerReconnectStartsNewCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracker.AllowPrivate = true // the test server is on loopback
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	observed := 0

@@ -260,6 +260,7 @@ func TestManagerStartSendsStoredUserAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := NewManager(context.Background(), db, filepath.Join(dir, "recordings"), "", "")
+	manager.AllowPrivate = true // the test streams are on loopback
 	if err := manager.Start(1); err != nil {
 		t.Fatal(err)
 	}

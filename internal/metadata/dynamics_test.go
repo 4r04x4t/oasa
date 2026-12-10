@@ -287,6 +287,7 @@ func TestICYBurstTitlesAreBackDated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracker.AllowPrivate = true // the test server is on loopback
 	before := time.Now()
 	_ = tracker.readOnce(context.Background())
 	var epoch float64
@@ -301,6 +302,7 @@ func TestICYBurstTitlesAreBackDated(t *testing.T) {
 	db2 := dynamicsDB(t)
 	server2 := icyServer(t, "", 1000, "StreamTitle='Burst - Title';")
 	tracker2, _ := NewTracker(db2, 1, server2.URL)
+	tracker2.AllowPrivate = true
 	_ = tracker2.readOnce(context.Background())
 	if err := db2.QueryRow(`SELECT late FROM metadata_logs`).Scan(&late); err != nil || !late {
 		t.Fatalf("late flag %v %v", late, err)

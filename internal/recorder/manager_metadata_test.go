@@ -37,6 +37,7 @@ func TestMetadataTrackerFollowsRecordingLifecycle(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	manager := NewManager(ctx, db, "", "", "")
+	manager.AllowPrivate = true // the test streams are on loopback
 	run := &runningStation{}
 	manager.runs[1] = run
 	manager.startMetadata(ctx, 1, server.URL, "Custom/1.0", run)

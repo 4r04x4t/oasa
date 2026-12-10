@@ -67,6 +67,7 @@ func TestManagerRejectsCorruptStoredUserAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := NewManager(context.Background(), db, t.TempDir(), "missing-ffmpeg", "missing-ffprobe")
+	manager.AllowPrivate = true // the test streams are on loopback
 	if err := manager.Start(1); err == nil || err.Error() != "invalid stored station configuration" {
 		t.Fatalf("corrupt User-Agent: %v", err)
 	}

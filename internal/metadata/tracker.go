@@ -14,10 +14,17 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/netguard"
 	"onlineaudiostreamarchiver/internal/useragent"
 )
+
+// ErrPrivateAddress is reported when the stream, a redirect or an HLS
+// playlist entry points at a loopback, private or link-local address and
+// Tracker.AllowPrivate is not set. The address itself is never reported.
+var ErrPrivateAddress = errors.New("metadata address is not on the public internet (OASA_STREAM_FINDER_ALLOW_PRIVATE allows it)")
 
 // UserAgent identifies the metadata connection to stream servers when the
 // station has no custom User-Agent.
@@ -85,7 +92,13 @@ type Tracker struct {
 	// stations set it so a stream without titles is not read twice for
 	// nothing.
 	GiveUp time.Duration
-	client *http.Client
+	// AllowPrivate lets the connection reach loopback, private and link-local
+	// addresses (OASA_STREAM_FINDER_ALLOW_PRIVATE). Otherwise the stream
+	// address, every redirect and every HLS playlist or segment address must
+	// resolve to a public address, as for the stream finder, so a playlist or
+	// a redirect cannot point the tracker at an internal service.
+	AllowPrivate bool
+	client       *http.Client
 }
 
 func NewTracker(db *sql.DB, stationID int64, source string) (*Tracker, error) {
@@ -93,7 +106,15 @@ func NewTracker(db *sql.DB, stationID int64, source string) (*Tracker, error) {
 	if db == nil || stationID <= 0 || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.New("invalid metadata tracker configuration")
 	}
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	t := &Tracker{DB: db, Station: stationID, URL: source, Observer: &Observer{DB: db, Station: stationID}}
+	// The check runs on the resolved address of every connection, so a DNS
+	// answer pointing inward is refused too.
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		if t.AllowPrivate {
+			return nil
+		}
+		return netguard.CheckDial(address)
+	}}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dialer.DialContext(ctx, network, address)
@@ -112,9 +133,13 @@ func NewTracker(db *sql.DB, stationID int64, source string) (*Tracker, error) {
 			req.URL.User != nil || len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme != "https" {
 			return errors.New("unsupported metadata redirect")
 		}
+		if !t.AllowPrivate {
+			return netguard.CheckHost(req.URL.Hostname())
+		}
 		return nil
 	}}
-	return &Tracker{DB: db, Station: stationID, URL: source, client: client, Observer: &Observer{DB: db, Station: stationID}}, nil
+	t.client = client
+	return t, nil
 }
 
 func (t *Tracker) status(state string, track *Track, err error) {
@@ -243,6 +268,9 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := t.client.Do(req)
 	if err != nil {
+		if errors.Is(err, netguard.ErrBlockedAddress) {
+			return ErrPrivateAddress
+		}
 		return errors.New("metadata connection failed")
 	}
 	defer resp.Body.Close()
@@ -454,6 +482,9 @@ func (t *Tracker) fetchFunc(ua string) FetchFunc {
 		}
 		resp, err := t.client.Do(req)
 		if err != nil {
+			if errors.Is(err, netguard.ErrBlockedAddress) {
+				return nil, "", ErrPrivateAddress
+			}
 			return nil, "", errors.New("HLS request failed")
 		}
 		defer resp.Body.Close()

@@ -754,6 +754,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	var opusSpeed float64
 	manager.Effort, opusSpeed = encoderEffort(workerCtx, cfg)
 	manager.Limits = cfg.limits
+	manager.AllowPrivate = cfg.streamFinderPrivate
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
 	app.Storage = cfg.storage

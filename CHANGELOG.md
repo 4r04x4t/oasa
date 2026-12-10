@@ -1125,6 +1125,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Lowering `OASA_STORAGE_CAP` on the settings page while the action is
     `delete-oldest` needs the current password, as it already did through
     the caps form.
+- Title connections (ICY, in-stream tags and HLS) follow the stream finder's
+  address rules: the stream address, redirects and HLS variant or segment
+  addresses must resolve to public addresses unless
+  `OASA_STREAM_FINDER_ALLOW_PRIVATE` is set, checked at dial time and on
+  redirects. Before, an HLS playlist or a redirect could point the title
+  reader at loopback, private or link-local addresses. A station on the local
+  network now needs the setting for its titles; recording is unaffected.
 - The recorder's encoding decision in the station list ("Source") and the
   capacity panel is translated in Hungarian. Before, every decision other
   than an unchanged copy stayed in English, for example "flac (lossless
