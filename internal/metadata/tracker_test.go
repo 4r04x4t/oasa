@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -32,6 +33,11 @@ func TestTrackerPersistsICYChanges(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Icy-MetaData") != "1" {
 			t.Error("metadata header missing")
+		}
+		// Like SomaFM: Go's default client name is refused.
+		if strings.HasPrefix(r.UserAgent(), "Go-http-client") {
+			http.Error(w, "refused", http.StatusForbidden)
+			return
 		}
 		w.Header().Set("icy-metaint", "4")
 		for i := 0; i < len(data); i += 2 {

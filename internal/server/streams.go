@@ -1,0 +1,179 @@
+package server
+
+import (
+	"database/sql"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mattn/go-sqlite3"
+
+	"onlineaudiostreamarchiver/internal/recorder"
+)
+
+// An extra stream is recorded as its own station row (own recorder, timeline,
+// daily archive and retention) linked to the main station. Starting or
+// stopping the main station also starts or stops its streams.
+
+var streamLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$`)
+
+func labelSlug(label string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(label) {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case b.Len() > 0 && !strings.HasSuffix(b.String(), "-"):
+			b.WriteByte('-')
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64) {
+	var request struct {
+		Label     string `json:"label"`
+		StreamURL string `json:"stream_url"`
+		Profile   string `json:"profile"`
+	}
+	if decodeJSON(w, r, &request) != nil {
+		failure(w, http.StatusBadRequest, "Invalid stream details")
+		return
+	}
+	request.Label = strings.TrimSpace(request.Label)
+	u, err := url.Parse(request.StreamURL)
+	if !streamLabel.MatchString(request.Label) || labelSlug(request.Label) == "" || err != nil || len(request.StreamURL) > 2048 ||
+		(u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		failure(w, http.StatusBadRequest, "Invalid stream details")
+		return
+	}
+	if request.Profile != "" && request.Profile != "legacy" {
+		if _, _, err := recorder.Profile(request.Profile).Encoding("mp3"); err != nil {
+			failure(w, http.StatusBadRequest, "Invalid profile")
+			return
+		}
+	}
+	tx, err := s.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The stream cannot be saved")
+		return
+	}
+	defer tx.Rollback()
+	var name, slug string
+	var linked int
+	err = tx.QueryRowContext(r.Context(), `SELECT s.name,s.slug,(SELECT count(*) FROM go_station_streams WHERE station_id=s.id)
+		FROM stations s WHERE s.id=?`, parent).Scan(&name, &slug, &linked)
+	if errors.Is(err, sql.ErrNoRows) {
+		failure(w, http.StatusNotFound, "Station not found")
+		return
+	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The stream cannot be saved")
+		return
+	}
+	if linked != 0 {
+		failure(w, http.StatusBadRequest, "Extra streams can only be added to a main station")
+		return
+	}
+	childName := name + " (" + request.Label + ")"
+	if utf8.RuneCountInString(childName) > 200 {
+		childName = string([]rune(childName)[:200])
+	}
+	childSlug := slug + "-" + labelSlug(request.Label)
+	if len(childSlug) > 101 {
+		childSlug = childSlug[:101]
+	}
+	result, err := tx.ExecContext(r.Context(), `INSERT INTO stations
+		(name,slug,stream_url,description,mode,transcode_codec,bitrate,segment_minutes,auto_start,retention_days,is_recording,created_at)
+		SELECT ?,?,?,description,mode,transcode_codec,bitrate,segment_minutes,auto_start,retention_days,0,? FROM stations WHERE id=?`,
+		childName, childSlug, request.StreamURL, time.Now().UTC().Format(time.RFC3339Nano), parent)
+	if err != nil {
+		var sqliteErr sqlite3.Error
+		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
+			failure(w, http.StatusConflict, "A stream with this label already exists")
+		} else {
+			log.Printf("stream creation failed: %v", err)
+			failure(w, http.StatusInternalServerError, "The stream cannot be saved")
+		}
+		return
+	}
+	id, err := result.LastInsertId()
+	if err == nil {
+		_, err = tx.ExecContext(r.Context(), `INSERT INTO go_station_streams(station_id,parent_id,label) VALUES(?,?,?)`, id, parent, request.Label)
+	}
+	if err == nil && request.Profile != "" && request.Profile != "legacy" {
+		_, err = tx.ExecContext(r.Context(), `INSERT INTO station_profiles(station_id,profile) VALUES(?,?)`, id, request.Profile)
+	}
+	if err == nil {
+		// A new stream of a station that is recording starts with it.
+		_, err = tx.ExecContext(r.Context(), `INSERT INTO go_station_intents(station_id,desired,last_attempt,error)
+			SELECT ?,1,0,'' FROM go_station_intents WHERE station_id=? AND desired=1`, id, parent)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		log.Printf("stream creation failed: %v", err)
+		failure(w, http.StatusInternalServerError, "The stream cannot be saved")
+		return
+	}
+	jsonResponse(w, http.StatusCreated, map[string]any{"id": id, "slug": childSlug})
+}
+
+type usageReporter interface {
+	Usage() []recorder.Usage
+	RecorderLimits() recorder.Limits
+}
+
+// capacity reports what the running recorders use and the configured
+// limits.
+func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
+	reporter, ok := s.Recorders.(usageReporter)
+	if !ok {
+		failure(w, http.StatusServiceUnavailable, "The recorder is not available")
+		return
+	}
+	usage := reporter.Usage()
+	names := map[int64]string{}
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT id,name FROM stations`)
+	if err == nil {
+		for rows.Next() {
+			var id int64
+			var name string
+			if rows.Scan(&id, &name) == nil {
+				names[id] = name
+			}
+		}
+		rows.Close()
+	}
+	type recorderRow struct {
+		recorder.Usage
+		Name string `json:"name"`
+	}
+	recorders := make([]recorderRow, 0, len(usage))
+	var cpu float64
+	var input, output int64
+	measured := false
+	for _, u := range usage {
+		recorders = append(recorders, recorderRow{Usage: u, Name: names[u.StationID]})
+		if u.CPUPercent >= 0 {
+			cpu += u.CPUPercent
+			measured = true
+		}
+		input += u.InputKbps
+		output += u.OutputKbps
+	}
+	cores := recorder.Cores()
+	share := -1.0
+	if measured || len(usage) == 0 {
+		share = cpu / float64(cores)
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"cores": cores, "opus_speed": s.OpusSpeed,
+		"limits": reporter.RecorderLimits(), "running": len(usage), "cpu_percent_of_all_cores": share,
+		"input_kbps": input, "output_kbps": output, "recorders": recorders})
+}

@@ -122,6 +122,26 @@ a talált stream rögzítésének jogszerűségét az üzemeltetőnek kell megí
 Érvénytelen fejlécet (például vezérlőkaraktert) küldő szerver jelöltje
 hibásként jelenik meg.
 
+### Kiegészítő streamek állomásonként
+
+A különböző állomások mindig egyszerre, külön rögzítővel rögzítenek. Egy
+állomás saját streamjei közül is rögzíthet többet párhuzamosan, például az
+MP3 és AAC változatot vagy a fő és a tartalék szervert: fő állomás
+szerkesztésekor a „Kiegészítő stream” mezők (címke, URL, profil) adnak hozzá
+egyet, a stream-kereső találatai pedig „Hozzáadás kiegészítő streamként”
+gombot kínálnak.
+
+A kiegészítő stream külön állomássorként tárolódik (`<azonosító>-<címke>`,
+„Állomás (címke)” néven), a fő állomáshoz kapcsolva, saját rögzítővel,
+idővonallal, metaadatokkal, profillal, napi archívum-szabállyal és
+megőrzéssel. Hozzáadáskor a fő állomás szegmenshosszát, megőrzését és
+leírását veszi át. A fő állomás indítása vagy leállítása a kiegészítő
+streameket is indítja vagy leállítja (a rögzítés közben hozzáadott stream
+azonnal indul); minden stream külön is indítható és leállítható. Kiegészítő
+streamnek nem lehet kiegészítő streamje. Az állomáslista a fő állomás alatt
+mutatja őket. A különböző streamek felvételeit nem fűzzük össze és nem
+hasonlítjuk össze; az egyik stream hézagát nem töltjük ki a másikból.
+
 ### Formátumválasztás
 
 Minden indításkor és újracsatlakozáskor az ffprobe külön kapcsolaton
@@ -130,15 +150,25 @@ eredményt és a választott kódolást az állomáslista „Forrás” sora és
 `/api/stations` `source` mezője mutatja. Élő adásnál a bitráta gyakran
 nem ismert; ilyenkor a döntés óvatos (másolás, illetve alapértelmezett
 Opus-bitráta). A profil csak leállított állomáson módosítható.
+Az új állomás változatlanul másolja a streamet (az állomásűrlapon „Eredeti
+másolása (bitre azonos)”, ugyanaz, mint a `copy` profil), amíg más profilt
+nem választanak.
 
 | Profil | Mit csinál | Veszteség | Mikor ajánlott |
 | --- | --- | --- | --- |
-| `auto` (ajánlott) | Másolja a forrást; ha a kodek nem másolható (pl. MP2, AC-3, PCM), Opusra kódol a forrás bitrátájához igazítva (sztereó 32–128, mono 24–64 kbit/s, ismeretlennél 96/48), 2-nél több csatornát sztereóra kever | másolásnál nincs | általános archiválás |
+| `copy` (alapértelmezett) | Csak másol; nem másolható kodeknél hibát jelez és újrapróbál | nincs | pontosan azt archiválja, amit az adó küld |
+| `efficient` | Az MP3 forrást valós időben Opusra kódolja kb. az MP3 bitrátájának felén (sztereó 48–128, mono 24–64 kbit/s; ismeretlennél 96/48; pl. MP3 128k → Opus 64k); az AAC, Opus és Vorbis forrást másolja; a FLAC-ot Opus 128/64 kbit/s-ra, a többi nem másolható kodeket az `auto` szerint kódolja | MP3 és FLAC forrásnál van, visszafordíthatatlan | sok MP3 adó, kb. fele tárhely |
+| `lossless` | A másolható kodeket másolja; a nem másolható forrást (pl. PCM, AC-3, MP2) Opus helyett FLAC-ba kódolja | a forrás saját veszteségén túl nincs | a dekóder minden bitjének megőrzése |
+| `auto` | Másolja a forrást; ha a kodek nem másolható (pl. MP2, AC-3, PCM), Opusra kódol a forrás bitrátájához igazítva (sztereó 32–128, mono 24–64 kbit/s, ismeretlennél 96/48), 2-nél több csatornát sztereóra kever | másolásnál nincs | általános archiválás |
 | `auto-compact` | Mint az `auto`, de 160 kbit/s feletti sztereó, 96 kbit/s feletti mono vagy FLAC forrást Opus 128/64 kbit/s-ra kódol | átkódoláskor kicsi, de visszafordíthatatlan | sok állomás, kevés tárhely |
-| `copy` | Csak másol; nem másolható kodeknél hibát jelez és újrapróbál | nincs | ha a bitazonos hang kötelező |
 | `music-64/96/128` | Opus zene a megadott bitrátán, de soha nem a forrás ismert bitrátája fölött | van | méretre optimalizált zene |
 | `speech-mono-24/32` | Opus mono beszéd | van | beszédrádió, podcast |
 | `legacy` | a régi mód/kodek/bitráta beállítás változatlanul | átkódolásnál van | meglévő állomások |
+
+A részletek MP3 (192 kbit/s), Opus (192 kbit/s) vagy FLAC (veszteségmentes,
+8-as tömörítési szint) formátumban exportálhatók. A veszteségmentes felvételből
+készült FLAC részlet bitpontos kivágás; veszteséges felvételnél a dekódolt hang
+veszteségmentes másolata, nagyobb, de további generációs veszteség nélkül.
 
 Másolható kodekek és tárolók: MP3 (`.mp3`), AAC/HE-AAC (ADTS `.aac`),
 Opus (`.opus`), Vorbis (`.ogg`), FLAC (`.flac`).
@@ -152,7 +182,29 @@ FLAC-ba menteni csak a méretet növeli. Valódi veszteségmentes archívum csak
 FLAC forrás másolásával készül. Minden átkódolás újabb, visszafordíthatatlan
 veszteség; az Opus a forrásnál alacsonyabb bitrátán is gyakran hasonló
 minőséget ad, de ez műsorfüggő, és itt nem hallásvizsgálattal igazolt.
-A transzkódolás CPU-t igényel; a másolás gyakorlatilag nem.
+A transzkódolás CPU-t igényel; a másolás gyakorlatilag nem. Az `efficient`
+profil feleződő bitrátája azt az általános tapasztalatot követi, hogy az
+Opus kb. fele bitrátán éri el az MP3 minőségét; már veszteséges jelet kódol
+újra, így marad generációs veszteség, és hallásvizsgálattal nem igazoltuk.
+
+**Kódolási erőfeszítés.** Az Opus `-vbr on -application audio` beállítással
+és tömörítési szinttel (0–10), a FLAC tömörítési szinttel (0–12) készül. A
+magasabb szint több CPU-időért ugyanazon a bitrátán jobb minőséget (Opus)
+vagy kisebb fájlt (FLAC) ad; a kodeket és a bitrátát sosem változtatja. Az
+`OASA_ENCODER_EFFORT=auto` (alapértelmezés) mellett a worker induláskor
+megméri, milyen gyorsan kódol egy mag Opust 10-es szinten (20 másodperces
+szintetikus minta, naplózva), és felvétel indításakor azt a legmagasabb
+szintet választja, amelynél az összes futó rögzítő legfeljebb a CPU-magok
+negyedét használná; a FLAC ennek megfelelően 8-as, 5-ös vagy 2-es szintet
+kap. Az `OASA_ENCODER_EFFORT=0`…`10` rögzíti az Opus szintet (a FLAC
+legfeljebb 8). A választott szint az állomás „Forrás” sorában látszik, pl.
+`opus 64k (efficient re-encode of mp3 128k), level 10`. A becslés modell, nem
+a futó rögzítők mérése; az FFmpeg saját demuxolását és más terhelést nem
+tartalmazza.
+
+**FLAC szegmensek.** Az FFmpeg nem ír megbízható hosszt a FLAC szegmensekbe
+(semmit, illetve az utolsó szegmensnél a teljes futás hosszát), ezért az
+indexelő a FLAC szegmensek hosszát a hangcsomagokból méri.
 
 A szintetikus tesztek ellenőrzik a profilok döntéseit, a kimeneti kodeket,
 a beszédprofilok monó csatornáját és hogy a 128k zenei profil az adott
@@ -271,6 +323,60 @@ megjelenését igazolja a nyilvános metaadatokban. A helyi fájl nem törlődik
 Félbeszakadt, bizonytalan feltöltést nem ismétel automatikusan. Valódi
 feltöltés ezen fejlesztés során nem történt.
 
+### Napi archívum
+
+A webes felület „Napi archívum” része az állomás minden lezárult UTC-napját
+egy fájlba és egy jegyzetfájlba archiválja. Archive.org nélkül is működik; a
+feltöltés állomásonként választható többlet.
+
+- **Mikor:** egy nap a vége és egy türelmi idő letelte után kerül sorra
+  (`OASA_ARCHIVE_DAILY_GRACE`, alapértelmezés `2h`, legfeljebb `48h`), így a
+  késő szegmensek és a helyreállítás már lezárultak. Egy menetben legfeljebb
+  31 nap kerül ütemezésre a szabály „Első nap (UTC)” értékétől; a lemaradást
+  napról napra dolgozza fel.
+- **Fájl:** a nap szegmensei időrendben FLAC-ba (a rögzített hang
+  veszteségmentes kódolása) vagy változatlan kodekkel („original”) kerülnek
+  egymás után; utóbbinál a napi határokon és az átfedő szegmensek között a
+  vágás keretpontosságú, kb. ±26 ms. A FLAC felvételek mindig FLAC-on át,
+  veszteségmentesen kerülnek összefűzésre. A többféle formátumú felvételt
+  tartalmazó nap csak FLAC-ként fűzhető össze.
+- **Hézagok:** semmit nem töltünk ki csenddel; a következő rögzített rész
+  közvetlenül következik. Minden hézag szerepel UTC kezdetével és végével,
+  hosszával és a fájlbeli helyével. A felvétel nélküli nap állapota `empty`.
+- **Jegyzet és leírás:** a jegyzetfájl (`…-notes.txt`) tartalmazza a
+  lefedettséget, a fájlformátumot, a forrást és a kódolást, minden hézagot és
+  minden megfigyelt címet UTC idővel és fájlbeli helyével (a hézag alatti
+  címek „not recorded” jelölést kapnak). Az Archive.org elem HTML leírást kap
+  ugyanazzal az összefoglalóval, az első 20 hézaggal és annyi címmel, amennyi
+  8000 bájtba fér, valamint a dátumot és a „radio”, „radio recording” és az
+  állomásnév tárgyszavakat.
+- **Feltöltés:** a „Minden nap feltöltése az Archive.org-ra is (nyilvános)”
+  beállítással minden nap a **nyilvános** `ELŐTAG-ÉÉÉÉHHNN` elembe kerül, és
+  mindkét fájl ugyanazon a soron és ellenőrzésen (méret és MD5 a nyilvános
+  metaadatokban) megy át, mint a többi feltöltés. Bekapcsolásához
+  Archive.org kulcsok és jognyilatkozat kell; ezt a megerősítés idejével
+  tároljuk, és minden mentésnél újra meg kell adni, ha a feltöltés be van
+  kapcsolva.
+- **Helyi példányok:** a napi archívum a felvételeket sosem módosítja és nem
+  törli; a megőrzési szabályok továbbra is érvényesek. A megőrzés a nap
+  összeállításáig megtartja a nap felvételeit. Az összeállított napi fájlok az
+  `exports/daily/<állomás>/` könyvtárban maradnak és a webes felületről
+  letölthetők; „A napi fájlok törlése, miután az Archive.org igazolta őket”
+  beállítással mindkét fájl igazolása után törlődnek.
+- **Állapotok:** `pending`, `rendering`, `local` (kész, nincs feltöltve),
+  `uploading`, `verified`, `empty`, `failed` és `skipped`. A sikertelen, üres
+  vagy kihagyott nap újrapróbálható; a várakozó vagy sikertelen nap kihagyható.
+
+Korlátok: egy 128 kbit/s-os MP3 állomás egy napja változatlanul kb. 1,4 GB,
+FLAC-ként viszont nagyjából 8–10 GB, mert a FLAC a dekódolt 44,1 kHz-es
+sztereó hangot tárolja veszteségmentesen; veszteséges forrásnál ez többszörös
+méret minőségjavulás nélkül. Veszteséges adóknál a „Rögzített kodek,
+változatlanul” a takarékos választás; a FLAC veszteségmentes vagy
+tömörítetlen forráshoz való. Ennek megfelelően tervezze a tárhelyet és a
+feltöltési mennyiséget. Az összeállítás egyszer dekódolja a
+teljes napot. Fejlesztés közben valódi napi Archive.org feltöltés nem
+történt.
+
 ## Hibrid előtér és Telegram
 
 A felvétel, SQLite, fájlok és export-/feltöltési sorok mindig tartós,
@@ -330,6 +436,35 @@ névvel jelölt tartós kötetet ne törölje frissítéskor; meglévő adattár
 használatakor a 10001-es UID-nek írási jog kell. A képfájlt és az ideiglenes
 adattáras helyi indítást Linuxon ellenőriztük; a tartós kötet, Compose-os
 üzem és konkrét felhőszolgáltatói telepítés még nincs validálva.
+
+### Kapacitás és korlátok
+
+Az állomásrész „Kapacitás és terhelés” része mutatja, hány rögzítő fut,
+mekkora részét használják az összes CPU-magnak, mekkora a bejövő
+sávszélességük (a vizsgált forrásbitráták) és mennyit írnak másodpercenként,
+rögzítőnként és összesen, valamint a gép mért Opus-sebességét. A CPU-t minden
+FFmpeg folyamatnál a `/proc`-ból olvassuk (csak Linuxon; máshol ismeretlen);
+a kiírt mennyiség a futás hangfájljainak átlagos növekedése a rögzítés
+indulása óta, ezért a sok szerver által csatlakozáskor küldött löket miatt az
+első percekben magasabbnak látszik.
+
+Új rögzítő indítását elutasítjuk, ha valamelyik korlát betelt:
+
+- `OASA_MAX_RECORDERS`: egyszerre futó rögzítők legnagyobb száma
+  (alapértelmezés `0`, nincs korlát);
+- `OASA_MAX_RECORDER_CPU`: a futó rögzítők mért CPU-használata az összes mag
+  százalékában (alapértelmezés `80`; `0` kikapcsolja);
+- `OASA_MAX_INPUT_KBPS`: teljes bejövő sávszélesség az új állomás utoljára
+  ismert bitrátájával együtt (alapértelmezés `0`, nincs korlát).
+
+Az elutasított indítás az állomásnál látszik („Nem indult el: elérte a
+rögzítési kapacitás korlátját”), és a tartós indítási kérés 30
+másodpercenként újrapróbálja, így a kapacitás felszabadulásakor elindul. A
+futó felvételt korlát miatt sosem állítjuk le, és a futó rögzítő
+újracsatlakozását sem korlátozzuk. A CPU-érték mért, nem előrejelzett: a még
+csatlakozó rögzítők mellett induló újabb rögzítő egy ideig a korlát fölé
+viheti az összeget. A kódolási erőfeszítés (lásd formátumválasztás) ettől
+függetlenül a magok negyede alatt tartja a tervezett kódolási terhelést.
 
 ### Rögzítés haladásának figyelése
 

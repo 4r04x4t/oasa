@@ -21,13 +21,20 @@ systems or architectures has not been verified.
   [language](docs/experimental-go.md#language).
 - Authenticated station management, start/stop; automatic format selection
   based on source probing (unchanged copy when possible), a space-saving mode,
-  Opus profiles and MP3/AAC/Opus transcoding. Details and losslessness:
+  an `efficient` profile (MP3 to Opus at about half the bitrate), a `lossless`
+  profile (copy, or FLAC), Opus profiles with machine-adapted encoder effort,
+  and MP3/AAC/Opus transcoding. Details and losslessness:
   [format selection](docs/experimental-go.md#format-selection).
+- Several streams per station recorded in parallel (e.g. MP3 and AAC, or a
+  backup server), each as its own track; a capacity overview (CPU, bandwidth
+  per recorder) and limits that refuse new recorders when reached. Details:
+  [extra streams](docs/experimental-go.md#extra-streams-per-station),
+  [capacity](docs/experimental-go.md#capacity-and-limits).
 - Interruption-resistant recording: independent segments, immediate writes,
   `fsync`, and salvaging the end of a stopped or interrupted recording without
   modifying the original.
 - A timeline built from finalized segments, range requests, gap-aware
-  playback and MP3/Opus clips of up to 12 hours.
+  playback and MP3/Opus/FLAC clips of up to 12 hours.
 - ICY title changes and a historical playlist; because the separate metadata
   connection is buffered, title timing is approximate. Many stations provide
   no titles.
@@ -35,6 +42,10 @@ systems or architectures has not been verified.
   whisper.cpp or, when explicitly configured, an external OpenAI-compatible
   provider; TXT/SRT/VTT download. Details:
   [transcripts](docs/experimental-go.md#transcripts-speech-recognition).
+- Daily archive: each finished UTC day of a station as one FLAC (or
+  unchanged) file plus a notes file with every gap and title, kept locally and
+  optionally uploaded to a public Archive.org item per day with a rich
+  description. Details: [daily archive](docs/experimental-go.md#daily-archive).
 - Expiring, revocable local shares and separately approved, **public**
   Archive.org upload, with processing status tracked separately from
   acceptance.

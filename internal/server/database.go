@@ -144,6 +144,32 @@ CREATE TABLE IF NOT EXISTS go_retention_deletions (
 );
 CREATE INDEX IF NOT EXISTS idx_go_retention_pending ON go_retention_deletions(file_removed);
 CREATE INDEX IF NOT EXISTS idx_go_retention_path ON go_retention_deletions(filepath);
+CREATE TABLE IF NOT EXISTS go_daily_archive_rules (
+  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0,1)), upload INTEGER NOT NULL CHECK(upload IN (0,1)),
+  item_prefix TEXT NOT NULL DEFAULT '', format TEXT NOT NULL CHECK(format IN ('flac','original')),
+  first_day TEXT NOT NULL, delete_after_verify INTEGER NOT NULL DEFAULT 0 CHECK(delete_after_verify IN (0,1)),
+  rights_confirmed_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_daily_archive_days (
+  station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE, day TEXT NOT NULL,
+  status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', item_id TEXT NOT NULL DEFAULT '',
+  recorded_seconds REAL NOT NULL DEFAULT 0, gap_count INTEGER NOT NULL DEFAULT 0, gap_seconds REAL NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(station_id,day)
+);
+CREATE TABLE IF NOT EXISTS go_daily_archive_files (
+  id TEXT PRIMARY KEY, station_id INTEGER NOT NULL, day TEXT NOT NULL, kind TEXT NOT NULL,
+  item_id TEXT NOT NULL DEFAULT '', filename TEXT NOT NULL, path TEXT NOT NULL,
+  sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL, md5 TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  FOREIGN KEY(station_id,day) REFERENCES go_daily_archive_days(station_id,day) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS go_station_streams (
+  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+  parent_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  label TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS go_station_intents (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   desired INTEGER NOT NULL CHECK(desired IN (0,1)),

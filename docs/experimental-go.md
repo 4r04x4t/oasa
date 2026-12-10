@@ -121,6 +121,25 @@ operator must judge whether recording the found stream is lawful.
 A candidate from a server that sends an invalid header (for example a control
 character) is shown as failed.
 
+### Extra streams per station
+
+Different stations always record at the same time, each with its own
+recorder. A station can also record more than one of its own streams in
+parallel, for example its MP3 and AAC versions or a main and a backup server:
+while editing a main station, the "Extra stream" fields (label, URL, profile)
+add one, and the stream finder's results offer "Add as extra stream".
+
+An extra stream is stored as its own station row (`<slug>-<label>`, named
+"Station (label)"), linked to the main station, with its own recorder,
+timeline, metadata, profile, daily archive rule and retention. It copies the
+main station's segment length, retention and description when added. Starting
+or stopping the main station starts or stops its extra streams too (a stream
+added while the station records starts immediately); each stream can still be
+started and stopped on its own. Extra streams cannot have extra streams.
+The station list shows them under their main station. Recordings of the
+different streams are not merged or compared; a gap in one stream is not
+filled from another.
+
 ### Format selection
 
 On every start and reconnect, ffprobe probes the source over a separate
@@ -129,15 +148,25 @@ chosen encoding are shown in the "Source" row of the station list and in the
 `source` field of `/api/stations`. For live streams the bitrate is often
 unknown; in that case the decision is conservative (copy, or the default
 Opus bitrate). The profile can only be changed on a stopped station.
+A new station copies the stream unchanged ("Copy original (bit-identical)" in
+the station form, the same as the `copy` profile) until another profile is
+chosen.
 
 | Profile | What it does | Loss | When recommended |
 | --- | --- | --- | --- |
-| `auto` (recommended) | Copies the source; if the codec cannot be copied (e.g. MP2, AC-3, PCM), encodes to Opus matched to the source bitrate (stereo 32–128, mono 24–64 kbit/s, 96/48 when unknown), downmixes more than 2 channels to stereo | none when copying | general archiving |
+| `copy` (default) | Only copies; with a non-copyable codec it reports an error and retries | none | archiving exactly what the station sends |
+| `efficient` | Encodes MP3 sources to Opus in real time at about half the MP3 bitrate (stereo 48–128, mono 24–64 kbit/s; 96/48 when unknown; e.g. MP3 128k → Opus 64k); copies AAC, Opus and Vorbis; encodes FLAC to Opus 128/64 kbit/s and other non-copyable codecs like `auto` | yes for MP3 and FLAC sources, irreversible | many MP3 stations, saving about half the space |
+| `lossless` | Copies copyable codecs; encodes non-copyable sources (e.g. PCM, AC-3, MP2) to FLAC instead of Opus | none beyond the source's own | keeping every bit the decoder produces |
+| `auto` | Copies the source; if the codec cannot be copied (e.g. MP2, AC-3, PCM), encodes to Opus matched to the source bitrate (stereo 32–128, mono 24–64 kbit/s, 96/48 when unknown), downmixes more than 2 channels to stereo | none when copying | general archiving |
 | `auto-compact` | Like `auto`, but encodes stereo sources above 160 kbit/s, mono sources above 96 kbit/s, or FLAC sources to Opus 128/64 kbit/s | small when transcoding, but irreversible | many stations, little storage |
-| `copy` | Only copies; with a non-copyable codec it reports an error and retries | none | when bit-identical audio is mandatory |
 | `music-64/96/128` | Opus music at the given bitrate, but never above the source's known bitrate | yes | size-optimized music |
 | `speech-mono-24/32` | Opus mono speech | yes | talk radio, podcasts |
 | `legacy` | the old mode/codec/bitrate setting, unchanged | yes when transcoding | existing stations |
+
+Clips can be exported as MP3 (192 kbit/s), Opus (192 kbit/s) or FLAC
+(lossless, compression level 8). FLAC clips are bit-exact cuts of lossless
+recordings; of a lossy recording they are a lossless copy of the decoded
+audio, larger but without a further generation loss.
 
 Copyable codecs and containers: MP3 (`.mp3`), AAC/HE-AAC (ADTS `.aac`),
 Opus (`.opus`), Vorbis (`.ogg`), FLAC (`.flac`).
@@ -152,7 +181,28 @@ archive is produced only by copying a FLAC source. Every transcode is a
 further, irreversible loss; Opus often gives similar quality even at a lower
 bitrate than the source, but this depends on the program material and has
 not been verified here by listening tests.
-Transcoding requires CPU; copying practically does not.
+Transcoding requires CPU; copying practically does not. The `efficient`
+profile's halved bitrate follows the common rule that Opus reaches MP3's
+quality at roughly half the bitrate; it re-encodes an already lossy signal,
+so some generation loss remains, and it was not verified by listening tests.
+
+**Encoder effort.** Opus is encoded with `-vbr on -application audio` and a
+compression level (0–10); FLAC with a compression level (0–12). A higher level
+gives better quality at the same bitrate (Opus) or smaller files (FLAC) for
+more CPU time; it never changes the codec or bitrate. With
+`OASA_ENCODER_EFFORT=auto` (default) the worker measures at startup how fast
+one core encodes Opus at level 10 (a 20-second synthetic sample, logged), and
+when a recording starts it chooses the highest level at which all running
+recorders would use at most a quarter of the CPU cores; FLAC uses level 8, 5
+or 2 accordingly. `OASA_ENCODER_EFFORT=0`…`10` fixes the Opus level (FLAC at
+most 8). The chosen level is shown in the station's "Source" row, e.g.
+`opus 64k (efficient re-encode of mp3 128k), level 10`. The estimate is a
+model, not a measurement of the running recorders; FFmpeg's own demuxing and
+other load are not included.
+
+**FLAC segments.** FFmpeg writes no reliable duration into FLAC segments
+(none, or for the last segment the length of the whole run), so the indexer
+measures FLAC segments from their audio packets.
 
 The synthetic tests check the profiles' decisions, the output codec, the mono
 channel of the speech profiles, and that the 128k music profile produces a
@@ -279,6 +329,56 @@ matching size and MD5 appeared in the public metadata. The local file is not
 deleted. An interrupted, uncertain upload is not retried automatically. No
 real upload was performed during this development.
 
+### Daily archive
+
+The "Daily archive" section of the web interface archives each finished UTC
+day of a station as one file plus a notes file. It works without Archive.org;
+uploading is an extra, per-station choice.
+
+- **When:** a day is processed once it has ended and a grace period has passed
+  (`OASA_ARCHIVE_DAILY_GRACE`, default `2h`, at most `48h`), so late segments
+  and recovery are complete. At most 31 days are scheduled per pass, from the
+  rule's "First day (UTC)" on; a backlog is worked through day by day.
+- **File:** the day's segments are joined in time order into FLAC (lossless
+  encoding of the recorded audio) or the recorded codec unchanged ("original";
+  cuts at day boundaries and between overlapping segments are then at frame
+  boundaries, about ±26 ms). FLAC recordings are always joined losslessly via
+  FLAC. A day whose recordings use more than one format can only be joined
+  as FLAC.
+- **Gaps:** nothing is filled with silence; the next recorded part follows
+  directly. Every gap is listed with its UTC start and end, its length and the
+  position in the file where it falls. A day without any recording is marked
+  `empty`.
+- **Notes and description:** the notes file (`…-notes.txt`) lists coverage,
+  file format, source and encoding, every gap and every observed title with
+  its UTC time and position in the file (titles during a gap are marked "not
+  recorded"). The Archive.org item gets an HTML description with the same
+  summary, the first 20 gaps and as many titles as fit in 8000 bytes, the date
+  and the subjects "radio", "radio recording" and the station name.
+- **Upload:** with "Also upload each day to Archive.org (public)", each day
+  becomes the **public** item `PREFIX-YYYYMMDD` and both files are uploaded
+  through the same queue and verification (size and MD5 in the public
+  metadata) as other uploads. Enabling it requires Archive.org keys and a
+  rights confirmation, which is stored with the time of confirmation and has
+  to be given again whenever the rule is saved with uploads on.
+- **Local copies:** recordings are never changed or deleted by the daily
+  archive; normal retention still applies. Retention keeps a day's recordings
+  until the day has been rendered. The rendered day files stay in
+  `exports/daily/<station>/` and can be downloaded from the web interface;
+  with "Delete the day files after Archive.org has verified them" they are
+  removed once both are verified.
+- **States:** `pending`, `rendering`, `local` (rendered, not uploaded),
+  `uploading`, `verified`, `empty`, `failed` and `skipped`. Failed, empty or
+  skipped days can be retried; pending or failed days can be skipped.
+
+Limitations: a day of a 128 kbit/s MP3 station is about 1.4 GB unchanged, but
+roughly 8–10 GB as FLAC, because FLAC stores the decoded 44.1 kHz stereo audio
+losslessly; for a lossy source that is several times larger and adds no
+quality. "Recorded codec, unchanged" is the economical choice for lossy
+stations; FLAC suits lossless or uncompressed sources. Plan storage and upload
+volume accordingly. Rendering decodes the whole day once. No real Archive.org
+upload of a day was made during development.
+
 ## Hybrid frontend and Telegram
 
 Recording, SQLite, files and the export/upload queues always belong on a
@@ -340,6 +440,35 @@ using an existing data store, UID 10001 needs write access. The image and a
 local start with a temporary data store were checked on Linux; the
 persistent volume, Compose-based operation and any specific cloud provider
 deployment have not been validated yet.
+
+### Capacity and limits
+
+The "Capacity and load" part of the station section shows how many recorders
+run, the CPU share of all cores they use, their incoming bandwidth (the probed
+source bitrates) and what they write per second, per recorder and in total,
+plus the measured Opus speed of the machine. CPU is read from `/proc` for each
+FFmpeg process (Linux only; elsewhere it is shown as unknown); the written
+rate is the average growth of the run's audio files since the capture
+started, so the burst many servers send on connect makes it read high for
+the first minutes.
+
+A new recorder start is refused when a limit is reached:
+
+- `OASA_MAX_RECORDERS`: most recorders at the same time (default `0`, no
+  limit);
+- `OASA_MAX_RECORDER_CPU`: measured CPU of the running recorders as a
+  percentage of all cores (default `80`; `0` disables it);
+- `OASA_MAX_INPUT_KBPS`: total incoming bandwidth including the new
+  station's last known bitrate (default `0`, no limit).
+
+A refused start is shown on the station ("Not started: the recorder capacity
+limit is reached") and retried every 30 seconds through its durable start
+request, so it starts once capacity is free. Running recordings are never
+stopped because of a limit, and reconnects of a running recorder are not
+limited. The CPU figure is measured, not predicted: a recorder that starts
+while others are still connecting can push the total above the limit for a
+while. The encoder effort (see format selection) separately keeps planned
+encoder load below a quarter of the cores.
 
 ### Monitoring recording progress
 

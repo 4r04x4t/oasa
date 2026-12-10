@@ -70,8 +70,39 @@ func recordIntent(ctx context.Context, exec sqlExecer, id int64, desired bool) e
 	return nil
 }
 
+// setRecordingIntent starts or stops a station together with its extra
+// streams, in one transaction.
 func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool) error {
-	return recordIntent(ctx, s.DB, id, desired)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := recordIntent(ctx, tx, id, desired); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT station_id FROM go_station_streams WHERE parent_id=?`, id)
+	if err != nil {
+		return err
+	}
+	var streams []int64
+	for rows.Next() {
+		var stream int64
+		if err := rows.Scan(&stream); err != nil {
+			rows.Close()
+			return err
+		}
+		streams = append(streams, stream)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, stream := range streams {
+		if err := recordIntent(ctx, tx, stream, desired); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +162,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch parts[1] {
+	case "streams":
+		s.addStream(w, r, id)
+		return
 	case "settings":
 		var request stationSettings
 		if decodeJSON(w, r, &request) != nil || !request.valid() {

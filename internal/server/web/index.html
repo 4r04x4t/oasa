@@ -55,8 +55,15 @@
             <small>Directory search sends the name you enter to radio-browser.info and rcast.net. Only a few seconds of each candidate are read to check it; nothing is recorded or saved. Whether recording a stream is lawful is for you to judge.</small>
             <div id="finder-results" aria-live="polite"></div>
           </div>
+          <div id="extra-stream" class="wide grid" hidden>
+            <div><label for="extra-label">Extra stream label</label><input id="extra-label" maxlength="40" placeholder="AAC 128k"></div>
+            <div class="wide"><label for="extra-url">Extra stream URL</label><input id="extra-url" maxlength="2048" autocomplete="off"></div>
+            <div><label for="extra-profile">Extra stream profile</label><select id="extra-profile"></select></div>
+            <div><button id="extra-add" type="button">Add extra stream</button></div>
+            <small class="wide">An extra stream (e.g. another format or a backup server of this station) is recorded in parallel as its own track with its own timeline, and starts and stops with this station.</small>
+          </div>
           <div class="wide"><label for="station-description">Description</label><input id="station-description" name="description" maxlength="2000"></div>
-          <div><label for="station-mode">Recording</label><select id="station-mode" name="mode"><option value="bypass">Copy original</option><option value="transcode">Transcode</option></select></div>
+          <div><label for="station-mode">Recording</label><select id="station-mode" name="mode"><option value="bypass">Copy original (bit-identical)</option><option value="transcode">Transcode</option></select></div>
           <div><label for="station-codec">Transcode format</label><select id="station-codec" name="transcode_codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="aac">AAC</option></select></div>
           <div><label for="station-bitrate">Bit rate</label><input id="station-bitrate" name="bitrate" value="96k" required pattern="[0-9]{2,3}k"></div>
           <div><label for="segment-minutes">Segment length (minutes)</label><input id="segment-minutes" name="segment_minutes" type="number" min="1" max="60" value="5" required></div>
@@ -66,6 +73,16 @@
           <div class="wide"><button>Save station</button> <button id="station-cancel" type="button">New station</button></div>
         </form>
         <p>Changes take effect the next time recording starts; the profile can override the custom codec settings.</p>
+      </details>
+      <details id="capacity-details">
+        <summary>Capacity and load</summary>
+        <p id="capacity-summary"></p>
+        <div class="table-wrap">
+          <table><caption>Running recorders</caption>
+            <thead><tr><th scope="col">Station</th><th scope="col">Status</th><th scope="col">Encoding</th><th scope="col">CPU (100% = one core)</th><th scope="col">Incoming</th><th scope="col">Written</th></tr></thead>
+            <tbody id="capacity-rows"></tbody>
+          </table>
+        </div>
       </details>
       <details id="retention-details">
         <summary>Retention and storage</summary>
@@ -114,7 +131,7 @@
         <div><label for="clip-start">Start (UTC)</label><input id="clip-start" name="start" type="datetime-local" step="0.001" required></div>
         <div><label for="clip-end">End (UTC)</label><input id="clip-end" name="end" type="datetime-local" step="0.001" required></div>
         <div><label for="clip-title">Title</label><input id="clip-title" name="title" maxlength="256"></div>
-        <div><label for="clip-format">Format</label><select id="clip-format" name="format"><option value="mp3">MP3</option><option value="opus">Opus</option></select></div>
+        <div><label for="clip-format">Format</label><select id="clip-format" name="format"><option value="mp3">MP3</option><option value="opus">Opus</option><option value="flac">FLAC (lossless)</option></select></div>
         <div class="wide"><button>Create clip</button></div>
       </form>
       <div class="table-wrap">
@@ -140,6 +157,30 @@
         <table><caption>Transcripts</caption>
           <thead><tr><th scope="col">Range (UTC)</th><th scope="col">Engine</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
           <tbody id="transcript-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section aria-labelledby="daily-heading">
+      <h2 id="daily-heading">Daily archive</h2>
+      <p>Each finished UTC day of a station is joined into one file with a notes file listing gaps and titles. Gaps are not filled. Recordings are never changed or deleted by this.</p>
+      <p id="daily-state"></p>
+      <form id="daily-form" class="grid">
+        <div><label for="daily-station">Station</label><select id="daily-station"></select></div>
+        <div><label for="daily-format">Format</label><select id="daily-format"><option value="flac">FLAC (lossless)</option><option value="original">Recorded codec, unchanged</option></select><small>FLAC of a lossy stream is several times larger than the original and adds no quality.</small></div>
+        <div><label for="daily-first">First day (UTC)</label><input id="daily-first" type="date" required></div>
+        <div><input id="daily-enabled" type="checkbox"><label for="daily-enabled">Archive each finished day</label></div>
+        <div class="wide"><input id="daily-upload" type="checkbox"><label for="daily-upload">Also upload each day to Archive.org (public)</label></div>
+        <div id="daily-upload-fields" class="wide grid" hidden>
+          <div><label for="daily-prefix">Archive.org item prefix</label><input id="daily-prefix" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}"><small>Each day becomes the item PREFIX-YYYYMMDD.</small></div>
+          <div><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after Archive.org has verified them (recordings are kept)</label></div>
+          <div class="wide"><input id="daily-rights" type="checkbox"><label for="daily-rights">I confirm that I have the right to publish this station's recordings publicly.</label></div>
+        </div>
+        <div class="wide"><button>Save daily archive settings</button></div>
+      </form>
+      <div class="table-wrap">
+        <table><caption>Archived days</caption>
+          <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Station</th><th scope="col">Recorded</th><th scope="col">Status</th><th scope="col">Files and actions</th></tr></thead>
+          <tbody id="daily-rows"></tbody>
         </table>
       </div>
     </section>

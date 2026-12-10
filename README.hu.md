@@ -21,19 +21,32 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   [nyelv](docs/experimental-go.hu.md#nyelv).
 - Hitelesített állomáskezelés, indítás/leállítás; automatikus formátumválasztás
   forrásvizsgálattal (változatlan másolat, ha lehet), helytakarékos mód,
-  Opus profilok és MP3/AAC/Opus átkódolás. Részletek és veszteségmentesség:
+  `efficient` profil (MP3-ból Opus kb. fele bitrátán), `lossless` profil
+  (másolat vagy FLAC), a géphez igazított kódolási erőfeszítésű Opus profilok
+  és MP3/AAC/Opus átkódolás. Részletek és veszteségmentesség:
   [formátumválasztás](docs/experimental-go.hu.md#formátumválasztás).
+- Állomásonként több stream párhuzamos rögzítése (pl. MP3 és AAC, vagy
+  tartalék szerver), mindegyik külön sávként; kapacitásáttekintés (CPU,
+  sávszélesség rögzítőnként) és korlátok, amelyek betelésekor új rögzítő nem
+  indul. Részletek:
+  [kiegészítő streamek](docs/experimental-go.hu.md#kiegészítő-streamek-állomásonként),
+  [kapacitás](docs/experimental-go.hu.md#kapacitás-és-korlátok).
 - Megszakításálló rögzítés: önálló szegmensek, azonnali kiírás, `fsync`, és a
   leállított vagy megszakadt felvétel végének mentése az eredeti módosítása
   nélkül.
 - Lezárt szegmensekből álló idővonal, tartománykérések, hézagokat tiszteletben
-  tartó visszajátszás és legfeljebb 12 órás MP3/Opus részletek.
+  tartó visszajátszás és legfeljebb 12 órás MP3/Opus/FLAC részletek.
 - ICY címváltozások és történeti műsorlista; a külön metadata-kapcsolat
   pufferelése miatt a címek időzítése hozzávetőleges. Sok adó nem ad címet.
 - Kísérleti, kérésre készülő átirat (legfeljebb 4 órás tartomány) helyi
   whisper.cpp-vel, vagy kifejezett beállítással külső OpenAI-kompatibilis
   szolgáltatóval; TXT/SRT/VTT letöltés. Részletek:
   [átirat](docs/experimental-go.hu.md#átirat-beszédfelismerés).
+- Napi archívum: az állomás minden lezárult UTC-napja egy FLAC (vagy
+  változatlan) fájlban és egy minden hézagot és címet felsoroló jegyzetfájlban,
+  helyben megőrizve, és kérésre naponként nyilvános Archive.org elembe
+  feltöltve, részletes leírással. Részletek:
+  [napi archívum](docs/experimental-go.hu.md#napi-archívum).
 - Lejáró, visszavonható helyi megosztások és külön jóváhagyott, **nyilvános**
   Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
 - Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot
