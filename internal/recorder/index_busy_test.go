@@ -39,14 +39,14 @@ func TestLiveIndexingSkipsWhenSlotsAreBusy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	start := time.Now()
-	if err := indexManifest(archive.WithoutIndexWait(ctx), db, root, 1, dir, "ffprobe", seen); err != nil {
+	if err := indexManifest(archive.WithoutIndexWait(ctx), db, root, 1, dir, "ffprobe", seen, nil); err != nil {
 		t.Fatalf("busy pass: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second || len(seen.done) != 0 || count(t, db, "SELECT count(*) FROM segments") != 0 {
 		t.Fatalf("busy pass waited %s or indexed %v", elapsed, seen.done)
 	}
 	hold()
-	if err := indexManifest(archive.WithoutIndexWait(ctx), db, root, 1, dir, "ffprobe", seen); err != nil {
+	if err := indexManifest(archive.WithoutIndexWait(ctx), db, root, 1, dir, "ffprobe", seen, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, db, "SELECT count(*) FROM segments"); n != 2 {

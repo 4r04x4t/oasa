@@ -1244,6 +1244,25 @@ segment of a run, which FFmpeg lists from 0 even when its first packet is
 later (an Ogg stream joined in the middle of a chain), is placed at the end
 of its span.
 
+**FLAC segments are rewritten as standalone files.** One FFmpeg encoder
+runs for the whole run, so the segments it closes are not independent files:
+STREAMINFO holds total_samples 0 and no MD5 (in the last segment of the run,
+the whole run's count and MD5), and the frame numbers continue from file to
+file, so ffprobe showed a start time of minutes or hours and no duration,
+players showed the wrong length, and `flac -t` reported an MD5 mismatch for
+the last file. When a finished FLAC segment is indexed (also the last one of
+a stopped run, which salvage indexes), the recorder first decodes and
+encodes it again into a temporary file at the same FLAC level (lossless; the
+frame numbers restart at 0 and the encoder writes the segment's own
+total_samples and MD5), checks it with ffprobe (a duration, a start time of
+0, the same audio length) and, when the reference `flac` tool is installed,
+with `flac -t`, and only then renames it over the original. The index, the
+upload fingerprint and the tags are computed afterwards. If the rewrite
+fails, the original stays and is indexed as before, with a log line. A file
+the index already knows is never rewritten, so uploaded and verified files
+keep their checksums; segments recorded before this version keep FFmpeg's
+headers (their lengths are still measured from the packets).
+
 **FLAC sources are re-encoded losslessly, not copied.** FLAC radio is
 broadcast as chained Ogg FLAC: a new chain, with its own headers and frame
 numbers starting at 0, at every title change. FLAC frames carry their frame

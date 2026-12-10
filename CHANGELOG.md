@@ -1054,6 +1054,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- FLAC segments are rewritten as standalone files when they are indexed.
+  FFmpeg's segment muxer shares one encoder over the run, so every segment
+  but the last had STREAMINFO total_samples 0 and no MD5, the last one had
+  the whole run's count and MD5 (`flac -t` reported an MD5 mismatch), and
+  the frame numbers continued across the files (ffprobe showed a start time
+  of minutes or hours and no duration; players showed the wrong length). A
+  finished segment is now decoded and encoded again losslessly at the same
+  FLAC level into a temporary file, verified with ffprobe (duration, start
+  time 0, same audio length) and, when installed, `flac -t`, and then renamed
+  over the original before the index, the upload fingerprint and the tags are
+  computed; the original stays when the rewrite fails. Files the index
+  already knows (uploaded, verified) are never rewritten.
 - Deleting a day's files on Archive.org sent the IA-S3 `DELETE`s back to
   back, with no `check_limit` and none of the upload pacing. They now go
   through the upload queue's gate: one per pass, each after `check_limit`

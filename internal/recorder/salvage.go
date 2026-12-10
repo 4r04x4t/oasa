@@ -122,6 +122,7 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 		Salvaged []string `json:"salvaged"`
 		Skipped  string   `json:"skipped,omitempty"`
 	}{Version: 1}
+	finalizer := &segmentFinalizer{ffmpeg: ffmpeg}
 	var failures []error
 	anchor, err := readAnchor(dir)
 	switch {
@@ -167,6 +168,7 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 				last = end
 				continue
 			}
+			finalizer.finalize(ctx, db, ffprobe, path)
 			if err := indexSalvaged(ctx, db, root, stationID, path, anchor.UTC.Add(start), end-start, manifestStart(row), ffprobe,
 				"closed after the last media checkpoint"); err != nil {
 				failures = append(failures, segmentFailure(ctx, db, stationID, path, anchor.UTC.Add(start), anchor.UTC.Add(end), err, nil))
@@ -194,6 +196,7 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 					failures = append(failures, err)
 				}
 				if len(failures) == 0 && !removed[filepath.Base(target)] {
+					finalizer.finalize(ctx, db, ffprobe, target)
 					duration, err := probeDuration(ctx, ffprobe, target)
 					if err == nil {
 						err = indexSalvaged(ctx, db, root, stationID, target, anchor.UTC.Add(last), duration, false, ffprobe,

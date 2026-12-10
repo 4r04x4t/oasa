@@ -464,7 +464,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		err := retryLocked(delays, func() error {
 			indexCtx, cancel := context.WithTimeout(base, 30*time.Second)
 			defer cancel()
-			return indexManifest(indexCtx, w.DB, root, station.ID, dir, w.ffprobe(), indexed)
+			return indexManifest(indexCtx, w.DB, root, station.ID, dir, w.ffprobe(), indexed, w.finalizer(encoding))
 		})
 		if err != nil {
 			w.logf("station %d indexing finalized segments: %v", station.ID, err)

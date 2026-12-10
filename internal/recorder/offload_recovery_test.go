@@ -31,7 +31,7 @@ func TestRecoverySkipsOffloadedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := indexManifest(ctx, db, root, 1, dir, "ffprobe", nil); err != nil {
+	if err := indexManifest(ctx, db, root, 1, dir, "ffprobe", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := salvageRun(ctx, db, root, 1, dir, "ffmpeg", "ffprobe"); err != nil {

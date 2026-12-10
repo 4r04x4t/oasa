@@ -39,7 +39,7 @@ func (w *Worker) Recover(ctx context.Context, station Station) error {
 			return err
 		}
 		if entry.IsDir() && path != dir && strings.HasPrefix(entry.Name(), "run-") {
-			if err := indexManifest(ctx, w.DB, root, station.ID, path, w.ffprobe(), nil); err != nil {
+			if err := indexManifest(ctx, w.DB, root, station.ID, path, w.ffprobe(), nil, w.finalizer(nil)); err != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
 			}
 			if err := salvageRun(ctx, w.DB, root, station.ID, path, w.ffmpeg(), w.ffprobe()); err != nil {

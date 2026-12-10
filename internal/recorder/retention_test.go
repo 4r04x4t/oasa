@@ -28,7 +28,7 @@ func TestIndexManifestSkipsRetentionDeletedFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "segments.csv"), []byte(list), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil); err != nil {
+	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	// Segment 0 is fully deleted; segment 1's file removal was interrupted.
@@ -46,7 +46,7 @@ func TestIndexManifestSkipsRetentionDeletedFiles(t *testing.T) {
 			}
 		}
 	}
-	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil); err != nil {
+	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil, nil); err != nil {
 		t.Fatalf("recovery reported retention-deleted files: %v", err)
 	}
 	if n := count(t, db, "SELECT count(*) FROM segments"); n != 1 {
@@ -56,7 +56,7 @@ func TestIndexManifestSkipsRetentionDeletedFiles(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM go_retention_deletions`); err != nil {
 		t.Fatal(err)
 	}
-	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil); err == nil {
+	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil, nil); err == nil {
 		t.Fatal("missing file without a retention record was not reported")
 	}
 }

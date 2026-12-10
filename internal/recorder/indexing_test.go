@@ -67,7 +67,7 @@ func TestUnindexableSegmentBacksOffAndIsMarked(t *testing.T) {
 	state.now = func() time.Time { return clock }
 	// Ten minutes of the recorder's one-second ticks.
 	for tick := 0; tick < 600; tick++ {
-		_ = indexManifest(context.Background(), db, root, 1, dir, probe, state)
+		_ = indexManifest(context.Background(), db, root, 1, dir, probe, state, nil)
 		clock = clock.Add(time.Second)
 	}
 	if n := count(t, db, "SELECT count(*) FROM segments WHERE status='completed'"); n != 1 {
@@ -87,7 +87,7 @@ func TestUnindexableSegmentBacksOffAndIsMarked(t *testing.T) {
 		t.Fatalf("attempts=%d reason=%q start=%s", attempts, reason, start)
 	}
 	before := calls()
-	if err := indexManifest(context.Background(), db, root, 1, dir, probe, nil); err != nil {
+	if err := indexManifest(context.Background(), db, root, 1, dir, probe, nil, nil); err != nil {
 		t.Fatalf("recovery reported a segment already given up: %v", err)
 	}
 	if calls() != before {
@@ -157,12 +157,12 @@ func TestFinalIndexRetriesLockedDatabase(t *testing.T) {
 	state := newIndexState()
 	state.force = true
 	// One attempt fails with the lock …
-	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", state); err == nil || !transient(err) {
+	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", state, nil); err == nil || !transient(err) {
 		t.Fatalf("expected a lock error, got %v", err)
 	}
 	// … the retried final pass succeeds once the lock is released.
 	err = retryLocked(finalRetryDelays, func() error {
-		return indexManifest(context.Background(), db, root, 1, dir, "ffprobe", state)
+		return indexManifest(context.Background(), db, root, 1, dir, "ffprobe", state, nil)
 	})
 	<-released
 	if err != nil {
@@ -289,18 +289,18 @@ func TestBrokenProbeDoesNotGiveUpAGoodSegment(t *testing.T) {
 	clock := anchor
 	state.now = func() time.Time { return clock }
 	for tick := 0; tick < 200; tick++ {
-		_ = indexManifest(context.Background(), db, root, 1, dir, probes[tick%len(probes)], state)
+		_ = indexManifest(context.Background(), db, root, 1, dir, probes[tick%len(probes)], state, nil)
 		clock = clock.Add(time.Second)
 	}
 	// The forced final pass still tries it.
 	state.force = true
-	if err := indexManifest(context.Background(), db, root, 1, dir, probes[0], state); err == nil {
+	if err := indexManifest(context.Background(), db, root, 1, dir, probes[0], state, nil); err == nil {
 		t.Fatal("the forced final pass reported nothing: the segment was skipped as given up")
 	}
 	if n := count(t, db, "SELECT count(*) FROM go_unindexable_segments WHERE attempts>0"); n != 0 {
 		t.Fatalf("%d segments recorded as unindexable because ffprobe was broken", n)
 	}
-	if err := indexManifest(context.Background(), db, root, 1, dir, real, state); err != nil {
+	if err := indexManifest(context.Background(), db, root, 1, dir, real, state, nil); err != nil {
 		t.Fatalf("final pass with a working ffprobe: %v", err)
 	}
 	if n := count(t, db, "SELECT count(*) FROM segments WHERE status='completed'"); n != 1 {

@@ -1319,6 +1319,26 @@ nyúlik rá a teljes fesztávra, a futás első szegmensét pedig – amelyet az
 FFmpeg akkor is 0-tól listáz, ha az első csomagja később kezdődik (láncolt
 Ogg-folyam közepére csatlakozva) – a fesztávja végéhez igazítja.
 
+**A FLAC szegmensek önálló fájlként íródnak újra.** A teljes futást egy
+FFmpeg-kódoló végzi, ezért az általa lezárt szegmensek nem független fájlok:
+a STREAMINFO-ban a total_samples 0 és nincs MD5 (a futás utolsó szegmensében
+pedig a teljes futás mintaszáma és MD5-je áll), a keretszámok pedig fájlról
+fájlra folytatódnak, így az ffprobe perces vagy órás kezdőidőt és hossz
+nélküli fájlt mutatott, a lejátszók rossz hosszt jeleztek, a `flac -t` pedig
+az utolsó fájlnál MD5-eltérést. Egy kész FLAC szegmens indexelésekor (a
+leállított futás utolsó, a mentés által indexelt szegmensénél is) a rögzítő
+először ugyanazon a FLAC-szinten újra dekódolja és kódolja egy ideiglenes
+fájlba (veszteségmentesen; a keretszámok 0-tól indulnak, és a kódoló a
+szegmens saját total_samples és MD5 értékét írja), ffprobe-bal ellenőrzi
+(van hossza, 0-nál kezdődik, ugyanannyi hangot tartalmaz), telepített
+referencia `flac` eszköz esetén `flac -t`-vel is, és csak ezután nevezi át az
+eredeti helyére. Az index, a feltöltési ujjlenyomat és a címkék ezután
+számolódnak. Ha az újraírás nem sikerül, az eredeti marad, és a korábbi módon
+indexelődik, naplósorral. Az index által már ismert fájl sosem íródik újra,
+így a feltöltött és ellenőrzött fájlok ellenőrzőösszege változatlan; az e
+verzió előtt rögzített szegmensek megtartják az FFmpeg fejléceit (hosszukat
+továbbra is a csomagokból méri).
+
 **A FLAC forrásokat veszteségmentesen újrakódolja, nem másolja.** A FLAC
 rádiók láncolt Ogg FLAC-ként sugároznak: minden számváltáskor új lánc indul,
 saját fejlécekkel és 0-tól induló keretszámokkal. A FLAC keretek magukban

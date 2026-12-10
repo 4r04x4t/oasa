@@ -201,7 +201,7 @@ func syncFile(path string) error {
 // absence of a durable anchor no UTC timestamp is invented. state carries the
 // run's progress and retry backoff; nil (recovery) tries every segment once,
 // except those already given up as unindexable.
-func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64, dir, ffprobe string, state *indexState) error {
+func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64, dir, ffprobe string, state *indexState, finalizer *segmentFinalizer) error {
 	anchor, err := readAnchor(dir)
 	if err != nil {
 		return err
@@ -230,6 +230,9 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 			continue
 		}
 		start := anchor.UTC.Add(startOffset)
+		// A FLAC segment becomes a standalone file first, so its duration,
+		// size and modification time are indexed afterwards.
+		finalizer.finalize(ctx, db, ffprobe, path)
 		err := syncFile(path)
 		if err == nil {
 			err = archive.IndexManifestSegment(ctx, db, root, stationID, path, start, duration, manifestStart(row), ffprobe)

@@ -162,8 +162,10 @@ func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64
 	if ext := strings.ToLower(filepath.Ext(path)); ext == ".flac" || ext == ".aac" || strings.TrimSpace(string(output)) == "N/A" {
 		// FFmpeg's segment muxer writes no total sample count into FLAC
 		// segments, or, for the last segment of a run, the count since the run
-		// started; raw ADTS AAC (including HE-AAC) has no length at all and
-		// ffprobe only estimates it from the bit rate. Measure the packets.
+		// started (the recorder now rewrites its segments as standalone files,
+		// but older recordings keep these headers); raw ADTS AAC (including
+		// HE-AAC) has no length at all and ffprobe only estimates it from the
+		// bit rate. Measure the packets.
 		seconds, err = packetDuration(ctx, ffprobe, path)
 		if err != nil && !errors.Is(err, ErrUnreadableMedia) {
 			return 0, false, err
