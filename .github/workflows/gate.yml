@@ -1,0 +1,63 @@
+name: Go gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CGO_ENABLED: "1"
+      TMPDIR: ${{ github.workspace }}/.tmp
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare temporary storage
+        run: mkdir -p "$TMPDIR"
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg gcc nodejs
+      - name: Check formatting
+        run: |
+          files=$(gofmt -l ./cmd ./internal)
+          if [[ -n "$files" ]]; then
+            printf '%s\n' "$files"
+            exit 1
+          fi
+      - name: Build and vet
+        run: |
+          go build ./...
+          go vet ./...
+      - name: Test
+        run: go test -timeout 45m ./...
+      - name: Test and build with FTS5
+        run: |
+          go test -timeout 45m -tags sqlite_fts5 ./internal/server/...
+          go build -tags sqlite_fts5 ./...
+      - name: Check JavaScript syntax
+        run: |
+          for f in internal/server/web/*.js; do
+            node --check "$f"
+          done
+      - name: Test races
+        run: go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./internal/telegram/...
