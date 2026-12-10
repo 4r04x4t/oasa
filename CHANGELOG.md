@@ -460,6 +460,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Title logging (tracks):
+  - An ICY title ending in a backslash (`StreamTitle='C:\';StreamUrl='';`)
+    keeps its backslash; the quote before the next key always closes the
+    value. A NUL inside an ICY block no longer cuts the title there: only the
+    trailing padding is cut, and NULs and control characters inside are
+    removed.
+  - A database that cannot be written no longer ends the title connection:
+    titles keep going to the text file and the retry queue, the coverage row
+    is created at a later checkpoint, and a failed link, address or merge
+    update is logged (once a minute) instead of dropping the connection.
+  - A cleared title ends the previous track in every source, not only ICY:
+    empty ID3 title frames (in-band and in HLS segments), an HLS
+    `EXT-X-DATERANGE` with an empty `X-TITLE` or `X-ARTIST`, and a new Ogg
+    chain without `TITLE`/`ARTIST`.
+  - A stream that cannot carry titles is retried every 10 minutes instead
+    of being re-opened every 30 seconds.
+  - Every line of the title text file is fsynced within 10 seconds even when
+    nothing follows it; after a failed write (a full disk) the file is
+    reopened and the torn line closed. Metadata log lines never show URL
+    credentials.
+  - Track exports are named `<slug>-<YYYY-MM-DD or all>-tracks.<ext>`
+    instead of `tracks.<ext>`, accept `format=tracklist|timestamps` (with a
+    `date`, the day's title log) and `bom=1`, and the TXT export cleans
+    control characters and tabs of older rows.
 - Recording no longer fails on servers that send a burst of buffered audio
   when a listener connects (most Icecast servers, e.g. SomaFM). The first
   progress reports arrived mid-burst, so the media clock ran ahead of the

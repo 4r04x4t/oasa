@@ -130,10 +130,13 @@ func (s *ID3Scanner) emit(tag []byte, onTag func(map[string]string)) {
 
 // id3Observation turns the frames of an in-band tag into an observation:
 // TPE1 and TIT2 are the artist and title, WXXX the stream URL. Tags without
-// a title or artist (timestamps, ad markers) give false.
+// a title or artist frame (timestamps, ad markers) give false; a tag whose
+// title and artist frames are empty is a "no title" observation, which ends
+// the previous track.
 func id3Observation(frames map[string]string) (Observation, bool) {
-	artist, title := frames["TPE1"], frames["TIT2"]
-	if artist == "" && title == "" {
+	artist, hasArtist := frames["TPE1"]
+	title, hasTitle := frames["TIT2"]
+	if !hasArtist && !hasTitle {
 		return Observation{}, false
 	}
 	return Observation{Artist: artist, Title: title, StreamURL: frames["WXXX"], Source: "id3"}, true

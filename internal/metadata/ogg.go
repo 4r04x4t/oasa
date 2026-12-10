@@ -38,7 +38,8 @@ type OggComments struct {
 }
 
 // ReadOgg reads Ogg pages until the reader ends and calls onComments with
-// the comments of every logical stream that has a TITLE or ARTIST.
+// the TITLE and ARTIST comments of every logical stream; both are empty
+// for a stream (a chain) without them, which ends the previous title.
 func ReadOgg(r io.Reader, onComments func(OggComments) error) error {
 	br, ok := r.(*bufio.Reader)
 	if !ok {
@@ -185,9 +186,11 @@ func (s *oggStream) packet(p []byte, onComments func(OggComments) error) error {
 	}
 	s.done = true
 	found, ok := parseVorbisComments(comments)
-	if !ok || found.Artist == "" && found.Title == "" {
+	if !ok {
 		return nil
 	}
+	// A new chain without TITLE or ARTIST (a jingle, an ad) is reported
+	// with both empty: a "no title" entry that ends the previous track.
 	return onComments(found)
 }
 

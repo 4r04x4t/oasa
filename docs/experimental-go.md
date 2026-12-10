@@ -689,8 +689,14 @@ rather than repeating it. One writer per station appends each line with a
 single write to an `O_APPEND` file kept open and rotated at midnight UTC;
 lines are fsynced within 10 seconds and on stop. After a crash a torn last
 line is closed with a line break; files are never truncated. A database
-error never loses the text line (the row is retried), and a full disk never
-blocks the database (it is logged once a minute).
+error never loses the text line (the row is retried), and the title
+connection keeps running while the database cannot be written. A full disk
+never blocks the database (it is logged once a minute); after a failed write
+the file is reopened and the torn line closed. A title cleared by the source
+(an empty ICY `StreamTitle`, empty ID3 title frames, an HLS `EXT-X-DATERANGE`
+with an empty `X-TITLE`, a new Ogg chain without `TITLE`/`ARTIST`) ends the
+previous track. A stream that cannot carry titles is retried every 10
+minutes.
 
 The state of a titles-only station is `tracking`, its list row has a "Titles
 only" badge, and Start/Stop, autostart, Telegram `/start_recording` and
@@ -707,7 +713,9 @@ format (default: the station's choice) and `bom=1` adds a UTF-8 byte order
 mark for Windows Notepad. It works for every logged-in user and for
 recording stations too. The Archive section links both formats for the
 chosen day, and Telegram has `/metalog ID DATE [tracklist|timestamps]`.
-Track exports (`/api/timeshift/tracks/export`) also accept `format=json`; all
+Track exports (`/api/timeshift/tracks/export`) also accept `format=json`, and
+`format=tracklist|timestamps` with a `date` (the same title log); they are
+named `<slug>-<YYYY-MM-DD or all>-tracks.<ext>` and take `bom=1` too. All
 exports and the timeline give each title its end from the next change, never
 beyond the verified metadata coverage.
 

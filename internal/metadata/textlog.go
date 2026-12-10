@@ -140,6 +140,7 @@ type TextLog struct {
 	open    *LogEntry
 	dirty   bool
 	synced  time.Time
+	timer   *time.Timer
 }
 
 var textLogs = struct {
@@ -206,13 +207,39 @@ func (l *TextLog) Append(e LogEntry) error {
 		return nil
 	}
 	if _, err := l.file.Write([]byte(line + "\n")); err != nil {
+		// A failed write may have left part of the line (a full disk): the
+		// file is closed, and the next line reopens it and ends the torn
+		// line first.
+		l.stopTimerLocked()
+		_ = l.file.Close()
+		l.file, l.day = nil, ""
 		return err
 	}
 	l.dirty = true
 	if time.Since(l.synced) >= syncInterval {
 		return l.syncLocked()
 	}
+	// No line waits longer than 10 seconds for its fsync, even when no
+	// other line or checkpoint follows.
+	if l.timer == nil {
+		l.timer = time.AfterFunc(syncInterval-time.Since(l.synced), func() {
+			l.mu.Lock()
+			l.timer = nil
+			err := l.syncLocked()
+			l.mu.Unlock()
+			if err != nil {
+				logLimited("title log "+l.dir, "title log: "+err.Error())
+			}
+		})
+	}
 	return nil
+}
+
+func (l *TextLog) stopTimerLocked() {
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
 }
 
 // Sync fsyncs written lines when force is set or 10 seconds have passed
@@ -253,6 +280,7 @@ func (l *TextLog) closeFile() error {
 	if l.file == nil {
 		return nil
 	}
+	l.stopTimerLocked()
 	err := errors.Join(l.syncLocked(), l.file.Close())
 	l.file, l.day = nil, ""
 	return err

@@ -33,7 +33,8 @@ type MediaPlaylist struct {
 	Encrypted bool
 	Variants  []Variant
 	// DateRanges are the EXT-X-DATERANGE entries that carry a title
-	// (X-TITLE and/or X-ARTIST), at most 100.
+	// (X-TITLE and/or X-ARTIST; both empty when the title is cleared), at
+	// most 100.
 	DateRanges []DateRange
 }
 
@@ -76,6 +77,17 @@ func attribute(list, name string) string {
 		}
 	}
 	return ""
+}
+
+// hasAttribute reports whether list names the attribute, even with an empty
+// value.
+func hasAttribute(list, name string) bool {
+	for _, part := range splitAttributes(list) {
+		if key, _, ok := strings.Cut(part, "="); ok && strings.EqualFold(strings.TrimSpace(key), name) {
+			return true
+		}
+	}
+	return false
 }
 
 func splitAttributes(list string) []string {
@@ -129,7 +141,10 @@ func ParsePlaylist(base *url.URL, body []byte) (MediaPlaylist, error) {
 				r.Title = DecodeText([]byte(attribute(list, "X-COM-TITLE")))
 			}
 			r.Start, _ = time.Parse(time.RFC3339Nano, attribute(list, "START-DATE"))
-			if r.ID != "" && len(r.ID) <= 256 && (r.Artist != "" || r.Title != "") && len(p.DateRanges) < 100 {
+			// A range whose X-TITLE or X-ARTIST is present but empty clears the
+			// title: a "no title" entry that ends the previous track.
+			named := r.Artist != "" || r.Title != "" || hasAttribute(list, "X-TITLE") || hasAttribute(list, "X-ARTIST")
+			if r.ID != "" && len(r.ID) <= 256 && named && len(p.DateRanges) < 100 {
 				p.DateRanges = append(p.DateRanges, r)
 			}
 		case line == "#EXT-X-ENDLIST":
@@ -330,20 +345,9 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 		return err
 	}
 	continuityStart := time.Now().UTC()
-	result, err := t.DB.ExecContext(ctx, `INSERT INTO go_metadata_coverage(station_id,start_epoch,end_epoch) VALUES(?,?,?)`,
-		t.Station, epochOf(continuityStart), epochOf(continuityStart))
-	if err != nil {
-		return errors.New("metadata coverage persistence failed")
-	}
-	coverageID, err := result.LastInsertId()
-	if err != nil {
-		return errors.New("metadata coverage persistence failed")
-	}
-	if t.Observer != nil {
-		if err := t.Observer.Begin(ctx, coverageID, continuityStart); err != nil {
-			return errors.New("metadata persistence failed")
-		}
-	}
+	// A database error does not end the connection (see coverageRow).
+	coverage := &coverageRow{db: t.DB, station: t.Station, start: continuityStart, observer: t.Observer}
+	coverage.begin(ctx)
 	t.status("connected", nil)
 	// Only the newest segment of the first playlist is read; older ones
 	// were played before the tracker started.
@@ -409,7 +413,11 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 				} else if artist != "" {
 					raw = artist
 				}
-				if t.Observer != nil && raw != "" {
+				_, hasArtist := frames["TPE1"]
+				_, hasTitle := frames["TIT2"]
+				// Empty title frames are a "no title" entry that ends the
+				// previous track, as in every other source.
+				if t.Observer != nil && (hasArtist || hasTitle) {
 					track, _, err := t.Observer.Observe(ctx, Observation{At: seen, Artist: artist, Title: title,
 						StreamURL: frames["WXXX"], Source: SourceHLS})
 					if err != nil {
@@ -426,7 +434,7 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 				}
 			}
 			if t.Frame != "" && t.OnFrame != nil {
-				if value, ok := frames[t.Frame]; ok && (!haveFrame || value != lastFrame) {
+				if value, ok := frames[t.Frame]; ok && (value != "" || !emptyTitleFrame(t.Frame)) && (!haveFrame || value != lastFrame) {
 					if err := t.OnFrame(seen, value); err != nil {
 						return err
 					}
@@ -437,9 +445,7 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 		if t.Observer != nil {
 			t.Observer.Checkpoint(ctx)
 		}
-		if _, err := t.DB.ExecContext(ctx, "UPDATE go_metadata_coverage SET end_epoch=? WHERE id=?", epochOf(time.Now().UTC()), coverageID); err != nil {
-			return errors.New("metadata coverage persistence failed")
-		}
+		coverage.touch(ctx, time.Now().UTC())
 		if p.Ended {
 			return errors.New("the playlist ended")
 		}
@@ -479,4 +485,10 @@ func (t *HLSTracker) fetchMedia(ctx context.Context, media string) (MediaPlaylis
 		err = ErrEncrypted
 	}
 	return p, final, err
+}
+
+// emptyTitleFrame reports whether frame is one ParseID3 keeps when empty
+// (as a "no title" mark); such empty values are not frame changes.
+func emptyTitleFrame(frame string) bool {
+	return frame == "TIT2" || frame == "TPE1" || frame == "TALB"
 }

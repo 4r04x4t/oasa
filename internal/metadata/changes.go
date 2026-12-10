@@ -121,16 +121,21 @@ type Observer struct {
 
 // Begin starts a connection whose coverage row is coverageID: the latest
 // stored entry of the station is loaded, so a reconnect does not store the
-// still-playing title again.
+// still-playing title again. coverageID may be 0 while the database is
+// failing (see SetCoverage). When the database cannot be read, the entries
+// kept in memory stay, Begin returns the error, and the connection can go
+// on: titles still reach the text log and the retry queue.
 func (o *Observer) Begin(ctx context.Context, coverageID int64, connected time.Time) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.coverageID, o.connected = coverageID, connected.UTC()
 	o.retryLocked(ctx)
 	if len(o.pending) > 0 {
-		return nil // the in-memory entries are newer than the database
+		// The in-memory entries are newer than the database; they belong
+		// to the previous connection now.
+		o.endConnectionLocked()
+		return nil
 	}
-	o.prev, o.last = nil, nil
 	var c change
 	var epoch float64
 	var noTitle int
@@ -138,14 +143,33 @@ func (o *Observer) Begin(ctx context.Context, coverageID int64, connected time.T
 		FROM metadata_logs WHERE station_id=? ORDER BY timestamp_epoch DESC,id DESC LIMIT 1`, o.Station).
 		Scan(&c.id, &c.raw, &c.artist, &c.title, &epoch, &noTitle, &c.streamURL)
 	if errors.Is(err, sql.ErrNoRows) {
+		o.prev, o.last = nil, nil
 		return nil
 	}
 	if err != nil {
+		o.endConnectionLocked()
 		return err
 	}
 	c.at, c.noTitle = epochTime(epoch), noTitle != 0 || c.raw == ""
-	o.last = &c
+	o.prev, o.last = nil, &c
 	return nil
+}
+
+// endConnectionLocked keeps the latest in-memory entry for comparison but
+// marks it as one of an earlier connection.
+func (o *Observer) endConnectionLocked() {
+	o.prev = nil
+	if o.last != nil {
+		o.last.current = false
+	}
+}
+
+// SetCoverage sets the coverage row of the connection when it could only
+// be created after Begin (the database was failing at connect time).
+func (o *Observer) SetCoverage(coverageID int64) {
+	o.mu.Lock()
+	o.coverageID = coverageID
+	o.mu.Unlock()
 }
 
 func epochTime(epoch float64) time.Time {
@@ -198,15 +222,19 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 	if last != nil && last.noTitle == noTitle && last.raw == raw {
 		if !last.current && !noTitle && last.id > 0 && o.coverageID > 0 {
 			if _, err := o.DB.ExecContext(ctx, `UPDATE go_metadata_coverage SET carried_id=? WHERE id=?`, last.id, o.coverageID); err != nil {
-				return last.track(), false, err
+				// Only the coverage link is lost; the title stays current.
+				LogLimited(o.Station, "title storage", err)
 			}
 		}
 		last.current = true
-		if streamURL != "" && streamURL != last.streamURL && last.id > 0 {
+		if streamURL != "" && streamURL != last.streamURL && last.id == 0 {
+			last.streamURL = streamURL // still queued: stored with the row
+		} else if streamURL != "" && streamURL != last.streamURL {
 			if _, err := o.DB.ExecContext(ctx, `UPDATE metadata_logs SET stream_url=? WHERE id=?`, streamURL, last.id); err != nil {
-				return last.track(), false, err
+				LogLimited(o.Station, "title storage", err)
+			} else {
+				last.streamURL = streamURL
 			}
-			last.streamURL = streamURL
 		}
 		return last.track(), false, nil
 	}
@@ -272,7 +300,9 @@ func (o *Observer) mergeSong(ctx context.Context, last *change, raw string, swap
 	if last.id > 0 {
 		if _, err := o.DB.ExecContext(ctx, `UPDATE metadata_logs SET raw_text=?,artist=?,title=? WHERE id=?`,
 			updated.raw, updated.artist, updated.title, last.id); err != nil {
-			return last.track(), false, err
+			// The stored version stays; the merge is not worth a lost title.
+			LogLimited(o.Station, "title storage", err)
+			return last.track(), false, nil
 		}
 	}
 	*last = updated
@@ -393,8 +423,13 @@ var limited = struct {
 
 // LogLimited logs a metadata problem of a station at most once a minute per
 // station and topic. Errors passed here must not contain addresses.
+// As a safeguard, credentials in any URL in the line are removed.
 func LogLimited(station int64, topic string, err error) {
-	key := fmt.Sprintf("%d %s", station, topic)
+	logLimited(fmt.Sprintf("%d %s", station, topic), fmt.Sprintf("station %d metadata: %s: %v", station, topic, err))
+}
+
+// logLimited logs line at most once a minute per key.
+func logLimited(key, line string) {
 	limited.Lock()
 	now := time.Now()
 	if last, ok := limited.last[key]; ok && now.Sub(last) < time.Minute {
@@ -406,5 +441,12 @@ func LogLimited(station int64, topic string, err error) {
 	}
 	limited.last[key] = now
 	limited.Unlock()
-	log.Printf("station %d metadata: %s: %v", station, topic, err)
+	log.Print(redactCredentials(line))
+}
+
+var urlCredentials = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^/?#@\s]*@`)
+
+// redactCredentials removes the user information of URLs in s.
+func redactCredentials(s string) string {
+	return urlCredentials.ReplaceAllString(s, "$1")
 }

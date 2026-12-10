@@ -722,9 +722,14 @@ megjegyzéssel kezdődik a még szóló címről, ami folytatja, nem ismétli az
 nyitva tartott, éjfélkor (UTC) váltott `O_APPEND` fájlba; a sorok 10
 másodpercen belül és leállításkor fsync-et kapnak. Összeomlás után a
 megszakadt utolsó sort sortörés zárja le; a fájlok sosem rövidülnek. Az
-adatbázishiba sosem veszíti el a szöveges sort (a sor újra próbálkozik), a
-megtelt lemez pedig sosem akasztja meg az adatbázist (percenként egyszer
-naplózódik).
+adatbázishiba sosem veszíti el a szöveges sort (a sor újra próbálkozik), és a
+címkapcsolat akkor is fut, ha az adatbázis nem írható. A megtelt lemez sosem
+akasztja meg az adatbázist (percenként egyszer naplózódik); sikertelen írás
+után a fájl újra megnyílik, és a megszakadt sort sortörés zárja le. A forrás
+által törölt cím (üres ICY `StreamTitle`, üres ID3-címkeret, üres `X-TITLE`
+értékű HLS `EXT-X-DATERANGE`, `TITLE`/`ARTIST` nélküli új Ogg-lánc) lezárja
+az előző számot. A címet hordozni nem képes adást a program 10 percenként
+próbálja újra.
 
 A csak címeket gyűjtő állomás állapota `tracking`, a listában „Csak címeket,
 hangot nem” jelölést kap, és az indítás/leállítás, az automatikus indítás, a
@@ -743,7 +748,10 @@ UTF-8 bájtsorrend-jelet tesz elé a Windows Jegyzettömbhöz. Minden
 bejelentkezett felhasználó használhatja, rögzítő állomásokra is. Az Archívum
 rész a választott naphoz mindkét formátumot linkeli, a Telegramon pedig
 `/metalog ID DÁTUM [tracklist|timestamps]` van. A műsorlista-export
-(`/api/timeshift/tracks/export`) `format=json` értéket is elfogad; minden
+(`/api/timeshift/tracks/export`) `format=json` értéket, valamint `date`
+mellett `format=tracklist|timestamps` értéket (ugyanazt a címnaplót) is
+elfogad; a fájlnév `<slug>-<ÉÉÉÉ-HH-NN vagy all>-tracks.<kiterjesztés>`, és a
+`bom=1` itt is működik. Minden
 export és az idővonal megadja a címek végét a következő változásból, de sosem
 az igazolt metaadat-lefedettségen túl.
 

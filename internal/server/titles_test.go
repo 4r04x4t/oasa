@@ -357,3 +357,36 @@ func TestSegmentTitlesCoverChangesInsideSegments(t *testing.T) {
 		t.Fatalf("second segment %v", second)
 	}
 }
+
+// The track export names files <slug>-<day>-<format>, adds a BOM only on
+// ?bom=1, serves the tracklist and timestamps formats of the title log, and
+// writes one line per title even for older rows with control characters.
+func TestTrackExportNamesFormatsAndCleansOldRows(t *testing.T) {
+	s := titleFixture(t)
+	if _, err := s.DB.Exec(`INSERT INTO metadata_logs(station_id,raw_text,timestamp,timestamp_epoch,created_at)
+		VALUES(1,?,'2026-12-10T08:30:00Z',?,'x')`, "Old\tRow\r\nWith\x00Controls", epochSeconds(time.Date(2026, 12, 10, 8, 30, 0, 0, time.UTC))); err != nil {
+		t.Fatal(err)
+	}
+	w := getRaw(t, s, "/api/timeshift/tracks/export?station_id=1&date=2026-12-10&format=txt")
+	if w.Header().Get("Content-Disposition") != `attachment; filename=test-2026-12-10-tracks.txt` ||
+		strings.HasPrefix(w.Body.String(), "\xef\xbb\xbf") || !strings.Contains(w.Body.String(), " Old Row  WithControls\n") {
+		t.Fatalf("txt %v\n%q", w.Header(), w.Body)
+	}
+	w = getRaw(t, s, "/api/timeshift/tracks/export?station_id=1&format=csv&bom=1")
+	if w.Header().Get("Content-Disposition") != `attachment; filename=test-all-tracks.csv` || !strings.HasPrefix(w.Body.String(), "\xef\xbb\xbftimestamp,") {
+		t.Fatalf("csv %v\n%q", w.Header(), w.Body)
+	}
+	w = getRaw(t, s, "/api/timeshift/tracks/export?station_id=1&date=2026-12-10&format=tracklist&bom=1")
+	if w.Code != http.StatusOK || w.Header().Get("Content-Disposition") != `attachment; filename=test-2026-12-10-tracklist.txt` ||
+		w.Header().Get("Content-Type") != "text/plain; charset=utf-8" || !strings.HasPrefix(w.Body.String(), "\xef\xbb\xbf# OASA title log") ||
+		!strings.HasSuffix(w.Body.String(), "Artist - Title\nOther - Song\nOld Row  WithControls\n") {
+		t.Fatalf("tracklist %d %v\n%q", w.Code, w.Header(), w.Body)
+	}
+	w = getRaw(t, s, "/api/timeshift/tracks/export?station_id=1&date=2026-12-10&format=timestamps")
+	if !strings.Contains(w.Body.String(), "2026-12-10T08:18:00Z\t-\n") || !strings.Contains(w.Header().Get("Content-Disposition"), "test-2026-12-10-timestamps.txt") {
+		t.Fatalf("timestamps %v\n%s", w.Header(), w.Body)
+	}
+	if w := getRaw(t, s, "/api/timeshift/tracks/export?station_id=1&format=tracklist"); w.Code != http.StatusBadRequest {
+		t.Fatalf("tracklist without a day: %d", w.Code)
+	}
+}
