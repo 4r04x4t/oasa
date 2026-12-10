@@ -38,6 +38,10 @@ systems or architectures has not been verified.
   station time with its UTC offset, while daily archive days stay UTC; the
   location goes into notes and Archive.org metadata. Details:
   [station time zone and location](docs/experimental-go.md#station-time-zone-and-location).
+- Optional track play statistics per station (off by default): top tracks and
+  artists, rotation gaps, plays by hour, CSV/JSON export and Telegram
+  `/top` and `/plays`. Details:
+  [track statistics](docs/experimental-go.md#track-statistics).
 - Interruption-resistant recording: independent segments, immediate writes,
   `fsync`, and salvaging the end of a stopped or interrupted recording without
   modifying the original.

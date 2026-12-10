@@ -129,3 +129,8 @@ tr.observer-group th { padding-top: 1rem; }
 tr.observer-offline { opacity: .65; }
 .observer-actions select { width: auto; max-width: 14rem; }
 .observer-mounts-list { padding-left: 1.25rem; }
+.stats-hours { margin: 1rem 0; }
+.stats-hours svg { width: 100%; height: auto; max-width: 48rem; display: block; }
+.stats-hours .bar { fill: #3a6fb0; fill: light-dark(#3a6fb0, #8ab4ec); }
+.stats-hours text { fill: currentColor; font-size: 10px; }
+#stats-custom { grid-column: 1 / -1; }

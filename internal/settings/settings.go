@@ -133,6 +133,8 @@ var Definitions = []Definition{
 		Help: "JSON list of stations created or updated at every start, with their daily Archive.org archiving; for containers without lasting storage. See the operator guide."},
 	{Key: "OASA_BACKEND_SECRET", Group: "Hybrid frontend", Label: "Frontend-to-worker secret", Kind: Secret, Sensitive: true,
 		Help: "At least 32 characters; enables the stateless frontend (oasa-frontend, also as a serverless container) in front of this worker. Requires secure cookies."},
+	{Key: "OASA_TRACK_STATS", Group: "Track statistics", Label: "Track play statistics", Kind: Bool, Default: "false",
+		Help: "Counts how often each track is played, from the stored titles, for the stations where it is also switched on. Off: nothing is computed."},
 }
 
 // Find returns the definition of key.

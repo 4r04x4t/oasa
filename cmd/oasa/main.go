@@ -178,6 +178,10 @@ func settingsFrom(get func(string) string) (config, error) {
 	if c.streamFinderPrivate, err = envBool(get, "OASA_STREAM_FINDER_ALLOW_PRIVATE", false); err != nil {
 		return c, err
 	}
+	// track-stats: read at request time; only validated here.
+	if _, err = envBool(get, "OASA_TRACK_STATS", false); err != nil {
+		return c, err
+	}
 	if c.streamDirectories, err = directories(get("OASA_STREAM_DIRECTORIES")); err != nil {
 		return c, err
 	}
