@@ -62,3 +62,60 @@ func TestProcessSample(t *testing.T) {
 		t.Fatalf("output rate %d", kbps)
 	}
 }
+
+// The incoming rate of a copied stream is measured from the bytes written
+// over the last minute, so a FLAC stream without a probed bit rate shows a
+// rate; a transcoded stream keeps the probed rate, because its received
+// bytes are not observable.
+func TestMeasuredInputRate(t *testing.T) {
+	start := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var p processSample
+	if p.measuredKbps() != 0 {
+		t.Fatal("no reports: the rate must be unknown")
+	}
+	// 16 kB a second (128 kbit/s) for 4 seconds: too short.
+	for i := 0; i <= 4; i++ {
+		p.record(int64(i)*16000, start.Add(time.Duration(i)*time.Second))
+	}
+	if p.measuredKbps() != 0 {
+		t.Fatalf("4 s of reports measured %d kbit/s", p.measuredKbps())
+	}
+	// Then a burst-free minute at 100 kB a second (800 kbit/s, FLAC-like).
+	for i := 5; i <= 120; i++ {
+		p.record(64000+int64(i-4)*100000, start.Add(time.Duration(i)*time.Second))
+	}
+	if kbps := p.measuredKbps(); kbps != 800 {
+		t.Fatalf("steady 800 kbit/s measured as %d; window %d samples", kbps, len(p.progress))
+	}
+	if n := len(p.progress); n < 60 || n > 62 {
+		t.Fatalf("the window keeps %d samples", n)
+	}
+	// A new capture counts from zero: the window restarts.
+	p.record(1000, start.Add(121*time.Second))
+	if len(p.progress) != 1 || p.measuredKbps() != 0 {
+		t.Fatalf("after a restart: %d samples, %d kbit/s", len(p.progress), p.measuredKbps())
+	}
+
+	now := start.Add(2 * time.Minute)
+	m := &Manager{runs: map[int64]*runningStation{}}
+	for id, decision := range map[int64]string{1: flacRecode, 2: "opus 64k", 3: "copy"} {
+		run := &runningStation{done: make(chan struct{}), status: Status{State: "recording", Decision: decision}}
+		if id == 2 {
+			run.status.Source = &SourceInfo{Codec: "mp3", BitRate: 128000}
+		}
+		for i := 0; i <= 10; i++ {
+			run.proc.record(int64(i)*100000, now.Add(time.Duration(i-10)*time.Second))
+		}
+		m.runs[id] = run
+	}
+	rates := map[int64]int64{}
+	for _, u := range m.usageLocked(now) {
+		rates[u.StationID] = u.InputKbps
+	}
+	if rates[1] != 800 || rates[3] != 800 {
+		t.Fatalf("copied streams: %v", rates)
+	}
+	if rates[2] != 128 {
+		t.Fatalf("a transcoded stream keeps the probed rate: %v", rates)
+	}
+}

@@ -126,7 +126,7 @@ func (m *Manager) countProgress(id int64, run *runningStation, written int64, no
 		// A new capture started counting from zero.
 		delta = written
 	}
-	if run.status.Decision != "" && run.status.Decision != "copy" && run.status.Source != nil && run.status.Source.BitRate > 0 &&
+	if !writtenIsReceived(run.status.Decision) && run.status.Source != nil && run.status.Source.BitRate > 0 &&
 		!run.lastOutAt.IsZero() && written >= run.lastOut {
 		delta = int64(float64(run.status.Source.BitRate) / 8 * now.Sub(run.lastOutAt).Seconds())
 	}
@@ -275,6 +275,7 @@ func (m *Manager) Start(id int64) error {
 				run.proc.outFirst, run.proc.outFirstT = bytes, now
 			}
 			run.proc.outLast, run.proc.outLastT = bytes, now
+			run.proc.record(bytes, now)
 			m.countProgress(id, run, bytes, now)
 		}
 		m.mu.Unlock()
@@ -580,6 +581,14 @@ func (m *Manager) usageLocked(now time.Time) []Usage {
 			CPUPercent: run.proc.sample(now), OutputKbps: run.proc.outputKbps()}
 		if run.status.Source != nil && run.status.Source.BitRate > 0 {
 			u.InputKbps = run.status.Source.BitRate / 1000
+		}
+		if writtenIsReceived(run.status.Decision) {
+			// The bytes written over the last minute are the bytes received;
+			// a FLAC stream, whose probed bit rate is unknown, gets a rate
+			// this way. Before five seconds of reports the probed rate stays.
+			if kbps := run.proc.measuredKbps(); kbps > 0 {
+				u.InputKbps = kbps
+			}
 		}
 		if run.bytes != nil {
 			// A metadata-only station: the measured stream bandwidth; the

@@ -2929,8 +2929,13 @@ adattáras helyi indítást Linuxon ellenőriztük; a tartós kötet, Compose-os
 
 Az állomásrész „Kapacitás és terhelés” része mutatja, hány rögzítő fut,
 mekkora részét használják az összes CPU-magnak, mekkora a bejövő
-sávszélességük (a vizsgált forrásbitráták) és mennyit írnak másodpercenként,
-rögzítőnként és összesen, valamint a gép mért Opus-sebességét. A CPU-t minden
+sávszélességük és mennyit írnak másodpercenként, rögzítőnként és összesen,
+valamint a gép mért Opus-sebességét. A változatlanul másolt (és a
+veszteségmentesen FLAC-ba újrakódolt FLAC) adatfolyam bejövő sebességét az
+utolsó percben kiírt bájtokból mérjük, így az ismeretlen vizsgált bitrátájú
+FLAC adatfolyam is néhány másodperc után mutat értéket; az átkódolt
+adatfolyamnál a vizsgált forrásbitráta látszik, mert a forrást az FFmpeg maga
+olvassa, a fogadott bájtok nem figyelhetők meg. A CPU-t minden
 FFmpeg folyamatnál a `/proc`-ból olvassuk (csak Linuxon; máshol ismeretlen);
 a kiírt mennyiség a futás hangfájljainak átlagos növekedése a rögzítés
 indulása óta, ezért a sok szerver által csatlakozáskor küldött löket miatt az

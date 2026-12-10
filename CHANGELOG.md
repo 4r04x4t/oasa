@@ -1084,6 +1084,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `/backups` is admin-only, like `GET /api/backups`: the last backup time
     and size and the last failure text were shown to every allowed Telegram
     user.
+- The capacity panel measures the incoming rate of a copied stream (and of
+  FLAC re-encoded losslessly) from the bytes written over the last minute, so
+  a FLAC recorder, whose probed bit rate is unknown, no longer shows "–" as
+  incoming; the measured rate also counts toward `OASA_MAX_INPUT_KBPS`. A
+  transcoded stream keeps its probed source bit rate.
 - The Search section lists the stations as soon as they are loaded. Before,
   for up to ten seconds after a page load (for example after switching the
   language, which reloads the page) the station list showed "All stations"

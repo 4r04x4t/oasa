@@ -2775,9 +2775,13 @@ deployment have not been validated yet.
 ### Capacity and limits
 
 The "Capacity and load" part of the station section shows how many recorders
-run, the CPU share of all cores they use, their incoming bandwidth (the probed
-source bitrates) and what they write per second, per recorder and in total,
-plus the measured Opus speed of the machine. CPU is read from `/proc` for each
+run, the CPU share of all cores they use, their incoming bandwidth and what
+they write per second, per recorder and in total, plus the measured Opus speed
+of the machine. The incoming rate of a copied stream (and of FLAC re-encoded
+losslessly to FLAC) is measured from the bytes written over the last minute,
+so a FLAC stream, whose probed bit rate is unknown, shows a rate after a few
+seconds; a transcoded stream shows its probed source bit rate, because FFmpeg
+reads the source itself and the received bytes are not observable. CPU is read from `/proc` for each
 FFmpeg process (Linux only; elsewhere it is shown as unknown); the written
 rate is the average growth of the run's audio files since the capture
 started, so the burst many servers send on connect makes it read high for
