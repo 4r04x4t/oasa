@@ -41,10 +41,14 @@ type Options struct {
 	MinLength time.Duration
 	// Ignore are case-insensitive regular expressions matched against the
 	// raw text (after NFC); a match excludes the entry.
-	// The list is the station's title ignore list (title_ignore), shared
-	// with the recorder, which also marks matching rows as ignored.
+	// This is the statistics' own list (track_stats_ignore).
 	Ignore []string
 	ignore []*regexp.Regexp
+	// TitleIgnore is the station's title ignore list (title_ignore), read
+	// only: the recorder marks matching rows as ignored when they are
+	// stored, and the statistics also leave out older rows that match it.
+	// Patterns that do not compile are skipped, never an error.
+	TitleIgnore []string
 	// Order is the station's title order (title_order), used to split rows
 	// stored without an artist/title split.
 	Order string
@@ -92,12 +96,23 @@ func (o *Options) Prepare() error {
 	for _, p := range patterns {
 		o.ignore = append(o.ignore, regexp.MustCompile("(?i)"+p))
 	}
+	var titles []string
+	for _, p := range o.TitleIgnore {
+		if p = strings.TrimSpace(p); p == "" || len(titles) == MaxIgnorePatterns {
+			continue
+		}
+		if re, err := regexp.Compile("(?i)" + p); err == nil {
+			titles = append(titles, p)
+			o.ignore = append(o.ignore, re)
+		}
+	}
+	o.TitleIgnore = titles
 	return nil
 }
 
 // hash identifies the options in cached days.
 func (o Options) hash() string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("v%s|%s|%t|%d|%q|%s", version, unicodeVersion, o.StripQualifiers, o.MinLength/time.Second, o.Ignore, o.Order)))
+	sum := sha256.Sum256([]byte(fmt.Sprintf("v%s|%s|%t|%d|%q|%q|%s", version, unicodeVersion, o.StripQualifiers, o.MinLength/time.Second, o.Ignore, o.TitleIgnore, o.Order)))
 	return hex.EncodeToString(sum[:8])
 }
 

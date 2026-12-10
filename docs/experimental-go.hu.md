@@ -959,8 +959,12 @@ az állapotoldalon nincs cím (a csatolási pontnak nincs, hiányzik az oldalró
 vagy az oldal nem olvasható), a streamből olvassa a címeket, a hangot érkezéskor
 eldobva, amíg az állapotoldalon újra van cím. Kikapcsolt `OASA_OBSERVER`
 mellett, vagy amíg a csatolási pont szervere le van tiltva, az ilyen állomás
-indulásától a streamet olvassa; a címforrás vagy a szerver módosítása az
-állomás következő indulásakor lép életbe. Valódi Icecast-szervereken még nem
+indulásától a streamet olvassa, és ugyanígy az is, amelyik akkor indul, amikor
+az állapotoldalon nincs cím, vagy a szerver legutóbbi lekérdezése sikertelen
+volt. A futó állomás azonnal a streamre vált, ha a szerverét letiltják vagy
+eltávolítják, a csatolási pont kapcsolatát megszüntetik, vagy a címforrás
+„stream” lesz, és a következő kapott állapotoldali címmel tér vissza az
+állapotoldal címeihez. Valódi Icecast-szervereken még nem
 volt kipróbálva.
 
 A stream-cím kereső az Icecast vagy SHOUTcast által kiszolgált jelöltnél
@@ -1136,11 +1140,12 @@ A lejátszások számlálása:
 - Az üres és a „no title” bejegyzések lezárják az előző műsorszámot, és nem
   számítanak. A lejátszás a tárolt hossza végén is véget ér (például a
   címkapcsolat kimaradásánál).
-- A kizárási lista az állomás címkizárási listája (`title_ignore`); a
-  statisztika panel és az állomás űrlapja ugyanazt a listát szerkeszti. A
-  kizártként tárolt címek sosem számítanak. Egy korábbi fejlesztői változat
-  statisztikája által mentett lista az adatbázis megnyitásakor egyszer
-  beleolvad. A lista (legfeljebb 20, egyenként legfeljebb 200 karakteres
+- A statisztikának saját kizárási listája van (`track_stats_ignore`), amelyet
+  csak a statisztika panel szerkeszt, és amely megmarad, amikor az
+  `OASA_STATIONS` egy deklarált állomás címbeállításait visszaállítja. Az
+  állomás címkizárási listájára (`title_ignore`) illeszkedő vagy kizártként
+  tárolt címek szintén sosem számítanak. A statisztika listája (legfeljebb 20,
+  egyenként legfeljebb 200 karakteres
   reguláris kifejezés, soronként egy) kiszűri az állomásazonosítókat, a
   jingle-öket, a reklámokat vagy a híreket. A kifejezések RE2 szerintiek
   (lineáris idejűek), és a nyers címre illeszkednek a kis- és nagybetűk

@@ -205,10 +205,16 @@ func (s *Server) observerAPI(w http.ResponseWriter, r *http.Request, user User) 
 	case len(parts) == 2 && parts[0] == "servers" && r.Method == http.MethodPost:
 		s.saveObservedServer(w, r, id)
 	case len(parts) == 2 && parts[0] == "servers" && r.Method == http.MethodDelete:
-		if err := observer.DeleteServer(r.Context(), s.DB, id); err != nil {
+		// Read before the links go with the server.
+		stopped, err := observer.StatusLinkEvents(r.Context(), s.DB, id, nil, s.clock())
+		if err == nil {
+			err = observer.DeleteServer(r.Context(), s.DB, id)
+		}
+		if err != nil {
 			observerFailure(w, err, "The server cannot be removed")
 			return
 		}
+		s.statusTitlesStopped(r.Context(), stopped)
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "removed"})
 	case len(parts) == 3 && parts[0] == "servers" && parts[2] == "poll" && r.Method == http.MethodPost:
 		if _, err := observer.GetServer(r.Context(), s.DB, id); err != nil {
@@ -297,6 +303,14 @@ func (s *Server) saveObservedServer(w http.ResponseWriter, r *http.Request, id i
 	}
 	if s.Observer != nil && s.Observer.Service != nil && request.Enabled {
 		s.Observer.Service.PollNow(id)
+	}
+	if !request.Enabled {
+		// Nothing polls a disabled server: its status stations read the stream.
+		if stopped, err := observer.StatusLinkEvents(r.Context(), s.DB, id, nil, s.clock()); err != nil {
+			log.Printf("observer: server %d status stations: %v", id, err)
+		} else {
+			s.statusTitlesStopped(r.Context(), stopped)
+		}
 	}
 	jsonResponse(w, status, map[string]any{"id": id, "base_url": request.BaseURL})
 }
@@ -508,10 +522,22 @@ func (s *Server) linkObservedMount(w http.ResponseWriter, r *http.Request, mount
 		failure(w, http.StatusBadRequest, "Invalid station")
 		return
 	}
+	// A station that took its titles from this mount's status, and no longer
+	// does, reads the stream from now on.
+	previous, previousMount, err := observer.StationTitleSource(r.Context(), s.DB, request.StationID)
+	if err != nil {
+		observerFailure(w, err, "The link cannot be saved")
+		return
+	}
+	wasStatus := previous == "status" && previousMount == mountID
+	stopped := []observer.TitleEvent{{StationID: request.StationID, MountID: mountID, TitleSource: "status", Missing: true, At: s.clock()}}
 	if !link {
 		if err := observer.RemoveLink(r.Context(), s.DB, request.StationID, mountID); err != nil {
 			observerFailure(w, err, "The link cannot be removed")
 			return
+		}
+		if wasStatus {
+			s.statusTitlesStopped(r.Context(), stopped)
 		}
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "unlinked"})
 		return
@@ -526,6 +552,9 @@ func (s *Server) linkObservedMount(w http.ResponseWriter, r *http.Request, mount
 	if err := observer.SetLink(r.Context(), s.DB, request.StationID, mountID, request.TitleSource, s.clock()); err != nil {
 		observerFailure(w, err, "The link cannot be saved")
 		return
+	}
+	if wasStatus && request.TitleSource != "status" {
+		s.statusTitlesStopped(r.Context(), stopped)
 	}
 	// The current title starts the station's status titles at once instead
 	// of at the next change.
@@ -639,4 +668,23 @@ func (s *Server) discoverMounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"base_url": base, "kind": result.Kind, "groups": observer.GroupMounts(result.Mounts)})
+}
+
+// statusTitlesStopped tells running status-sourced stations that nothing
+// polls their mount any more (server disabled or removed, mount unlinked,
+// title source switched to the stream): they read the stream instead of
+// waiting for status titles that never come.
+func (s *Server) statusTitlesStopped(ctx context.Context, events []observer.TitleEvent) {
+	if s.Observer == nil {
+		return
+	}
+	for _, e := range events {
+		if s.Observer.Service != nil && s.Observer.Service.Sink != nil {
+			if err := s.Observer.Service.Sink.ObservedTitle(ctx, e); err != nil {
+				log.Printf("observer: station %d: %v", e.StationID, err)
+			}
+		} else if s.Observer.StatusTitleMissing != nil {
+			s.Observer.StatusTitleMissing(e.StationID, true)
+		}
+	}
 }

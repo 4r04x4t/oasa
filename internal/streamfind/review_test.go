@@ -186,3 +186,19 @@ func TestLaterBatchHasNoPageNote(t *testing.T) {
 		t.Errorf("later batch: %d candidates, notes %v", len(result.Candidates), result.Notes)
 	}
 }
+
+// Folding the same mount keeps the onlinestream.live channel details and the
+// server type of the dropped candidate.
+func TestFoldingKeepsDirectoryDetails(t *testing.T) {
+	folded := foldDuplicates([]Candidate{
+		{URL: "https://s.example/live", Kind: "audio", Verified: true},
+		{URL: "http://s.example/live", Kind: "audio", Verified: true, StreamServer: "icecast",
+			DirectoryCodec: "mp3", DirectoryBitRate: 128,
+			Directory: &DirectoryInfo{StationID: "7", Station: "Example", Channel: 2, Label: "Rock"}},
+	})
+	if len(folded) != 1 || folded[0].URL != "https://s.example/live" || folded[0].Directory == nil ||
+		folded[0].Directory.Channel != 2 || folded[0].StreamServer != "icecast" ||
+		folded[0].DirectoryCodec != "mp3" || folded[0].DirectoryBitRate != 128 {
+		t.Errorf("details lost in folding: %+v", folded)
+	}
+}

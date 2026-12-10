@@ -229,6 +229,13 @@ func foldDuplicates(list []Candidate) []Candidate {
 			keep.Group = firstNonEmpty(keep.Group, drop.Group)
 			keep.Metadata = firstNonEmpty(keep.Metadata, drop.Metadata)
 			keep.MetadataSample = firstNonEmpty(keep.MetadataSample, drop.MetadataSample)
+			keep.StreamServer = firstNonEmpty(keep.StreamServer, drop.StreamServer)
+			if keep.Directory == nil {
+				keep.Directory = drop.Directory
+			}
+			if keep.DirectoryCodec == "" && keep.DirectoryBitRate == 0 {
+				keep.DirectoryCodec, keep.DirectoryBitRate = drop.DirectoryCodec, drop.DirectoryBitRate
+			}
 			keep.score, keep.match, keep.relevance = max(keep.score, drop.score), max(keep.match, drop.match), max(keep.relevance, drop.relevance)
 			out[i] = keep
 			merged = true

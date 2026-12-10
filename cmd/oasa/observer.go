@@ -96,8 +96,11 @@ func statusTitleSource(db *sql.DB, polling bool) func(context.Context, int64) (s
 		if err != nil || !srv.Enabled {
 			return recorder.TitleSourceStream, "", err
 		}
+		// A server whose last poll failed may be stale for up to the error
+		// backoff (30 minutes): its last title is not used, and the station
+		// reads the stream until a poll succeeds with a title.
 		current := ""
-		if mount.Online {
+		if mount.Online && srv.Failures == 0 && srv.LastError == "" {
 			current = mount.Title
 		}
 		return recorder.TitleSourceStatus, current, nil

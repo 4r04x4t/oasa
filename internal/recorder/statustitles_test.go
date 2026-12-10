@@ -161,3 +161,82 @@ func TestStreamSourcedTitlesOnlyIgnoresStatusTitles(t *testing.T) {
 		t.Fatal("stream station switched to status titles")
 	}
 }
+
+// TestStatusSourcedStartWithoutTitle: a status-sourced station started while
+// the status has no usable title reads the stream at once, without waiting
+// for a poll to say so (a 304 poll never does).
+func TestStatusSourcedStartWithoutTitle(t *testing.T) {
+	var connections atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connections.Add(1)
+		w.Header().Set("icy-metaint", "8")
+		text := "StreamTitle='Stream - Start';"
+		size := (len(text) + 15) / 16
+		_, _ = w.Write([]byte("audio..." + string([]byte{byte(size)}) + text + strings.Repeat("\x00", size*16-len(text))))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	db := titlesOnlyDB(t, server.URL, "timestamps")
+	ctx := context.Background()
+	manager := NewManager(ctx, db, t.TempDir(), "missing-ffmpeg", "missing-ffprobe")
+	manager.TitleSource = func(context.Context, int64) (string, string, error) { return TitleSourceStatus, "", nil }
+	if err := manager.Start(1); err != nil {
+		t.Fatal(err)
+	}
+	defer manager.StopAll(ctx)
+	waitFor(t, "the stream title", func() bool {
+		var n int
+		_ = db.QueryRow(`SELECT count(*) FROM metadata_logs WHERE raw_text='Stream - Start' AND source='icy'`).Scan(&n)
+		return n == 1
+	})
+	if connections.Load() != 1 {
+		t.Fatalf("%d connections", connections.Load())
+	}
+}
+
+// TestStatusTitlesDuringStop: status titles and fallback switches that race
+// with the station's stop never write after the teardown (run with -race).
+func TestStatusTitlesDuringStop(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("icy-metaint", "8")
+		_, _ = w.Write([]byte("audio..."))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	db := titlesOnlyDB(t, server.URL, "timestamps")
+	ctx := context.Background()
+	root := t.TempDir()
+	manager := NewManager(ctx, db, root, "missing-ffmpeg", "missing-ffprobe")
+	manager.TitleSource = func(context.Context, int64) (string, string, error) { return TitleSourceStatus, "First - One", nil }
+	if err := manager.Start(1); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 200; i++ {
+			if handled, _ := manager.ObserveStatusTitle(ctx, 1, "Title - "+string(rune('a'+i%26)), time.Now()); !handled {
+				return
+			}
+			manager.StatusTitleMissing(1, i%3 == 0)
+		}
+	}()
+	time.Sleep(20 * time.Millisecond)
+	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := manager.Stop(stopCtx, 1); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	// Once stopped, titles are left to the caller.
+	if handled, err := manager.ObserveStatusTitle(ctx, 1, "Late - Title", time.Now()); handled || err != nil {
+		t.Fatalf("stopped station: %v %v", handled, err)
+	}
+	var n int
+	_ = db.QueryRow(`SELECT count(*) FROM metadata_logs WHERE raw_text='Late - Title'`).Scan(&n)
+	if n != 0 {
+		t.Fatal("a title was stored for a stopped station")
+	}
+}

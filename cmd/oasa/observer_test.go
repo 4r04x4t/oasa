@@ -111,6 +111,12 @@ func TestStatusTitleSource(t *testing.T) {
 	check(polling, 3, recorder.TitleSourceStream, "")
 	// OASA_OBSERVER off, or the server disabled: the stream is read.
 	check(statusTitleSource(db, false), 1, recorder.TitleSourceStream, "")
+	// A failing server: its last title may be stale, so none is used and
+	// the station reads the stream until a poll succeeds.
+	if _, err := observer.RecordFailure(ctx, db, serverID, settings.BaseURL, "timeout"); err != nil {
+		t.Fatal(err)
+	}
+	check(polling, 1, recorder.TitleSourceStatus, "")
 	settings.Enabled = false
 	if err := observer.UpdateServer(ctx, db, serverID, settings); err != nil {
 		t.Fatal(err)

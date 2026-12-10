@@ -119,3 +119,70 @@ func TestObserverTitleSinkAppliesTitleRules(t *testing.T) {
 		t.Fatalf("handed %v", handed)
 	}
 }
+
+// TestStatusTitlesStoppedFallsBack: a running status-sourced station is told
+// to read the stream when nothing polls its mount any more: the server is
+// disabled or removed, the mount is unlinked, or the title source becomes
+// the stream.
+func TestStatusTitlesStoppedFallsBack(t *testing.T) {
+	s, db := observerTestServer(t)
+	ctx := context.Background()
+	settings := mustSettings(t, "http://radio.example/")
+	serverID, err := observer.CreateServer(ctx, db, settings, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := observer.RecordResult(ctx, db, serverID, observer.Result{Mounts: []observer.Mount{
+		{Mount: "/m", ListenURL: "http://radio.example/m", Title: "A - B"}}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var missing []int64
+	s.Observer = &ObserverControl{StatusTitleMissing: func(id int64, m bool) {
+		if m {
+			missing = append(missing, id)
+		}
+	}}
+	link := func(source string) {
+		t.Helper()
+		if err := observer.SetLink(ctx, db, 1, 1, source, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		missing = nil
+	}
+	expect := func(what string, want int) {
+		t.Helper()
+		if len(missing) != want || (want > 0 && missing[0] != 1) {
+			t.Fatalf("%s: missing %v", what, missing)
+		}
+	}
+
+	link("status")
+	if w := observerCall(s, "admin", http.MethodPost, "/api/observer/mounts/1/link", `{"station_id":1,"title_source":"stream"}`); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	expect("switched to stream", 1)
+
+	link("stream")
+	if w := observerCall(s, "admin", http.MethodPost, "/api/observer/mounts/1/unlink", `{"station_id":1}`); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	expect("stream link removed", 0)
+
+	link("status")
+	if w := observerCall(s, "admin", http.MethodPost, "/api/observer/mounts/1/unlink", `{"station_id":1}`); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	expect("unlinked", 1)
+
+	link("status")
+	if w := observerCall(s, "admin", http.MethodPost, "/api/observer/servers/1", `{"base_url":"http://radio.example/","enabled":false}`); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	expect("server disabled", 1)
+
+	link("status")
+	if w := observerCall(s, "admin", http.MethodDelete, "/api/observer/servers/1", ""); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	expect("server removed", 1)
+}

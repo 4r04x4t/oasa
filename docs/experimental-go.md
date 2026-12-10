@@ -908,8 +908,11 @@ status has no title (the mount has none, is missing from the page, or the page
 cannot be read), it reads the stream for its titles, discarding the audio as
 it arrives, until the status has a title again. With `OASA_OBSERVER` off, or
 while the mount's server is disabled, such a station reads the stream from
-its start; a changed title source or server takes effect at the station's
-next start. Untested against real Icecast servers so far.
+its start, and so does one started while the status has no title or the last
+poll of its server failed. A running station switches to the stream at once
+when its server is disabled or removed, the mount is unlinked or the title
+source becomes "stream", and returns to the status titles with the next
+status title it is given. Untested against real Icecast servers so far.
 
 In the stream finder, a candidate served by Icecast or SHOUTcast offers **Show
 all mounts on this server**: the status page is read once (nothing is stored)
@@ -1080,12 +1083,13 @@ How plays are counted:
 - Blanks and "no title" entries end the previous track and are not counted.
   A play also ends when its stored duration ends (for example at a gap in
   the title connection).
-- The ignore list is the station's title ignore list (`title_ignore`); the
-  statistics panel and the station form edit the same list. Titles stored
-  as ignored are never counted. The list (at most 20 regular expressions of
+- The statistics have their own ignore list (`track_stats_ignore`), edited
+  only in the statistics panel and kept when `OASA_STATIONS` resets the
+  title options of a declared station. Titles matching the station's title
+  ignore list (`title_ignore`), or stored as ignored, are never counted
+  either. The statistics list (at most 20 regular expressions of
   at most 200 characters, one per line) excludes station IDs, jingles, ads
-  or news. A list saved by the statistics of an earlier development build is
-  merged into it once when the database is opened. The
+  or news. The
   expressions are RE2 (linear time) and match the raw title
   case-insensitively, e.g. `^Station ID` or `hírek$`. A matching entry also
   ends the previous track.

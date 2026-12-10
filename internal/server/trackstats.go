@@ -23,7 +23,6 @@ import (
 	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/i18n"
-	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/settings"
 	"onlineaudiostreamarchiver/internal/trackstats"
 )
@@ -34,7 +33,7 @@ const (
 	invalidTrackPeriod   = "Invalid period: use 24h, 7d, 30d, all, or from and to as UTC dates or RFC 3339 times, at most about ten years"
 	trackStatsSettingKey = "OASA_TRACK_STATS"
 	trackStatsBusy       = "The statistics are busy; try again in a moment"
-	// trackStatsIgnoreMax is the CHECK on go_station_options.title_ignore.
+	// trackStatsIgnoreMax is the CHECK on go_station_options.track_stats_ignore.
 	trackStatsIgnoreMax = 8192
 	// trackPlaysWindow is how far back Telegram /plays looks.
 	trackPlaysWindow = 365 * 24 * time.Hour
@@ -83,33 +82,35 @@ func trackStatsGlobal(ctx context.Context, q rowQuerier, env func(string) string
 // trackStatsOptions are a station's statistics options, stored in
 // go_station_options.
 //
-// Ignore is the station's title ignore list (title_ignore), shared with the
-// recorder: one list marks titles as ignored when they are stored and
-// leaves them out of the statistics. Order is the title order
-// (title_order), read only.
+// Ignore is the statistics' own ignore list (track_stats_ignore). It is
+// deliberately not the title ignore list: OASA_STATIONS resets the title
+// options of declared stations at every start, and the station form edits
+// that list. TitleIgnore (title_ignore) and Order (title_order) are read
+// only here; titles matching TitleIgnore are left out too.
 //
 // TODO(merge): backups-offload exports and imports station options with the
-// configuration; include track_stats, track_stats_strip and
-// track_stats_min_seconds there (title_ignore and title_order belong to the
-// title options). The day cache is derived data and needs no backup.
+// configuration; include track_stats, track_stats_strip,
+// track_stats_min_seconds and track_stats_ignore there (title_ignore and
+// title_order belong to the title options). The day cache is derived data and needs no backup.
 type trackStatsOptions struct {
 	Enabled         bool     `json:"enabled"`
 	StripQualifiers bool     `json:"strip_qualifiers"`
 	MinSeconds      int      `json:"min_seconds"`
 	Ignore          []string `json:"ignore"`
+	TitleIgnore     []string `json:"title_ignore"`
 	Order           string   `json:"-"`
 }
 
 func defaultTrackStatsOptions() trackStatsOptions {
-	return trackStatsOptions{StripQualifiers: true, MinSeconds: int(trackstats.DefaultMinLength / time.Second), Ignore: []string{}}
+	return trackStatsOptions{StripQualifiers: true, MinSeconds: int(trackstats.DefaultMinLength / time.Second), Ignore: []string{}, TitleIgnore: []string{}}
 }
 
 func loadTrackStatsOptions(ctx context.Context, q rowQuerier, id int64) (trackStatsOptions, error) {
 	options := defaultTrackStatsOptions()
 	var enabled, strip int
-	var ignore string
-	err := q.QueryRowContext(ctx, `SELECT track_stats,track_stats_strip,track_stats_min_seconds,title_ignore,title_order
-		FROM go_station_options WHERE station_id=?`, id).Scan(&enabled, &strip, &options.MinSeconds, &ignore, &options.Order)
+	var ignore, titleIgnore string
+	err := q.QueryRowContext(ctx, `SELECT track_stats,track_stats_strip,track_stats_min_seconds,track_stats_ignore,title_ignore,title_order
+		FROM go_station_options WHERE station_id=?`, id).Scan(&enabled, &strip, &options.MinSeconds, &ignore, &titleIgnore, &options.Order)
 	if errors.Is(err, sql.ErrNoRows) {
 		return options, nil
 	}
@@ -120,6 +121,9 @@ func loadTrackStatsOptions(ctx context.Context, q rowQuerier, id int64) (trackSt
 	if err := json.Unmarshal([]byte(ignore), &options.Ignore); err != nil || options.Ignore == nil {
 		options.Ignore = []string{}
 	}
+	if err := json.Unmarshal([]byte(titleIgnore), &options.TitleIgnore); err != nil || options.TitleIgnore == nil {
+		options.TitleIgnore = []string{}
+	}
 	return options, nil
 }
 
@@ -128,7 +132,8 @@ func (o trackStatsOptions) engineOptions() (trackstats.Options, error) {
 	if o.MinSeconds < 0 || o.MinSeconds > int(trackstats.MaxMinLength/time.Second) {
 		return trackstats.Options{}, errors.New("invalid minimum length")
 	}
-	options := trackstats.Options{StripQualifiers: o.StripQualifiers, MinLength: time.Duration(o.MinSeconds) * time.Second, Ignore: o.Ignore, Order: o.Order}
+	options := trackstats.Options{StripQualifiers: o.StripQualifiers, MinLength: time.Duration(o.MinSeconds) * time.Second, Ignore: o.Ignore,
+		TitleIgnore: o.TitleIgnore, Order: o.Order}
 	return options, options.Prepare()
 }
 
@@ -161,9 +166,9 @@ func saveTrackStatsOptions(ctx context.Context, exec sqlExecer, id int64, o trac
 		}
 		return 0
 	}
-	if _, err := exec.ExecContext(ctx, `INSERT INTO go_station_options(station_id,track_stats,track_stats_strip,track_stats_min_seconds,title_ignore,updated_at)
+	if _, err := exec.ExecContext(ctx, `INSERT INTO go_station_options(station_id,track_stats,track_stats_strip,track_stats_min_seconds,track_stats_ignore,updated_at)
 		VALUES(?,?,?,?,?,?) ON CONFLICT(station_id) DO UPDATE SET track_stats=excluded.track_stats,track_stats_strip=excluded.track_stats_strip,
-		track_stats_min_seconds=excluded.track_stats_min_seconds,title_ignore=excluded.title_ignore,updated_at=excluded.updated_at`,
+		track_stats_min_seconds=excluded.track_stats_min_seconds,track_stats_ignore=excluded.track_stats_ignore,updated_at=excluded.updated_at`,
 		id, bit(o.Enabled), bit(o.StripQualifiers), o.MinSeconds, ignore, now.UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
@@ -386,16 +391,17 @@ func (s *Server) saveTrackStatsSettings(w http.ResponseWriter, r *http.Request, 
 		failure(w, http.StatusInternalServerError, "The statistics settings cannot be saved")
 		return
 	}
+	// The title ignore list belongs to the title options and is never
+	// saved from here, so this form cannot overwrite the station form's list.
+	titleIgnore := request.TitleIgnore
 	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, invalidTrackStats)
 		return
 	}
+	request.TitleIgnore = titleIgnore
 	ignore, err := trackstats.CleanIgnore(request.Ignore)
 	if err == nil {
 		_, err = encodeIgnore(ignore)
-	}
-	if err == nil {
-		_, err = metadata.CompileIgnore(ignore)
 	}
 	if err != nil || request.MinSeconds < 0 || request.MinSeconds > int(trackstats.MaxMinLength/time.Second) {
 		failure(w, http.StatusBadRequest, invalidTrackStats)
@@ -685,60 +691,4 @@ func trackLabel(artist, title string) string {
 		return title
 	}
 	return artist + " - " + title
-}
-
-// migrateTrackStatsIgnore moves the statistics' own ignore lists, from
-// before they were shared with the title ignore list, into title_ignore
-// (patterns not already there, up to its limit of 20) and clears them.
-func migrateTrackStatsIgnore(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT station_id,title_ignore,track_stats_ignore FROM go_station_options
-		WHERE track_stats_ignore NOT IN ('','[]')`)
-	if err != nil {
-		return err
-	}
-	type pending struct {
-		id     int64
-		merged []string
-	}
-	var updates []pending
-	for rows.Next() {
-		var id int64
-		var titles, stats string
-		if err := rows.Scan(&id, &titles, &stats); err != nil {
-			rows.Close()
-			return err
-		}
-		merged := parseIgnoreList(titles)
-		seen := map[string]bool{}
-		for _, p := range merged {
-			seen[p] = true
-		}
-		for _, p := range parseIgnoreList(stats) {
-			if p = strings.TrimSpace(p); p != "" && !seen[p] && len(merged) < metadata.MaxIgnorePatterns {
-				if _, err := metadata.CompileIgnore([]string{p}); err == nil {
-					seen[p] = true
-					merged = append(merged, p)
-				}
-			}
-		}
-		updates = append(updates, pending{id, merged})
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
-	}
-	for _, u := range updates {
-		encoded, err := encodeIgnore(u.merged)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE go_station_options SET title_ignore=?,track_stats_ignore='[]' WHERE station_id=?`, encoded, u.id); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
 }

@@ -3,6 +3,7 @@ package recorder
 import (
 	"context"
 	"log"
+	"sync"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/metadata"
@@ -33,6 +34,13 @@ type statusTitles struct {
 	fallback bool
 	// fallbackDone is closed when the current fallback tracker returns.
 	fallbackDone chan struct{}
+	// writes serialises everything that decides who writes the titles: a
+	// status title, a switch to or from the fallback, and the teardown.
+	// It is taken before Manager.mu, never while holding it.
+	writes sync.Mutex
+	// closed is set (under writes and Manager.mu) when the teardown starts;
+	// no title is written after it.
+	closed bool
 }
 
 func (run *runningStation) finished() bool {
@@ -49,7 +57,11 @@ func (run *runningStation) finished() bool {
 func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningStation, textLog *metadata.TextLog, current string) {
 	titles := run.titles
 	m.beginStatus(ctx, id, run, time.Now().UTC())
-	if current != "" {
+	if current == "" {
+		// No usable title yet: read the stream at once. A poll that is not
+		// modified (304), or one far away after errors, would never say so.
+		m.StatusTitleMissing(id, true)
+	} else {
 		if _, err := m.ObserveStatusTitle(ctx, id, current, time.Now().UTC()); err != nil {
 			metadata.LogLimited(id, "status title", err)
 		}
@@ -74,7 +86,10 @@ func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningSta
 			}
 		}
 	}
+	titles.writes.Lock()
+	defer titles.writes.Unlock()
 	m.mu.Lock()
+	titles.closed = true
 	if run.metaCancel != nil {
 		run.metaCancel()
 		run.metaCancel = nil
@@ -125,11 +140,24 @@ func (m *Manager) beginStatus(ctx context.Context, id int64, run *runningStation
 func (m *Manager) StatusTitleMissing(id int64, missing bool) {
 	m.mu.Lock()
 	run := m.runs[id]
-	if run == nil || run.titles == nil || run.finished() || run.titles.fallback == missing || run.titles.ctx.Err() != nil {
+	m.mu.Unlock()
+	if run == nil || run.titles == nil {
+		return
+	}
+	run.titles.writes.Lock()
+	defer run.titles.writes.Unlock()
+	m.switchStatusTitles(id, run, missing)
+}
+
+// switchStatusTitles does the work of StatusTitleMissing; the caller holds
+// run.titles.writes.
+func (m *Manager) switchStatusTitles(id int64, run *runningStation, missing bool) {
+	titles := run.titles
+	m.mu.Lock()
+	if m.runs[id] != run || titles.closed || run.finished() || titles.fallback == missing || titles.ctx.Err() != nil {
 		m.mu.Unlock()
 		return
 	}
-	titles := run.titles
 	now := time.Now().UTC()
 	if missing {
 		titles.fallback = true
@@ -223,12 +251,29 @@ func (m *Manager) ObserveStatusTitle(ctx context.Context, id int64, title string
 		m.mu.Unlock()
 		return true, nil
 	}
-	fallback := run.titles.fallback
+	titles := run.titles
 	m.mu.Unlock()
-	if fallback {
-		m.StatusTitleMissing(id, false)
+	// Held while writing, so the teardown (which closes the text log) and
+	// the fallback tracker never write at the same time as this.
+	titles.writes.Lock()
+	defer titles.writes.Unlock()
+	m.mu.Lock()
+	closed, fallback := titles.closed || run.finished(), titles.fallback
+	m.mu.Unlock()
+	if closed {
+		// The teardown holds writes until the station is finished.
+		return false, nil
 	}
-	track, _, err := run.titles.observer.Observe(ctx, metadata.Observation{At: at, Raw: title, Source: metadata.SourceStatus})
+	if fallback {
+		m.switchStatusTitles(id, run, false)
+		m.mu.Lock()
+		fallback = titles.fallback || titles.closed
+		m.mu.Unlock()
+		if fallback {
+			return true, nil
+		}
+	}
+	track, _, err := titles.observer.Observe(ctx, metadata.Observation{At: at, Raw: title, Source: metadata.SourceStatus})
 	if err != nil {
 		return true, err
 	}

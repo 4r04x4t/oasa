@@ -1131,7 +1131,7 @@ var hungarian = map[string]string{
 	"Minimum play length (seconds)": "Legrövidebb lejátszási hossz (másodperc)",
 	"Shorter plays are not counted; this also filters titles that flap back and forth.": "A rövidebb lejátszások nem számítanak; ez az oda-vissza váltakozó címeket is kiszűri.",
 	"Ignore list: one regular expression per line, at most 20":                          "Kizárási lista: soronként egy reguláris kifejezés, legfeljebb 20",
-	"The same list as the station's title ignore list. Matched case-insensitively against the title as broadcast, e.g. for station IDs, jingles, ads or news. A running station applies a change at its next start.": "Ugyanaz a lista, mint az állomás címkizárási listája. A kifejezések a sugárzott címre illeszkednek, a kis- és nagybetűk megkülönböztetése nélkül, például állomásazonosítók, jingle-ök, reklámok vagy hírek kiszűrésére. A futó állomás a módosítást a következő indulásakor alkalmazza.",
+	"Used only by the statistics. Matched case-insensitively against the title as broadcast, e.g. for station IDs, jingles, ads or news. Titles matching the station's title ignore list are left out as well.": "Csak a statisztika használja. A kifejezések a sugárzott címre illeszkednek, a kis- és nagybetűk megkülönböztetése nélkül, például állomásazonosítók, jingle-ök, reklámok vagy hírek kiszűrésére. Az állomás címkizárási listájára illeszkedő címek szintén kimaradnak.",
 	"^Station ID":                                 "^Állomásazonosító",
 	"Save statistics settings":                    "Statisztikai beállítások mentése",
 	"Statistics settings saved.":                  "A statisztikai beállítások mentve.",

@@ -423,9 +423,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Track statistics use the title rules of metadata-dynamics: the stored
   artist/title split (rows without one follow the station's title order),
-  the "no title" and ignored markers and the stored durations; the ignore
-  list is the station's title ignore list, so the statistics panel and the
-  station form edit one list. Cached days are rebuilt once. Metadata-only
+  the "no title" and ignored markers and the stored durations; besides
+  their own ignore list (`track_stats_ignore`), titles matching the
+  station's title ignore list are not counted either. Cached days are rebuilt once. Metadata-only
   stations are counted like any other.
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a
@@ -528,10 +528,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the cache tables `go_track_stats_daily` and `go_track_stats_days`.
   Older binaries ignore them; the cache holds only aggregates of the stored
   title changes and can be deleted at any time.
-  The statistics no longer use `track_stats_ignore`: on startup its patterns
-  are merged into `title_ignore` (up to 20) and it is cleared. An older
-  binary then sees an empty statistics ignore list; the patterns stay in the
-  title ignore list.
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,
   for now the custom User-Agent). No existing records are changed; a station
@@ -572,6 +568,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Integration review: a status-sourced title-only station now reads the
+  stream at once when its server is disabled or removed, its mount is
+  unlinked or its title source becomes "stream", and when it starts while
+  the status has no title or the last poll of its server failed (before, it
+  could wait with no titles while still extending its title coverage).
+  Status titles, fallback switches and the station's stop are serialised, so
+  no title is written after the title log is closed. The track statistics
+  keep their own ignore list again instead of sharing the title ignore list,
+  which `OASA_STATIONS` resets for declared stations and which the station
+  form and the statistics settings overwrote in turn; titles matching the
+  title ignore list are still not counted. The stream finder keeps the
+  onlinestream.live channel details and the server type when it folds two
+  addresses of the same mount.
 - Stream finder: HLS master playlists with `AVERAGE-BANDWIDTH` showed a
   corrupted bit rate (65945 and 64190 read as 6594564190 bit/s) and could pick
   the wrong best variant; attributes are now parsed whole. Latin-1 ICY names
