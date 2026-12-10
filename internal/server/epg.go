@@ -146,7 +146,7 @@ func (s *Server) epgPass(ctx context.Context) {
 	if err := s.deriveObserved(ctx); err != nil && ctx.Err() == nil {
 		log.Printf("programme guide: deriving observed programmes failed: %v", err)
 	}
-	if err := s.refreshDue(ctx, epgRefreshPerPass); err != nil && ctx.Err() == nil {
+	if err := s.refreshDue(ctx, s.epgPerPass()); err != nil && ctx.Err() == nil {
 		log.Printf("programme guide: refresh failed: %v", err)
 	}
 }
@@ -199,7 +199,9 @@ func (s *Server) refreshDue(ctx context.Context, limit int) error {
 	}
 	cache := &epgFetchCache{dir: s.EPG.FilesDir, entries: map[string]*epgFetched{}}
 	defer cache.close()
-	for _, src := range sources {
+	// OASA_EPG_PARALLEL groups run at once; sources sharing an XMLTV
+	// download stay in one group, in order.
+	return s.refreshGroups(ctx, epgGroups(sources), func(src epgSource) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -207,11 +209,8 @@ func (s *Server) refreshDue(ctx context.Context, limit int) error {
 		if err == nil && !result.unchanged {
 			err = s.storeRefresh(ctx, src, result.programmes, now)
 		}
-		if err := s.recordRefresh(ctx, src, result, err, now); err != nil {
-			return err
-		}
-	}
-	return nil
+		return s.recordRefresh(ctx, src, result, err, now)
+	})
 }
 
 // storeRefresh stores a refresh's programmes in one transaction.
@@ -441,6 +440,8 @@ type epgFetched struct {
 type epgFetchCache struct {
 	dir     string
 	entries map[string]*epgFetched
+	// mu guards entries when sources refresh in parallel.
+	mu sync.Mutex
 }
 
 func (c *epgFetchCache) close() {
@@ -454,7 +455,9 @@ func (c *epgFetchCache) close() {
 // download fetches an XMLTV URL once per pass into a temporary file.
 func (c *epgFetchCache) download(ctx context.Context, fetcher *streamfind.Fetcher, src epgSource, conditional bool) *epgFetched {
 	key := src.URL + "\x00" + src.UserAgent
+	c.mu.Lock()
 	if entry, ok := c.entries[key]; ok && (!entry.notModified || conditional && entry.requestETag == src.ETag) {
+		c.mu.Unlock()
 		return entry
 	}
 	entry := &epgFetched{}
@@ -462,6 +465,7 @@ func (c *epgFetchCache) download(ctx context.Context, fetcher *streamfind.Fetche
 		os.Remove(old.path)
 	}
 	c.entries[key] = entry
+	c.mu.Unlock()
 	opt := streamfind.FetchOptions{UserAgent: src.UserAgent, Accept: epgAccept("xmltv"), Limit: epgXMLTVLimit, Timeout: epgXMLTVTimeout}
 	if conditional {
 		opt.ETag, opt.LastModified = src.ETag, src.LastModified
@@ -826,6 +830,8 @@ func (s *Server) hlsFetch(ua string) metadata.FetchFunc {
 		if err != nil {
 			return nil, "", err
 		}
+		// Following a station's stream is not scraping: no per-host rate.
+		ctx = streamfind.WithoutHostLimit(ctx)
 		opt := streamfind.FetchOptions{UserAgent: ua, Timeout: 20 * time.Second, RangeEnd: rangeEnd}
 		if rangeEnd > 0 {
 			doc, err := fetcher.Fetch(ctx, address, opt)

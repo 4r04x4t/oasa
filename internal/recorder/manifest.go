@@ -234,6 +234,10 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 		if err == nil {
 			err = archive.IndexManifestSegment(ctx, db, root, stationID, path, start, duration, manifestStart(row), ffprobe)
 		}
+		if errors.Is(err, archive.ErrIndexBusy) {
+			// Every indexing slot is taken; the next pass continues here.
+			break
+		}
 		if err == nil {
 			err = markFinalized(ctx, db, stationID, path)
 		}

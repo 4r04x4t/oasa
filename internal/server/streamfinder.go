@@ -51,14 +51,14 @@ func (s *Server) findStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := streamfind.Options{UserAgent: ua, Offset: request.Offset, Hint: strings.TrimSpace(request.HintURL)}
-	// One search runs at a time; a second one waits briefly for its turn
-	// instead of failing at once.
-	if !s.acquireFinder(r.Context()) {
-		w.Header().Set("Retry-After", "10")
-		failure(w, http.StatusTooManyRequests, "A search is already running; wait until it finishes")
+	// At most OASA_FINDER_MAX_REQUESTS searches run at once; another one
+	// waits briefly for a free slot instead of failing at once.
+	release, ok := s.acquireFinder(r.Context())
+	if !ok {
+		tooMany(w, finderRetry, "A search is already running; wait until it finishes")
 		return
 	}
-	defer s.finderBusy.Store(false)
+	defer release()
 	var result streamfind.Result
 	if request.PageURL != "" {
 		result, err = s.StreamFinder.FromPage(r.Context(), request.PageURL, opts)
@@ -86,20 +86,23 @@ func (s *Server) findStream(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, result)
 }
 
-// finderWait is how long a stream finder request waits for a running one.
+// finderWait is how long a stream finder request waits for a free slot.
 var finderWait = 30 * time.Second
 
-func (s *Server) acquireFinder(ctx context.Context) bool {
+// acquireFinder waits up to finderWait for a search slot (finderSlot).
+func (s *Server) acquireFinder(ctx context.Context) (func(), bool) {
 	deadline := time.Now().Add(finderWait)
-	for !s.finderBusy.CompareAndSwap(false, true) {
+	for {
+		if release, ok := s.finderSlot(); ok {
+			return release, true
+		}
 		if time.Now().After(deadline) {
-			return false
+			return nil, false
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return nil, false
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	return true
 }

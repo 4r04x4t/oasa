@@ -211,7 +211,8 @@ func (s *Server) capacity(w http.ResponseWriter, r *http.Request) {
 	if measured || len(usage) == 0 {
 		share = cpu / float64(cores)
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"cores": cores, "opus_speed": s.OpusSpeed,
-		"limits": reporter.RecorderLimits(), "running": len(usage), "cpu_percent_of_all_cores": share,
+	snap := s.limitsSnapshot(r.Context())
+	jsonResponse(w, http.StatusOK, map[string]any{"cores": cores, "opus_speed": s.OpusSpeed, "pools": snap.Pools,
+		"limits": capacityLimits(reporter.RecorderLimits(), snap), "running": len(usage), "cpu_percent_of_all_cores": share,
 		"input_kbps": input, "output_kbps": output, "recorders": recorders})
 }

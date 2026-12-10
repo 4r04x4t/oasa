@@ -24,6 +24,8 @@ type Client struct {
 	// upload sends documents; it allows slow uplinks more time.
 	upload *http.Client
 	botID  int64
+	// pacer spaces sends (OASA_TELEGRAM_SEND_RATE, OASA_TELEGRAM_CHAT_RATE).
+	pacer Pacer
 }
 
 type InlineButton struct {
@@ -55,6 +57,9 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 	if chatID == 0 || text == "" || len(text) > 4096 {
 		return errors.New("invalid Telegram message")
 	}
+	if err := c.pace(ctx, chatID); err != nil {
+		return err
+	}
 	return c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": text})
 }
 
@@ -65,6 +70,9 @@ func (c *Client) SendMessageWithButtons(ctx context.Context, chatID int64, text 
 	if err := validateButtons(buttons); err != nil {
 		return err
 	}
+	if err := c.pace(ctx, chatID); err != nil {
+		return err
+	}
 	return c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": text,
 		"reply_markup": map[string]any{"inline_keyboard": buttons}})
 }
@@ -72,6 +80,9 @@ func (c *Client) SendMessageWithButtons(ctx context.Context, chatID int64, text 
 func (c *Client) AnswerCallback(ctx context.Context, callbackID string) error {
 	if callbackID == "" || len(callbackID) > 256 {
 		return errors.New("invalid Telegram callback ID")
+	}
+	if err := c.pace(ctx, 0); err != nil {
+		return err
 	}
 	return c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": callbackID})
 }
@@ -107,15 +118,15 @@ func (c *Client) call(ctx context.Context, method string, payload any) error {
 			return nil
 		}
 		if resp.StatusCode != http.StatusTooManyRequests || result.ErrorCode != http.StatusTooManyRequests ||
-			result.Parameters.RetryAfter < 1 || result.Parameters.RetryAfter > 60 || attempt == 2 {
+			!validRetryAfter(result.Parameters.RetryAfter) {
 			return fmt.Errorf("Telegram request rejected (HTTP %d)", resp.StatusCode)
 		}
-		timer := time.NewTimer(time.Duration(result.Parameters.RetryAfter) * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		c.holdSends(result.Parameters.RetryAfter)
+		if attempt == 2 || !waitRetryAfter(ctx, result.Parameters.RetryAfter) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return fmt.Errorf("Telegram request rejected (HTTP %d)", resp.StatusCode)
 		}
 	}
 	return errors.New("Telegram retry limit reached")

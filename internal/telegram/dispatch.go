@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/i18n"
+	"onlineaudiostreamarchiver/internal/limits"
 )
 
 type AcceptedUpdate struct {
@@ -55,6 +56,8 @@ type Dispatcher struct {
 	Language string
 	// FileLimit is the largest document in bytes; 0 means MaxFileBytes.
 	FileLimit int64
+	// RateLimit is OASA_TELEGRAM_RATE, keyed by user; nil means no limit.
+	RateLimit *limits.Keyed
 	// Now overrides the wall clock in tests.
 	Now func() time.Time
 
@@ -191,9 +194,13 @@ func (d *Dispatcher) process(ctx context.Context) error {
 func (d *Dispatcher) dispatch(ctx context.Context, update AcceptedUpdate) error {
 	update.Admin = d.Inbox.Admins[update.UserID]
 	authorized := d.authorized(update)
+	var verdict rateVerdict
+	if authorized {
+		verdict = d.checkRate(update)
+	}
 	var prepared Reply
 	ready := false
-	if preparer, ok := d.Handler.(Preparer); ok && authorized {
+	if preparer, ok := d.Handler.(Preparer); ok && authorized && !verdict.limited {
 		var err error
 		if prepared, ready, err = preparer.Prepare(ctx, d.Inbox.DB, update); err != nil {
 			return err
@@ -215,6 +222,12 @@ func (d *Dispatcher) dispatch(ctx context.Context, update AcceptedUpdate) error 
 	if !authorized {
 		if _, err := tx.ExecContext(ctx, "UPDATE go_telegram_inbox SET status='failed',error=? WHERE update_id=? AND status='pending'",
 			"Authorization was revoked", update.ID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	if verdict.limited {
+		if err := d.storeRateLimited(ctx, tx, update, verdict); err != nil {
 			return err
 		}
 		return tx.Commit()

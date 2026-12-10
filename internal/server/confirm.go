@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/limits"
 )
 
 var (
@@ -16,9 +18,9 @@ var (
 )
 
 // confirmPassword checks the current password of user before a destructive
-// action. It does not change last_login, and after 5 failures in a minute it
-// refuses further attempts for that user until the minute has passed. The
-// password is never logged or stored.
+// action. It does not change last_login, and after OASA_LOGIN_RATE (default
+// 5) failures in a minute it refuses further attempts for that user until the
+// minute has passed. The password is never logged or stored.
 func (s *Server) confirmPassword(ctx context.Context, user User, password string) error {
 	key := "confirm:" + strconv.FormatInt(user.ID, 10)
 	s.authMu.Lock()
@@ -32,8 +34,9 @@ func (s *Server) confirmPassword(ctx context.Context, user User, password string
 		failed = loginFailure{}
 		delete(s.loginFailures, key)
 	}
-	if failed.count >= 5 {
-		return errConfirmLimited
+	if failed.count >= s.loginLimit() {
+		s.Limits.Login().Note()
+		return confirmLimitedError{until: failed.until}
 	}
 	fail := func() error {
 		if failed.count == 0 {
@@ -74,6 +77,12 @@ func (s *Server) confirmPassword(ctx context.Context, user User, password string
 func confirmFailure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errConfirmLimited):
+		var limited confirmLimitedError
+		if errors.As(err, &limited) {
+			w.Header().Set("Retry-After", strconv.Itoa(limits.RetryAfterSeconds(time.Until(limited.until))))
+		} else {
+			w.Header().Set("Retry-After", "60")
+		}
 		failure(w, http.StatusTooManyRequests, errConfirmLimited.Error())
 	case errors.Is(err, errConfirmWrong):
 		failure(w, http.StatusForbidden, errConfirmWrong.Error())
@@ -81,3 +90,11 @@ func confirmFailure(w http.ResponseWriter, err error) {
 		failure(w, http.StatusInternalServerError, "The password cannot be verified")
 	}
 }
+
+// confirmLimitedError is errConfirmLimited with the time the attempts are
+// allowed again, for the Retry-After header.
+type confirmLimitedError struct{ until time.Time }
+
+func (confirmLimitedError) Error() string { return errConfirmLimited.Error() }
+
+func (confirmLimitedError) Unwrap() error { return errConfirmLimited }

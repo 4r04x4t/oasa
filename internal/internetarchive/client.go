@@ -55,6 +55,8 @@ type Client struct {
 	metadataEndpoint string
 	trusted          func(*url.URL) bool
 	delay            time.Duration
+	// Throttle, when set, wraps each upload body (OASA_UPLOAD_KBPS).
+	Throttle func(context.Context, io.Reader) io.Reader
 }
 
 func New(access, secret string) (*Client, error) {
@@ -125,7 +127,11 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 			file.Close()
 			return errors.New("upload file changed before opening")
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPut, target.String(), file)
+		var body io.Reader = file
+		if c.Throttle != nil {
+			body = c.Throttle(ctx, file)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, target.String(), body)
 		if err != nil {
 			file.Close()
 			return errors.New("invalid upload request")

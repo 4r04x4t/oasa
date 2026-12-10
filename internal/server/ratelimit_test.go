@@ -36,6 +36,12 @@ func TestLoginThrottlesFailedAttempts(t *testing.T) {
 	if got := call("test-passphrase-long", "127.0.0.1:1234"); got != http.StatusTooManyRequests {
 		t.Fatalf("unthrottled login=%d", got)
 	}
+	// The account itself is limited too (OASA_LOGIN_RATE counts per IP
+	// address and per identifier), so another address waits as well.
+	if got := call("test-passphrase-long", "127.0.0.2:1234"); got != http.StatusTooManyRequests {
+		t.Fatalf("identifier not limited from another address=%d", got)
+	}
+	s.loginFailures["id:test-identity-01"] = loginFailure{count: 5, until: time.Now().Add(-time.Second)}
 	if got := call("test-passphrase-long", "127.0.0.2:1234"); got != http.StatusOK {
 		t.Fatalf("other client blocked=%d", got)
 	}

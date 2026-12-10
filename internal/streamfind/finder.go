@@ -137,6 +137,9 @@ type Finder struct {
 	// onlinestream.live; "" means the finder's default.
 	OnlinestreamUserAgent string
 	onlinestream          onlinestreamCache
+	// Parallel is how many candidates are probed at once; 0 means 6. A
+	// directory search with more hits than one batch probes twice as many.
+	Parallel int
 }
 
 // NewFinder returns a finder using the public directory services.
@@ -391,8 +394,9 @@ func mergeFound(list, more []found, from string) []found {
 // otherwise equal streams, so a broadcaster page listing several channels
 // offers its own channel on top.
 func (f *Finder) verifyAll(ctx context.Context, list []found, title, ua string) []Candidate {
+	ctx = probeContext(ctx)
 	results := make([][]Candidate, len(list))
-	sem := make(chan struct{}, parallelProbes)
+	sem := make(chan struct{}, f.parallel())
 	var wg sync.WaitGroup
 	for i, item := range list {
 		wg.Add(1)
@@ -915,13 +919,14 @@ func (f *Finder) nameOfSite(ctx context.Context, site *url.URL, ua string) (stri
 // Hits are probed in list order by a pool of workers; a list longer than one
 // search batch gets twice the parallelism.
 func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []Candidate {
+	ctx = probeContext(ctx)
 	out := make([][]Candidate, len(hits))
 	next := make(chan int, len(hits))
 	for i := range hits {
 		next <- i
 	}
 	close(next)
-	workers := parallelProbes
+	workers := f.parallel()
 	if len(hits) > searchBatch {
 		workers *= 2
 	}

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/limits"
 )
 
 var safeJobID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
@@ -275,18 +276,8 @@ func (s *Server) RunExports(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, `UPDATE export_jobs SET status='pending' WHERE id LIKE 'go-%' AND status='running'`); err != nil {
 		return err
 	}
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		if err := s.processNextExport(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("export queue: %v", err)
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-	}
+	// OASA_EXPORT_WORKERS loops claim jobs atomically.
+	return s.runQueue(ctx, limits.PoolExports, time.Second, "export queue", s.processNextExport)
 }
 
 func (s *Server) processNextExport(ctx context.Context) error {

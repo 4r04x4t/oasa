@@ -265,7 +265,9 @@ func (f *Finder) readOnlinestreamPlaylist(ctx context.Context, base, playlist *u
 	if !onlinestreamURL(base, playlist) {
 		return nil, false
 	}
-	resp, err := f.Fetcher.get(ctx, playlist.String(), ua, onlinestreamListMax, 10*time.Second,
+	// A channel playlist points at a stream, like a candidate probe
+	// (probeContext); only the search page counts toward OASA_SCRAPE_RATE.
+	resp, err := f.Fetcher.get(probeContext(ctx), playlist.String(), ua, onlinestreamListMax, 10*time.Second,
 		"audio/x-mpegurl,application/vnd.apple.mpegurl;q=0.9,*/*;q=0.5")
 	if err != nil {
 		permanent := errors.Is(err, errDisallowedRedirect) ||

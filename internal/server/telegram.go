@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/i18n"
+	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
@@ -35,6 +36,8 @@ type TelegramCommands struct {
 	// Downloads is who may get files: "off", "admins" (also when empty) or
 	// "users".
 	Downloads string
+	// Limits answers /limits; nil reports the defaults with no activity.
+	Limits *limits.Registry
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -62,6 +65,7 @@ var helpLines = []string{
 	"/programme_clip PROGRAMME - MP3 clip of a programme (admin)",
 	"/top ID [24h|7d|30d] - most played tracks",
 	"/plays ID TEXT - when a track was played (last 10 in the past year)",
+	"/limits - work pools and rate limits (admin)",
 }
 
 func (h *TelegramCommands) help() string {
@@ -121,6 +125,8 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.observerCommand(ctx, tx, update)
 	case "top", "plays":
 		return h.trackStatsCommand(ctx, tx, update.Command, update.Argument)
+	case "limits":
+		return h.limitsReport(), nil
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)

@@ -250,7 +250,7 @@ func TestStatusDataAndHTTPSUpgrade(t *testing.T) {
 	defer func(old string) { httpsPort = old }(httpsPort)
 	httpsPort = port
 	finder := NewFinder(NewFetcher(true), "ffprobe", nil)
-	finder.Fetcher.client.Transport.(*http.Transport).TLSClientConfig = secure.Client().Transport.(*http.Transport).TLSClientConfig
+	finder.Fetcher.client.Transport.(hostLimited).next.(*http.Transport).TLSClientConfig = secure.Client().Transport.(*http.Transport).TLSClientConfig
 	result, err := finder.FromPage(context.Background(), srv.URL+"/", Options{})
 	if err != nil {
 		t.Fatal(err)

@@ -418,6 +418,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   settings; such an upload never includes audio.
 - Retention applies to the title files of stations with retention enabled,
   and deletes them only with `OASA_RETENTION_DELETE`.
+- Threads and rate limits: every parallel worker and every request limit is
+  a setting (groups "Performance", "Security" and "Network"), with defaults
+  equal to the earlier behaviour: `OASA_FFMPEG_THREADS`,
+  `OASA_EXPORT_WORKERS`, `OASA_RENDER_WORKERS`, `OASA_INDEX_WORKERS`,
+  `OASA_FINDER_PARALLEL`, `OASA_FINDER_MAX_REQUESTS`, `OASA_EPG_PARALLEL`,
+  `OASA_OBSERVER_PARALLEL`, `OASA_UPLOAD_PARALLEL` (S3 and FTP only;
+  Archive.org stays at one upload per account) and
+  `OASA_TRANSCRIBE_PARALLEL`; inbound `OASA_LOGIN_RATE`, `OASA_API_RATE`
+  with `OASA_API_BURST`, `OASA_DOWNLOAD_RATE`, `OASA_DOWNLOAD_KBPS`,
+  `OASA_DOWNLOAD_PARALLEL`, `OASA_TELEGRAM_RATE` and `OASA_SHARE_RATE`
+  (HTTP 429 with `Retry-After`; in-memory token buckets with bounded maps);
+  outbound `OASA_SCRAPE_RATE` (one per-host bucket shared by the stream
+  finder, the programme guide and the directories), `OASA_UPLOAD_KBPS`,
+  `OASA_TELEGRAM_SEND_RATE` and `OASA_TELEGRAM_CHAT_RATE` (never above
+  Telegram's limits; `retry_after` is still honoured). The capacity panel
+  shows the work pools and the limits with their counts in the last hour;
+  `GET /api/capacity` gains `pools` and `limits.rates`, and the bot gains
+  `/limits` (admins).
 
 - The timeline API (`GET /api/timeshift/timeline`) lists recorded files the
   recorder gave up indexing (`unindexable`: time, file, reason, attempts), and
@@ -436,6 +454,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   their own ignore list (`track_stats_ignore`), titles matching the
   station's title ignore list are not counted either. Cached days are
   rebuilt once. Metadata-only stations are counted like any other.
+- New request limits with generous defaults: 600 API requests per minute
+  per session (burst 120), 600 downloads and playback requests per minute
+  per session and 30 requests per minute to one web host for scraping
+  (burst 10); Telegram sends are paced at Telegram's own limits. Set a rate
+  to `0` (where allowed) for the earlier unlimited behaviour. The shared-link
+  limit (`OASA_SHARE_RATE`) and the bot command limit (`OASA_TELEGRAM_RATE`)
+  are off by default; behind the hybrid frontend, per-IP limits now count
+  each visitor's own address, which the frontend passes to the worker.
+- `OASA_LOGIN_RATE` counts failed logins per login identifier as well as
+  per IP address, so guesses for one account from many addresses are
+  limited too; the account's owner is then also refused for the rest of
+  that minute. A refused password confirmation now answers 429 with
+  `Retry-After`.
+- `OASA_FFMPEG_THREADS` also applies to recorders that transcode (Opus or
+  FLAC), from their next start.
+- Telegram: a `429` with `retry_after` (now up to an hour; longer values
+  are still refused) holds every send, from any chat, for that long, instead
+  of delaying only the refused message; a send whose own deadline is shorter
+  fails at once. Taps on inline buttons do not count toward
+  `OASA_TELEGRAM_RATE`.
+- Outbound per-host limit: a request that is abandoned, or whose wait would
+  outlast its own timeout, gives its place back and fails at once instead of
+  leaving a debt for later requests to that host; the stream finder's
+  candidate probes (at most 32 per request) are not counted. A running
+  recorder never waits for an `OASA_INDEX_WORKERS` slot (it indexes at its
+  next check). The keyed limiters evict the least recently used key in
+  constant time when their map is full.
+  Refused logins and stream finder searches now also send `Retry-After`.
+- The Icecast observer's status polls take slots of `OASA_OBSERVER_PARALLEL`
+  (default 4, as before) and count toward `OASA_SCRAPE_RATE`; the
+  onlinestream.live search page counts too, its channel playlists do not.
+  `OASA_FINDER_PARALLEL` defaults to 6, the finder's current probe count; a
+  long directory result list gets twice as many probes at once; a second search
+  waits up to 30 s for a free `OASA_FINDER_MAX_REQUESTS` slot. A Telegram
+  command over `OASA_TELEGRAM_RATE` is refused before it is prepared.
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a
   reconnect while it is still playing (the new connection carries it, so the

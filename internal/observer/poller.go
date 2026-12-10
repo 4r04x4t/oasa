@@ -29,8 +29,12 @@ type Service struct {
 	// Now and Tick are replaced in tests.
 	Now  func() time.Time
 	Tick time.Duration
-	// Parallel is the most servers polled at once (default 4).
+	// Parallel is the most servers polled at once (default 4) when Pool is
+	// nil.
 	Parallel int
+	// Pool, when set, is OASA_OBSERVER_PARALLEL: each status poll takes one
+	// of its slots, so the capacity view shows busy and queued polls.
+	Pool Slots
 
 	mu         sync.Mutex
 	next       map[int64]time.Time
@@ -39,6 +43,23 @@ type Service struct {
 	requested  map[int64]bool
 	redetect   map[int64]bool
 	wake       chan struct{}
+}
+
+// Slots bounds concurrent polls; *limits.Pool implements it.
+type Slots interface {
+	Acquire(context.Context) (func(), error)
+}
+
+// chanSlots is the fixed bound used without a Pool.
+type chanSlots chan struct{}
+
+func (c chanSlots) Acquire(ctx context.Context) (func(), error) {
+	select {
+	case c <- struct{}{}:
+		return func() { <-c }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (s *Service) now() time.Time {
@@ -134,11 +155,14 @@ func (s *Service) Run(ctx context.Context) error {
 	if tick <= 0 {
 		tick = time.Second
 	}
-	parallel := s.Parallel
-	if parallel <= 0 {
-		parallel = 4
+	slots := s.Pool
+	if slots == nil {
+		parallel := s.Parallel
+		if parallel <= 0 {
+			parallel = 4
+		}
+		slots = make(chanSlots, parallel)
 	}
-	slots := make(chan struct{}, parallel)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	ticker := time.NewTicker(tick)
@@ -157,15 +181,14 @@ func (s *Service) Run(ctx context.Context) error {
 			log.Printf("observer: %v", err)
 		}
 		for _, target := range targets {
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
+			release, err := slots.Acquire(ctx)
+			if err != nil {
 				return nil
 			}
 			wg.Add(1)
 			go func(target pollTarget) {
 				defer wg.Done()
-				defer func() { <-slots }()
+				defer release()
 				s.poll(ctx, target)
 			}(target)
 		}

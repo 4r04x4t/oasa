@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/useragent"
 )
 
@@ -441,18 +442,23 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	// index indexes the closed segments. The final pass of a run retries
 	// failed segments regardless of their backoff and keeps trying for
 	// about 15 s while the database is locked, so the last segment of a
-	// stopped station is not left for the next start.
+	// stopped station is not left for the next start. While recording,
+	// indexing never waits for a slot of OASA_INDEX_WORKERS, so the loop
+	// keeps reacting to Stop, Apply and stalls; busy segments are indexed at
+	// a later tick. The final pass waits for a slot.
 	index := func(final bool) {
 		if !clock.ready {
 			return
 		}
 		indexed.force = final
+		base := archive.WithoutIndexWait(context.Background())
 		delays := []time.Duration(nil)
 		if final {
+			base = context.Background()
 			delays = finalRetryDelays
 		}
 		err := retryLocked(delays, func() error {
-			indexCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			indexCtx, cancel := context.WithTimeout(base, 30*time.Second)
 			defer cancel()
 			return indexManifest(indexCtx, w.DB, root, station.ID, dir, w.ffprobe(), indexed)
 		})

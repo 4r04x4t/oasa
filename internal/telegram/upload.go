@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"time"
 )
 
 // Upload is a document to send. When FileID is set, Telegram re-sends a file
@@ -58,6 +57,9 @@ var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
 func (c *Client) SendDocument(ctx context.Context, chatID int64, u Upload) (SentFile, error) {
 	if chatID == 0 || !validFileName(u.Name) || len(u.Caption) > 1024 {
 		return SentFile{}, errors.New("invalid Telegram document")
+	}
+	if err := c.pace(ctx, chatID); err != nil {
+		return SentFile{}, err
 	}
 	if u.FileID != "" {
 		payload := map[string]any{"chat_id": chatID, "document": u.FileID}
@@ -197,16 +199,16 @@ func (c *Client) sendFile(ctx context.Context, client *http.Client,
 			return SentFile{}, errUploadUnknown
 		}
 		if resp.StatusCode != http.StatusTooManyRequests || answer.ErrorCode != http.StatusTooManyRequests ||
-			answer.Parameters.RetryAfter < 1 || answer.Parameters.RetryAfter > 60 || attempt == 2 {
+			!validRetryAfter(answer.Parameters.RetryAfter) {
 			return SentFile{}, &RejectedError{Method: "sendDocument", Status: resp.StatusCode, Description: answer.Description}
 		}
-		timer := time.NewTimer(time.Duration(answer.Parameters.RetryAfter) * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		c.holdSends(answer.Parameters.RetryAfter)
+		if attempt == 2 {
+			return SentFile{}, &RejectedError{Method: "sendDocument", Status: resp.StatusCode, Description: answer.Description}
+		}
+		if !waitRetryAfter(ctx, answer.Parameters.RetryAfter) {
 			// Telegram refused the earlier attempts, so nothing was sent.
 			return SentFile{}, &RejectedError{Method: "sendDocument", Status: http.StatusTooManyRequests, Description: "rate limited"}
-		case <-timer.C:
 		}
 	}
 	return SentFile{}, &RejectedError{Method: "sendDocument", Status: http.StatusTooManyRequests, Description: "retry limit reached"}

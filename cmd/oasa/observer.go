@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	oasalimits "onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/observer"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
@@ -55,6 +56,9 @@ func startObserver(ctx context.Context, cfg config, db *sql.DB, app *server.Serv
 	// The status pages are read with the stream finder's address rules: only
 	// public addresses unless OASA_STREAM_FINDER_ALLOW_PRIVATE is on.
 	fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
+	// The same per-host bucket (OASA_SCRAPE_RATE) as the stream finder and
+	// the programme guide.
+	fetcher.Hosts = app.Limits.Hosts()
 	global := func() string { return cfg.scraperUserAgent }
 	control := &server.ObserverControl{GlobalUserAgent: global, CreateTitleOnlyStation: server.CreateTitleOnlyStation}
 	if manager != nil {
@@ -70,8 +74,12 @@ func startObserver(ctx context.Context, cfg config, db *sql.DB, app *server.Serv
 	if !cfg.observer.enabled {
 		return nil, nil
 	}
-	control.Service = &observer.Service{DB: db, Getter: fetcher, GlobalUserAgent: global, RetentionDays: cfg.observer.retentionDays,
+	service := &observer.Service{DB: db, Getter: fetcher, GlobalUserAgent: global, RetentionDays: cfg.observer.retentionDays,
 		Sink: &server.ObserverTitleSink{DB: db, Control: control}}
+	if pool := app.Limits.Pool(oasalimits.PoolObserver); pool != nil {
+		service.Pool = pool
+	}
+	control.Service = service
 	return control.Service, nil
 }
 

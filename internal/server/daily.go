@@ -99,14 +99,8 @@ func (s *Server) dailyPass(ctx context.Context) error {
 	if err := s.scheduleDays(ctx); err != nil {
 		return err
 	}
-	for ctx.Err() == nil {
-		rendered, err := s.renderNextDay(ctx)
-		if err != nil {
-			return err
-		}
-		if !rendered {
-			break
-		}
+	if err := s.renderPending(ctx); err != nil {
+		return err
 	}
 	return s.completeDays(ctx)
 }
@@ -192,8 +186,9 @@ func (s *Server) renderNextDay(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := s.setDayStatus(ctx, station, day, "rendering", ""); err != nil {
-		return false, err
+	// Parallel render workers (OASA_RENDER_WORKERS) may race for a day.
+	if claimed, err := s.claimDay(ctx, station, day); err != nil || !claimed {
+		return err == nil, err
 	}
 	status, renderErr := s.renderDay(ctx, station, day)
 	if renderErr != nil {

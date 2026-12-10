@@ -81,6 +81,11 @@ func IndexManifestSegment(ctx context.Context, db *sql.DB, root string, stationI
 }
 
 func indexFile(ctx context.Context, db *sql.DB, stationID int64, path string, start time.Time, mediaDuration time.Duration, alignEnd bool, ffprobe string) error {
+	release, err := enterIndex(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	name := filepath.Base(path)
 	info, err := os.Stat(path)
 	if err != nil {

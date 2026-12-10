@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/internetarchive"
+	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/transcribe"
@@ -112,6 +113,8 @@ type Server struct {
 
 	// Observer connects the observed Icecast/SHOUTcast servers.
 	Observer *ObserverControl
+	// Limits holds the pools and rate limiters; nil limits nothing.
+	Limits *limits.Registry
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
@@ -170,7 +173,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/share/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-		s.sharedDownload(w, r)
+		limited, done, ok := s.limitShare(w, r)
+		if !ok {
+			return
+		}
+		defer done()
+		s.sharedDownload(limited, r)
 		return
 	}
 	user, ok := s.currentUser(r)
@@ -186,6 +194,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusForbidden, "Administrator rights required")
 		return
 	}
+	limited, done, ok := s.limitRequest(w, r, user)
+	if !ok {
+		return
+	}
+	defer done()
+	w = limited
 	switch {
 	case r.URL.Path == "/api/auth/me" && r.Method == http.MethodGet:
 		jsonResponse(w, http.StatusOK, map[string]any{"status": "authenticated", "user": user})
@@ -306,24 +320,22 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			delete(s.loginFailures, key)
 		}
 	}
-	if len(s.loginFailures) >= 2048 {
+	keys := loginKeys(host, request.Identifier)
+	if len(s.loginFailures) >= maxLoginFailureKeys {
 		if _, ok := s.loginFailures[host]; !ok {
+			s.noteLoginLimited(w, now.Add(time.Minute))
 			failure(w, http.StatusTooManyRequests, "Too many failed logins")
 			return
 		}
 	}
-	if s.loginFailures[host].count >= 5 {
+	if until, limited := s.loginLimited(keys); limited {
+		s.noteLoginLimited(w, until)
 		failure(w, http.StatusTooManyRequests, "Too many failed logins; try again later")
 		return
 	}
 	user, err := authenticate(r.Context(), s.DB, request.Identifier, request.Password)
 	if errors.Is(err, sql.ErrNoRows) {
-		failures := s.loginFailures[host]
-		if failures.count == 0 {
-			failures.until = now.Add(time.Minute)
-		}
-		failures.count++
-		s.loginFailures[host] = failures
+		s.noteLoginFailure(keys, now)
 		failure(w, http.StatusUnauthorized, "Wrong identifier or password")
 		return
 	}
@@ -331,7 +343,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "Authentication failed")
 		return
 	}
-	delete(s.loginFailures, host)
+	for _, key := range keys {
+		delete(s.loginFailures, key)
+	}
 	random := make([]byte, 32)
 	if _, err := rand.Read(random); err != nil {
 		failure(w, http.StatusInternalServerError, "The session cannot be created")

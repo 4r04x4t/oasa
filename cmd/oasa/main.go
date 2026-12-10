@@ -22,6 +22,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/internetarchive"
+	oasalimits "onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
 	oasasettings "onlineaudiostreamarchiver/internal/settings"
@@ -59,6 +60,8 @@ type config struct {
 	epgDaysAhead     int
 
 	observer observerConfig
+	// rates are the thread, concurrency and rate settings.
+	rates oasalimits.Config
 }
 
 func settings() (config, error) {
@@ -208,6 +211,9 @@ func settingsFrom(get func(string) string) (config, error) {
 	}
 	if c.onlinestreamUA, err = useragent.Normalize(get("OASA_ONLINESTREAM_USER_AGENT")); err != nil {
 		return c, errors.New("OASA_ONLINESTREAM_USER_AGENT may contain only printable ASCII characters, at most 256")
+	}
+	if c.rates, err = oasalimits.Parse(get); err != nil {
+		return c, err
 	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
 		return c, errors.New("both Archive.org keys must be configured together")
@@ -535,6 +541,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
 	app.Language = cfg.language
+	app.Limits = installLimits(cfg)
 	app.Settings = &server.SettingsHooks{Restart: hooks.restart, LoadError: hooks.loadError,
 		Validate: func(get func(string) string) error { _, err := settingsFrom(get); return err }}
 	if hooks.previous != nil {
@@ -552,9 +559,11 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
 		// The scraping User-Agent is the finder's default for station pages
 		// and directory APIs; a station form's User-Agent still wins.
+		fetcher.Hosts = app.Limits.Hosts()
 		fetcher.UserAgent = cfg.scraperUserAgent
 		app.StreamFinder = streamfind.NewFinder(fetcher, cfg.ffprobe, cfg.streamDirectories)
 		app.StreamFinder.OnlinestreamUserAgent = cfg.onlinestreamUA
+		app.StreamFinder.Parallel = app.Limits.Config().FinderParallel
 	}
 	if cfg.epg {
 		filesDir := filepath.Join(cfg.storage, "epg")
@@ -568,13 +577,17 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		if fetcher.UserAgent == "" {
 			fetcher.UserAgent = "oasa-epg/1.0"
 		}
+		// The same per-host bucket as the stream finder.
+		fetcher.Hosts = app.Limits.Hosts()
 		app.EPG = &server.EPGConfig{Fetcher: fetcher, Refresh: cfg.epgRefresh, DaysAhead: cfg.epgDaysAhead, FilesDir: filesDir}
 	}
 	if cfg.archiveAccess != "" {
-		app.Archive, err = internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
+		client, err := internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
 		if err != nil {
 			return err
 		}
+		client.Throttle = archiveThrottle(app.Limits)
+		app.Archive = client
 	}
 	app.Transcribers = make(map[string]transcribe.Engine)
 	if cfg.whisperCLI != "" {
@@ -623,6 +636,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		if err != nil {
 			return err
 		}
+		client.SetPacer(app.Limits.TelegramPacer())
 		if cfg.telegramAlertChats != "" {
 			alertChats, err := parseIDs(cfg.telegramAlertChats, false)
 			if err != nil {
@@ -645,9 +659,10 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			log.Printf("Telegram: polling for updates (no webhook is used)")
 		}
 		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, FileLimit: cfg.telegramFileLimit,
+			RateLimit: app.Limits.Telegram(),
 			Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
 				Transcribers: app.Transcribers, FileLimit: cfg.telegramFileLimit, DailyBudget: cfg.telegramDailyFiles,
-				Downloads: cfg.telegramDownloads}, Sender: client}
+				Downloads: cfg.telegramDownloads, Limits: app.Limits}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {

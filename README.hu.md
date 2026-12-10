@@ -36,6 +36,13 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   FLAC forrásokat folytonos időbélyegekkel, veszteségmentesen kódolja újra.
   Részletek:
   [médiaóra és löketszerű források](docs/experimental-go.hu.md#médiaóra-és-löketszerű-források).
+- Beállítás minden szálkészlethez és sebességkorláthoz: párhuzamos exportok,
+  napi archívumok, indexelés, keresővizsgálatok, műsorújság-letöltések,
+  feltöltések és átiratok; FFmpeg-szálak; belépési, API-, letöltési,
+  megosztási és bot-parancskorlátok (HTTP 429 Retry-After fejléccel);
+  közös, kiszolgálónkénti kéréskorlát a kaparáshoz, feltöltési sávszélesség és
+  a Telegram-küldések ütemezése. Részletek:
+  [szálak és sebességkorlátok](docs/experimental-go.hu.md#szálak-és-sebességkorlátok).
 - Opcionális egyedi User-Agent állomásonként vagy kiegészítő streamenként az
   ismeretlen klienseket elutasító szerverekhez; üresen az alapértelmezés marad.
   Részletek: [egyedi User-Agent](docs/experimental-go.hu.md#egyedi-user-agent).

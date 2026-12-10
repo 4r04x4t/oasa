@@ -112,6 +112,7 @@ func ExportWithOptions(ctx context.Context, root, destination string, opts Expor
 		args := append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y"}, inputs...)
 		args = append(args, "-filter_complex", filter, "-map", "[out]")
 		args = append(args, encoding...)
+		args = append(args, threadArgs()...)
 		args = append(args, "-f", muxer, tempName)
 		output, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput()
 		if err != nil {
@@ -327,6 +328,7 @@ func RenderSpeech(ctx context.Context, root, destination, format string, spans [
 	args := append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-n"}, inputs...)
 	args = append(args, "-filter_complex", filter, "-map", "[out]", "-ac", "1", "-ar", "16000")
 	args = append(args, encoding...)
+	args = append(args, threadArgs()...)
 	args = append(args, destination)
 	if output, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput(); err != nil {
 		os.Remove(destination)
