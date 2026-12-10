@@ -33,7 +33,10 @@ const msgTooManyCommands = "Too many requests; wait %d s."
 // rateVerdict is the OASA_TELEGRAM_RATE decision for one update.
 type rateVerdict struct {
 	limited, first bool
-	retryAfter     time.Duration
+	// charged reports that a token was taken for this update; dispatch gives
+	// it back when the update stays pending and will be dispatched again.
+	charged    bool
+	retryAfter time.Duration
 }
 
 // checkRate applies OASA_TELEGRAM_RATE to an accepted update. It runs
@@ -47,7 +50,7 @@ func (d *Dispatcher) checkRate(update AcceptedUpdate) rateVerdict {
 	}
 	decision := d.RateLimit.Allow(limitKey(update.UserID))
 	if decision.OK {
-		return rateVerdict{}
+		return rateVerdict{charged: true}
 	}
 	return rateVerdict{limited: true, first: decision.First, retryAfter: decision.RetryAfter}
 }

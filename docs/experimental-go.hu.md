@@ -1827,7 +1827,9 @@ akkor is, ha már nincs nyelvi modell beállítva.
   adminnak).
 - A kérések adminoknak szólnak; `OASA_LLM_USERS=true` esetén minden
   bejelentkezett felhasználó (és minden engedélyezett Telegram-felhasználó)
-  kérhet összefoglalót, fordítást és választ.
+  kérhet összefoglalót, fordítást és választ. A Telegram `/ask` kérdéseire adott
+  válaszok tartalmazzák a kérdést, ezért a webes API-ban csak adminok
+  listázhatják, nyithatják meg és tölthetik le őket.
 - Telegram: `/summary ID [DÁTUM]` (alapértelmezés: tegnap, UTC),
   `/translate FELADAT NYELV`, `/ask ID DÁTUM KÉRDÉS`. A kész eredményre azonnal
   válaszol; hosszú szövegnél a szöveg elejével és TXT-dokumentummal (a
@@ -2119,7 +2121,10 @@ késleltettek vagy fojtottak. A `GET /api/capacity` ezeket `pools`, illetve
 maradnak), és a bot `/limits` parancsa (adminoknak) ugyanezt mutatja.
 
 Szándékosan rögzített: a nyelvimodell-feladatok egyenként futnak (a
-kapacitáspanel `llm` munkakészlete); a kódolási teljesítménymérés egy szálon futtatja az
+kapacitáspanel `llm` munkakészlete; a webes felület rövid szövegfordítása
+ugyanezt a helyet foglalja, a gyorsítótárból hely nélkül válaszol, és 20
+másodperc várakozás után jelzi, hogy a szolgáltató foglalt; a kész feladatok
+Telegram-értesítése a hely felszabadítása után megy ki); a kódolási teljesítménymérés egy szálon futtatja az
 FFmpeg-et (egy magot mér); a Telegram-diszpécser egyszerre egy választ küld
 (a sorrend számít); a stream-kereső kérésenként legfeljebb egy oldal 32 címét, illetve 16 címtártalálatot (a többit kérésre)
 ellenőriz; a megőrzés, az élőség-ellenőrzés és a műsorújság HLS-címolvasói

@@ -138,3 +138,36 @@ func TestRateLimitedCommandIsNotPrepared(t *testing.T) {
 		t.Fatalf("replies: %q", sender.texts)
 	}
 }
+
+// flakyHandler fails its first call and answers after that.
+type flakyHandler struct{ calls int }
+
+func (h *flakyHandler) Handle(context.Context, *sql.Tx, AcceptedUpdate) (string, error) {
+	h.calls++
+	if h.calls == 1 {
+		return "", fmt.Errorf("temporary failure")
+	}
+	return "stations", nil
+}
+
+// A command whose dispatch fails stays pending and is dispatched again; it
+// spends its OASA_TELEGRAM_RATE token only once, so it is answered rather
+// than refused as too many requests.
+func TestDispatcherRetryDoesNotSpendRateTokenAgain(t *testing.T) {
+	ctx := context.Background()
+	inbox := &Inbox{AllowedUsers: map[int64]bool{10: true}, AllowedChats: map[int64]bool{10: true}}
+	openInbox(t, inbox)
+	sender := &fileSender{}
+	d := &Dispatcher{Inbox: inbox, Handler: &flakyHandler{}, Sender: sender,
+		RateLimit: limits.NewKeyed("telegram_commands", 2, 1), Language: "en"}
+	if err := inbox.accept(ctx, 1, 10, 10, "stations", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.process(ctx); err == nil {
+		t.Fatal("the first dispatch should fail")
+	}
+	drain(t, d, 2)
+	if strings.Join(sender.texts, "|") != "stations" {
+		t.Fatalf("replies: %q", sender.texts)
+	}
+}

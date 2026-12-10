@@ -261,8 +261,16 @@ func (s *Server) RunLLM(ctx context.Context) error {
 			if err != nil {
 				break
 			}
-			worked, err := s.processLLM(ctx)
+			worked, notice, err := s.processLLMJob(ctx)
 			release()
+			// The Telegram notice is sent after the slot is free, so the
+			// bot's pacer or a retry_after hold never keeps the only
+			// language model worker busy, and shutdown can end the wait.
+			if notice != nil {
+				noticeCtx, cancel := context.WithTimeout(ctx, llmNoticeTimeout)
+				notice(noticeCtx)
+				cancel()
+			}
 			if err != nil && ctx.Err() == nil {
 				log.Printf("language model job: %v", err)
 			}
@@ -278,29 +286,45 @@ func (s *Server) RunLLM(ctx context.Context) error {
 	}
 }
 
-// processLLM runs the oldest due job; it reports whether one was found.
+// llmNoticeTimeout bounds the Telegram notice of one finished job.
+const llmNoticeTimeout = 2 * time.Minute
+
+// processLLM runs the oldest due job and sends its Telegram notice; it
+// reports whether a job was found.
 func (s *Server) processLLM(ctx context.Context) (bool, error) {
+	worked, notice, err := s.processLLMJob(ctx)
+	if notice != nil {
+		notice(ctx)
+	}
+	return worked, err
+}
+
+// processLLMJob runs the oldest due job. It reports whether one was found
+// and returns the Telegram notice to send, if any, so that the caller can
+// send it after releasing the "llm" pool slot.
+func (s *Server) processLLMJob(ctx context.Context) (bool, func(context.Context), error) {
 	now := s.clock()
 	var job llmJob
 	err := s.DB.QueryRowContext(ctx, `SELECT id,kind,ref,lang,question,origin,station_id,chat_id FROM go_llm_jobs
 		WHERE status='pending' AND hold_until<=? ORDER BY created_at,id LIMIT 1`, now.Format(holdLayout)).
 		Scan(&job.ID, &job.Kind, &job.Ref, &job.Lang, &job.Question, &job.Origin, &job.Station, &job.ChatID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, nil, nil
 	}
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	result, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='running',updated_at=? WHERE id=? AND status='pending'`,
 		now.Format(time.RFC3339Nano), job.ID)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
-		return true, nil
+		return true, nil, nil
 	}
 	resultID, provider, runErr := s.runLLMJob(ctx, job)
-	return true, s.finishLLMJob(ctx, job, resultID, provider, runErr)
+	notice, err := s.finishLLMJob(ctx, job, resultID, provider, runErr)
+	return true, notice, err
 }
 
 // selectLLM chooses the provider of a job.
@@ -391,8 +415,13 @@ func (s *Server) runLLMJobWith(ctx context.Context, provider llm.Provider, job l
 var errNothingToSummarize = errors.New("There is no transcript, programme or track list to work from")
 
 // finishLLMJob records the outcome: done, held until a budget reset or a
-// busy provider recovers, or failed.
-func (s *Server) finishLLMJob(ctx context.Context, job llmJob, resultID int64, provider string, runErr error) error {
+// busy provider recovers, back in the queue when the worker was stopped
+// (shutdown or a settings restart), or failed. It returns the Telegram
+// notice of the outcome, if any, for the caller to send.
+func (s *Server) finishLLMJob(ctx context.Context, job llmJob, resultID int64, provider string, runErr error) (func(context.Context), error) {
+	// Read before ctx is detached: a job cut short by a stopped worker goes
+	// back to the queue instead of failing.
+	stopped := ctx.Err() != nil
 	ctx = context.WithoutCancel(ctx)
 	now := s.clock()
 	stamp := now.Format(time.RFC3339Nano)
@@ -402,10 +431,9 @@ func (s *Server) finishLLMJob(ctx context.Context, job llmJob, resultID int64, p
 	case runErr == nil:
 		if _, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='completed',result_id=?,provider=?,error='',hold_until='',
 			hold_reason='',updated_at=? WHERE id=?`, resultID, provider, stamp, job.ID); err != nil {
-			return err
+			return nil, err
 		}
-		s.notifyLLM(ctx, job, resultID)
-		return nil
+		return func(ctx context.Context) { s.notifyLLM(ctx, job, resultID) }, nil
 	case errors.As(runErr, &hold), errors.Is(runErr, llm.ErrDailyAllocation):
 		until := aibudget.NextReset(now)
 		if hold != nil {
@@ -413,14 +441,14 @@ func (s *Server) finishLLMJob(ctx context.Context, job llmJob, resultID int64, p
 		}
 		_, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='pending',hold_until=?,hold_reason='daily_budget',
 			error='Waiting for the daily Workers AI budget (resets at 00:00 UTC)',updated_at=? WHERE id=?`, until.UTC().Format(holdLayout), stamp, job.ID)
-		return err
+		return nil, err
 	case errors.As(runErr, &busy):
 		_, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='pending',hold_until=?,hold_reason='rate_limited',
 			error='The provider is busy; the work continues later',updated_at=? WHERE id=?`, now.Add(busy.After).UTC().Format(holdLayout), stamp, job.ID)
-		return err
-	case ctx.Err() != nil:
+		return nil, err
+	case stopped:
 		_, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='pending',updated_at=? WHERE id=?`, stamp, job.ID)
-		return err
+		return nil, err
 	}
 	message := runErr.Error()
 	if len(message) > 300 {
@@ -428,12 +456,14 @@ func (s *Server) finishLLMJob(ctx context.Context, job llmJob, resultID int64, p
 	}
 	if _, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='failed',provider=?,error=?,updated_at=? WHERE id=?`,
 		provider, strings.ToValidUTF8(message, ""), stamp, job.ID); err != nil {
-		return err
+		return nil, err
 	}
-	if job.ChatID != 0 && s.llmConfig().Notify != nil {
-		_ = s.llmConfig().Notify(ctx, job.ChatID, i18n.Tf(s.Language, "The language model job failed: %s", s.translateText(message)))
+	notify := s.llmConfig().Notify
+	if job.ChatID == 0 || notify == nil {
+		return nil, nil
 	}
-	return nil
+	text := i18n.Tf(s.Language, "The language model job failed: %s", s.translateText(message))
+	return func(ctx context.Context) { _ = notify(ctx, job.ChatID, text) }, nil
 }
 
 // lineText renders transcript lines with their UTC times for a prompt.

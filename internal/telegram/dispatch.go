@@ -191,12 +191,22 @@ func (d *Dispatcher) process(ctx context.Context) error {
 // inside a transaction of Inbox.DB, which takes the write lock at BEGIN
 // (_txlock=immediate), so its later writes wait for other writers instead
 // of failing.
-func (d *Dispatcher) dispatch(ctx context.Context, update AcceptedUpdate) error {
+func (d *Dispatcher) dispatch(ctx context.Context, update AcceptedUpdate) (err error) {
 	update.Admin = d.Inbox.Admins[update.UserID]
 	authorized := d.authorized(update)
 	var verdict rateVerdict
 	if authorized {
 		verdict = d.checkRate(update)
+	}
+	if verdict.charged {
+		// A failed dispatch leaves the update pending, and the next pass
+		// checks the rate again; give this token back so one command is
+		// never counted twice.
+		defer func() {
+			if err != nil {
+				d.RateLimit.Cancel(limitKey(update.UserID))
+			}
+		}()
 	}
 	var prepared Reply
 	ready := false

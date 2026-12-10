@@ -753,6 +753,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Language model and Telegram review: a language model job cut short by a
+  shutdown or a settings restart goes back to the queue instead of being
+  marked failed (with a failure notice in Telegram). The Telegram notice of a
+  finished job is sent after the job frees the `llm` pool slot, bounded to
+  2 minutes and ended by a shutdown, so the bot's pacing or a `retry_after`
+  hold no longer keeps the only language model worker busy. A short-text
+  translation from the web UI now takes the `llm` pool slot too (a cached one
+  does not), so the provider never answers two requests at once; after 20 s
+  of waiting it answers that the provider is busy. With
+  `OASA_LLM_USERS=true`, answers to Telegram `/ask` questions are no longer
+  listed or downloadable for users who are not admins. A Telegram command
+  whose dispatch fails and is retried no longer spends its
+  `OASA_TELEGRAM_RATE` token again, so it is no longer answered "Too many
+  requests".
 - Integration review: a status-sourced title-only station now reads the
   stream at once when its server is disabled or removed, its mount is
   unlinked or its title source becomes "stream", and when it starts while

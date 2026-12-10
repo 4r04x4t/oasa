@@ -1733,7 +1733,8 @@ entries, even when no language model is configured any more.
   `GET`/`POST /api/llm/auto` the per-station settings (saving is admin-only).
 - Requests are for admins; with `OASA_LLM_USERS=true` every signed-in user
   (and every allowed Telegram user) may ask for summaries, translations and
-  answers.
+  answers. Answers to Telegram `/ask` questions contain the question, so
+  only admins list, open or download them in the web API.
 - Telegram: `/summary ID [DATE]` (default yesterday, UTC), `/translate JOB
   LANG`, `/ask ID DATE QUESTION`. Finished results are answered right away;
   long ones as the start of the text plus a TXT document (under the
@@ -2021,7 +2022,10 @@ recorder limits stay in `limits`), and the bot's `/limits` command (admins)
 shows the same.
 
 Deliberately fixed: language model jobs run one at a time (the `llm` work pool in
-the capacity panel); the encoder benchmark runs FFmpeg with one thread (it
+the capacity panel; a short-text translation from the web UI takes the same
+slot, answers from the cache without it, and reports a busy provider after
+20 s of waiting; Telegram notices of finished jobs are sent after the slot is
+free); the encoder benchmark runs FFmpeg with one thread (it
 measures one core); the Telegram dispatcher sends one reply at a time (order
 matters); the stream finder checks at most 32 addresses of a page and 16 directory hits per request (the rest on request);
 retention, liveness checks and the programme guide's HLS title readers run

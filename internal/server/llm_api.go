@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/llm"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
@@ -41,9 +42,9 @@ func (s *Server) llmAPI(w http.ResponseWriter, r *http.Request, user User) {
 	case r.URL.Path == "/api/llm/status" && r.Method == http.MethodGet:
 		s.llmStatus(w, r)
 	case r.URL.Path == "/api/llm/results" && r.Method == http.MethodGet:
-		s.llmResults(w, r)
+		s.llmResults(w, r, user.Role == "admin")
 	case strings.HasPrefix(r.URL.Path, "/api/llm/results/") && strings.HasSuffix(r.URL.Path, "/download") && r.Method == http.MethodGet:
-		s.llmDownload(w, r)
+		s.llmDownload(w, r, user.Role == "admin")
 	case r.URL.Path == "/api/llm/summarize" && r.Method == http.MethodPost:
 		s.llmRequestAPI(w, r, "summary")
 	case r.URL.Path == "/api/llm/translate" && r.Method == http.MethodPost:
@@ -167,7 +168,9 @@ func requestRef(ref, job string, programme, station int64, date string) string {
 	return ""
 }
 
-func (s *Server) llmResults(w http.ResponseWriter, r *http.Request) {
+// llmResults lists results and jobs. Answers to Telegram /ask questions
+// (kind "answer") hold the asker's question, so only admins see them.
+func (s *Server) llmResults(w http.ResponseWriter, r *http.Request, admin bool) {
 	ctx := r.Context()
 	query := r.URL.Query()
 	if id := query.Get("job"); id != "" {
@@ -179,7 +182,7 @@ func (s *Server) llmResults(w http.ResponseWriter, r *http.Request) {
 		var result sql.NullInt64
 		err := s.DB.QueryRowContext(ctx, `SELECT status,error,provider,hold_reason,kind,ref,lang,result_id FROM go_llm_jobs WHERE id=?`, id).
 			Scan(&status, &message, &provider, &holdReason, &kind, &ref, &lang, &result)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || err == nil && kind == "answer" && !admin {
 			failure(w, http.StatusNotFound, "Not found")
 			return
 		}
@@ -206,6 +209,9 @@ func (s *Server) llmResults(w http.ResponseWriter, r *http.Request) {
 	}
 	sqlText := `SELECT ` + llmResultColumns + ` FROM go_llm_results WHERE ref=?`
 	args := []any{ref}
+	if !admin {
+		sqlText += ` AND kind<>'answer'`
+	}
 	if kind := query.Get("kind"); kind != "" {
 		sqlText += ` AND kind=?`
 		args = append(args, kind)
@@ -230,8 +236,8 @@ func (s *Server) llmResults(w http.ResponseWriter, r *http.Request) {
 		results = append(results, res)
 	}
 	jobs := []map[string]string{}
-	jobRows, err := s.DB.QueryContext(ctx, `SELECT id,kind,lang,status,hold_reason,error FROM go_llm_jobs WHERE ref=? AND status IN ('pending','running','failed')
-		ORDER BY created_at DESC LIMIT 20`, ref)
+	jobRows, err := s.DB.QueryContext(ctx, `SELECT id,kind,lang,status,hold_reason,error FROM go_llm_jobs WHERE ref=? AND status IN ('pending','running','failed') AND (? OR kind<>'answer')
+		ORDER BY created_at DESC LIMIT 20`, ref, admin)
 	if err == nil {
 		defer jobRows.Close()
 		for jobRows.Next() {
@@ -330,7 +336,22 @@ func (s *Server) translateTextAPI(w http.ResponseWriter, r *http.Request, text, 
 	provider, err := s.selectLLM(r.Context(), false)
 	if err == nil {
 		var out []string
-		out, _, err = s.translateCached(r.Context(), provider, []string{text}, from, to)
+		if cached, ok := s.cachedTranslation(r.Context(), provider, text, from, to); ok {
+			out = []string{cached}
+		} else {
+			// A new translation takes the slot of the "llm" pool like a
+			// queued job, so the provider never answers two requests at
+			// once. A long job holding it makes the request busy.
+			wait, cancel := context.WithTimeout(r.Context(), llmTextWait)
+			release, acquireErr := s.Limits.Pool(limits.PoolLLM).Acquire(wait)
+			cancel()
+			if acquireErr != nil {
+				failure(w, http.StatusServiceUnavailable, "The provider is busy; try again later")
+				return
+			}
+			out, _, err = s.translateCached(r.Context(), provider, []string{text}, from, to)
+			release()
+		}
 		if err == nil {
 			jsonResponse(w, http.StatusOK, map[string]any{"text": out[0], "provider": provider.Name(), "model": provider.Model(),
 				"external": provider.External()})
@@ -351,6 +372,21 @@ func (s *Server) translateTextAPI(w http.ResponseWriter, r *http.Request, text, 
 	default:
 		failure(w, http.StatusBadGateway, "The translation failed")
 	}
+}
+
+// llmTextWait is how long a short-text translation waits for the "llm"
+// pool before it answers that the provider is busy.
+var llmTextWait = 20 * time.Second
+
+// cachedTranslation returns a short text's stored translation by p, if any.
+func (s *Server) cachedTranslation(ctx context.Context, p llm.Provider, text, from, to string) (string, bool) {
+	if from == to {
+		return text, true
+	}
+	var out string
+	err := s.DB.QueryRowContext(ctx, `SELECT text FROM go_llm_translation_cache WHERE hash=? AND target=? AND provider=? AND model=?`,
+		translationHash(from, text), to, p.Name(), p.Model()).Scan(&out)
+	return out, err == nil
 }
 
 func containsString(list []string, value string) bool {
@@ -408,7 +444,7 @@ func boolInt(value bool) int {
 // translated transcripts as TXT (with UTC times), SRT or VTT. Subtitle
 // times count from the start of the transcript job, or from 00:00 UTC for
 // a day.
-func (s *Server) llmDownload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) llmDownload(w http.ResponseWriter, r *http.Request, admin bool) {
 	idText := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/llm/results/"), "/download")
 	id, err := strconv.ParseInt(idText, 10, 64)
 	if err != nil || id <= 0 {
@@ -416,7 +452,7 @@ func (s *Server) llmDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := scanLLMResult(s.DB.QueryRowContext(r.Context(), `SELECT `+llmResultColumns+` FROM go_llm_results WHERE id=?`, id))
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && res.Kind == "answer" && !admin {
 		failure(w, http.StatusNotFound, "Not found")
 		return
 	}
