@@ -117,7 +117,11 @@ környezetből vagy alapértelmezés. Az itt mentett érték felülírja a körn
 értéket. Mentéskor a teljes beállítást ugyanazokkal a szabályokkal
 ellenőrizzük, mint induláskor; az **Alkalmazás** ezután folyamaton belül
 újraindítja a workert (a felvételek néhány másodpercre megállnak, majd
-folytatódnak; a bejelentkezés megmarad). Ha a mentett értékekkel az indulás
+folytatódnak; a bejelentkezés megmarad). A következő futás csak akkor indul,
+amikor az előző rögzítői és háttérmunkásai leálltak: a sima leállítás 30
+másodpercet ad nekik, az újraindítás legfeljebb 90 másodpercet vár, és
+naplózza, melyik munkás vagy állomás lassú, így a régi és az új munkások
+sosem futnak egyszerre. Ha a mentett értékekkel az indulás
 valaha sikertelen, a worker csak a környezettel indul, és az oldal megmutatja
 az okát.
 

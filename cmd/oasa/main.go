@@ -1003,64 +1003,66 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	}
 	// The error channel is sized from the list of workers, so a worker
 	// added later can never block shutdown.
-	workersToRun := []func() error{
-		func() error { return app.RunDailyArchive(workerCtx, 30*time.Second) },
-		func() error { return app.RunExports(workerCtx) },
-		func() error { return app.RunRecorderIntents(workerCtx) },
-		func() error { return app.RunLiveness(workerCtx, 30*time.Second, alerts) },
-		func() error { return app.RunRetention(workerCtx, 2*time.Minute, time.Hour) },
-		func() error { return app.RunManagement(workerCtx) },
+	workersToRun := []worker{
+		{"daily archive", func() error { return app.RunDailyArchive(workerCtx, 30*time.Second) }},
+		{"exports", func() error { return app.RunExports(workerCtx) }},
+		{"recorder intents", func() error { return app.RunRecorderIntents(workerCtx) }},
+		{"liveness", func() error { return app.RunLiveness(workerCtx, 30*time.Second, alerts) }},
+		{"retention", func() error { return app.RunRetention(workerCtx, 2*time.Minute, time.Hour) }},
+		{"management", func() error { return app.RunManagement(workerCtx) }},
 	}
 	if app.Archive != nil {
-		workersToRun = append(workersToRun, func() error { return app.RunArchiveUploads(workerCtx) })
+		workersToRun = append(workersToRun, worker{"archive uploads", func() error { return app.RunArchiveUploads(workerCtx) }})
 	}
 	if len(app.Transcribers) > 0 {
-		workersToRun = append(workersToRun, func() error { return app.RunTranscripts(workerCtx) })
-		workersToRun = append(workersToRun, func() error { return app.RunTranscriptionPlanner(workerCtx, time.Minute) })
+		workersToRun = append(workersToRun, worker{"transcripts", func() error { return app.RunTranscripts(workerCtx) }})
+		workersToRun = append(workersToRun, worker{"transcription planner", func() error { return app.RunTranscriptionPlanner(workerCtx, time.Minute) }})
 	}
-	workersToRun = append(workersToRun, func() error { return app.RunSearchIndex(workerCtx, 30*time.Second) })
+	workersToRun = append(workersToRun, worker{"search index", func() error { return app.RunSearchIndex(workerCtx, 30*time.Second) }})
 	if app.LLM != nil && len(app.LLM.Providers) > 0 {
-		workersToRun = append(workersToRun, func() error { return app.RunLLM(workerCtx) })
-		workersToRun = append(workersToRun, func() error { return app.RunLLMPlanner(workerCtx, time.Minute) })
+		workersToRun = append(workersToRun, worker{"llm", func() error { return app.RunLLM(workerCtx) }})
+		workersToRun = append(workersToRun, worker{"llm planner", func() error { return app.RunLLMPlanner(workerCtx, time.Minute) }})
 	}
 	if poller != nil {
-		workersToRun = append(workersToRun, func() error { return poller.Run(workerCtx) })
+		workersToRun = append(workersToRun, worker{"telegram poller", func() error { return poller.Run(workerCtx) }})
 	}
 	if dispatcher != nil {
-		workersToRun = append(workersToRun, func() error { return dispatcher.Run(workerCtx) })
+		workersToRun = append(workersToRun, worker{"telegram dispatcher", func() error { return dispatcher.Run(workerCtx) }})
 	}
 	if app.EPG != nil {
-		workersToRun = append(workersToRun, func() error { return app.RunEPG(workerCtx, time.Minute) })
+		workersToRun = append(workersToRun, worker{"programme guide", func() error { return app.RunEPG(workerCtx, time.Minute) }})
 	}
 	if observerService != nil {
-		workersToRun = append(workersToRun, func() error { return observerService.Run(workerCtx) })
+		workersToRun = append(workersToRun, worker{"server observer", func() error { return observerService.Run(workerCtx) }})
 	}
 	if pending, err := server.DestinationWorkPending(ctx, db); err != nil {
 		return err
 	} else if len(app.Destinations) > 0 || pending {
-		workersToRun = append(workersToRun, func() error { return app.RunDestinationUploads(workerCtx) })
+		workersToRun = append(workersToRun, worker{"destination uploads", func() error { return app.RunDestinationUploads(workerCtx) }})
 	}
 	if app.Backups != nil {
-		workersToRun = append(workersToRun, func() error { return app.RunBackups(workerCtx, alerts) })
+		workersToRun = append(workersToRun, worker{"backups", func() error { return app.RunBackups(workerCtx, alerts) }})
 	}
 	if app.Offload != nil {
-		workersToRun = append(workersToRun, func() error { return app.RunOffload(workerCtx, alerts) })
+		workersToRun = append(workersToRun, worker{"offload", func() error { return app.RunOffload(workerCtx, alerts) }})
 	}
-	workersToRun = append(workersToRun, func() error { return app.RunUsage(workerCtx, alerts) })
-	queueErrors := make(chan error, len(workersToRun))
-	workers := len(workersToRun)
-	for _, worker := range workersToRun {
-		go func() { queueErrors <- worker() }()
+	workersToRun = append(workersToRun, worker{"usage", func() error { return app.RunUsage(workerCtx, alerts) }})
+	exits := make(chan workerExit, len(workersToRun))
+	pending := make(map[string]bool, len(workersToRun))
+	for _, w := range workersToRun {
+		pending[w.name] = true
+		go func() { exits <- workerExit{name: w.name, err: w.run()} }()
 	}
 	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(listener) }()
 	select {
 	case <-ctx.Done():
-	case result = <-queueErrors:
-		workers--
+	case exit := <-exits:
+		delete(pending, exit.name)
+		result = exit.err
 		if result == nil {
-			result = errors.New("background queue stopped unexpectedly")
+			result = fmt.Errorf("background queue %s stopped unexpectedly", exit.name)
 		}
 	case result = <-serveErrors:
 		if errors.Is(result, http.ErrServerClosed) {
@@ -1068,18 +1070,38 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 	}
 	cancel()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer shutdownCancel()
-	result = errors.Join(result, httpServer.Shutdown(shutdownCtx), manager.StopAll(shutdownCtx))
-	for i := 0; i < workers; i++ {
-		select {
-		case err := <-queueErrors:
-			if !errors.Is(err, context.Canceled) {
-				result = errors.Join(result, err)
-			}
-		case <-shutdownCtx.Done():
-			return errors.Join(result, shutdownCtx.Err())
+	stopErr := manager.StopAll(shutdownCtx)
+	result = errors.Join(result, httpServer.Shutdown(shutdownCtx), stopErr)
+	slow, workerErr := awaitWorkers(shutdownCtx, exits, pending)
+	result = errors.Join(result, workerErr)
+	if (len(slow) > 0 || stopErr != nil) && hooks.restarting != nil && hooks.restarting() {
+		// An in-process settings restart starts the next run right after
+		// this one returns: it must not overlap workers or recorders of this
+		// run, so the slow ones are waited for (bounded) and named in the
+		// log. A plain shutdown gives up below, as the process exits.
+		if len(slow) > 0 {
+			log.Printf("settings restart: waiting for slow workers: %s", strings.Join(slow, ", "))
 		}
+		if stopErr != nil {
+			log.Printf("settings restart: waiting for slow recorders: %v", stopErr)
+		}
+		restartCtx, restartCancel := context.WithTimeout(context.Background(), restartGrace-shutdownGrace)
+		stopErr = manager.StopAll(restartCtx)
+		slow, workerErr = awaitWorkers(restartCtx, exits, pending)
+		restartCancel()
+		result = errors.Join(result, workerErr)
+		if len(slow) > 0 || stopErr != nil {
+			still := slow
+			if stopErr != nil {
+				still = append(still, stopErr.Error())
+			}
+			log.Printf("settings restart: still running after %s, starting the next run anyway: %s", restartGrace, strings.Join(still, "; "))
+		}
+	}
+	if len(slow) > 0 {
+		return errors.Join(result, shutdownCtx.Err())
 	}
 	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := app.FlushUsage(flushCtx); err != nil {

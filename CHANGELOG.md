@@ -1125,6 +1125,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Lowering `OASA_STORAGE_CAP` on the settings page while the action is
     `delete-oldest` needs the current password, as it already did through
     the caps form.
+- An in-process settings restart (Apply) waits for the previous run's
+  recorders and background workers before the next run starts: up to 90
+  seconds instead of returning after the 30-second shutdown wait, logging
+  which worker or station is slow. Before, a slow worker could still run
+  alongside its replacement after a restart. A plain shutdown still gives
+  up after 30 seconds.
 - Title connections (ICY, in-stream tags and HLS) follow the stream finder's
   address rules: the stream address, redirects and HLS variant or segment
   addresses must resolve to public addresses unless

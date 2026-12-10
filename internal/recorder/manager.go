@@ -9,6 +9,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -660,20 +663,39 @@ func (m *Manager) SetProfile(ctx context.Context, id int64, profile string) erro
 	return err
 }
 
+// StopAll stops every station and waits for the stops until ctx ends. Its
+// error then names the stations still stopping, so a slow shutdown can be
+// traced to a station. Calling it again keeps waiting for the same stops.
 func (m *Manager) StopAll(ctx context.Context) error {
 	m.mu.Lock()
+	ids := make([]int64, 0, len(m.runs))
 	runs := make([]*runningStation, 0, len(m.runs))
-	for _, run := range m.runs {
+	for id, run := range m.runs {
 		run.cancel()
+		ids = append(ids, id)
 		runs = append(runs, run)
 	}
 	m.mu.Unlock()
-	for _, run := range runs {
+	var slow []int64
+	for i, run := range runs {
 		select {
 		case <-run.done:
+			continue
 		case <-ctx.Done():
-			return fmt.Errorf("stop recorders: %w", ctx.Err())
 		}
+		select {
+		case <-run.done:
+		default:
+			slow = append(slow, ids[i])
+		}
+	}
+	if len(slow) > 0 {
+		slices.Sort(slow)
+		names := make([]string, len(slow))
+		for i, id := range slow {
+			names[i] = strconv.FormatInt(id, 10)
+		}
+		return fmt.Errorf("stop recorders: %w (stations still stopping: %s)", ctx.Err(), strings.Join(names, ", "))
 	}
 	return nil
 }
