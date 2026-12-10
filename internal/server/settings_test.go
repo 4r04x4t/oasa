@@ -5,11 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func settingsServer(t *testing.T) (*Server, *int) {
+func settingsServer(t *testing.T) (*Server, *atomic.Int32) {
 	t.Helper()
 	db, err := OpenDatabase(context.Background(), t.TempDir())
 	if err != nil {
@@ -26,16 +27,16 @@ func settingsServer(t *testing.T) (*Server, *int) {
 	}
 	s.sessions["admin"] = session{user: user, expires: time.Now().Add(time.Hour)}
 	s.sessions["viewer"] = session{user: User{ID: 99, Identifier: "viewer", Role: "viewer"}, expires: time.Now().Add(time.Hour)}
-	restarts := 0
+	restarts := new(atomic.Int32)
 	env := map[string]string{"OASA_STORAGE": "/data", "OASA_LANGUAGE": "hu", "OASA_TELEGRAM_TOKEN": "123:from-environment"}
-	s.Settings = &SettingsHooks{Env: func(key string) string { return env[key] }, Restart: func() { restarts++ },
+	s.Settings = &SettingsHooks{Env: func(key string) string { return env[key] }, Restart: func() { restarts.Add(1) },
 		Validate: func(get func(string) string) error {
 			if get("OASA_MAX_RECORDERS") == "-1" {
 				return errors.New("OASA_MAX_RECORDERS must be a whole number from 0 (no limit) to 1000000")
 			}
 			return nil
 		}}
-	return s, &restarts
+	return s, restarts
 }
 
 func TestSettingsPage(t *testing.T) {
@@ -116,8 +117,8 @@ func TestSettingsPage(t *testing.T) {
 		t.Fatal("apply")
 	}
 	time.Sleep(500 * time.Millisecond)
-	if *restarts != 1 {
-		t.Fatalf("restart called %d times", *restarts)
+	if n := restarts.Load(); n != 1 {
+		t.Fatalf("restart called %d times", n)
 	}
 }
 

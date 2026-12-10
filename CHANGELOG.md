@@ -679,6 +679,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A track export (`/api/timeshift/tracks/export`) without a `date` returns
+  every title again instead of an empty list. The open end of the range (year
+  9999) overflowed when converted to a timestamp and matched nothing.
 - Deleting a day's recordings after verification no longer deletes
   recordings recovered after the day was rendered, which were not part of
   the upload.

@@ -189,7 +189,10 @@ func epochTime(seconds float64) time.Time {
 }
 
 func epochSeconds(t time.Time) float64 {
-	return float64(t.UnixNano()) / 1e9
+	// Unix and Nanosecond instead of UnixNano: UnixNano overflows after the
+	// year 2262, which turned open-ended ranges (year 9999) into negative
+	// bounds that matched nothing.
+	return float64(t.Unix()) + float64(t.Nanosecond())/1e9
 }
 
 // transcriptAction serves /api/transcripts/{id}[/download|/resume].
