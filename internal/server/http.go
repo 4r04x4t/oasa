@@ -71,6 +71,9 @@ type Server struct {
 	// disables the feature.
 	StreamFinder *streamfind.Finder
 	finderBusy   atomic.Bool
+	// DailyGrace is how long after a UTC day ends its daily archive is made
+	// (default 2 hours).
+	DailyGrace time.Duration
 	// Language is the default interface language and the language of
 	// operator alerts ("en" or "hu").
 	Language string
@@ -181,6 +184,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.stationAction(w, r)
 	case r.URL.Path == "/api/stream-finder" && r.Method == http.MethodPost:
 		s.findStream(w, r)
+	case r.URL.Path == "/api/daily-archive" && r.Method == http.MethodGet:
+		s.dailyArchiveState(w, r)
+	case r.URL.Path == "/api/daily-archive/rules" && r.Method == http.MethodPost:
+		s.saveDailyRule(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/days/") && r.Method == http.MethodPost:
+		s.dailyDayAction(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/download") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.downloadDayFile(w, r)
 	case r.URL.Path == "/api/timeshift/timeline" && r.Method == http.MethodGet:
 		s.timeline(w, r)
 	case r.URL.Path == "/api/timeshift/resolve" && r.Method == http.MethodGet:

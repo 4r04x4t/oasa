@@ -180,7 +180,7 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	if s.Archive == nil {
 		return errors.New("Archive.org is not configured")
 	}
-	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs"} {
+	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files"} {
 		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',
 			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
@@ -214,20 +214,29 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 		SELECT 'segment',j.id,CAST(j.segment_id AS TEXT),j.item_id,j.filename,j.title,j.description,
 			s.filepath,s.status,f.size_bytes,f.mtime_ns,j.created_at FROM go_archive_segment_jobs j
 			JOIN segments s ON s.id=j.segment_id JOIN go_finalized_segments f ON f.segment_id=s.id WHERE j.status='pending'
+		UNION ALL
+		SELECT 'daily',f.id,f.id,f.item_id,f.filename,f.title,f.description,f.path,'completed',f.size_bytes,0,f.created_at
+			FROM go_daily_archive_files f WHERE f.status='pending'
 		) ORDER BY created_at,id LIMIT 1`).
 		Scan(&kind, &id, &sourceID, &item, &name, &title, &description, &path, &sourceStatus, &attestedSize, &attestedModified)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := s.verifyArchiveUpload(ctx, "go_archive_jobs"); err != nil {
 			return err
 		}
-		return s.verifyArchiveUpload(ctx, "go_archive_segment_jobs")
+		if err := s.verifyArchiveUpload(ctx, "go_archive_segment_jobs"); err != nil {
+			return err
+		}
+		return s.verifyArchiveUpload(ctx, "go_daily_archive_files")
 	}
 	if err != nil {
 		return err
 	}
 	table, root := "go_archive_jobs", s.Exports
-	if kind == "segment" {
+	switch kind {
+	case "segment":
 		table, root = "go_archive_segment_jobs", s.Recordings
+	case "daily":
+		table, root = "go_daily_archive_files", filepath.Join(s.Exports, "daily")
 	}
 	if sourceStatus != "completed" {
 		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio is no longer complete")
@@ -251,6 +260,19 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 	if err != nil || statErr != nil || !os.SameFile(before, after) || before.Size() != size || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
 		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio has changed or cannot be read")
 	}
+	metadata := internetarchive.Metadata{Title: title, Description: description}
+	if kind == "daily" {
+		var recordedHash, day, station string
+		var recordedSize int64
+		if err := s.DB.QueryRowContext(ctx, `SELECT f.sha256,f.size_bytes,f.day,s.name FROM go_daily_archive_files f
+			JOIN stations s ON s.id=f.station_id WHERE f.id=?`, id).Scan(&recordedHash, &recordedSize, &day, &station); err != nil {
+			return err
+		}
+		if strongHash != recordedHash || size != recordedSize {
+			return s.archiveJobStatus(ctx, table, id, "failed", "The local export differs from the original")
+		}
+		metadata = dailyUploadMetadata(title, description, day, station)
+	}
 	if kind == "export" {
 		var publishedHash string
 		var publishedSize int64
@@ -272,7 +294,7 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 	}
 	uploadCtx, cancel := context.WithTimeout(ctx, 6*time.Hour)
 	defer cancel()
-	err = s.Archive.Upload(uploadCtx, item, name, path, internetarchive.Metadata{Title: title, Description: description})
+	err = s.Archive.Upload(uploadCtx, item, name, path, metadata)
 	after, statErr = os.Stat(path)
 	if err != nil || statErr != nil || !os.SameFile(before, after) || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
 		if err != nil {

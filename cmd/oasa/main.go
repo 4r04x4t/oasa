@@ -40,6 +40,7 @@ type config struct {
 	streamDirectories                                                                        []string
 	language                                                                                 string
 	encoderEffort                                                                            string
+	dailyGrace                                                                               time.Duration
 }
 
 func settings() (config, error) {
@@ -116,6 +117,12 @@ func settings() (config, error) {
 		}
 		if err != nil {
 			return c, errors.New("OASA_ENCODER_EFFORT must be auto or a number from 0 to 10")
+		}
+	}
+	c.dailyGrace = 2 * time.Hour
+	if value := os.Getenv("OASA_ARCHIVE_DAILY_GRACE"); value != "" {
+		if c.dailyGrace, err = time.ParseDuration(value); err != nil || c.dailyGrace < 0 || c.dailyGrace > 48*time.Hour {
+			return c, errors.New("OASA_ARCHIVE_DAILY_GRACE must be a duration between 0s and 48h, e.g. 2h")
 		}
 	}
 	if c.streamFinder, err = envBool("OASA_STREAM_FINDER", true); err != nil {
@@ -296,6 +303,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
 	app.Language = cfg.language
+	app.DailyGrace = cfg.dailyGrace
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
 	if cfg.streamFinder {
 		app.StreamFinder = streamfind.NewFinder(streamfind.NewFetcher(cfg.streamFinderPrivate), cfg.ffprobe, cfg.streamDirectories)
@@ -411,8 +419,9 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 			}
 		}
 	}
-	queueErrors := make(chan error, 7)
-	workers := 4
+	queueErrors := make(chan error, 8)
+	workers := 5
+	go func() { queueErrors <- app.RunDailyArchive(workerCtx, 30*time.Second) }()
 	go func() { queueErrors <- app.RunExports(workerCtx) }()
 	go func() { queueErrors <- app.RunRecorderIntents(workerCtx) }()
 	go func() { queueErrors <- app.RunLiveness(workerCtx, 30*time.Second, alerts) }()

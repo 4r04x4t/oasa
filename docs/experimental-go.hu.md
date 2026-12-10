@@ -303,6 +303,60 @@ megjelenését igazolja a nyilvános metaadatokban. A helyi fájl nem törlődik
 Félbeszakadt, bizonytalan feltöltést nem ismétel automatikusan. Valódi
 feltöltés ezen fejlesztés során nem történt.
 
+### Napi archívum
+
+A webes felület „Napi archívum” része az állomás minden lezárult UTC-napját
+egy fájlba és egy jegyzetfájlba archiválja. Archive.org nélkül is működik; a
+feltöltés állomásonként választható többlet.
+
+- **Mikor:** egy nap a vége és egy türelmi idő letelte után kerül sorra
+  (`OASA_ARCHIVE_DAILY_GRACE`, alapértelmezés `2h`, legfeljebb `48h`), így a
+  késő szegmensek és a helyreállítás már lezárultak. Egy menetben legfeljebb
+  31 nap kerül ütemezésre a szabály „Első nap (UTC)” értékétől; a lemaradást
+  napról napra dolgozza fel.
+- **Fájl:** a nap szegmensei időrendben FLAC-ba (a rögzített hang
+  veszteségmentes kódolása) vagy változatlan kodekkel („original”) kerülnek
+  egymás után; utóbbinál a napi határokon és az átfedő szegmensek között a
+  vágás keretpontosságú, kb. ±26 ms. A FLAC felvételek mindig FLAC-on át,
+  veszteségmentesen kerülnek összefűzésre. A többféle formátumú felvételt
+  tartalmazó nap csak FLAC-ként fűzhető össze.
+- **Hézagok:** semmit nem töltünk ki csenddel; a következő rögzített rész
+  közvetlenül következik. Minden hézag szerepel UTC kezdetével és végével,
+  hosszával és a fájlbeli helyével. A felvétel nélküli nap állapota `empty`.
+- **Jegyzet és leírás:** a jegyzetfájl (`…-notes.txt`) tartalmazza a
+  lefedettséget, a fájlformátumot, a forrást és a kódolást, minden hézagot és
+  minden megfigyelt címet UTC idővel és fájlbeli helyével (a hézag alatti
+  címek „not recorded” jelölést kapnak). Az Archive.org elem HTML leírást kap
+  ugyanazzal az összefoglalóval, az első 20 hézaggal és annyi címmel, amennyi
+  8000 bájtba fér, valamint a dátumot és a „radio”, „radio recording” és az
+  állomásnév tárgyszavakat.
+- **Feltöltés:** a „Minden nap feltöltése az Archive.org-ra is (nyilvános)”
+  beállítással minden nap a **nyilvános** `ELŐTAG-ÉÉÉÉHHNN` elembe kerül, és
+  mindkét fájl ugyanazon a soron és ellenőrzésen (méret és MD5 a nyilvános
+  metaadatokban) megy át, mint a többi feltöltés. Bekapcsolásához
+  Archive.org kulcsok és jognyilatkozat kell; ezt a megerősítés idejével
+  tároljuk, és minden mentésnél újra meg kell adni, ha a feltöltés be van
+  kapcsolva.
+- **Helyi példányok:** a napi archívum a felvételeket sosem módosítja és nem
+  törli; a megőrzési szabályok továbbra is érvényesek. A megőrzés a nap
+  összeállításáig megtartja a nap felvételeit. Az összeállított napi fájlok az
+  `exports/daily/<állomás>/` könyvtárban maradnak és a webes felületről
+  letölthetők; „A napi fájlok törlése, miután az Archive.org igazolta őket”
+  beállítással mindkét fájl igazolása után törlődnek.
+- **Állapotok:** `pending`, `rendering`, `local` (kész, nincs feltöltve),
+  `uploading`, `verified`, `empty`, `failed` és `skipped`. A sikertelen, üres
+  vagy kihagyott nap újrapróbálható; a várakozó vagy sikertelen nap kihagyható.
+
+Korlátok: egy 128 kbit/s-os MP3 állomás egy napja változatlanul kb. 1,4 GB,
+FLAC-ként viszont nagyjából 8–10 GB, mert a FLAC a dekódolt 44,1 kHz-es
+sztereó hangot tárolja veszteségmentesen; veszteséges forrásnál ez többszörös
+méret minőségjavulás nélkül. Veszteséges adóknál a „Rögzített kodek,
+változatlanul” a takarékos választás; a FLAC veszteségmentes vagy
+tömörítetlen forráshoz való. Ennek megfelelően tervezze a tárhelyet és a
+feltöltési mennyiséget. Az összeállítás egyszer dekódolja a
+teljes napot. Fejlesztés közben valódi napi Archive.org feltöltés nem
+történt.
+
 ## Hibrid előtér és Telegram
 
 A felvétel, SQLite, fájlok és export-/feltöltési sorok mindig tartós,

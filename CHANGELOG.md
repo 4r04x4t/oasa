@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Experimental daily archive. Each finished UTC day of a station (after a
+  grace period, `OASA_ARCHIVE_DAILY_GRACE`, default 2 hours) is joined into
+  one FLAC or unchanged file plus a notes file that lists coverage, every gap
+  with its position in the file, and every observed title. Gaps are listed,
+  never filled. Days are kept locally and downloadable; per station they can
+  also be uploaded to a public Archive.org item per day (`PREFIX-YYYYMMDD`)
+  with an HTML description, date and subjects, through the existing upload
+  queue and verification. Uploading requires Archive.org keys and a stored
+  rights confirmation. Recordings are never changed by it; retention keeps a
+  day's recordings until the day is rendered, and rendered files can be
+  removed automatically after a verified upload. No real day upload was
+  performed during development.
 - Recording profiles `efficient` and `lossless`. `efficient` encodes MP3
   streams to Opus in real time at about half the MP3 bit rate (stereo 48–128,
   mono 24–64 kbit/s), copies AAC, Opus and Vorbis, and encodes FLAC to Opus.

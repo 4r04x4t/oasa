@@ -6,6 +6,8 @@ let playback = null;
 let playGeneration = 0;
 let lastTrackSecond = -1;
 let polling = false;
+let dailyRules = [];
+let dailyConfigured = false;
 
 // Translations: English is the source text. Other languages are loaded as a
 // dictionary keyed by the English text; keys containing {0}, {1}… also
@@ -443,10 +445,92 @@ async function loadHealth() {
   if ($("health").textContent !== text) $("health").textContent = text;
 }
 
+async function loadDaily() {
+  const data = await request("/api/daily-archive");
+  dailyRules = data.rules;
+  dailyConfigured = data.archive_configured;
+  $("daily-state").textContent = t(data.archive_configured
+    ? "A day is archived {hours} hours after it ends (UTC). Archive.org uploads are available."
+    : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured, so days are kept locally only.", { hours: data.grace_hours });
+  $("daily-upload").disabled = !data.archive_configured;
+  updateOptions($("daily-station"), Array.from($("station-select").options).map((option) => [option.value, option.textContent]));
+  if (!$("daily-form").contains(document.activeElement)) fillDailyForm();
+  const rows = $("daily-rows");
+  if (rows.contains(document.activeElement)) return;
+  rows.replaceChildren();
+  for (const day of data.days) {
+    const row = document.createElement("tr");
+    cell(row, day.day);
+    cell(row, day.station);
+    const recorded = new Date(day.recorded_seconds * 1000).toISOString().slice(11, 19);
+    cell(row, day.gap_count ? t("{recorded}, {gaps} gaps", { recorded, gaps: day.gap_count }) : recorded);
+    cell(row, day.error ? `${t(day.status)}: ${t(day.error)}` : t(day.status));
+    const actions = cell(row, "");
+    for (const file of day.files) {
+      if (file.status === "removed") continue;
+      const link = document.createElement("a");
+      link.href = `/api/daily-archive/files/${encodeURIComponent(file.id)}/download`;
+      link.textContent = file.kind === "audio" ? t("Audio") : t("Notes");
+      actions.append(link, " ");
+    }
+    if (day.item_id && day.status === "verified") {
+      const link = document.createElement("a");
+      link.href = `https://archive.org/details/${encodeURIComponent(day.item_id)}`;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Archive.org";
+      actions.append(link, " ");
+    }
+    if (["failed", "empty", "skipped"].includes(day.status)) {
+      actions.append(button(t("Retry"), async () => {
+        await request(`/api/daily-archive/days/${day.station_id}/${day.day}/retry`, "POST", {});
+        await loadDaily();
+      }));
+    }
+    if (["pending", "failed"].includes(day.status)) {
+      actions.append(button(t("Skip"), async () => {
+        await request(`/api/daily-archive/days/${day.station_id}/${day.day}/skip`, "POST", {});
+        await loadDaily();
+      }));
+    }
+    rows.appendChild(row);
+  }
+}
+
+function fillDailyForm() {
+  const id = Number($("daily-station").value);
+  const rule = dailyRules.find((item) => item.station_id === id);
+  $("daily-enabled").checked = rule ? rule.enabled : false;
+  $("daily-format").value = rule ? rule.format : "flac";
+  $("daily-first").value = rule ? rule.first_day : new Date().toISOString().slice(0, 10);
+  $("daily-upload").checked = rule ? rule.upload : false;
+  $("daily-prefix").value = rule ? rule.item_prefix : "";
+  $("daily-delete").checked = rule ? rule.delete_after_verify : false;
+  $("daily-rights").checked = false;
+  $("daily-upload-fields").hidden = !$("daily-upload").checked;
+}
+
+$("daily-station").addEventListener("change", fillDailyForm);
+$("daily-upload").addEventListener("change", () => { $("daily-upload-fields").hidden = !$("daily-upload").checked; });
+$("daily-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const upload = $("daily-upload").checked;
+    if (upload && !confirm(t("Every archived day of this station will be uploaded to Archive.org and become public. Continue?"))) return;
+    await request("/api/daily-archive/rules", "POST", {
+      station_id: Number($("daily-station").value), enabled: $("daily-enabled").checked, upload,
+      item_prefix: $("daily-prefix").value, format: $("daily-format").value, first_day: $("daily-first").value,
+      delete_after_verify: upload && $("daily-delete").checked, rights_confirmed: upload && $("daily-rights").checked
+    });
+    notice(t("Daily archive settings saved."));
+    await loadDaily();
+  } catch (err) { notice(err.message); }
+});
+
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); }
+  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }

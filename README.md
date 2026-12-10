@@ -37,6 +37,10 @@ systems or architectures has not been verified.
   whisper.cpp or, when explicitly configured, an external OpenAI-compatible
   provider; TXT/SRT/VTT download. Details:
   [transcripts](docs/experimental-go.md#transcripts-speech-recognition).
+- Daily archive: each finished UTC day of a station as one FLAC (or
+  unchanged) file plus a notes file with every gap and title, kept locally and
+  optionally uploaded to a public Archive.org item per day with a rich
+  description. Details: [daily archive](docs/experimental-go.md#daily-archive).
 - Expiring, revocable local shares and separately approved, **public**
   Archive.org upload, with processing status tracked separately from
   acceptance.

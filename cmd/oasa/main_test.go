@@ -133,6 +133,31 @@ func TestSettingsRejectsAlertChatsWithoutTelegram(t *testing.T) {
 	}
 }
 
+func TestEncoderAndDailyArchiveSettings(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	c, err := settings()
+	if err != nil || c.encoderEffort != "auto" || c.dailyGrace != 2*time.Hour {
+		t.Fatalf("defaults: %q %s %v", c.encoderEffort, c.dailyGrace, err)
+	}
+	for key, values := range map[string][]string{
+		"OASA_ENCODER_EFFORT":      {"11", "-1", "fast"},
+		"OASA_ARCHIVE_DAILY_GRACE": {"49h", "-1h", "two hours"},
+	} {
+		for _, value := range values {
+			t.Setenv(key, value)
+			if _, err := settings(); err == nil {
+				t.Errorf("%s=%q accepted", key, value)
+			}
+		}
+		t.Setenv(key, "")
+	}
+	t.Setenv("OASA_ENCODER_EFFORT", "5")
+	t.Setenv("OASA_ARCHIVE_DAILY_GRACE", "30m")
+	if c, err = settings(); err != nil || c.encoderEffort != "5" || c.dailyGrace != 30*time.Minute {
+		t.Fatalf("explicit: %q %s %v", c.encoderEffort, c.dailyGrace, err)
+	}
+}
+
 func TestLanguageSetting(t *testing.T) {
 	t.Setenv("OASA_STORAGE", t.TempDir())
 	if c, err := settings(); err != nil || c.language != "en" {

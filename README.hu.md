@@ -36,6 +36,11 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   whisper.cpp-vel, vagy kifejezett beállítással külső OpenAI-kompatibilis
   szolgáltatóval; TXT/SRT/VTT letöltés. Részletek:
   [átirat](docs/experimental-go.hu.md#átirat-beszédfelismerés).
+- Napi archívum: az állomás minden lezárult UTC-napja egy FLAC (vagy
+  változatlan) fájlban és egy minden hézagot és címet felsoroló jegyzetfájlban,
+  helyben megőrizve, és kérésre naponként nyilvános Archive.org elembe
+  feltöltve, részletes leírással. Részletek:
+  [napi archívum](docs/experimental-go.hu.md#napi-archívum).
 - Lejáró, visszavonható helyi megosztások és külön jóváhagyott, **nyilvános**
   Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
 - Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot

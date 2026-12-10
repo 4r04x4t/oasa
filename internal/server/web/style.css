@@ -1,4 +1,5 @@
 :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.5; }
+[hidden] { display: none !important; }
 body { margin: 0; background: #f5f7fb; background: light-dark(#f5f7fb, #141922); color: #17233a; color: light-dark(#17233a, #edf2fb); }
 header { background: #173762; background: light-dark(#173762, #263d5e); color: #fff; padding: 1rem 0; }
 header h1, header p { margin: 0; }

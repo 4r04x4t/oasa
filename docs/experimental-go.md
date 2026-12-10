@@ -310,6 +310,56 @@ matching size and MD5 appeared in the public metadata. The local file is not
 deleted. An interrupted, uncertain upload is not retried automatically. No
 real upload was performed during this development.
 
+### Daily archive
+
+The "Daily archive" section of the web interface archives each finished UTC
+day of a station as one file plus a notes file. It works without Archive.org;
+uploading is an extra, per-station choice.
+
+- **When:** a day is processed once it has ended and a grace period has passed
+  (`OASA_ARCHIVE_DAILY_GRACE`, default `2h`, at most `48h`), so late segments
+  and recovery are complete. At most 31 days are scheduled per pass, from the
+  rule's "First day (UTC)" on; a backlog is worked through day by day.
+- **File:** the day's segments are joined in time order into FLAC (lossless
+  encoding of the recorded audio) or the recorded codec unchanged ("original";
+  cuts at day boundaries and between overlapping segments are then at frame
+  boundaries, about ±26 ms). FLAC recordings are always joined losslessly via
+  FLAC. A day whose recordings use more than one format can only be joined
+  as FLAC.
+- **Gaps:** nothing is filled with silence; the next recorded part follows
+  directly. Every gap is listed with its UTC start and end, its length and the
+  position in the file where it falls. A day without any recording is marked
+  `empty`.
+- **Notes and description:** the notes file (`…-notes.txt`) lists coverage,
+  file format, source and encoding, every gap and every observed title with
+  its UTC time and position in the file (titles during a gap are marked "not
+  recorded"). The Archive.org item gets an HTML description with the same
+  summary, the first 20 gaps and as many titles as fit in 8000 bytes, the date
+  and the subjects "radio", "radio recording" and the station name.
+- **Upload:** with "Also upload each day to Archive.org (public)", each day
+  becomes the **public** item `PREFIX-YYYYMMDD` and both files are uploaded
+  through the same queue and verification (size and MD5 in the public
+  metadata) as other uploads. Enabling it requires Archive.org keys and a
+  rights confirmation, which is stored with the time of confirmation and has
+  to be given again whenever the rule is saved with uploads on.
+- **Local copies:** recordings are never changed or deleted by the daily
+  archive; normal retention still applies. Retention keeps a day's recordings
+  until the day has been rendered. The rendered day files stay in
+  `exports/daily/<station>/` and can be downloaded from the web interface;
+  with "Delete the day files after Archive.org has verified them" they are
+  removed once both are verified.
+- **States:** `pending`, `rendering`, `local` (rendered, not uploaded),
+  `uploading`, `verified`, `empty`, `failed` and `skipped`. Failed, empty or
+  skipped days can be retried; pending or failed days can be skipped.
+
+Limitations: a day of a 128 kbit/s MP3 station is about 1.4 GB unchanged, but
+roughly 8–10 GB as FLAC, because FLAC stores the decoded 44.1 kHz stereo audio
+losslessly; for a lossy source that is several times larger and adds no
+quality. "Recorded codec, unchanged" is the economical choice for lossy
+stations; FLAC suits lossless or uncompressed sources. Plan storage and upload
+volume accordingly. Rendering decodes the whole day once. No real Archive.org
+upload of a day was made during development.
+
 ## Hybrid frontend and Telegram
 
 Recording, SQLite, files and the export/upload queues always belong on a

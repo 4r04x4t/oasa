@@ -134,6 +134,12 @@ func loadProtections(ctx context.Context, q rowQuerier, stationID int64) (retent
 	if p.ranges, err = scanRanges(rows, p.ranges); err != nil {
 		return p, err
 	}
+	// Days the daily archive has not rendered yet stay complete until it has.
+	if from, ok, err := dailyProtectFrom(ctx, q, stationID); err != nil {
+		return p, err
+	} else if ok {
+		p.ranges = append(p.ranges, timeRange{from, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)})
+	}
 	transcripts, err := tableExists(ctx, q, "go_transcript_jobs")
 	if err != nil || !transcripts {
 		return p, err

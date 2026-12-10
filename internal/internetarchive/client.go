@@ -25,6 +25,16 @@ func ValidIdentifier(value string) bool {
 type Metadata struct {
 	Title       string
 	Description string
+	// Date is an optional YYYY-MM-DD publication date of the content.
+	Date string
+	// Subjects are optional keywords (at most 10).
+	Subjects []string
+}
+
+var metadataDate = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+
+func metaValue(value string) string {
+	return "uri(" + strings.ReplaceAll(url.QueryEscape(value), "+", "%20") + ")"
 }
 
 // Client requires server-side credentials. A successful upload is only staged;
@@ -62,8 +72,14 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 	if !safeName.MatchString(item) || !safeName.MatchString(name) || name == "." || name == ".." {
 		return errors.New("invalid Archive.org item or filename")
 	}
-	if strings.TrimSpace(metadata.Title) == "" || len(metadata.Title) > 1024 || len(metadata.Description) > 8192 {
+	if strings.TrimSpace(metadata.Title) == "" || len(metadata.Title) > 1024 || len(metadata.Description) > 8192 ||
+		metadata.Date != "" && !metadataDate.MatchString(metadata.Date) || len(metadata.Subjects) > 10 {
 		return errors.New("invalid Archive.org metadata")
+	}
+	for _, subject := range metadata.Subjects {
+		if strings.TrimSpace(subject) == "" || len(subject) > 200 {
+			return errors.New("invalid Archive.org metadata")
+		}
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -103,7 +119,13 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 		req.Header.Set("x-archive-auto-make-bucket", "1")
 		req.Header.Set("x-archive-meta-mediatype", "audio")
 		req.Header.Set("x-archive-meta-title", "uri("+strings.ReplaceAll(url.QueryEscape(metadata.Title), "+", "%20")+")")
-		req.Header.Set("x-archive-meta-description", "uri("+strings.ReplaceAll(url.QueryEscape(metadata.Description), "+", "%20")+")")
+		req.Header.Set("x-archive-meta-description", metaValue(metadata.Description))
+		if metadata.Date != "" {
+			req.Header.Set("x-archive-meta-date", metadata.Date)
+		}
+		for i, subject := range metadata.Subjects {
+			req.Header.Set(fmt.Sprintf("x-archive-meta%02d-subject", i+1), metaValue(subject))
+		}
 		resp, err := c.http.Do(req)
 		after, statErr := os.Stat(path)
 		file.Close()
