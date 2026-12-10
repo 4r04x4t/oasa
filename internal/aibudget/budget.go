@@ -127,3 +127,22 @@ func (b *Budget) Exhaust(ctx context.Context) error {
 		now.Format("2006-01-02"), b.Daily, now.Format(time.RFC3339Nano))
 	return err
 }
+
+// Settle corrects a reservation once the provider reports the real use:
+// the difference is refunded or, when the use was higher than estimated,
+// booked even past the budget (the work was already done).
+func (b *Budget) Settle(ctx context.Context, reserved, used float64) error {
+	if math.IsNaN(used) || math.IsInf(used, 0) || used < 0 {
+		return nil
+	}
+	if used <= reserved {
+		return b.Refund(ctx, reserved-used)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.now()
+	_, err := b.DB.ExecContext(ctx, `INSERT INTO go_ai_neuron_usage(day,neurons,updated_at) VALUES(?,?,?)
+		ON CONFLICT(day) DO UPDATE SET neurons=neurons+excluded.neurons,updated_at=excluded.updated_at`,
+		now.Format("2006-01-02"), used-reserved, now.Format(time.RFC3339Nano))
+	return err
+}

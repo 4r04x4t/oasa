@@ -522,7 +522,7 @@ async function loadTimeline() {
   lastTimeline = data;
   renderTimeline(data);
   scheduleLiveReload();
-  transcriptPaneLoad(station, $("day").value).catch((err) => notice(err.message));
+  transcriptPaneLoad(station, $("day").value).then(() => llmPaneLoad(station, $("day").value)).catch((err) => notice(err.message));
 }
 
 // renderTimeline draws a loaded timeline in the current display zone; it is
@@ -939,7 +939,7 @@ $("daily-form").addEventListener("submit", async (event) => {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }

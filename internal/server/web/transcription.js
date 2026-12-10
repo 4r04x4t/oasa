@@ -186,7 +186,7 @@ async function runSearch() {
   const rows = $("search-rows");
   rows.replaceChildren();
   $("search-summary").textContent = data.hits.length === 0 ? t("No results.") : t("{count} results, best matches first.", { count: data.hits.length });
-  const kinds = { transcript: t("speech"), track: t("track"), programme: t("programme") };
+  const kinds = { transcript: t("speech"), track: t("track"), programme: t("programme"), llm: t("AI summary or translation") };
   const admin = currentUser && currentUser.role === "admin";
   for (const hit of data.hits) {
     const row = document.createElement("tr");

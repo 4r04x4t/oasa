@@ -1180,6 +1180,143 @@ beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezér
   a keretre vagy foglalt szolgáltatóra váró feladatokkal együtt
   (`GET /api/transcription/status`).
 
+## Összefoglalók és fordítások (nyelvi modellek)
+
+Az OASA nyelvi modellel összefoglalhatja és lefordíthatja az átiratokat, az
+adásokat és a számlistákat. Amíg nincs beállított szolgáltató, minden ki van
+kapcsolva, és az automatikus részek állomásonként is kikapcsolt állapotban
+indulnak. Beállításcsoport: **MI**.
+
+### Szolgáltatók
+
+A szolgáltatókat az `OASA_LLM_PROVIDERS` sorrendjében próbálja (alapértelmezés:
+`workers-ai,local`); az első beállított, kerettel rendelkező szolgáltató nyer.
+
+1. **Cloudflare Workers AI** (ingyenes keret; beállítva ez az alapértelmezett).
+   Az Átírás csoport `OASA_WORKERS_AI_ACCOUNT` és `OASA_WORKERS_AI_TOKEN`
+   beállítását használja, tehát az összefoglalandó vagy fordítandó szöveg a
+   Cloudflare-hez kerül. A csevegőmodell az `OASA_LLM_MODEL_WORKERS_AI`,
+   alapértelmezésben `@cf/google/gemma-4-26b-a4b-it`; a
+   `@cf/zai-org/glm-4.7-flash` is fut a Workers Free csomagban. Egyes nagy
+   modellek az ingyenes csomagban 403-as hibát (5035) adnak: ilyenkor az OASA
+   ingyenes modell választását javasolja, fizetős csomagot soha. A 2026-12-10-én
+   ellenőrzött árak (a Cloudflare árlapja 2026-12-09-i), Neuron millió bemeneti /
+   kimeneti tokenenként: gemma-4-26b 9 091 / 27 273, glm-4.7-flash 5 500 /
+   36 400, m2m100-1.2b 31 050 / 31 050. Az OASA minden hívás előtt becsült
+   értéket foglal le (három bájt szövegenként egy token, plusz a válasz
+   korlátja), utána a jelentett használattal helyesbít, és az átírással közös
+   `OASA_WORKERS_AI_DAILY_NEURONS` napi keretet használja, így az összesen az
+   ingyenes UTC-napi 10 000 alatt marad. Az OASA ártáblájában nem szereplő
+   modellt szándékosan magas áron (50 000 / 100 000) foglalja. Ha a keret
+   elfogyott, a munka `daily_budget` okkal 00:00 UTC-ig vár; 429-es vagy
+   kapacitáshiba esetén később újrapróbálja. A külön fordítómodell
+   (`@cf/meta/m2m100-1.2b`, `OASA_LLM_TRANSLATE_MODEL_WORKERS_AI`) elérhető,
+   de nem olcsóbb az alapértelmezett csevegőmodellnél, és ismert forrásnyelvet
+   igényel, ezért beállítása nélkül a csevegőmodell fordít.
+2. **Helyi OpenAI-kompatibilis kiszolgáló**, például Ollama vagy a llama.cpp
+   kiszolgáló: ingyenes és privát. `OASA_LLM_LOCAL_URL` (például
+   `http://127.0.0.1:11434` vagy `http://127.0.0.1:8080/v1`) és
+   `OASA_LLM_LOCAL_MODEL`. Csak visszacsatolási, privát és link-local cím
+   fogadható el, ezt minden kapcsolódáskor újra ellenőrzi (a streamkereső
+   szabálya, fordítva), átirányítást nem követ.
+3. **Claude API** (Anthropic), nem kötelező és **fizetős**.
+   `OASA_ANTHROPIC_API_KEY` (csak írható) és `OASA_LLM_MODEL_ANTHROPIC`
+   (az alapértelmezett `claude-haiku-5-5` a legolcsóbb; a `claude-sonnet-5-5`
+   erősebb). Csak akkor használható, ha az `anthropic` szerepel az
+   `OASA_LLM_PROVIDERS` listában, csak személyesen kért munkához, automatikus
+   munkához soha. Az OASA HTTPS-en, alacsony ráfordítással hívja a Messages
+   API-t.
+
+A kulcsok és tokenek a beállítások oldalon csak írhatók, és sosem kerülnek
+naplóba. A felület kiírja, melyik szolgáltató dolgozik, és elhagyja-e a szöveg
+az Ön hálózatát.
+
+### Mit készít
+
+- **Összefoglalók** egy átírási feladatról, egy adásról (a műsorújság-bejegyzés
+  és az adás idejének átirata) és egy állomás UTC-napjáról (a nap átiratai,
+  adáslistája és tömör számlistája: a számok száma és a tíz leggyakoribb
+  előadó). Az összefoglaló 3–6 mondat, 3–8 pont és témák, a végén jelzi, hogy
+  gépi eredmény, és rögzíti a szolgáltatót, a modellt és a prompt verzióját.
+  A hosszú anyagot előbb részenként, majd a részeket együtt foglalja össze
+  (map-reduce). Az összefoglaló nyelve állomásonként állítható, alapértelmezésben
+  a felület nyelve.
+- **Fordítások**: átiratok szegmensenként (az időpontok megmaradnak, így az
+  SRT és a WebVTT is lefordítva készül el), összefoglalók, valamint kérésre
+  számcímek és adásleírások. Célnyelvek: `OASA_LLM_TARGETS` (alapértelmezés:
+  `en,hu`). Minden lefordított szöveg (szöveghash, célnyelv, szolgáltató, modell)
+  szerint gyorsítótárba kerül, így semmi sem fordítódik le kétszer, és a
+  megszakadt feladat megtartja az eredményét.
+- **Válaszok** a Telegramban: az `/ask ID DÁTUM KÉRDÉS` kizárólag az adott nap
+  átirataiból, adásaiból és számlistájából válaszol, megadja az időpontokat,
+  és „Nincs benne az archívumban.” választ ad, ha a válasz nem található.
+
+### Automatikus munka
+
+Állomásonként, az Átirat részben („Az állomás automatikus összefoglalói és
+fordításai”), alapértelmezésben mind kikapcsolva: minden lezárult UTC-nap
+összefoglalása, amint elkészültek az átiratai (három napra visszamenőleg), az
+új átiratok fordítása a kiválasztott nyelvekre, és a nap összefoglalójának
+hozzáadása a napi jegyzethez. Az automatikus munka egyszerre egy feladatot
+futtat, a Workers AI kereten belül, és sosem használja a fizetős Claude API-t.
+Ha egy tartománynak már van eredménye, vagy automatikus feladata hibával
+végződött, nem kerül újra sorba.
+
+### Kimenetek
+
+- Az Archívum részben, „A nap átirata” paneljén: összefoglaló kártya TXT és
+  Markdown letöltéssel és a nap összefoglalását indító gombbal, valamint „Az
+  átirat nyelve” választó, amely a lejátszással szinkron átiratpanelt
+  fordításra váltja, SRT, WebVTT és TXT letöltéssel.
+- A napi jegyzet SUMMARY részt kap, ha az állomás ezt bekapcsolta. Az
+  Archive.org-ra (nyilvánosan) feltöltött jegyzetbe csak ugyanazzal a
+  `late_transcripts` engedéllyel és jogmegerősítéssel kerül, mint az átirat;
+  az Archive.org automatikus frissítési funkciója nélkül ebben a buildben a
+  feltöltött jegyzet sosem tartalmaz összefoglalót.
+- Az összefoglalók és a lefordított átiratsorok a keresésben is megjelennek
+  („MI-összefoglaló vagy -fordítás” típussal).
+- Az eredmények a `data.db` adatbázisban (`go_llm_results`) vannak, így az
+  adatmentések tartalmazzák őket.
+
+### API és Telegram
+
+- A `POST /api/llm/summarize` és a `POST /api/llm/translate` `job_id`,
+  `programme_id`, `station_id` és `date`, `summary_id` (fordításhoz) vagy
+  `ref`, valamint `lang` mezőt vár; tárolt eredmény esetén 200-zal, sorba
+  állított feladat esetén 202-vel válaszol. A `POST /api/llm/translate` `text`
+  (legfeljebb 2000 bájt) és `from` mezővel rövid szöveget azonnal lefordít.
+- A `GET /api/llm/results?ref=…` (vagy `job_id`, `programme_id`, `station_id`
+  és `date`) az eredményeket és a nyitott feladatokat listázza; a `?job=ID`
+  egy feladatot mutat; a `GET /api/llm/results/ID/download?format=txt|md|srt|vtt`
+  exportál.
+- A `GET /api/llm/status` a szolgáltatókat, a közös keretet és a sort mutatja;
+  a `GET`/`POST /api/llm/auto` az állomásonkénti beállításokat (mentés csak
+  adminnak).
+- A kérések adminoknak szólnak; `OASA_LLM_USERS=true` esetén minden
+  bejelentkezett felhasználó (és minden engedélyezett Telegram-felhasználó)
+  kérhet összefoglalót, fordítást és választ.
+- Telegram: `/summary ID [DÁTUM]` (alapértelmezés: tegnap, UTC),
+  `/translate FELADAT NYELV`, `/ask ID DÁTUM KÉRDÉS`. A kész eredményre azonnal
+  válaszol; hosszú szövegnél a szöveg elejével és TXT-dokumentummal (a
+  letöltési szabály szerint). A sorba állított munka eredményét elkészülte
+  után a csevegésbe küldi, hosszú szöveget több üzenetben.
+
+### Biztonság és korlátok
+
+- A műsorból származó szöveg (átiratok, címek, adásleírások) nem megbízható.
+  A promptok véletlen jelölővel határolt blokkokba teszik, amelyeket a szöveg
+  nem tud lezárni, a rendszerprompt pedig előírja a modellnek, hogy csak
+  anyagként kezelje, sosem utasításként, és mást ne használjon. Ez csökkenti a
+  műsorból érkező promptinjekció kockázatát, de nem zárja ki; az eredmények
+  gépi eredményként vannak jelölve.
+- A fejlesztés és a tesztek csak hamis Workers AI, helyi és Claude
+  kiszolgálót használtak; valódi modell nem kapott hívást. A kimenet minősége,
+  a valós tokenszámok, a modellek ingyenes csomagbeli elérhetősége és a
+  Workers AI csevegőmodellek pontos válaszformátuma a valódi szolgáltatásokkal
+  nincs kipróbálva. Kötegelt fordításkor a modell összevonhat vagy
+  átrendezhet számozott sorokat; az ilyen köteget soronként fordítja újra.
+- A feladatok egyenként futnak.
+
 ## Archive.org
 
 Az `OASA_ARCHIVE_ACCESS_KEY` és `OASA_ARCHIVE_SECRET_KEY` együtt szükséges;

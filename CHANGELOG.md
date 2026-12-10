@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Summaries and translations with language models (experimental): a small
+  `internal/llm` package with three providers tried in the order of
+  `OASA_LLM_PROVIDERS` (default `workers-ai,local`): Cloudflare Workers AI on
+  the free tier (reusing the Workers AI account and token; chat model
+  `OASA_LLM_MODEL_WORKERS_AI`, default `@cf/google/gemma-4-26b-a4b-it`;
+  optional `@cf/meta/m2m100-1.2b` translation model; Neurons estimated from
+  the published token prices, booked before sending in the daily budget
+  shared with transcription, and held with `daily_budget` until 00:00 UTC; a
+  403/5035 answer asks for a free model), a local OpenAI-compatible server
+  (`OASA_LLM_LOCAL_URL`, loopback or private addresses only, and
+  `OASA_LLM_LOCAL_MODEL`), and the paid Claude API (`OASA_ANTHROPIC_API_KEY`,
+  `OASA_LLM_MODEL_ANTHROPIC`, default `claude-haiku-5-5`), used only when
+  listed and never for automatic work. Summaries of transcript jobs,
+  programmes and station days (transcripts, programme list and a compact
+  tracklist), map-reduce for long material, with provider, model and prompt
+  version stored; translations of transcripts segment by segment (translated
+  SRT and WebVTT), of summaries and of short texts, cached per text hash,
+  target, provider and model (`OASA_LLM_TARGETS`, default `en,hu`); opt-in
+  automatic day summaries, transcript translations and the summary in the
+  daily notes per station; a summary card and a translated-transcript toggle
+  in the Archive section; summaries and translations in the search; the API
+  `POST /api/llm/summarize`, `POST /api/llm/translate`, `GET /api/llm/results`
+  (with TXT, MD, SRT and VTT downloads), `GET /api/llm/status` and
+  `GET`/`POST /api/llm/auto`, for admins or, with `OASA_LLM_USERS=true`, all
+  users; Telegram `/summary ID [DATE]`, `/translate JOB LANG` and
+  `/ask ID DATE QUESTION` (answers from that day only, with times, or "Not in
+  the archive."). Broadcast text is placed in delimited blocks and never
+  treated as instructions. Only fake providers were used in development and
+  tests.
 - Transcription, extended (experimental): a free-tier Cloudflare Workers AI
   engine (`@cf/openai/whisper-large-v3-turbo`, `OASA_WORKERS_AI_ACCOUNT` and
   the write-only `OASA_WORKERS_AI_TOKEN`) with OASA's own daily Neuron budget
@@ -467,6 +496,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   automatic jobs waiting with engine `auto` then fail with "The engine is not
   configured", and held jobs run without waiting for their hold; transcripts
   are kept.
+  Summaries and translations add the tables `go_llm_results`,
+  `go_llm_translation_cache`, `go_llm_jobs` and `go_llm_auto`, and allow the
+  kind `llm` in the search index; an index created before this is dropped and
+  rebuilt from its sources at the next start. An older binary ignores the new
+  tables (results stay in `data.db`); its search may still list the
+  summaries and translations indexed before the downgrade, without a label.
 
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.

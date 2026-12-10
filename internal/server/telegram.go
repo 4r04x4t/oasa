@@ -35,6 +35,8 @@ type TelegramCommands struct {
 	// Downloads is who may get files: "off", "admins" (also when empty) or
 	// "users".
 	Downloads string
+	// LLM enables /summary, /translate and /ask; nil means off.
+	LLM *LLMConfig
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -89,6 +91,8 @@ func (h *TelegramCommands) HandleReply(ctx context.Context, tx *sql.Tx, update t
 		return h.metalog(ctx, tx, update)
 	case "search":
 		return h.searchReply(ctx, tx, update.Argument)
+	case "summary", "translate", "ask":
+		return h.llmReply(ctx, tx, update)
 	}
 	text, err := h.handleText(ctx, tx, update)
 	return telegram.Reply{Text: text}, err

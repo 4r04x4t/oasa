@@ -30,7 +30,7 @@ func (h *TelegramCommands) searchReply(ctx context.Context, tx *sql.Tx, argument
 	if len(hits) == 0 {
 		return telegram.Reply{Text: i18n.Tf(h.Language, "No results for “%s”.", text)}, nil
 	}
-	kinds := map[string]string{"transcript": "speech", "track": "track", "programme": "programme"}
+	kinds := map[string]string{"transcript": "speech", "track": "track", "programme": "programme", "llm": "AI summary or translation"}
 	var lines []string
 	var buttons [][]telegram.InlineButton
 	for i, hit := range hits {

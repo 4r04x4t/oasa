@@ -9,6 +9,7 @@
   <script src="/assets/timeline.js" defer></script>
   <script src="/assets/app.js" defer></script>
   <script src="/assets/transcription.js" defer></script>
+  <script src="/assets/llm.js" defer></script>
 </head>
 <body>
 <header><div class="wrap toolbar"><div><h1>OASA</h1><p>Audio archive and playback</p></div><div><label for="language">Language / Nyelv</label><select id="language" translate="no"><option value="en">English</option><option value="hu">Magyar</option></select></div></div></header>
@@ -252,6 +253,23 @@
         <summary>Transcript of the day</summary>
         <p id="transcript-pane-status" aria-live="polite">No transcript for this day.</p>
         <p id="transcript-pane-downloads" hidden>Download the day's transcript: <a id="transcript-day-txt">text with times</a> · <a id="transcript-day-text">text only</a> · <a id="transcript-day-srt">SRT subtitles</a> · <a id="transcript-day-vtt">WebVTT subtitles</a> · <a id="transcript-day-json">JSON with confidence</a> <small>(subtitle times count from 00:00 UTC, like the daily archive file)</small></p>
+        <div id="llm-pane" class="llm-pane" hidden>
+          <h3>Summary and translation</h3>
+          <p id="llm-providers-note" class="warning"></p>
+          <div class="summary-card">
+            <p id="llm-summary-status" aria-live="polite">No summary for this day.</p>
+            <div id="llm-summary-text" class="summary-text"></div>
+            <p id="llm-summary-downloads" hidden>Download the summary: <a id="llm-summary-txt">plain text</a> · <a id="llm-summary-md">Markdown</a></p>
+          </div>
+          <div class="grid">
+            <div><label for="llm-summary-lang">Summary language</label><select id="llm-summary-lang"></select></div>
+            <div><button type="button" id="llm-summarize">Summarize this day</button></div>
+            <div><label for="llm-transcript-lang">Show the transcript in</label><select id="llm-transcript-lang"><option value="">the original language</option></select></div>
+            <div><button type="button" id="llm-translate">Translate the day's transcript</button></div>
+          </div>
+          <p id="llm-translation-status" aria-live="polite"></p>
+          <p id="llm-translation-downloads" hidden>Download the translated transcript: <a id="llm-translation-srt">SRT subtitles</a> · <a id="llm-translation-vtt">WebVTT subtitles</a> · <a id="llm-translation-txt">text with times</a></p>
+        </div>
         <ol id="transcript-pane-lines" class="transcript-lines" aria-label="Transcript lines; activate a line to play from it"></ol>
       </details>
       <div class="table-wrap">
@@ -297,6 +315,21 @@
         <ul id="transcription-status"></ul>
         <p id="workers-ai-privacy" class="warning" hidden>Workers AI is enabled: the audio of ranges transcribed with it is sent to Cloudflare. Local whisper.cpp keeps audio on this machine.</p>
       </div>
+      <div id="llm-status-panel">
+        <h3>Language models (summaries and translations)</h3>
+        <ul id="llm-status"></ul>
+      </div>
+      <details id="llm-auto" hidden>
+        <summary>Automatic summaries and translations of this station</summary>
+        <form id="llm-auto-form" class="grid">
+          <div class="wide"><input id="llm-auto-summarize" type="checkbox"> <label for="llm-auto-summarize">Summarize each finished day (UTC) once its transcripts exist</label></div>
+          <div><label for="llm-auto-language">Summary language</label><select id="llm-auto-language"><option value="">Interface default</option></select></div>
+          <fieldset class="wide"><legend>Translate new transcripts to</legend><div id="llm-auto-targets"></div></fieldset>
+          <div class="wide"><input id="llm-auto-notes" type="checkbox"> <label for="llm-auto-notes">Add the day's summary to the daily archive notes (uploaded notes only with the transcript upload opt-in and the rights confirmation)</label></div>
+          <p id="llm-auto-status" class="wide" aria-live="polite"></p>
+          <div class="wide"><button>Save automatic summaries and translations</button></div>
+        </form>
+      </details>
       <details id="auto-transcription">
         <summary>Automatic transcription of this station</summary>
         <form id="auto-form" class="grid">

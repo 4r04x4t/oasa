@@ -58,6 +58,8 @@ type config struct {
 	epgDaysAhead     int
 	// transcription holds the transcription-plus settings.
 	transcription transcriptionSettings
+	// llm holds the language model settings.
+	llm llmSettings
 }
 
 func settings() (config, error) {
@@ -121,6 +123,9 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, errors.New("OASA_TRANSCRIBE_API_URL, OASA_TRANSCRIBE_API_KEY and OASA_TRANSCRIBE_API_MODEL must be configured together")
 	}
 	if c.transcription, err = parseTranscriptionSettings(get); err != nil {
+		return c, err
+	}
+	if c.llm, err = parseLLMSettings(get); err != nil {
 		return c, err
 	}
 	if c.retentionDelete, err = envBool(get, "OASA_RETENTION_DELETE", false); err != nil {
@@ -586,6 +591,9 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	if err := setupTranscription(app, db, cfg); err != nil {
 		return err
 	}
+	if err := setupLLM(app, cfg); err != nil {
+		return err
+	}
 	var inbox *telegram.Inbox
 	var dispatcher *telegram.Dispatcher
 	var poller *telegram.Poller
@@ -609,13 +617,17 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			}
 		}
 		inbox = &telegram.Inbox{DB: db, Secret: cfg.telegramSecret, BotName: cfg.telegramBot,
-			AllowedUsers: users, AllowedChats: chats, Admins: admins, Polling: cfg.telegramMode == "polling", Downloads: cfg.telegramDownloads}
+			AllowedUsers: users, AllowedChats: chats, Admins: admins, Polling: cfg.telegramMode == "polling", Downloads: cfg.telegramDownloads,
+			LLMUsers: cfg.llm.users}
 		if err := inbox.Init(ctx); err != nil {
 			return err
 		}
 		client, err := telegram.NewClient(cfg.telegramToken)
 		if err != nil {
 			return err
+		}
+		if app.LLM != nil {
+			app.LLM.Notify = client.SendMessage
 		}
 		if cfg.telegramAlertChats != "" {
 			alertChats, err := parseIDs(cfg.telegramAlertChats, false)
@@ -641,7 +653,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, FileLimit: cfg.telegramFileLimit,
 			Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
 				Transcribers: app.Transcribers, FileLimit: cfg.telegramFileLimit, DailyBudget: cfg.telegramDailyFiles,
-				Downloads: cfg.telegramDownloads}, Sender: client}
+				Downloads: cfg.telegramDownloads, LLM: app.LLM}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {
@@ -713,6 +725,10 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		workersToRun = append(workersToRun, func() error { return app.RunTranscriptionPlanner(workerCtx, time.Minute) })
 	}
 	workersToRun = append(workersToRun, func() error { return app.RunSearchIndex(workerCtx, 30*time.Second) })
+	if app.LLM != nil && len(app.LLM.Providers) > 0 {
+		workersToRun = append(workersToRun, func() error { return app.RunLLM(workerCtx) })
+		workersToRun = append(workersToRun, func() error { return app.RunLLMPlanner(workerCtx, time.Minute) })
+	}
 	if poller != nil {
 		workersToRun = append(workersToRun, func() error { return poller.Run(workerCtx) })
 	}

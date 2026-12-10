@@ -310,9 +310,13 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if err != nil {
 		return "", err
 	}
+	summary, err := s.notesSummary(ctx, station, day, rule.Upload)
+	if err != nil {
+		return "", err
+	}
 	info := dayInfo{station: name, about: description, day: day, start: start, spans: spans, gaps: gaps, tracks: tracks,
 		recorded: recorded, missing: missing, format: rule.Format, ext: ext, source: source, notesName: filepath.Base(notesPath),
-		zone: zone, loc: loc, location: location, programmes: programmes, transcript: transcript}
+		zone: zone, loc: loc, location: location, programmes: programmes, transcript: transcript, summary: summary}
 	if err := writeSynced(notesPath, []byte(info.notes())); err != nil {
 		return "", err
 	}
@@ -426,6 +430,9 @@ type dayInfo struct {
 	// transcript is the day's speech recognition, when allowed in the notes
 	// (see notesTranscript); without any, the notes are unchanged.
 	transcript []transcribe.TimedLine
+	// summary is the day's machine-generated summary, when allowed (see
+	// notesSummary).
+	summary string
 }
 
 // dayProgramme is a programme guide entry of a daily archive day.
@@ -620,6 +627,7 @@ func (d dayInfo) notes() string {
 		}
 		fmt.Fprintf(&b, "%s  %-12s  %s\n", track.at.Format("15:04:05"), where, track.title)
 	}
+	b.WriteString(d.summaryNotes())
 	b.WriteString(d.transcriptNotes())
 	b.WriteString("\nArchived by OASA (online audio stream archiver).\n")
 	return b.String()

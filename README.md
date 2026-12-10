@@ -73,6 +73,13 @@ systems or architectures has not been verified.
   a transcript pane synced to playback, and one search over transcripts,
   track titles and programme titles (also Telegram `/search`). Details:
   [transcripts](docs/experimental-go.md#transcripts-speech-recognition).
+- Summaries and translations (experimental): machine-generated summaries of
+  transcripts, programmes and whole days, translations of transcripts (with
+  translated SRT/VTT), summaries and programme texts, and Telegram `/summary`,
+  `/translate` and `/ask`; through the free tier of Cloudflare Workers AI
+  (sharing the transcription Neuron budget), a local OpenAI-compatible server
+  such as Ollama, or, only when listed, the paid Claude API. Details:
+  [summaries and translations](docs/experimental-go.md#summaries-and-translations-language-models).
 - Daily archive: each finished UTC day of a station as one FLAC (or
   unchanged) file plus a notes file with every gap and title, kept locally and
   optionally uploaded to a public Archive.org item per day with a rich

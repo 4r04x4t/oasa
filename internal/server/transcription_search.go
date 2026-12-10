@@ -283,7 +283,8 @@ func (s *Server) cleanupSearchIndex(ctx context.Context) error {
 	orphans := `SELECT id FROM go_search_docs d WHERE
 		(d.kind='transcript' AND NOT EXISTS (SELECT 1 FROM go_transcript_lines l WHERE l.job_id=d.ref AND l.seq=d.seq)) OR
 		(d.kind='track' AND NOT EXISTS (SELECT 1 FROM metadata_logs m WHERE m.id=CAST(d.ref AS INTEGER) AND m.ignored=0 AND m.flap=0)) OR
-		(d.kind='programme' AND NOT EXISTS (SELECT 1 FROM go_epg_programmes p WHERE p.id=CAST(d.ref AS INTEGER)))`
+		(d.kind='programme' AND NOT EXISTS (SELECT 1 FROM go_epg_programmes p WHERE p.id=CAST(d.ref AS INTEGER))) OR
+		(d.kind='llm' AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.id=CAST(d.ref AS INTEGER)))`
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err

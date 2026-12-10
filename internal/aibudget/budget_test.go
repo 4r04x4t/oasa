@@ -56,3 +56,32 @@ func TestDailyBudgetReserveRefundAndReset(t *testing.T) {
 		t.Fatal("negative amount accepted")
 	}
 }
+
+func TestSettleRefundsOrBooksTheDifference(t *testing.T) {
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "b.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(Schema); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	b := &Budget{DB: db, Daily: 100, Now: func() time.Time { return now }}
+	ctx := context.Background()
+	if ok, _, err := b.Reserve(ctx, 50); !ok || err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Settle(ctx, 50, 20); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := b.Status(ctx); s.Used != 20 {
+		t.Fatalf("after refund %v", s.Used)
+	}
+	if err := b.Settle(ctx, 10, 95); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := b.Status(ctx); s.Used != 105 || s.Left != 0 {
+		t.Fatalf("after booking more %+v", s)
+	}
+}

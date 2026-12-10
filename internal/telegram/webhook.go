@@ -61,6 +61,9 @@ type Inbox struct {
 	// Downloads is who may get clip and daily archive files: "off",
 	// "admins" or "users"; empty means "admins".
 	Downloads string
+	// LLMUsers lets every allowed user use /summary, /translate and /ask;
+	// otherwise they are admin-only.
+	LLMUsers bool
 }
 
 func (i *Inbox) Init(ctx context.Context) error {
@@ -211,6 +214,9 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 
 func parseCommand(text, botName string) (string, string, bool) {
 	if name, argument, ok, handled := parseSearchCommand(text, botName); handled {
+		return name, argument, ok
+	}
+	if name, argument, ok, handled := parseLLMCommand(text, botName); handled {
 		return name, argument, ok
 	}
 	fields := strings.Fields(text)
@@ -407,6 +413,9 @@ var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "
 func (i *Inbox) adminOnly(command string) bool {
 	if command == "get" {
 		return i.DownloadPolicy() != "users"
+	}
+	if llmCommands[command] {
+		return !i.LLMUsers
 	}
 	return adminCommands[command]
 }

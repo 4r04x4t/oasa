@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS go_transcribe_auto (
 );
 CREATE TABLE IF NOT EXISTS go_search_docs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind TEXT NOT NULL CHECK(kind IN ('transcript','track','programme')),
+  kind TEXT NOT NULL CHECK(kind IN ('transcript','track','programme','llm')),
   ref TEXT NOT NULL, seq INTEGER NOT NULL DEFAULT 0,
   station_id INTEGER NOT NULL, start_epoch REAL NOT NULL, end_epoch REAL NOT NULL,
   UNIQUE(kind,ref,seq)
@@ -50,6 +50,9 @@ const (
 )
 
 func migrateTranscriptionPlus(ctx context.Context, db *sql.DB) error {
+	if err := upgradeSearchKinds(ctx, db); err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, transcriptionSchema); err != nil {
 		return err
 	}

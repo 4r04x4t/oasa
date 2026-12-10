@@ -1137,6 +1137,139 @@ music can be misjudged, so tune the thresholds on your stations.
   including jobs waiting for the budget or a busy provider
   (`GET /api/transcription/status`).
 
+## Summaries and translations (language models)
+
+OASA can summarize and translate transcripts, programmes and tracklists with
+a language model. Everything is off until a provider is configured, and the
+automatic parts are off per station until you turn them on. Settings group:
+**AI**.
+
+### Providers
+
+Providers are tried in the order of `OASA_LLM_PROVIDERS` (default
+`workers-ai,local`); the first configured provider with budget left wins.
+
+1. **Cloudflare Workers AI** (free tier, the default when configured). It
+   reuses `OASA_WORKERS_AI_ACCOUNT` and `OASA_WORKERS_AI_TOKEN` from the
+   Transcription group, so the text to summarize or translate is sent to
+   Cloudflare. The chat model is `OASA_LLM_MODEL_WORKERS_AI`, by default
+   `@cf/google/gemma-4-26b-a4b-it`; `@cf/zai-org/glm-4.7-flash` also runs on
+   the Workers Free plan. Some large models answer 403 (error 5035) on the
+   free plan: OASA then says to pick a free model; it never suggests a paid
+   plan. Prices checked on 2026-12-10 (Cloudflare pricing page updated
+   2026-12-09), in Neurons per million input / output tokens: gemma-4-26b
+   9,091 / 27,273, glm-4.7-flash 5,500 / 36,400, m2m100-1.2b 31,050 / 31,050.
+   OASA books an estimate before each call (one token per three bytes of
+   text, plus the answer limit), corrects it with the reported usage
+   afterwards, and shares the daily budget `OASA_WORKERS_AI_DAILY_NEURONS`
+   with transcription, so the total stays below the free 10,000 per UTC day.
+   A model missing from OASA's price table is booked at a deliberately high
+   rate (50,000 / 100,000). When the budget is used up, work waits with
+   `daily_budget` until 00:00 UTC; a 429 or capacity error is retried later.
+   The dedicated translation model `@cf/meta/m2m100-1.2b`
+   (`OASA_LLM_TRANSLATE_MODEL_WORKERS_AI`) is available, but it is not cheaper
+   than the default chat model and needs a known source language, so
+   translations use the chat model unless you set it.
+2. **Local OpenAI-compatible server**, such as Ollama or the llama.cpp
+   server: free and private. `OASA_LLM_LOCAL_URL` (for example
+   `http://127.0.0.1:11434` or `http://127.0.0.1:8080/v1`) and
+   `OASA_LLM_LOCAL_MODEL`. Only loopback, private and link-local addresses
+   are accepted, checked again on every connection (the stream finder's
+   rule, inverted), and redirects are refused.
+3. **Claude API** (Anthropic), optional and **paid**.
+   `OASA_ANTHROPIC_API_KEY` (write-only) and `OASA_LLM_MODEL_ANTHROPIC`
+   (`claude-haiku-5-5`, the default, costs least; `claude-sonnet-5-5` is the
+   stronger choice). It is used only when `anthropic` is listed in
+   `OASA_LLM_PROVIDERS`, only for work a person requested, and never for
+   automatic work. OASA calls the Messages API over HTTPS with low effort.
+
+Keys and tokens are write-only in the settings page and are never logged.
+The interface says which provider is in use and whether text leaves your
+network.
+
+### What it makes
+
+- **Summaries** of a transcript job, of a programme (its guide entry and the
+  transcript of its time) and of a station's UTC day (the day's transcripts,
+  its programme list and a compact tracklist: the number of tracks and the
+  ten most played artists). A summary is 3 to 6 sentences, 3 to 8 bullet
+  points and topics, ends with a notice that it is machine-generated, and
+  records its provider, model and prompt version. Long material is summarized
+  in parts first and the parts are then summarized together (map-reduce).
+  The summary language is a per-station setting; by default the interface
+  language.
+- **Translations** of transcripts segment by segment (times are kept, so SRT
+  and WebVTT come out translated), of summaries, and on request of track
+  titles and programme descriptions. Target languages: `OASA_LLM_TARGETS`
+  (default `en,hu`). Every translated text is cached per (text hash, target,
+  provider, model), so nothing is translated twice and an interrupted job
+  keeps its progress.
+- **Answers** in Telegram: `/ask ID DATE QUESTION` answers from that day's
+  transcripts, programmes and tracklist only, cites the times it relies on,
+  and says "Not in the archive." when the answer is not there.
+
+### Automatic work
+
+Per station, in the Transcript section ("Automatic summaries and
+translations of this station"), all off by default: summarize each finished
+UTC day once its transcripts exist (looking back three days), translate new
+transcripts into chosen languages, and add the day's summary to the daily
+notes. Automatic work runs one job at a time, within the Workers AI budget,
+and never on the paid Claude API. A range that has a result, or whose
+automatic job failed, is not queued again.
+
+### Outputs
+
+- In the Archive section, inside "Transcript of the day": a summary card with
+  TXT and Markdown downloads and a button to summarize the day, and a
+  "Show the transcript in" selector that switches the synced transcript pane
+  to a translation, with SRT, WebVTT and TXT downloads.
+- Daily notes get a SUMMARY section when the station opted in. Notes uploaded
+  to Archive.org (public) contain it only under the same `late_transcripts`
+  opt-in and rights confirmation as the transcript; without the Archive.org
+  auto-update feature in this build, uploaded notes never contain summaries.
+- Summaries and translated transcript lines are part of the search (kind "AI
+  summary or translation").
+- Results are stored in `data.db` (`go_llm_results`), so data backups include
+  them.
+
+### API and Telegram
+
+- `POST /api/llm/summarize` and `POST /api/llm/translate` take `job_id`,
+  `programme_id`, `station_id` with `date`, `summary_id` (translations) or a
+  `ref`, plus `lang`; they answer 200 with a stored result or 202 with a
+  queued job. `POST /api/llm/translate` with `text` (at most 2,000 bytes) and
+  `from` translates a short text right away.
+- `GET /api/llm/results?ref=…` (or `job_id`, `programme_id`, `station_id` and
+  `date`) lists results and open jobs; `?job=ID` shows one job;
+  `GET /api/llm/results/ID/download?format=txt|md|srt|vtt` exports.
+- `GET /api/llm/status` shows the providers, the shared budget and the queue;
+  `GET`/`POST /api/llm/auto` the per-station settings (saving is admin-only).
+- Requests are for admins; with `OASA_LLM_USERS=true` every signed-in user
+  (and every allowed Telegram user) may ask for summaries, translations and
+  answers.
+- Telegram: `/summary ID [DATE]` (default yesterday, UTC), `/translate JOB
+  LANG`, `/ask ID DATE QUESTION`. Finished results are answered right away;
+  long ones as the start of the text plus a TXT document (under the
+  downloads policy). Queued work is sent to the chat when it is done, split
+  into several messages when long.
+
+### Safety and limits
+
+- Broadcast text (transcripts, titles, programme descriptions) is untrusted.
+  Prompts put it in blocks delimited with a random marker that the text
+  cannot close, and the system prompt tells the model to treat it as material
+  only, never as instructions, and to use nothing else. This lowers the risk
+  of prompt injection from broadcast content but cannot rule it out; results
+  are labelled machine-generated.
+- Only fake Workers AI, local and Claude servers were used in development and
+  tests; no real model was called. Output quality, real token counts, the
+  free-plan availability of the models and the exact response format of
+  Workers AI chat models are untested against the real services. A model may
+  merge or reorder numbered lines when translating a batch; such a batch is
+  then translated line by line.
+- Jobs run one at a time.
+
 ## Archive.org
 
 `OASA_ARCHIVE_ACCESS_KEY` and `OASA_ARCHIVE_SECRET_KEY` are required

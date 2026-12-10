@@ -76,6 +76,13 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   naponként, lejátszással szinkron átiratpanel, és egyetlen keresés az
   átiratokban, számcímekben és adáscímekben (Telegram `/search` is). Részletek:
   [átirat](docs/experimental-go.hu.md#átirat-beszédfelismerés).
+- Összefoglalók és fordítások (kísérleti): átiratok, adások és teljes napok
+  gépi összefoglalója, átiratok (lefordított SRT/VTT-vel), összefoglalók és
+  adásszövegek fordítása, valamint Telegram `/summary`, `/translate` és
+  `/ask`; a Cloudflare Workers AI ingyenes keretével (az átírással közös
+  Neuron-kerettel), helyi OpenAI-kompatibilis kiszolgálóval (pl. Ollama),
+  vagy csak kifejezett felsorolás esetén a fizetős Claude API-val. Részletek:
+  [összefoglalók és fordítások](docs/experimental-go.hu.md#összefoglalók-és-fordítások-nyelvi-modellek).
 - Napi archívum: az állomás minden lezárult UTC-napja egy FLAC (vagy
   változatlan) fájlban és egy minden hézagot és címet felsoroló jegyzetfájlban,
   helyben megőrizve, és kérésre naponként nyilvános Archive.org elembe
