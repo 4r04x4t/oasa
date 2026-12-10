@@ -145,6 +145,16 @@ always-on instance, Telegram-first configuration through environment
 attributes, stations declared in `OASA_STATIONS`, and cost-effective,
 Archive.org-first archiving for containers without lasting storage.
 
+### Free hosting
+
+[deploy/FREE-HOSTING.md](../deploy/FREE-HOSTING.md) compares free options
+(checked 2026-12-10): an Oracle Cloud Always Free VM for the recorder and
+interface, Telegram long polling (no relay needed) or Cloudflare Workers for
+webhooks, Archive.org for the public archive and Backblaze B2, Oracle Object
+Storage or Cloudflare R2 for private copies. The recorder cannot run
+serverless. Whether you may record and archive a broadcast is your own
+responsibility.
+
 ## Existing data and restore
 
 Before migrating, stop the old server **and all of its recorders**, then

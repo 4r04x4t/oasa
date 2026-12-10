@@ -155,6 +155,16 @@ mindig futó példány, Telegram-központú beállítás környezeti attribútum
 `OASA_STATIONS`-ben megadott állomások, valamint költséghatékony, Archive.org
 alapú archiválás tartós tárhely nélküli konténerekhez.
 
+### Ingyenes üzemeltetés
+
+A [deploy/FREE-HOSTING.md](../deploy/FREE-HOSTING.md) összehasonlítja az
+ingyenes lehetőségeket (ellenőrizve: 2026-12-10): Oracle Cloud Always Free
+virtuális gép a rögzítőnek és a felületnek, Telegram long polling
+(továbbító nélkül) vagy Cloudflare Workers a webhookokhoz, Archive.org a
+nyilvános archívumnak, valamint Backblaze B2, Oracle Object Storage vagy
+Cloudflare R2 a privát másolatokhoz. A rögzítő nem futhat serverless módon.
+Hogy egy adást rögzíthet és archiválhat-e, az Ön felelőssége.
+
 ## Meglévő adatok és visszaállítás
 
 A migráció előtt állítsa le a régi kiszolgálót **és minden felvevőjét**, majd

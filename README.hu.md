@@ -64,6 +64,8 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   engedélyezendő megőrzési törlés előnézettel:
   [megőrzés és tárhely](docs/experimental-go.hu.md#megőrzés-és-tárhelyfigyelés).
 
+Ingyenes üzemeltetési lehetőségek (ellenőrizve: 2026-12-10): [deploy/FREE-HOSTING.md](deploy/FREE-HOSTING.md).
+
 ## Telepítés (Linux, systemd)
 
 ```sh

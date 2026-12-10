@@ -12,6 +12,9 @@
 Specs: [cloudrun.yaml](cloudrun.yaml) (Google Cloud Run) and
 [do-app.yaml](do-app.yaml) (DigitalOcean App Platform).
 
+For free hosting options (Oracle Always Free VM, Telegram long polling,
+Cloudflare Workers, free storage) see [../FREE-HOSTING.md](../FREE-HOSTING.md).
+
 ## Priorities in the cloud
 
 1. **Telegram bot first.** Configure everything as environment attributes in

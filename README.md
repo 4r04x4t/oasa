@@ -66,6 +66,8 @@ systems or architectures has not been verified.
   separately both per station and at the operator level, and has a preview:
   [retention and storage](docs/experimental-go.md#retention-and-storage-monitoring).
 
+Free hosting options (checked 2026-12-10): [deploy/FREE-HOSTING.md](deploy/FREE-HOSTING.md).
+
 ## Installing (Linux with systemd)
 
 ```sh
