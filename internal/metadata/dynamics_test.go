@@ -3,6 +3,8 @@ package metadata
 import (
 	"context"
 	"database/sql"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -281,8 +283,23 @@ func TestReconnectDoesNotDuplicateAndCarries(t *testing.T) {
 // connect burst is stamped where its audio was, not at arrival.
 func TestICYBurstTitlesAreBackDated(t *testing.T) {
 	db := dynamicsDB(t)
-	// 128 kbit/s = 16000 bytes/s: 10 seconds of audio before the title.
-	server := icyServer(t, "128", 160000, "StreamTitle='Burst - Title';")
+	// One second of audio precedes the title, then nine more seconds arrive
+	// in the burst. The title must be placed relative to the final anchor.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("icy-metaint", "16000")
+		w.Header().Set("icy-br", "128")
+		_, _ = w.Write(icyBlock(string(make([]byte, 16000)), "StreamTitle='Burst - Title';"))
+		for i := 0; i < 9; i++ {
+			_, _ = w.Write(append(make([]byte, 16000), 0))
+		}
+		w.(http.Flusher).Flush()
+		time.Sleep(3200 * time.Millisecond)
+		for i := 0; i < 3; i++ {
+			_, _ = w.Write(append(make([]byte, 16000), 0))
+		}
+		_, _ = w.Write(icyBlock(string(make([]byte, 16000)), "StreamTitle='Live - Title';"))
+	}))
+	defer server.Close()
 	tracker, err := NewTracker(db, 1, server.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -297,6 +314,12 @@ func TestICYBurstTitlesAreBackDated(t *testing.T) {
 	}
 	if ahead := before.Sub(epochTime(epoch)); ahead < 8*time.Second || ahead > 12*time.Second || late {
 		t.Fatalf("stamped %v before arrival, late=%v", ahead, late)
+	}
+	if err := db.QueryRow(`SELECT timestamp_epoch,late FROM metadata_logs WHERE raw_text='Live - Title'`).Scan(&epoch, &late); err != nil {
+		t.Fatal(err)
+	}
+	if offset := epochTime(epoch).Sub(before); offset < 3*time.Second || offset > 5*time.Second || late {
+		t.Fatalf("paced title stamped %v after connect, late=%v", offset, late)
 	}
 	// Without icy-br the arrival time is kept and the title is marked late.
 	db2 := dynamicsDB(t)

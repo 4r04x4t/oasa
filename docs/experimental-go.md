@@ -938,8 +938,9 @@ The station list shows where the titles come from ("titles from ICY",
 stream that carries no title tag at all is given up for 15 minutes at a
 time, so it is not downloaded twice for nothing.
 
-**Change rules.** Every change is stored with the time it was observed (an
-arrival time, not a broadcaster timestamp). An identical consecutive title
+**Change rules.** Changes normally use their observation time. HLS uses a
+plausible `EXT-X-DATERANGE` start or segment `EXT-X-PROGRAM-DATE-TIME`
+when available; otherwise it uses the observation time. An identical consecutive title
 is not stored again, also not after a reconnect or restart while it is still
 playing; the new connection then carries it, so the current title stays
 known. A→B→A within 3 seconds is stored but marked as flapping, and lists
@@ -950,8 +951,10 @@ or order is kept once, preferring the proper-case version; case, punctuation
 and "&" versus "and" do not count ("PANIC AT THE DISCO - HIGH HOPES" and
 "High Hopes - Panic! At The Disco" are one song). Titles that arrive
 in the connect burst describe audio that was already played: with an
-`icy-br` header they are back-dated by the burst's length, otherwise they
-are marked `late`. Text is kept as UTF-8 when it is valid and read as
+`icy-br` header they are queued until the initial media anchor settles, then
+placed at their audio offsets. If the connection ends before it settles, the
+estimates are marked `late`; without a bitrate, burst titles are marked
+`late` at their observation time. Text is kept as UTF-8 when it is valid and read as
 Windows-1252, then Latin-1, otherwise, so accents are never replaced by "�";
 NUL padding and control characters are removed, line breaks become spaces,
 and a title is at most 1,000 bytes. The raw text is stored, with artist and
@@ -1054,15 +1057,11 @@ days older than the retention period only for stations with retention
 enabled and only with `OASA_RETENTION_DELETE`; titles in the database are
 kept.
 
-Limitations: the Ogg, in-band ID3 and HLS readers were tested against local
-fakes and FFmpeg-generated Ogg FLAC only, not against real Triton, iHeart or
-Danubius streams. Burst back-dating needs `icy-br`; Ogg and in-stream ID3
-titles of the connect burst are marked `late` instead. On a server that sends
-a long connect burst, every ICY title can lead the recorded audio by about
-the burst's length (about 26 s observed on Danubius): the title connection
-reads the live edge while the recorder's connection is still behind by its
-burst. Only the titles replayed in the burst itself are back-dated today; the
-steady lead is not corrected. A merge of two
+Limitations: burst positioning estimates a constant bitrate from `icy-br`
+and the title connection, which can differ from the recording connection.
+Ogg and in-stream ID3 titles of the connect burst are marked `late` instead.
+HLS dates more than 10 minutes old or in the future are not used; times are
+estimates when the stream provides no usable dates. A merge of two
 versions of a song updates the database, but the line already written to
 the text file stays as it was.
 
