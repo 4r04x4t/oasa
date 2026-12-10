@@ -10,7 +10,7 @@ import (
 	"onlineaudiostreamarchiver/internal/i18n"
 )
 
-//go:embed web/index.html web/*.js web/style.css
+//go:embed web/index.html web/*.js web/style.css web/favicon.svg
 var webFiles embed.FS
 
 // serveWeb serves the embedded interface. The page's lang attribute carries
@@ -42,6 +42,10 @@ func serveWeb(w http.ResponseWriter, r *http.Request, language string) bool {
 		path, contentType = "web/usage.js", "text/javascript; charset=utf-8"
 	case "/assets/style.css":
 		path, contentType = "web/style.css", "text/css; charset=utf-8"
+	case "/favicon.ico", "/assets/favicon.svg":
+		// Browsers ask for /favicon.ico before login; it is public like
+		// the page, so there is no 401 in the console.
+		path, contentType = "web/favicon.svg", "image/svg+xml"
 	case "/assets/i18n/" + i18n.Hungarian + ".json":
 		content, err := json.Marshal(i18n.Dictionary(i18n.Hungarian))
 		if err != nil {
