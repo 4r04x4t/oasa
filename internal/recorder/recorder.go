@@ -230,7 +230,7 @@ func (w *Worker) probeSource(ctx context.Context, source string) (SourceInfo, er
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, w.ffprobe(), "-v", "error", "-rw_timeout", "8000000",
 		"-protocol_whitelist", "http,https,tcp,tls,crypto", "-select_streams", "a:0",
-		"-show_entries", "stream=codec_name,bit_rate,channels,sample_rate:format=bit_rate", "-of", "json", source)
+		"-show_entries", "stream=codec_name,profile,bit_rate,channels,sample_rate:format=bit_rate", "-of", "json", source)
 	output, err := cmd.Output()
 	if err != nil {
 		return SourceInfo{}, errors.New("source audio probe failed")
@@ -242,12 +242,15 @@ func (w *Worker) probeSource(ctx context.Context, source string) (SourceInfo, er
 // stream=codec_name,bit_rate,channels,sample_rate:format=bit_rate.
 func ParseProbe(data []byte) (SourceInfo, error) { return parseProbe(data) }
 
+var probeProfile = regexp.MustCompile(`^[A-Za-z0-9 ._+-]{1,40}$`)
+
 // parseProbe reads ffprobe JSON output. Implausible numeric values are
 // treated as unknown rather than trusted.
 func parseProbe(data []byte) (SourceInfo, error) {
 	var probe struct {
 		Streams []struct {
 			Codec      string `json:"codec_name"`
+			Profile    string `json:"profile"`
 			BitRate    string `json:"bit_rate"`
 			Channels   int    `json:"channels"`
 			SampleRate string `json:"sample_rate"`
@@ -264,6 +267,9 @@ func parseProbe(data []byte) (SourceInfo, error) {
 		return SourceInfo{}, errors.New("source audio probe returned an invalid codec")
 	}
 	info := SourceInfo{Codec: stream.Codec}
+	if probeProfile.MatchString(stream.Profile) {
+		info.Profile = stream.Profile
+	}
 	for _, value := range []string{stream.BitRate, probe.Format.BitRate} {
 		if rate, err := strconv.ParseInt(value, 10, 64); err == nil && rate >= 8000 && rate <= 10000000 {
 			info.BitRate = rate

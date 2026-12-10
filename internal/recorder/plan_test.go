@@ -86,6 +86,15 @@ func TestParseProbe(t *testing.T) {
 	if err != nil || info != (SourceInfo{Codec: "opus"}) {
 		t.Fatalf("implausible values kept: %+v err=%v", info, err)
 	}
+	// The AAC profile tells HE-AAC (SBR) and HE-AACv2 apart from AAC LC.
+	info, err = parseProbe([]byte(`{"streams":[{"codec_name":"aac","profile":"HE-AACv2","sample_rate":"44100","channels":2}],"format":{"bit_rate":"48000"}}`))
+	if err != nil || info.Profile != "HE-AACv2" {
+		t.Fatalf("profile not kept: %+v err=%v", info, err)
+	}
+	info, err = parseProbe([]byte(`{"streams":[{"codec_name":"aac","profile":"<script>","sample_rate":"44100","channels":2}],"format":{}}`))
+	if err != nil || info.Profile != "" {
+		t.Fatalf("unsafe profile kept: %+v err=%v", info, err)
+	}
 	for _, bad := range []string{`{}`, `{"streams":[]}`, `{"streams":[{"codec_name":"../x"}]}`, `not json`} {
 		if _, err := parseProbe([]byte(bad)); err == nil {
 			t.Errorf("accepted %s", bad)

@@ -40,6 +40,7 @@ type Candidate struct {
 	Verified         bool   `json:"verified"`
 	Live             bool   `json:"live"`
 	Codec            string `json:"codec,omitempty"`
+	Profile          string `json:"profile,omitempty"`
 	BitRate          int64  `json:"bit_rate,omitempty"`
 	Channels         int    `json:"channels,omitempty"`
 	SampleRate       int    `json:"sample_rate,omitempty"`
@@ -279,7 +280,7 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool) []Candidat
 		return []Candidate{c}
 	}
 	c.Kind, c.Verified = "audio", true
-	c.Codec, c.BitRate, c.Channels, c.SampleRate = info.Codec, info.BitRate, info.Channels, info.SampleRate
+	c.Codec, c.Profile, c.BitRate, c.Channels, c.SampleRate = info.Codec, info.Profile, info.BitRate, info.Channels, info.SampleRate
 	_, icy := resp.Header["Icy-Br"]
 	if _, ok := resp.Header["Icy-Name"]; ok {
 		icy = true
@@ -301,7 +302,7 @@ func (f *Finder) probeBytes(ctx context.Context, data []byte) (recorder.SourceIn
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, f.FFprobe, "-v", "error", "-protocol_whitelist", "pipe",
-		"-select_streams", "a:0", "-show_entries", "stream=codec_name,bit_rate,channels,sample_rate:format=bit_rate",
+		"-select_streams", "a:0", "-show_entries", "stream=codec_name,profile,bit_rate,channels,sample_rate:format=bit_rate",
 		"-of", "json", "-i", "pipe:0")
 	cmd.Stdin = bytes.NewReader(data)
 	output, err := cmd.Output()

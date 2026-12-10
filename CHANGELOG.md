@@ -28,6 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Daily archive format `auto` (default): the recorded codec unchanged when
   possible, otherwise FLAC; and an option to delete a day's recordings once
   its Archive.org upload is verified (needs `OASA_RETENTION_DELETE`).
+- HE-AAC and HE-AACv2 sources: the probed AAC profile is stored and shown
+  (e.g. "AAC (HE-AAC)") in the station view and the stream finder. With the
+  `copy` profile such streams are recorded unchanged; ADTS segment lengths
+  are measured from packets, since header estimates are unreliable with SBR.
 - `install.sh` installs OASA on Linux as a hardened systemd service: it
   checks FFmpeg, Go and a C compiler (optionally installing them with
   `--install-deps`), builds the binary, creates the `oasa` user, data and

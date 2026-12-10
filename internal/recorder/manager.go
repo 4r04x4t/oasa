@@ -139,10 +139,10 @@ func (m *Manager) Start(id int64) error {
 		}
 		m.mu.Unlock()
 		if _, err := m.DB.ExecContext(context.Background(), `INSERT INTO go_station_sources
-			(station_id,codec,bit_rate,channels,sample_rate,decision,probed_at) VALUES(?,?,?,?,?,?,?)
-			ON CONFLICT(station_id) DO UPDATE SET codec=excluded.codec,bit_rate=excluded.bit_rate,channels=excluded.channels,
-			sample_rate=excluded.sample_rate,decision=excluded.decision,probed_at=excluded.probed_at`,
-			id, info.Codec, info.BitRate, info.Channels, info.SampleRate, decision, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			(station_id,codec,profile,bit_rate,channels,sample_rate,decision,probed_at) VALUES(?,?,?,?,?,?,?,?)
+			ON CONFLICT(station_id) DO UPDATE SET codec=excluded.codec,profile=excluded.profile,bit_rate=excluded.bit_rate,
+			channels=excluded.channels,sample_rate=excluded.sample_rate,decision=excluded.decision,probed_at=excluded.probed_at`,
+			id, info.Codec, info.Profile, info.BitRate, info.Channels, info.SampleRate, decision, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			log.Printf("station %d source format update: %v", id, err)
 		}
 	}

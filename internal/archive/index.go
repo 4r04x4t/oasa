@@ -73,10 +73,11 @@ func indexFile(ctx context.Context, db *sql.DB, stationID int64, path string, st
 		return fmt.Errorf("ffprobe %s: %w: %s", name, err, strings.TrimSpace(string(output)))
 	}
 	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(output)), 64)
-	if strings.EqualFold(filepath.Ext(path), ".flac") || strings.TrimSpace(string(output)) == "N/A" {
+	if ext := strings.ToLower(filepath.Ext(path)); ext == ".flac" || ext == ".aac" || strings.TrimSpace(string(output)) == "N/A" {
 		// FFmpeg's segment muxer writes no total sample count into FLAC
 		// segments, or, for the last segment of a run, the count since the run
-		// started, so the header duration is unreliable; measure the packets.
+		// started; raw ADTS AAC (including HE-AAC) has no length at all and
+		// ffprobe only estimates it from the bit rate. Measure the packets.
 		seconds, err = packetDuration(ctx, ffprobe, path)
 	}
 	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > (24*time.Hour).Seconds() {

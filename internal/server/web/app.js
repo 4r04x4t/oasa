@@ -146,8 +146,13 @@ function updateOptions(select, items) {
   if (items.some(([value]) => value === before)) select.value = before;
 }
 
+function codecName(codec, profile) {
+  const name = (codec || "").toUpperCase();
+  return profile && profile !== "LC" ? `${name} (${profile})` : name;
+}
+
 function describeSource(source) {
-  const parts = [source.codec];
+  const parts = [codecName(source.codec, source.profile)];
   if (source.bit_rate) parts.push(`${Math.round(source.bit_rate / 1000)} kbit/s`);
   if (source.channels) parts.push(source.channels === 1 ? t("mono") : t("{n} channels", { n: source.channels }));
   if (source.sample_rate) parts.push(`${(source.sample_rate / 1000).toLocaleString(language === "hu" ? "hu-HU" : "en-GB")} kHz`);
@@ -608,7 +613,7 @@ $("credentials-form").addEventListener("submit", async (event) => {
 function describeCandidate(c) {
   const parts = [];
   parts.push(t({ audio: "audio stream", hls: "HLS", playlist: "playlist", page: "web page" }[c.kind] || "unknown"));
-  if (c.codec) parts.push(c.codec.toUpperCase());
+  if (c.codec) parts.push(codecName(c.codec, c.profile));
   const rate = c.bit_rate || c.directory_bit_rate;
   if (rate) parts.push(`${Math.round(rate / 1000)} kbit/s${c.bit_rate ? "" : " " + t("(per directory)")}`);
   if (c.channels) parts.push(c.channels === 1 ? t("mono") : c.channels === 2 ? t("stereo") : t("{n} channels", { n: c.channels }));

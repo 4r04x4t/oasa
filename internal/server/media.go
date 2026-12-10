@@ -17,7 +17,7 @@ import (
 func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT s.id,s.name,s.slug,s.stream_url,s.mode,s.transcode_codec,s.bitrate,
 		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
-		src.codec,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,'') FROM stations s
+		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,'') FROM stations s
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
 		LEFT JOIN go_station_sources src ON src.station_id=s.id
 		LEFT JOIN go_retention_policies rp ON rp.station_id=s.id LEFT JOIN go_station_streams l ON l.station_id=s.id
@@ -31,13 +31,13 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id, segmentMinutes, autoStart, retentionDays int64
 		var name, slug, streamURL, mode, codec, bitrate, description, profile, intentError string
-		var sourceCodec, decision, probedAt sql.NullString
+		var sourceCodec, sourceProfile, decision, probedAt sql.NullString
 		var sourceRate, sourceChannels, sourceSampleRate sql.NullInt64
 		var retentionEnabled bool
 		var parentID int64
 		var streamLabel string
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
-			&sourceCodec, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel); err != nil {
+			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel); err != nil {
 			failure(w, http.StatusInternalServerError, "The stations cannot be read")
 			return
 		}
@@ -56,7 +56,7 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request) {
 			"description": description, "retention_days": retentionDays, "retention_enabled": retentionEnabled,
 			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
 			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack,
-			"source":    sourceSummary(sourceCodec, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt),
+			"source":    sourceSummary(sourceCodec, sourceProfile, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt),
 			"parent_id": parentID, "stream_label": streamLabel})
 	}
 	if err := rows.Err(); err != nil {
@@ -303,11 +303,11 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 
 // sourceSummary reports the last probed source format and the encoding the
 // recorder chose for it; nil when the station has not been probed yet.
-func sourceSummary(codec sql.NullString, rate, channels, sampleRate sql.NullInt64, decision, probedAt sql.NullString) map[string]any {
+func sourceSummary(codec, profile sql.NullString, rate, channels, sampleRate sql.NullInt64, decision, probedAt sql.NullString) map[string]any {
 	if !codec.Valid {
 		return nil
 	}
-	return map[string]any{"codec": codec.String, "bit_rate": rate.Int64, "channels": channels.Int64,
+	return map[string]any{"codec": codec.String, "profile": profile.String, "bit_rate": rate.Int64, "channels": channels.Int64,
 		"sample_rate": sampleRate.Int64, "decision": decision.String, "probed_at": probedAt.String}
 }
 

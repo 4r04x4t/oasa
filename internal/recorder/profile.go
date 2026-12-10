@@ -30,7 +30,10 @@ const (
 // SourceInfo describes the probed first audio stream. Zero values mean the
 // property is unknown; live streams frequently omit the bit rate.
 type SourceInfo struct {
-	Codec      string `json:"codec"`
+	Codec string `json:"codec"`
+	// Profile is the codec profile when known, e.g. "LC", "HE-AAC" or
+	// "HE-AACv2" for AAC.
+	Profile    string `json:"profile,omitempty"`
 	BitRate    int64  `json:"bit_rate"`
 	Channels   int    `json:"channels"`
 	SampleRate int    `json:"sample_rate"`
