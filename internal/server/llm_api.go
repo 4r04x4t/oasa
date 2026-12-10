@@ -369,6 +369,8 @@ func (s *Server) translateTextAPI(w http.ResponseWriter, r *http.Request, text, 
 		failure(w, http.StatusServiceUnavailable, "No language model is configured")
 	case errors.Is(err, llm.ErrModelNotFree):
 		failure(w, http.StatusBadGateway, "The Workers AI model is not available on the free plan; choose a free model")
+	case errors.Is(err, llm.ErrTokenPermission):
+		failure(w, http.StatusBadGateway, "Workers AI refused the token; check that it has the Workers AI permission")
 	default:
 		failure(w, http.StatusBadGateway, "The translation failed")
 	}

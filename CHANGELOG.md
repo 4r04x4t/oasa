@@ -1084,6 +1084,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - `/backups` is admin-only, like `GET /api/backups`: the last backup time
     and size and the last failure text were shown to every allowed Telegram
     user.
+- The Workers AI chat provider reports a 403 that carries an authentication
+  error code (10000, 10001, 9109) as a refused token ("check that it has the
+  Workers AI permission"), with the Neuron reservation refunded. Before, every
+  403 was reported as a model that is not free.
 - The validation errors of the "Data and storage caps" form (for example
   "OASA_STORAGE_CAP must be at least 1MiB") are translated in the Hungarian
   interface. Before, they reached the page in English.

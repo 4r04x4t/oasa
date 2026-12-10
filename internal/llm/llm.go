@@ -100,6 +100,12 @@ var ErrDailyAllocation = errors.New("the Workers AI free daily allocation is use
 // Workers Free plan (HTTP 403, error 5035). The fix is choosing a free model.
 var ErrModelNotFree = errors.New("this Workers AI model is not available on the free plan; choose a free model in OASA_LLM_MODEL_WORKERS_AI, for example " + DefaultWorkersAIModel)
 
+// ErrTokenPermission reports that Workers AI refused the API token (HTTP 401,
+// or 403 with an authentication error code such as 10000 or 9109): the
+// token lacks the Workers AI permission or is wrong. It is not about the
+// model or the plan.
+var ErrTokenPermission = errors.New("Workers AI refused the token; check that it has the Workers AI permission")
+
 // ErrNoProvider reports that no provider is configured or has budget.
 var ErrNoProvider = errors.New("no language model provider is available")
 

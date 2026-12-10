@@ -71,6 +71,9 @@ func newFakeWorkersLLM(t *testing.T, budget *aibudget.Budget) (*fakeWorkersLLM, 
 		case 403:
 			w.WriteHeader(403)
 			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":5035,"message":"This model requires a paid plan"}]}`))
+		case 10000:
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}`))
 		default:
 			if strings.HasSuffix(r.URL.Path, M2M100Model) {
 				fmt.Fprintf(w, `{"success":true,"result":{"translated_text":"[%v]"}}`, body["text"])
@@ -140,6 +143,14 @@ func TestWorkersAIChatBudgetSettleRetryAndReset(t *testing.T) {
 	if !errors.Is(err, ErrModelNotFree) || strings.Contains(strings.ToLower(err.Error()), "upgrade") ||
 		!strings.Contains(err.Error(), "free model") || used(t, budget) != before {
 		t.Fatalf("403: %v", err)
+	}
+
+	// 403 with an authentication error code is a token problem, not a paid
+	// model: the message points at the token's permission.
+	fake.status = 10000
+	_, _, err = p.Complete(ctx, "system", "prompt", Options{})
+	if !errors.Is(err, ErrTokenPermission) || errors.Is(err, ErrModelNotFree) || !strings.Contains(err.Error(), "permission") || used(t, budget) != before {
+		t.Fatalf("403/10000: %v", err)
 	}
 
 	// The budget does not cover a large request: nothing is sent and the

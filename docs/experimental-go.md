@@ -1820,7 +1820,9 @@ Providers are tried in the order of `OASA_LLM_PROVIDERS` (default
    `@cf/google/gemma-4-26b-a4b-it`; `@cf/zai-org/glm-4.7-flash` also runs on
    the Workers Free plan. Some large models answer 403 (error 5035) on the
    free plan: OASA then says to pick a free model; it never suggests a paid
-   plan. Prices checked on 2026-12-10 (Cloudflare pricing page updated
+   plan. A 403 with an authentication error code (10000, 9109) or a 401 is
+   reported as a refused token instead: the token lacks the Workers AI
+   permission. Prices checked on 2026-12-10 (Cloudflare pricing page updated
    2026-12-09), in Neurons per million input / output tokens: gemma-4-26b
    9,091 / 27,273, glm-4.7-flash 5,500 / 36,400, m2m100-1.2b 31,050 / 31,050.
    OASA books an estimate before each call (one token per three bytes of

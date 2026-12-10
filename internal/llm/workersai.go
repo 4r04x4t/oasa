@@ -153,11 +153,12 @@ func (w *WorkersAIProvider) settle(ctx context.Context, reserved aibudget.Reserv
 	case errors.Is(err, ErrDailyAllocation):
 		_ = w.Budget.Refund(ctx, reserved)
 		_ = w.Budget.Exhaust(ctx)
-	case errors.As(err, &busy), errors.Is(err, ErrModelNotFree):
+	case errors.As(err, &busy), errors.Is(err, ErrModelNotFree), errors.Is(err, ErrTokenPermission):
 		_ = w.Budget.Refund(ctx, reserved)
 	}
-	// Other failures keep the reservation: the request may have been
-	// processed and billed against the free allocation.
+	// A refused token or model was never processed. Other failures keep
+	// the reservation: the request may have been processed and billed
+	// against the free allocation.
 }
 
 type workersAIEnvelope struct {
@@ -233,13 +234,13 @@ func (w *WorkersAIProvider) run(ctx context.Context, model string, body any) (wo
 	if busy {
 		return result, &RetryLaterError{After: retryAfter(resp.Header.Get("Retry-After")), Reason: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden && workersAIAuthError(envelope) {
+		return result, ErrTokenPermission
+	}
 	if resp.StatusCode == http.StatusForbidden {
 		// Larger models refuse free accounts with 403; never suggest a
 		// paid plan, suggest a free model.
 		return result, ErrModelNotFree
-	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return result, errors.New("Workers AI refused the token; check that it has the Workers AI permission")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return result, fmt.Errorf("Workers AI rejected the request (HTTP %d)", resp.StatusCode)
@@ -312,4 +313,29 @@ func (w *WorkersAIProvider) Translate(ctx context.Context, text, from, to string
 		return "", Usage{}, err
 	}
 	return cleanAnswer(*result.TranslatedText), usage, nil
+}
+
+// workersAIAuthCodes are Cloudflare's API error codes for a refused token:
+// 10000 authentication error, 10001 unable to authenticate, 9109
+// unauthorized to access the resource, 6003 and 6111 an invalid
+// Authorization header. A 403 with one of them is about the token, not
+// about the model being paid.
+var workersAIAuthCodes = map[int]bool{10000: true, 10001: true, 9109: true, 6003: true, 6111: true}
+
+// workersAIAuthError reports whether the error envelope describes a token
+// or permission problem rather than a paid model (code 5035).
+func workersAIAuthError(envelope workersAIEnvelope) bool {
+	for _, e := range envelope.Errors {
+		if e.Code == 5035 {
+			return false
+		}
+	}
+	for _, e := range envelope.Errors {
+		message := strings.ToLower(e.Message)
+		if workersAIAuthCodes[e.Code] || strings.Contains(message, "authentication") || strings.Contains(message, "unauthorized") ||
+			strings.Contains(message, "permission") || strings.Contains(message, "token") {
+			return true
+		}
+	}
+	return false
 }

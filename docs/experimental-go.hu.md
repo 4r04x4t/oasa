@@ -1922,7 +1922,10 @@ A szolgáltatókat az `OASA_LLM_PROVIDERS` sorrendjében próbálja (alapértelm
    alapértelmezésben `@cf/google/gemma-4-26b-a4b-it`; a
    `@cf/zai-org/glm-4.7-flash` is fut a Workers Free csomagban. Egyes nagy
    modellek az ingyenes csomagban 403-as hibát (5035) adnak: ilyenkor az OASA
-   ingyenes modell választását javasolja, fizetős csomagot soha. A 2026-12-10-én
+   ingyenes modell választását javasolja, fizetős csomagot soha. A
+   hitelesítési hibakódú 403 (10000, 9109) vagy a 401 ehelyett
+   visszautasított tokenként jelenik meg: a tokennek nincs Workers AI
+   jogosultsága. A 2026-12-10-én
    ellenőrzött árak (a Cloudflare árlapja 2026-12-09-i), Neuron millió bemeneti /
    kimeneti tokenenként: gemma-4-26b 9 091 / 27 273, glm-4.7-flash 5 500 /
    36 400, m2m100-1.2b 31 050 / 31 050. Az OASA minden hívás előtt becsült
