@@ -67,6 +67,48 @@ részletet exportálni; egy export legfeljebb 12 óra és 256 szegmens lehet.
 A korábban nem indexelt, lezárásukat nem igazoló régi fájlokat a Go
 helyreállítás nem indexeli találgatással; a meglévő régi indexet megőrzi.
 
+### Stream-cím keresése
+
+Az állomásűrlap „Stream keresése” mezője két módon segít megtalálni a
+rögzíthető címet; az eredményt a **Használat** gomb csak beírja az űrlapba,
+menteni külön kell.
+
+- **Weboldal átvizsgálása**: a megadott állomásoldalon `audio`/`source`
+  elemeket, hivatkozásokat, beágyazott lejátszóbeállításokat, legfeljebb három
+  beágyazott lejátszót (`iframe`) és négy lejátszó-szkriptet keres. A PLS/M3U
+  listákat kibontja, a HLS címet felismeri. Ha a cím maga stream vagy lista,
+  azt ellenőrzi.
+- **Keresés címtárakban**: a nevet elküldi a radio-browser.info nyilvános
+  API-jának és az rcast.net keresőjének. Az FMSTREAM és a Streaming Radio
+  Directories lista csak hivatkozásként jelenik meg, a saját böngészőben
+  nyílik meg; ezeket a program nem olvassa (az FMSTREAM a címeket saját
+  szkriptből tölti, nem az oldalba írja).
+
+Minden jelöltből legfeljebb 256 KiB-ot, kb. 4 másodpercnyi adatot olvas, és
+az ffprobe hálózati hozzáférés nélkül, csak a letöltött bájtokból állapítja
+meg a kodeket, bitrátát, csatornaszámot és mintavételt. Élőnek számít a cím,
+ha ICY fejlécet küld vagy nincs megadott hossza; a véges fájl (például
+podcast) figyelmeztetést kap. Az oldal címével egyező nevű stream kerül
+előre, így a több csatornát felsoroló műsorszolgáltatói oldalon a saját adó
+áll az első helyen.
+
+Biztonság: csak admin indíthatja, egyszerre egy keresés fut, és semmit nem
+ment. A loopback, privát, link-local és egyéb nem nyilvános címeket
+feloldás után és átirányításkor is elutasítja, így a kereső nem használható
+belső szolgáltatások elérésére. Helyi hálózati adóhoz
+`OASA_STREAM_FINDER_ALLOW_PRIVATE=true` engedélyezi ezeket; ezt csak
+megbízható adminisztrátorok mellett kapcsolja be. A `OASA_STREAM_DIRECTORIES`
+értéke `radio-browser`, `rcast`, ezek vesszővel elválasztva, vagy `none`
+(alapértelmezés: mindkettő); `OASA_STREAM_FINDER=false` az egész funkciót
+kikapcsolja. A régi SHOUTcast `ICY 200 OK` válaszokat is kezeli.
+
+Korlátok: JavaScriptből később betöltött címeket nem lát (ilyenkor a
+címtárak segíthetnek); legfeljebb 12 jelöltet ellenőriz; a „működik” csak az
+ellenőrzés pillanatára igaz; a címtárak adatai harmadik féltől származnak, és
+a talált stream rögzítésének jogszerűségét az üzemeltetőnek kell megítélnie.
+Érvénytelen fejlécet (például vezérlőkaraktert) küldő szerver jelöltje
+hibásként jelenik meg.
+
 ### Formátumválasztás
 
 Minden indításkor és újracsatlakozáskor az ffprobe külön kapcsolaton

@@ -216,6 +216,10 @@ func (w *Worker) probeSource(ctx context.Context, source string) (SourceInfo, er
 	return parseProbe(output)
 }
 
+// ParseProbe reads ffprobe JSON output produced with -show_entries
+// stream=codec_name,bit_rate,channels,sample_rate:format=bit_rate.
+func ParseProbe(data []byte) (SourceInfo, error) { return parseProbe(data) }
+
 // parseProbe reads ffprobe JSON output. Implausible numeric values are
 // treated as unknown rather than trusted.
 func parseProbe(data []byte) (SourceInfo, error) {

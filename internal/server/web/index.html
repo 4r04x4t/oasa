@@ -48,6 +48,13 @@
           <div><label for="station-name">Név</label><input id="station-name" name="name" required maxlength="200"></div>
           <div><label for="station-slug">Azonosító (betű, szám, kötőjel)</label><input id="station-slug" name="slug" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,100}"></div>
           <div class="wide"><label for="station-url">Stream URL</label><input id="station-url" name="stream_url" type="url" required maxlength="2048"></div>
+          <div class="wide finder">
+            <label for="finder-input">Stream keresése: az állomás weboldala vagy neve</label>
+            <input id="finder-input" maxlength="2048" autocomplete="off" placeholder="https://… vagy állomásnév">
+            <button id="finder-page" type="button">Weboldal átvizsgálása</button> <button id="finder-search" type="button">Keresés címtárakban</button>
+            <small>A címtárkeresés a beírt nevet elküldi a radio-browser.info és az rcast.net szolgáltatásnak. A jelöltekből csak néhány másodpercnyi adatot olvasunk be ellenőrzésre; nem rögzítünk és nem mentünk semmit. A felvétel jogszerűségét Önnek kell megítélnie.</small>
+            <div id="finder-results" aria-live="polite"></div>
+          </div>
           <div class="wide"><label for="station-description">Leírás</label><input id="station-description" name="description" maxlength="2000"></div>
           <div><label for="station-mode">Rögzítés</label><select id="station-mode" name="mode"><option value="bypass">Eredeti másolása</option><option value="transcode">Átkódolás</option></select></div>
           <div><label for="station-codec">Átkódolás formátuma</label><select id="station-codec" name="transcode_codec"><option value="opus">Opus</option><option value="mp3">MP3</option><option value="aac">AAC</option></select></div>

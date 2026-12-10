@@ -29,6 +29,11 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
 - Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot
   és tartós webhook-sor; a bot jelenleg nem támogat minden webes műveletet.
+- Stream-cím kereső az állomásűrlapon: az állomás weboldalából vagy név
+  alapján a radio-browser.info és rcast.net címtárakból keres, a jelölteket
+  rövid beolvasással ellenőrzi (kodek, bitráta, élő-e). Privát hálózatot nem
+  ér el, semmit nem ment; részletek:
+  [stream-cím keresése](docs/experimental-go.md#stream-cím-keresése).
 - Kísérleti rögzítésfigyelés: a hitelesített állapotjelzés és opcionális
   Telegram-riasztás jelzi, ha egy rögzítendő állomás nem készít új lezárt
   szegmenst. A worker saját kiesését nem tudja jelezni.

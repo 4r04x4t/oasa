@@ -19,6 +19,9 @@ table { border-collapse: collapse; width: 100%; text-align: left; }
 caption { text-align: left; font-weight: 600; padding: .5rem 0; }
 th, td { padding: .5rem; border-bottom: 1px solid #c6cedb; border-bottom-color: light-dark(#c6cedb, #5b687b); vertical-align: top; }
 small { display: block; }
+.finder-list { padding-left: 1.25rem; }
+.finder-list li { margin: .5rem 0; }
+.finder-list code { word-break: break-all; }
 audio { width: 100%; margin-top: 1rem; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 #notice { min-height: 1.5em; }

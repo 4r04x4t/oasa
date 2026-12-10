@@ -114,6 +114,31 @@ func TestSettingsRejectsAlertChatsWithoutTelegram(t *testing.T) {
 	}
 }
 
+func TestStreamFinderSettings(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	c, err := settings()
+	if err != nil || !c.streamFinder || c.streamFinderPrivate || strings.Join(c.streamDirectories, ",") != "radio-browser,rcast" {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	t.Setenv("OASA_STREAM_DIRECTORIES", " rcast , rcast ")
+	if c, err = settings(); err != nil || strings.Join(c.streamDirectories, ",") != "rcast" {
+		t.Fatalf("one directory: %v %v", c.streamDirectories, err)
+	}
+	t.Setenv("OASA_STREAM_DIRECTORIES", "none")
+	if c, err = settings(); err != nil || len(c.streamDirectories) != 0 {
+		t.Fatalf("none: %v %v", c.streamDirectories, err)
+	}
+	t.Setenv("OASA_STREAM_DIRECTORIES", "fmstream")
+	if _, err = settings(); err == nil {
+		t.Fatal("unsupported directory accepted")
+	}
+	t.Setenv("OASA_STREAM_DIRECTORIES", "")
+	t.Setenv("OASA_STREAM_FINDER", "maybe")
+	if _, err = settings(); err == nil {
+		t.Fatal("invalid boolean accepted")
+	}
+}
+
 func TestInvalidTelegramConfigDoesNotStartStations(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {

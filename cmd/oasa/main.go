@@ -21,6 +21,7 @@ import (
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
+	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/telegram"
 )
 
@@ -30,6 +31,8 @@ type config struct {
 	telegramToken, telegramSecret, telegramBot, telegramUsers, telegramChats, telegramAdmins string
 	telegramWorkerSecret, telegramAlertChats, backendSecret, publicURL                       string
 	secureCookies, autoStart                                                                 bool
+	streamFinder, streamFinderPrivate                                                        bool
+	streamDirectories                                                                        []string
 }
 
 func settings() (config, error) {
@@ -72,6 +75,15 @@ func settings() (config, error) {
 	if c.autoStart, err = envBool("OASA_AUTOSTART", true); err != nil {
 		return c, err
 	}
+	if c.streamFinder, err = envBool("OASA_STREAM_FINDER", true); err != nil {
+		return c, err
+	}
+	if c.streamFinderPrivate, err = envBool("OASA_STREAM_FINDER_ALLOW_PRIVATE", false); err != nil {
+		return c, err
+	}
+	if c.streamDirectories, err = directories(os.Getenv("OASA_STREAM_DIRECTORIES")); err != nil {
+		return c, err
+	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
 		return c, errors.New("both Archive.org keys must be configured together")
 	}
@@ -104,6 +116,31 @@ func parseIDs(value string, positive bool) (map[int64]bool, error) {
 			return nil, errors.New("invalid Telegram ID list")
 		}
 		result[id] = true
+	}
+	return result, nil
+}
+
+// directories parses OASA_STREAM_DIRECTORIES: unset means every supported
+// directory, "none" disables directory search.
+func directories(value string) ([]string, error) {
+	value = strings.TrimSpace(strings.ToLower(value))
+	switch value {
+	case "":
+		return []string{"radio-browser", "rcast"}, nil
+	case "none":
+		return nil, nil
+	}
+	var result []string
+	seen := map[string]bool{}
+	for _, field := range strings.Split(value, ",") {
+		field = strings.TrimSpace(field)
+		if field != "radio-browser" && field != "rcast" {
+			return nil, errors.New("OASA_STREAM_DIRECTORIES accepts radio-browser, rcast or none")
+		}
+		if !seen[field] {
+			seen[field] = true
+			result = append(result, field)
+		}
 	}
 	return result, nil
 }
@@ -196,6 +233,9 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	manager := recorder.NewManager(workerCtx, db, recordings, cfg.ffmpeg, cfg.ffprobe)
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
+	if cfg.streamFinder {
+		app.StreamFinder = streamfind.NewFinder(streamfind.NewFetcher(cfg.streamFinderPrivate), cfg.ffprobe, cfg.streamDirectories)
+	}
 	if cfg.archiveAccess != "" {
 		app.Archive, err = internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
 		if err != nil {

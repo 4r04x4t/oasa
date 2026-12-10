@@ -335,6 +335,106 @@ $("credentials-form").addEventListener("submit", async (event) => {
   } catch (err) { notice(err.message); }
 });
 
+function describeCandidate(c) {
+  const parts = [];
+  parts.push({ audio: "hangfolyam", hls: "HLS", playlist: "lejátszási lista", page: "weboldal" }[c.kind] || "ismeretlen");
+  if (c.codec) parts.push(c.codec.toUpperCase());
+  const rate = c.bit_rate || c.directory_bit_rate;
+  if (rate) parts.push(`${Math.round(rate / 1000)} kbit/s${c.bit_rate ? "" : " (címtár szerint)"}`);
+  if (c.channels) parts.push(c.channels === 1 ? "mono" : c.channels === 2 ? "sztereó" : `${c.channels} csatorna`);
+  if (c.sample_rate) parts.push(`${c.sample_rate / 1000} kHz`);
+  if (c.verified) parts.push(c.live ? "élő, ellenőrizve" : "ellenőrizve");
+  if (c.country) parts.push(c.country);
+  parts.push(`forrás: ${c.found}`);
+  return parts.join(" · ");
+}
+
+function showFinderResult(data) {
+  const box = $("finder-results");
+  box.replaceChildren();
+  for (const text of data.notes || []) {
+    const p = document.createElement("p");
+    p.textContent = text;
+    box.appendChild(p);
+  }
+  if (!data.candidates.length) {
+    const p = document.createElement("p");
+    p.textContent = "Nincs találat.";
+    box.appendChild(p);
+  }
+  const list = document.createElement("ul");
+  list.className = "finder-list";
+  for (const c of data.candidates) {
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    title.textContent = c.name || new URL(c.url).hostname;
+    const address = document.createElement("code");
+    address.textContent = c.url;
+    const details = document.createElement("small");
+    details.textContent = describeCandidate(c) + (c.problem ? ` · ${c.problem}` : "");
+    item.append(title, " ", address, details);
+    if (c.verified) {
+      item.appendChild(button("Használat", () => {
+        const form = $("station-form");
+        form.elements.stream_url.value = c.url;
+        if (!form.elements.name.value && c.name) form.elements.name.value = c.name;
+        notice("A stream címe beírva; mentse az állomást.");
+        form.elements.stream_url.focus();
+      }));
+    }
+    if (c.homepage) {
+      const link = document.createElement("a");
+      link.href = c.homepage;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "Állomás oldala";
+      item.appendChild(link);
+    }
+    list.appendChild(item);
+  }
+  box.appendChild(list);
+  if (data.links && data.links.length) {
+    const p = document.createElement("p");
+    p.textContent = "Kézi keresés a böngészőben: ";
+    data.links.forEach((entry, index) => {
+      const link = document.createElement("a");
+      link.href = entry.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = entry.name;
+      if (index) p.append(" · ");
+      p.appendChild(link);
+    });
+    box.appendChild(p);
+  }
+}
+
+async function runFinder(mode) {
+  const value = $("finder-input").value.trim();
+  if (!value) throw new Error("Adjon meg egy weboldalt vagy állomásnevet.");
+  const asPage = mode === "page" || (mode === "auto" && /^https?:\/\//i.test(value));
+  if (asPage && !/^https?:\/\//i.test(value)) throw new Error("A weboldal címe http:// vagy https:// kezdetű legyen.");
+  const buttons = [$("finder-page"), $("finder-search")];
+  buttons.forEach((b) => { b.disabled = true; });
+  $("finder-results").textContent = "Keresés folyamatban; ez fél percig is eltarthat…";
+  try {
+    showFinderResult(await request("/api/stream-finder", "POST", asPage ? { page_url: value } : { query: value }));
+  } catch (err) {
+    $("finder-results").textContent = "";
+    throw err;
+  } finally {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+}
+
+$("finder-page").addEventListener("click", () => runFinder("page").catch((err) => notice(err.message)));
+$("finder-search").addEventListener("click", () => runFinder("search").catch((err) => notice(err.message)));
+$("finder-input").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  runFinder("auto").catch((err) => notice(err.message));
+});
+
 $("station-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;

@@ -13,10 +13,12 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/metadata"
+	"onlineaudiostreamarchiver/internal/streamfind"
 )
 
 const sessionCookie = "stream_archiver_session"
@@ -54,6 +56,10 @@ type Server struct {
 	Recorders  RecorderManager
 	Archive    ArchivePublisher
 	Secure     bool
+	// StreamFinder looks up stream addresses for the station form; nil
+	// disables the feature.
+	StreamFinder *streamfind.Finder
+	finderBusy   atomic.Bool
 	// Now overrides the wall clock in tests.
 	Now           func() time.Time
 	mu            sync.Mutex
@@ -151,6 +157,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.createStation(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && r.Method == http.MethodPost:
 		s.stationAction(w, r)
+	case r.URL.Path == "/api/stream-finder" && r.Method == http.MethodPost:
+		s.findStream(w, r)
 	case r.URL.Path == "/api/timeshift/timeline" && r.Method == http.MethodGet:
 		s.timeline(w, r)
 	case r.URL.Path == "/api/timeshift/resolve" && r.Method == http.MethodGet:

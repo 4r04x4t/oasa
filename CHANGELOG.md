@@ -77,6 +77,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segments are marked in the timeline, stay within 2 seconds of the last
   durable media checkpoint and are not offered as attested original segments.
 - A format and interruption guide in the operator notes.
+- A stream address finder in the station form. It scans a station web page
+  (audio and source tags, links, inline player settings, up to three embedded
+  players and four player scripts), expands PLS/M3U playlists, recognizes HLS,
+  and reads a few seconds of each candidate to report codec, bit rate,
+  channels, sample rate and whether it is a live stream; streams named like
+  the page title rank first. A name search queries radio-browser.info (public
+  API) and rcast.net, and offers FMSTREAM and the Streaming Radio Directories
+  list as links that open in the operator's own browser. The finder is
+  admin-only, runs one search at a time, refuses loopback, private and other
+  non-public addresses (also after redirects and DNS resolution), probes
+  downloaded bytes with network access disabled in ffprobe, and stores
+  nothing; a chosen address is only copied into the form. Configuration:
+  `OASA_STREAM_FINDER`, `OASA_STREAM_DIRECTORIES`,
+  `OASA_STREAM_FINDER_ALLOW_PRIVATE`.
 - A project-local skill describes safe Go/audio development and validation.
 - Experimental systemd and container examples and Hungarian operator notes
   describe migration, backup, access boundaries and current limitations.
