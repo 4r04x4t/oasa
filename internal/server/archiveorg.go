@@ -45,8 +45,15 @@ func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
 	}
 	exportID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/exports/"), "/publish")
 	var request publicationRequest
-	if decodeJSON(w, r, &request) != nil || !safeJobID.MatchString(exportID) ||
-		!request.valid() {
+	if decodeJSON(w, r, &request) != nil || !safeJobID.MatchString(exportID) {
+		failure(w, http.StatusBadRequest, "Invalid publishing details or missing rights confirmation")
+		return
+	}
+	if !internetarchive.ValidIdentifier(request.ItemID) {
+		failure(w, http.StatusBadRequest, invalidItemIDMessage)
+		return
+	}
+	if !request.valid() {
 		failure(w, http.StatusBadRequest, "Invalid publishing details or missing rights confirmation")
 		return
 	}
@@ -107,7 +114,15 @@ func (s *Server) publishSegment(w http.ResponseWriter, r *http.Request) {
 	raw := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/segments/"), "/publish")
 	id, err := strconv.ParseInt(raw, 10, 64)
 	var request publicationRequest
-	if err != nil || id < 1 || strconv.FormatInt(id, 10) != raw || decodeJSON(w, r, &request) != nil || !request.valid() {
+	if err != nil || id < 1 || strconv.FormatInt(id, 10) != raw || decodeJSON(w, r, &request) != nil {
+		failure(w, http.StatusBadRequest, "Invalid publishing details or missing rights confirmation")
+		return
+	}
+	if !internetarchive.ValidIdentifier(request.ItemID) {
+		failure(w, http.StatusBadRequest, invalidItemIDMessage)
+		return
+	}
+	if !request.valid() {
 		failure(w, http.StatusBadRequest, "Invalid publishing details or missing rights confirmation")
 		return
 	}

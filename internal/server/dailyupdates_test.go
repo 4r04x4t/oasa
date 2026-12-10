@@ -862,6 +862,9 @@ func TestDailyRuleSavePasswordAndValidation(t *testing.T) {
 	if code := post(base + `,"upload":true,"period":"week","rights_confirmed":true}`); code != http.StatusBadRequest {
 		t.Fatalf("bad period: %d", code)
 	}
+	if code := post(strings.Replace(base, `"testradio"`, `"TestRadio"`, 1) + `,"upload":true,"rights_confirmed":true}`); code != http.StatusBadRequest {
+		t.Fatalf("uppercase prefix: %d", code)
+	}
 	if code := post(base + `,"upload":true,"rights_confirmed":false,"period":"hour"}`); code != http.StatusBadRequest {
 		t.Fatalf("no rights: %d", code)
 	}

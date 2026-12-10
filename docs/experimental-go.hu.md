@@ -2274,6 +2274,12 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   írása között, `OASA_ARCHIVE_DAILY_FILE_CAP` (alapértelmezés 1000,
   legfeljebb 4500, az Archive.org feltöltőnkénti napi 5000 fájlja alatt)
   fájl UTC naponként.
+- Az elemazonosítók és a napi szabály elem-előtagja az Archive.org szabályát
+  követik: 1–100 karakter kisbetűkből, számjegyekből, `-`, `_` és `.`
+  jelekből, betűvel vagy számjeggyel kezdve (az előtag legfeljebb 80, hogy a
+  belőle képzett napi és részlet-elemek 100 alatt maradjanak). Az Archive.org
+  5–80 karaktert ajánl. A webes űrlap, az API és a bot `/ia_set … prefix`
+  parancsa minden mást a szabályt ismertető üzenettel utasít el.
 - Egy köteg elemenként csak az utolsó fájlnál kér derive-ot (a többin
   `x-archive-queue-derive: 0`); az elem első feltöltése viszi az
   `x-archive-size-hint` fejlécet és az elem metaadatait, a már létező elembe

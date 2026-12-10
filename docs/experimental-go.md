@@ -2158,6 +2158,12 @@ files, clips, segments, revisions and later additions:
   `OASA_ARCHIVE_ITEM_SPACING` (default `2m`) between writes to one item, and
   `OASA_ARCHIVE_DAILY_FILE_CAP` (default 1000, at most 4500, below
   Archive.org's 5,000 files per uploader and day) files per UTC day.
+- Item identifiers and the item prefix of a daily rule follow Archive.org's
+  rule: 1 to 100 characters of lowercase letters, digits, `-`, `_` and `.`,
+  starting with a letter or digit (a prefix is at most 80, so the day and
+  clip items built from it stay within 100). Archive.org recommends 5 to 80
+  characters. The web form, the API and the bot's `/ia_set … prefix` refuse
+  anything else with a message that states the rule.
 - Only the last file of an item in a batch queues derive
   (`x-archive-queue-derive: 0` on the others); the first upload of an item
   carries `x-archive-size-hint` and the item metadata, later uploads to an

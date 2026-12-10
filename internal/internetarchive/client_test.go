@@ -144,3 +144,20 @@ func TestUploadSendsExtraMetadata(t *testing.T) {
 		t.Fatalf("headers: %v", h)
 	}
 }
+
+func TestValidIdentifierFollowsArchiveOrgRules(t *testing.T) {
+	for _, ok := range []string{"a", "testradio-20260301", "a.b_c-d", "0abc", strings.Repeat("x", 100)} {
+		if !ValidIdentifier(ok) {
+			t.Errorf("%q refused", ok)
+		}
+	}
+	for _, bad := range []string{"", "TestRadio", "-abc", ".abc", "_abc", "a b", "a/b", "é", ".", "..", strings.Repeat("x", 101)} {
+		if ValidIdentifier(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	// File names keep their own rule: uppercase stays allowed there.
+	if !safeName.MatchString("Day.MP3") || safeName.MatchString("a/b") {
+		t.Fatal("file name rule")
+	}
+}

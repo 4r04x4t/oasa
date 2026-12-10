@@ -21,7 +21,7 @@ const manageTimeout = 30 * time.Second
 // It follows trusted 307 redirects (at most 3) and reports 503/429 as
 // *RetryError, like Upload.
 func (c *Client) DeleteFile(ctx context.Context, item, name string) error {
-	if !safeName.MatchString(item) || !safeName.MatchString(name) || name == "." || name == ".." {
+	if !ValidIdentifier(item) || !safeName.MatchString(name) || name == "." || name == ".." {
 		return errors.New("invalid Archive.org item or filename")
 	}
 	endpoint, err := url.Parse(c.endpoint + "/" + item + "/" + name)
@@ -81,7 +81,7 @@ func (c *Client) DeleteFile(ctx context.Context, item, name string) error {
 // whose data nodes are offline gives an error: its listing cannot be
 // judged yet.
 func (c *Client) FileListed(ctx context.Context, item, name string) (bool, error) {
-	if !safeName.MatchString(item) || !safeName.MatchString(name) {
+	if !ValidIdentifier(item) || !safeName.MatchString(name) {
 		return false, errors.New("invalid Archive.org item or filename")
 	}
 	ctx, cancel := context.WithTimeout(ctx, manageTimeout)

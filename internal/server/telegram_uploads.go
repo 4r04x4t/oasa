@@ -343,7 +343,7 @@ func (h *TelegramCommands) setRule(ctx context.Context, tx *sql.Tx, argument str
 		rule.Format = value
 	case "prefix":
 		if !itemPrefix.MatchString(value) {
-			return i18n.T(lang, "Invalid Archive.org item prefix"), nil
+			return i18n.T(lang, invalidItemPrefixMessage), nil
 		}
 		rule.ItemPrefix = value
 	case "destinations":
@@ -401,7 +401,7 @@ func (h *TelegramCommands) setRule(ctx context.Context, tx *sql.Tx, argument str
 		if h.App.Archive == nil {
 			return i18n.T(lang, "Archive.org is not configured"), nil
 		}
-		return i18n.T(lang, "Invalid Archive.org item prefix"), nil
+		return i18n.T(lang, invalidItemPrefixMessage), nil
 	}
 	if _, err := saveRule(ctx, tx, rule, h.now()); err != nil {
 		return "", err

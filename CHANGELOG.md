@@ -1048,6 +1048,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Archive.org item identifiers are checked against Archive.org's own rule
+  (1 to 100 lowercase letters, digits, `-`, `_` and `.`, starting with a
+  letter or digit; a daily rule's prefix at most 80) instead of accepting
+  uppercase and up to 200 characters, which Archive.org would have refused
+  at upload time. The publish form, the daily rule form, the API and the
+  bot's `/ia_set … prefix` state the rule in their error message.
 - The recorder's encoding decision in the station list ("Source") and the
   capacity panel is translated in Hungarian. Before, every decision other
   than an unchanged copy stayed in English, for example "flac (lossless

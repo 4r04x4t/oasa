@@ -11,7 +11,7 @@ var md5Pattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 // Verify checks whether the public metadata lists a matching file checksum
 // and size. A false result means it is not yet listed, not that PUT failed.
 func (c *Client) Verify(ctx context.Context, item, name, md5 string, size int64) (bool, error) {
-	if !safeName.MatchString(item) || !safeName.MatchString(name) || !md5Pattern.MatchString(md5) || size <= 0 {
+	if !ValidIdentifier(item) || !safeName.MatchString(name) || !md5Pattern.MatchString(md5) || size <= 0 {
 		return false, errors.New("invalid Archive.org verification parameters")
 	}
 	remote, err := c.ItemMetadata(ctx, item)

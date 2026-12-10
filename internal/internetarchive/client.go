@@ -22,10 +22,21 @@ import (
 	"time"
 )
 
+// safeName bounds Archive.org file names: letters, digits, '.', '_' and '-'.
 var safeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$`)
 
+// identifierPattern is Archive.org's rule for item identifiers: 1 to 100
+// characters of lowercase letters, digits, '-', '_' and '.', starting with
+// a letter or digit. Archive.org recommends 5 to 80 characters.
+var identifierPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,99}$`)
+
+// IdentifierRule is the operator-facing wording of the identifier rule.
+const IdentifierRule = "1 to 100 lowercase letters, digits, '-', '_' or '.', starting with a letter or digit; 5 to 80 characters are recommended"
+
+// ValidIdentifier reports whether value is a valid Archive.org item
+// identifier (see IdentifierRule).
 func ValidIdentifier(value string) bool {
-	return safeName.MatchString(value) && value != "." && value != ".."
+	return identifierPattern.MatchString(value) && value != "." && value != ".."
 }
 
 type Metadata struct {
@@ -230,7 +241,7 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 // *RejectedError and is never retried here; x-archive-ignore-preexisting-
 // bucket is never sent, because it would replace the item's metadata.
 func (c *Client) UploadWith(ctx context.Context, item, name, path string, metadata Metadata, opts UploadOptions) error {
-	if !safeName.MatchString(item) || !safeName.MatchString(name) || name == "." || name == ".." {
+	if !ValidIdentifier(item) || !safeName.MatchString(name) || name == "." || name == ".." {
 		return errors.New("invalid Archive.org item or filename")
 	}
 	if c.Collection != "" && !ValidCollection(c.Collection) {

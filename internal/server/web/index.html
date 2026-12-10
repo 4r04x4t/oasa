@@ -472,7 +472,7 @@
         <div><input id="daily-enabled" type="checkbox"><label for="daily-enabled">Archive each finished day</label></div>
         <div class="wide"><input id="daily-upload" type="checkbox"><label for="daily-upload">Also upload each day to Archive.org (public)</label></div>
         <div id="daily-upload-fields" class="wide grid" hidden>
-          <div><label for="daily-prefix">Archive.org item prefix</label><input id="daily-prefix" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,79}"><small>Each day becomes the item PREFIX-YYYYMMDD.</small></div>
+          <div><label for="daily-prefix">Archive.org item prefix</label><input id="daily-prefix" maxlength="80" pattern="[a-z0-9][a-z0-9._-]{0,79}"><small>Each day becomes the item PREFIX-YYYYMMDD. Lowercase letters, digits, - _ and . only.</small></div>
           <div><label for="daily-period">Upload</label><select id="daily-period"><option value="day">Once a day</option><option value="hour">Every hour into the day's item</option></select><small>Hourly: each finished hour is uploaded about 15 minutes after it ends; the notes and the final description follow at the end of the day.</small></div>
           <div class="wide"><input id="daily-update-metadata" type="checkbox"><label for="daily-update-metadata">Keep the Archive.org title and description up to date (new titles, transcripts, station name)</label></div>
           <div class="wide"><input id="daily-late-transcripts" type="checkbox"><label for="daily-late-transcripts">Add transcripts finished later to the day's item (public)</label><small>Transcripts can contain anything said on air, including personal data; they become public like the audio.</small></div>
@@ -507,7 +507,7 @@
         <div><label for="publish-type">Audio type</label><select id="publish-type"><option value="clip">Finished clip</option><option value="segment">Finalized original segment</option></select></div>
         <div id="publish-clip-field"><label for="publish-clip">Finished clip</label><select id="publish-clip"></select></div>
         <div id="publish-segment-field" hidden><label for="publish-segment">Finalized segment on the timeline</label><select id="publish-segment"></select></div>
-        <div><label for="publish-item">Archive.org item identifier</label><input id="publish-item" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,199}" required></div>
+        <div><label for="publish-item">Archive.org item identifier</label><input id="publish-item" maxlength="100" pattern="[a-z0-9][a-z0-9._-]{0,99}" required><small>1 to 100 lowercase letters, digits, - _ and .; 5 to 80 are recommended.</small></div>
         <div><label for="publish-title">Title</label><input id="publish-title" maxlength="1024" required></div>
         <div class="wide"><label for="publish-description">Description</label><textarea id="publish-description" maxlength="8192"></textarea></div>
         <div class="wide"><input id="publish-rights" type="checkbox" required><label for="publish-rights">I confirm that I have the right to publish this publicly.</label></div>

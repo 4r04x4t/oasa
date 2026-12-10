@@ -93,6 +93,10 @@ func TestArchivePublishingRequiresRightsAndVerifiesIngestion(t *testing.T) {
 	if w := call(strings.Replace(payload, `"rights_confirmed":true`, `"rights_confirmed":false`, 1)); w.Code != http.StatusBadRequest {
 		t.Fatalf("missing rights=%d", w.Code)
 	}
+	if w := call(strings.Replace(payload, `"example-item"`, `"Example-Item"`, 1)); w.Code != http.StatusBadRequest ||
+		!strings.Contains(w.Body.String(), "Invalid Archive.org item identifier: 1 to 100 lowercase") {
+		t.Fatalf("uppercase identifier=%d %s", w.Code, w.Body)
+	}
 	if w := call(payload); w.Code != http.StatusAccepted {
 		t.Fatalf("publish=%d %s", w.Code, w.Body)
 	}

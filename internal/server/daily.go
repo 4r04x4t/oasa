@@ -39,7 +39,16 @@ const (
 	descriptionLimit = 8000
 )
 
-var itemPrefix = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$`)
+// itemPrefix follows the Archive.org identifier rule (lowercase; see
+// internetarchive.IdentifierRule), at most 80 characters so the day and
+// clip items built from it stay within 100.
+var itemPrefix = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,79}$`)
+
+// invalidItemPrefixMessage explains the item prefix rule to operators.
+const invalidItemPrefixMessage = "Invalid Archive.org item prefix: 1 to 80 lowercase letters, digits, '-', '_' or '.', starting with a letter or digit"
+
+// invalidItemIDMessage explains the item identifier rule to operators.
+const invalidItemIDMessage = "Invalid Archive.org item identifier: " + internetarchive.IdentifierRule
 
 type dailyRule struct {
 	StationID         int64  `json:"station_id"`
@@ -1467,7 +1476,7 @@ func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User
 			failure(w, http.StatusServiceUnavailable, "Archive.org is not configured")
 			return
 		case !itemPrefix.MatchString(request.ItemPrefix):
-			failure(w, http.StatusBadRequest, "Invalid Archive.org item prefix")
+			failure(w, http.StatusBadRequest, invalidItemPrefixMessage)
 			return
 		case !request.RightsConfirmed:
 			failure(w, http.StatusBadRequest, "Confirm that you have the right to publish this station's recordings publicly")
