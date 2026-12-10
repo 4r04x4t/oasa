@@ -7,6 +7,9 @@ import (
 )
 
 func navigationButtons(lang string, update AcceptedUpdate) [][]InlineButton {
+	if buttons := observerButtons(lang, update); buttons != nil {
+		return buttons
+	}
 	if update.Command != "now" && update.Command != "history" && update.Command != "archives" {
 		return nil
 	}

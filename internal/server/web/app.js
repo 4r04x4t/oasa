@@ -809,6 +809,7 @@ function showFinderResult(data) {
         }));
       }
     }
+    if (c.stream_server && typeof observerMountsButton === "function") item.appendChild(observerMountsButton(c.url));
     if (c.homepage) {
       const link = document.createElement("a");
       link.href = c.homepage;
@@ -892,13 +893,14 @@ $("station-form").addEventListener("submit", async (event) => {
     if (country && !/^[A-Z]{2}$/.test(country)) throw new Error(t("The country must be a two-letter ISO code, such as HU."));
     const location = { name: String(data.get("location") || "").trim(), country,
       lat: lat === "" ? null : Number(lat), lon: lon === "" ? null : Number(lon) };
-    await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
+    const saved = await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
       segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
       auto_start: data.has("auto_start"), retention_enabled: retention, user_agent: userAgent,
       timezone: canonicalZone(data.get("timezone")), location
     });
+    document.dispatchEvent(new CustomEvent("oasa:station-saved", { detail: { id: editing ? Number(editing) : saved.id, created: !editing } }));
     resetStationForm();
     notice(editing ? t("Station saved; the change takes effect at the next start.") : t("Station saved; recording can be started separately."));
     await loadStations();

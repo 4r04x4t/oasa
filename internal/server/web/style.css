@@ -38,3 +38,10 @@ tr.extra-stream td:first-child { padding-left: 1.5rem; }
 .zone-hint { color: #4a5568; color: light-dark(#4a5568, #b8c2d3); font-size: .85em; }
 .station-zone { font-size: .85em; opacity: .8; }
 fieldset.station-location { border: 1px solid #c6cedb; border-color: light-dark(#c6cedb, #5b687b); border-radius: .25rem; margin: 0; }
+/* icecast-observer */
+.spark { width: 8rem; height: 1.75rem; vertical-align: middle; color: #064aa1; color: light-dark(#064aa1, #a5cbff); }
+.spark polyline { fill: none; stroke: currentColor; stroke-width: 1.5; }
+tr.observer-group th { padding-top: 1rem; }
+tr.observer-offline { opacity: .65; }
+.observer-actions select { width: auto; max-width: 14rem; }
+.observer-mounts-list { padding-left: 1.25rem; }

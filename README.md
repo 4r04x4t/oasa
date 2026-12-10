@@ -65,6 +65,10 @@ systems or architectures has not been verified.
   candidates with a short read (codec, bitrate, whether it is live). It does
   not reach private networks and saves nothing; details:
   [finding a stream URL](docs/experimental-go.md#finding-a-stream-url).
+- Observed Icecast and SHOUTcast servers: their mounts, listeners and current
+  titles from public status pages, with history, exports and linking of
+  mounts to stations; details:
+  [observed servers](docs/experimental-go.md#observed-icecast-and-shoutcast-servers).
 - Experimental recording monitoring: the authenticated status indicator and
   an optional Telegram alert signal when a station that should be recording
   is not producing new finalized segments. It cannot report an outage of the

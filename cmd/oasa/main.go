@@ -47,6 +47,8 @@ type config struct {
 	limits                                                                                   recorder.Limits
 	telegramMode, telegramWebhookURL                                                         string
 	stations                                                                                 []server.StationSpec
+
+	observer observerConfig
 }
 
 func settings() (config, error) {
@@ -184,6 +186,9 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, errors.New("backend proxy mode requires OASA_SECURE_COOKIES=true")
 	}
 	if c.stations, err = server.ParseStationSpecs(get("OASA_STATIONS")); err != nil {
+		return c, err
+	}
+	if c.observer, err = observerSettings(get); err != nil {
 		return c, err
 	}
 	c.telegramMode = strings.ToLower(strings.TrimSpace(get("OASA_TELEGRAM_MODE")))
@@ -587,6 +592,10 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 		log.Printf("%d stations declared in OASA_STATIONS are in place", len(cfg.stations))
 	}
+	observerService, err := startObserver(ctx, cfg, db, app)
+	if err != nil {
+		return err
+	}
 	if cfg.autoStart {
 		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
 			WHERE COALESCE(i.desired,s.auto_start)=1 ORDER BY s.id`)
@@ -615,7 +624,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			}
 		}
 	}
-	queueErrors := make(chan error, 9)
+	queueErrors := make(chan error, 10)
 	workers := 5
 	go func() { queueErrors <- app.RunDailyArchive(workerCtx, 30*time.Second) }()
 	go func() { queueErrors <- app.RunExports(workerCtx) }()
@@ -637,6 +646,10 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	if dispatcher != nil {
 		workers++
 		go func() { queueErrors <- dispatcher.Run(workerCtx) }()
+	}
+	if observerService != nil {
+		workers++
+		go func() { queueErrors <- observerService.Run(workerCtx) }()
 	}
 	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	serveErrors := make(chan error, 1)

@@ -31,6 +31,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   A new extra stream copies its main station's value. Only admins see the
   value; the station list marks stations declared in `OASA_STATIONS`.
 
+- Observed Icecast and SHOUTcast servers: admins add other people's servers
+  (web interface, Telegram `/observe URL`, or `OASA_SERVERS` in the
+  environment); OASA detects the public status page (Icecast 2.4+
+  `status-json.xsl`, including the invalid JSON of older versions, older
+  Icecast `status.xsl`, SHOUTcast v2 `/statistics` and `/stats`, SHOUTcast v1
+  `/7.html`, Centova Cast `rpc.php` stream info) and polls it every 30 s by
+  default (at least 10 s), with conditional requests, backoff up to 30
+  minutes, a 2 MiB cap and the stream finder's private-address rules. Never
+  `/admin/` pages, credentials or audio. The "Observed servers" section lists
+  servers and mounts with a listeners sparkline, title, codec and bitrate,
+  and CSV/JSON exports of listeners and titles; "Add as station", "Add as
+  extra stream" and "Link titles" link a station to a mount, whose title
+  changes are then added to the station's track history. The stream finder
+  offers "Show all mounts on this server", grouped by channel. Telegram:
+  `/servers`, `/server ID [PAGE]`, `/mount ID`, `/unobserve ID`. Settings:
+  `OASA_OBSERVER`, `OASA_OBSERVER_RETENTION_DAYS` (default 90; one sample per
+  poll for 48 hours, then hourly maximum and average). "Collect titles only"
+  (metadata-only stations with titles from the status page) is prepared but
+  stays unavailable until metadata-only stations exist.
+
 - Settings page: every runtime setting can be viewed and changed in the web
   interface (admins), grouped, with its source. Saved values override the
   environment; secrets are write-only; protected settings need the current
@@ -239,6 +259,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   for now the custom User-Agent). No existing records are changed; a station
   without a row keeps the defaults. An older binary ignores the table, so a
   downgrade keeps working but records with the default User-Agents again.
+
+- Database changes in this release: new tables `go_observed_servers`,
+  `go_observed_mounts`, `go_observed_samples`, `go_observed_titles` and
+  `go_observed_links` are created at startup. No existing records are
+  changed. An older binary ignores them, so a downgrade keeps working without
+  the observed servers; titles already added to stations' track histories
+  stay there.
 
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.

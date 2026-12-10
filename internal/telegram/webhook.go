@@ -214,6 +214,8 @@ func parseCommand(text, botName string) (string, string, bool) {
 			name = "stop"
 		}
 		return name, argument, true
+	case "servers", "server", "mount", "observe", "unobserve":
+		return parseObserverCommand(name, fields)
 	default:
 		return "", "", false
 	}
@@ -267,7 +269,8 @@ var shareIDPattern = regexp.MustCompile(`^go-[A-Za-z0-9_-]{1,97}$`)
 var transcriptIDPattern = regexp.MustCompile(`^tr-[A-Za-z0-9_-]{24}$`)
 
 func adminCommand(command string) bool {
-	return command == "start" || command == "stop" || command == "clip" || command == "share" || command == "transcribe"
+	return command == "start" || command == "stop" || command == "clip" || command == "share" || command == "transcribe" ||
+		observerAdminCommand(command)
 }
 
 // ParseStationPage accepts a canonical station ID and optional bounded page.
@@ -302,6 +305,8 @@ func parseCallback(data string) (string, string, bool) {
 	case "now", "start", "stop":
 		id, err := strconv.ParseInt(argument, 10, 64)
 		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument
+	case "server", "mount":
+		return parseObserverCallback(name, argument)
 	default:
 		return "", "", false
 	}

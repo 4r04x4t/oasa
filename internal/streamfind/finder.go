@@ -50,6 +50,10 @@ type Candidate struct {
 	Problem          string `json:"problem,omitempty"`
 	score            int
 	match            int
+
+	// StreamServer is "icecast" or "shoutcast" when the stream's server
+	// software is known (icecast-observer: "Show all mounts on this server").
+	StreamServer string `json:"stream_server,omitempty"`
 }
 
 // Link is a directory page the operator can open in their own browser.
@@ -246,6 +250,7 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool, ua string)
 		return []Candidate{c}
 	}
 	c.ContentType = resp.ContentType
+	c.StreamServer = StreamServerKind(resp.Header)
 	if name := resp.Header.Get("icy-name"); name != "" {
 		c.Name = cleanText(name, 200)
 	}

@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	_ "github.com/mattn/go-sqlite3"
+
+	"onlineaudiostreamarchiver/internal/observer"
 )
 
 // OpenDatabase opens an existing legacy database without changing its records,
@@ -48,6 +50,11 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
 	if err := migrateAddedColumns(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
+	// icecast-observer: observed servers, mounts, samples and links.
+	if err := observer.Migrate(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}

@@ -364,6 +364,96 @@ Tested with FFmpeg 9.1 (MP3 over HTTP, redirects and HLS) against local test
 servers only; very old FFmpeg builds without the `user_agent` option fail the
 capture with backoff, which shows as an error in the station list.
 
+### Observed Icecast and SHOUTcast servers
+
+The "Observed servers" section watches other people's Icecast and SHOUTcast
+servers through their **public** status pages: which mounts exist, how many
+listeners each has and what is playing. It never reads `/admin/` pages, never
+sends credentials and never opens the audio.
+
+Administrators add a server with its address (the server itself, a stream on
+it or a status page; the address is reduced to the server's base URL),
+optionally a label, a polling interval (default 30 seconds, at least 10) and a
+User-Agent; logged-in users can view everything. The kind of status page is
+detected at the first poll, in this order:
+
+- Icecast 2.4+ `status-json.xsl`; the invalid JSON that older Icecast writes
+  for empty fields (and unescaped quotes in titles) is repaired, and both a
+  single source and a list of sources are read;
+- SHOUTcast v2 `/statistics?json=1`, then `/stats?sid=1&json=1`;
+- older Icecast `status.xsl` (the HTML table, read only by its "Mount Point"
+  headings and "Label:" cells);
+- SHOUTcast v1 `/7.html`;
+- Centova Cast, only when the address is its public
+  `rpc.php?m=streaminfo.get&username=…`.
+
+For each mount OASA keeps the listen URL, name, description, genre, codec and
+content type, bitrate, sample rate, channels, listeners, peak, current title,
+stream start and the station's web address, plus when it was first and last
+seen. Polling uses conditional requests (ETag, Last-Modified) when the server
+supports them, doubles the wait after each error up to 30 minutes, caps a
+status page at 2 MiB and uses the stream finder's timeouts and address rules:
+only public addresses, every redirect checked again, unless
+`OASA_STREAM_FINDER_ALLOW_PRIVATE` is on. The User-Agent is the server's own
+one, otherwise the global User-Agent for web scraping, otherwise
+`oasa-observer/1.0`. Some SHOUTcast v1 servers answer non-browser clients with
+audio; OASA stops at once and reports it, and a browser-like User-Agent for
+that server may help.
+
+History: one listener sample per poll is kept for 48 hours, then each hour is
+reduced to its maximum and average. Samples and titles older than
+`OASA_OBSERVER_RETENTION_DAYS` (default 90) are deleted, as are mounts offline
+for that long that no station is linked to. The mount table shows a
+48-hour listeners sparkline (inline SVG); each mount can be exported as CSV or
+JSON (listeners or titles).
+
+Turning mounts into stations:
+
+- **Add as station** fills the station form with the mount's address, name and
+  description; once saved, the station is linked to the mount.
+- **Add as extra stream** adds the mount to the main station chosen next to it,
+  and links it.
+- **Link titles** links an existing station.
+
+A linked station receives the mount's title changes in its normal track
+history. Their resolution is the polling interval, and for a station that also
+records, they are added next to the titles read from the stream itself
+(identical consecutive titles are stored once).
+
+**Collect titles only** is meant to create a metadata-only station that never
+opens the audio and takes its titles from the status page (title source
+"status"), falling back to the stream when the status has no title. It needs
+the metadata-only stations of a later release; until then the button is hidden
+and the API answers 501.
+
+In the stream finder, a candidate served by Icecast or SHOUTcast offers **Show
+all mounts on this server**: the status page is read once (nothing is stored)
+and the mounts are grouped by channel name, bitrate variants side by side,
+which helps multi-channel and multi-bitrate stations. "Observe this server"
+adds it.
+
+Telegram: `/servers`, `/server ID [PAGE]` (mounts with title and listeners,
+with paging buttons), `/mount ID`; admins `/observe URL` and `/unobserve ID`.
+The bot only stores the server; the first poll follows within seconds.
+
+Settings: `OASA_OBSERVER` (default true; off keeps the servers but does not
+poll), `OASA_OBSERVER_RETENTION_DAYS` (1–3650), and `OASA_SERVERS` for
+containers, a JSON list applied at every start like `OASA_STATIONS`:
+
+```json
+[{"base_url": "https://radio.example:8000/", "label": "Example", "interval": 30,
+  "enabled": true, "user_agent": ""}]
+```
+
+Declared servers are marked in the list and cannot be removed there; removing
+one from `OASA_SERVERS` makes it an ordinary server at the next start.
+
+Limitations: the parsers are tested against synthetic status pages modelled
+on each format, not against real servers; status pages vary between versions
+and hosting panels, so a server may need a manual check. The `api/info.cgi`
+style of some Hungarian hosts is not supported. Listener counts are what the
+server reports.
+
 ### Format selection
 
 On every start and reconnect, ffprobe probes the source over a separate
