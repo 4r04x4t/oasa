@@ -1,0 +1,167 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// managedArchive adds the ArchiveManager methods to the upload fake.
+type managedArchive struct {
+	*updatingArchive
+	mu        sync.Mutex
+	deleted   []string
+	listed    bool
+	deleteErr error
+}
+
+func (a *managedArchive) DeleteFile(_ context.Context, item, name string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.deleteErr != nil {
+		return a.deleteErr
+	}
+	a.deleted = append(a.deleted, item+"/"+name)
+	return nil
+}
+
+func (a *managedArchive) FileListed(context.Context, string, string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.listed, nil
+}
+
+// withAdmin gives a daily fixture an admin with adminPassword.
+func withAdmin(t *testing.T, s *Server) {
+	t.Helper()
+	if err := Bootstrap(context.Background(), s.DB, "abcdefghijklmnop", adminPassword); err != nil {
+		t.Fatal(err)
+	}
+	var admin User
+	if err := s.DB.QueryRow(`SELECT id,identifier,role FROM users`).Scan(&admin.ID, &admin.Identifier, &admin.Role); err != nil {
+		t.Fatal(err)
+	}
+	s.sessions["admin"] = session{user: admin, expires: time.Now().Add(time.Hour)}
+}
+
+func TestDayDeleteOfALocalDayAndRetry(t *testing.T) {
+	s, _ := dailyFixture(t)
+	withAdmin(t, s)
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,format,first_day,updated_at)
+		VALUES(1,1,0,'original','2026-03-01','x')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	audio := filepath.Join(s.Exports, "daily", "test", "test-20260301.mp3")
+	if !exists(audio) {
+		matches, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "test", "*"))
+		t.Fatalf("rendered files: %v", matches)
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/daily-archive/days/1/2026-03-01/delete", `{"password":"`+adminPassword+`","local":true}`)
+	if code != http.StatusOK || out["status"] != "deleted" {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	if exists(audio) || count(t, s, `SELECT count(*) FROM go_daily_archive_files`) != 0 {
+		t.Fatal("files not removed")
+	}
+	if status, _ := dayStatus(t, s, "2026-03-01"); status != "deleted" {
+		t.Fatalf("day: %s", status)
+	}
+	if code, _ := epgCall(t, s, "admin", http.MethodPost, "/api/daily-archive/days/1/2026-03-01/retry", `{}`); code != http.StatusAccepted {
+		t.Fatalf("retry: %d", code)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(audio) {
+		t.Fatal("retry did not render the day again")
+	}
+}
+
+func TestDayRenameKeepsOverrideAndQueuesRefresh(t *testing.T) {
+	s, fake, sum := renderedDay(t, "")
+	withAdmin(t, s)
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_files SET status='verified',md5=?`, sum); err != nil {
+		t.Fatal(err)
+	}
+	s.DB.Exec(`UPDATE go_daily_archive_days SET status='verified',item_id='testradio-20260301'`)
+	_ = fake
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/daily-archive/days/1/2026-03-01/rename", `{"title":"Special day"}`)
+	if code != http.StatusOK || out["archive_org_update"] != true {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	if count(t, s, `SELECT count(*) FROM go_daily_archive_metadata WHERE forced=1`) != 1 ||
+		count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE title='Special day'`) == 0 {
+		t.Fatal("refresh not queued or titles not updated")
+	}
+	m, _, err := s.desiredDayMetadata(context.Background(), 1, "2026-03-01")
+	if err != nil || m.Title != "Special day" {
+		t.Fatalf("desired title: %q %v", m.Title, err)
+	}
+}
+
+func TestDayDeleteOnArchiveOrg(t *testing.T) {
+	s, fake, sum := renderedDay(t, "")
+	withAdmin(t, s)
+	manager := &managedArchive{updatingArchive: fake, listed: true}
+	s.Archive = manager
+	s.DB.Exec(`UPDATE go_daily_archive_files SET status='verified',md5=?`, sum)
+	s.DB.Exec(`UPDATE go_daily_archive_days SET status='verified',item_id='testradio-20260301'`)
+	body := `{"password":"` + adminPassword + `","local":false,"remote":true,"confirm_remote":true}`
+	if code, _ := epgCall(t, s, "admin", http.MethodPost, "/api/daily-archive/days/1/2026-03-01/delete", body); code != http.StatusForbidden {
+		t.Fatalf("setting off: %d", code)
+	}
+	s.ArchiveRemoteDelete = true
+	if code, _ := epgCall(t, s, "admin", http.MethodPost, "/api/daily-archive/days/1/2026-03-01/delete",
+		strings.Replace(body, `"confirm_remote":true`, `"confirm_remote":false`, 1)); code != http.StatusBadRequest {
+		t.Fatalf("no confirmation: %d", code)
+	}
+	// A remote failure fails the job; Retry finishes it.
+	manager.deleteErr = errors.New("refused")
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/daily-archive/days/1/2026-03-01/delete", body)
+	if code != http.StatusAccepted {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	op := out["op_id"].(string)
+	drainOps(t, s)
+	if status, _, _ := opState(t, s, op); status != "failed" {
+		t.Fatalf("op after refusal: %s", status)
+	}
+	manager.deleteErr = nil
+	if code, _ := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ops/"+op+"/retry", `{}`); code != http.StatusOK {
+		t.Fatal("retry")
+	}
+	s.DB.Exec(`UPDATE go_manage_ops SET not_before=''`)
+	if err := s.managementPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	files := count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE md5!='' AND item_id!=''`)
+	if len(manager.deleted) == 0 || count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE status='remote_deleting'`) == 0 {
+		t.Fatalf("deleted %v of %d files", manager.deleted, files)
+	}
+	if status, phase, _ := opState(t, s, op); status != "pending" || phase != "remote" {
+		t.Fatalf("waiting for the listing: %s %s", status, phase)
+	}
+	manager.listed = false
+	drainOps(t, s)
+	if status, _, message := opState(t, s, op); status != "completed" {
+		t.Fatalf("op: %s %s", status, message)
+	}
+	if count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE status='remote_deleted'`) == 0 ||
+		count(t, s, `SELECT count(*) FROM go_daily_archive_metadata WHERE status NOT IN ('held')`) != 0 {
+		t.Fatal("files not marked deleted or updates not held")
+	}
+	if !exists(filepath.Join(s.Exports, "daily", "test", "testradio-20260301.mp3")) {
+		t.Fatal("a remote-only delete removed the local file")
+	}
+	_ = os.Remove
+}

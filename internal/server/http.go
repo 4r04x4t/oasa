@@ -152,6 +152,16 @@ type Server struct {
 	offload offloadMemory
 	// offloadPoll overrides the offload worker's 30-second poll in tests.
 	offloadPoll time.Duration
+	// opMu runs one archive management job step at a time.
+	opMu sync.Mutex
+	// managePoll overrides the management worker's 2-second poll in tests.
+	managePoll time.Duration
+	// ArchiveRemoteDelete lets admins delete a day's files on Archive.org
+	// (OASA_ARCHIVE_REMOTE_DELETE).
+	ArchiveRemoteDelete bool
+	// TelegramManage allows archive management from Telegram
+	// (OASA_TELEGRAM_MANAGE); shown in the status only.
+	TelegramManage bool
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
@@ -242,7 +252,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodPost:
 		s.createStation(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && r.Method == http.MethodPost:
-		s.stationAction(w, r)
+		s.stationAction(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && strings.HasSuffix(r.URL.Path, "/metadata-log") &&
 		(r.Method == http.MethodGet || r.Method == http.MethodHead):
 		s.metadataLog(w, r)
@@ -270,7 +280,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/daily-archive/rules" && r.Method == http.MethodPost:
 		s.saveDailyRule(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/days/") && r.Method == http.MethodPost:
-		s.dailyDayAction(w, r)
+		s.dailyDayAction(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/resolve") && r.Method == http.MethodPost:
 		s.resolveDayFile(w, r)
 	case r.URL.Path == "/api/archiveorg/resume" && r.Method == http.MethodPost:
@@ -301,6 +311,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.exportTracks(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/timeshift/segment/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		s.segment(w, r)
+	case r.URL.Path == "/api/audit" && r.Method == http.MethodGet:
+		s.auditLog(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/manage/") && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		s.manageAction(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/rename") && r.Method == http.MethodPost:
+		s.renameExport(w, r, user)
+	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/delete") && r.Method == http.MethodPost:
+		s.deleteExport(w, r, user)
 	case r.URL.Path == "/api/exports" && r.Method == http.MethodGet:
 		s.listExports(w, r)
 	case r.URL.Path == "/api/exports/slice" && r.Method == http.MethodPost:

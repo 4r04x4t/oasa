@@ -351,5 +351,9 @@ func (s *Server) deleteVerifiedRecordings(ctx context.Context, station int64, wi
 		log.Printf("daily archive: station %d %s – %s verified; %d recordings deleted (%d bytes)", station,
 			window.start.Format(time.RFC3339), window.end.Format(time.RFC3339), deleted, freed)
 	}
+	if deleted > 0 {
+		s.systemAudit(ctx, "daily.delete_recordings", "station", stationIDText(station), map[string]any{"deleted": deleted,
+			"freed_bytes": freed, "start": window.start.Format(time.RFC3339), "end": window.end.Format(time.RFC3339)})
+	}
 	return err
 }

@@ -91,6 +91,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   automatikus visszaállítással, a szegmensek folyamatos távoli tárolása
   választható helyi törléssel, valamint a beállítások exportja és importja.
   Részletek: [biztonsági mentés és távoli tárolás](docs/experimental-go.hu.md#biztonsági-mentés-és-távoli-tárolás).
+- Archívumkezelés: részletek, napi archívumok, időszakok és állomások
+  átnevezése, törlése (jelszóval megerősítve, összeomlásbiztosan) és
+  áthelyezése; az adatkönyvtár offline áthelyezése; műveleti napló.
+  Részletek: [az archívum kezelése](docs/experimental-go.hu.md#az-archívum-kezelése-átnevezés-törlés-áthelyezés).
 - Lejáró, visszavonható helyi megosztások és külön jóváhagyott, **nyilvános**
   Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
 - Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot

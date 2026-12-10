@@ -242,7 +242,7 @@ func (s *Server) renderNextDay(ctx context.Context) (bool, error) {
 	var day string
 	err := s.DB.QueryRowContext(ctx, `SELECT d.station_id,d.day FROM go_daily_archive_days d
 		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1
-		WHERE d.status='pending' ORDER BY d.day,d.station_id LIMIT 1`).Scan(&station, &day)
+		WHERE d.status='pending' AND `+stationActive("d.station_id")+` ORDER BY d.day,d.station_id LIMIT 1`).Scan(&station, &day)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -386,6 +386,9 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	title := fmt.Sprintf("%s – %s (UTC)", name, day)
 	if utf8.RuneCountInString(title) > 200 {
 		title = string([]rune(title)[:200])
+	}
+	if override := dayTitleOverride(ctx, s.DB, station, day); override != "" {
+		title = override
 	}
 	status, fileStatus := dayStatuses(upload, rule)
 	metaFiles, err := s.dayMetaFiles(ctx, station, day, dir, item, &info)
@@ -1273,6 +1276,13 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 		Files       []dayFile    `json:"files"`
 		Parts       []dayPart    `json:"parts,omitempty"`
 		Metadata    *dayMetadata `json:"metadata"`
+		// Title is the override or the generated item title; Uploaded is
+		// true when a file is on Archive.org, RemoteDeletable when it can
+		// be deleted there.
+		Title           string `json:"title"`
+		TitleOverride   bool   `json:"title_override"`
+		Uploaded        bool   `json:"uploaded"`
+		RemoteDeletable bool   `json:"remote_deletable"`
 	}
 	var days []dayRow
 	for rows.Next() {
@@ -1335,6 +1345,17 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 			d.StationID, d.Day).Scan(&m.Status, &m.Error, &m.PublishedAt, &m.NextAttempt); err == nil {
 			d.Metadata = &m
 		}
+		d.Title = dayTitleOverride(ctx, s.DB, d.StationID, d.Day)
+		d.TitleOverride = d.Title != ""
+		if d.Title == "" {
+			d.Title = dayTitle(d.Station, d.Day)
+		}
+		var onArchive, deletable int
+		_ = s.DB.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(status IN ('verified','removed')),0) FROM go_daily_archive_files
+			WHERE station_id=? AND day=? AND item_id!='' AND md5!='' AND status IN ('verified','removed','remote_deleting','remote_deleted')`,
+			d.StationID, d.Day).Scan(&onArchive, &deletable)
+		d.Uploaded = onArchive > 0
+		d.RemoteDeletable = deletable > 0 && s.ArchiveRemoteDelete
 	}
 	if days == nil {
 		days = []dayRow{}
@@ -1351,7 +1372,8 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]any{"archive_configured": s.Archive != nil,
 		"grace_hours": s.dailyGrace().Hours(), "rules": rules, "days": days, "destinations": destinations,
 		"update_days": s.ArchiveUpdates.Days, "metadata_limit": s.ArchiveUpdates.MetadataPerDay, "metadata_writes_24h": writes,
-		"hour_grace_minutes": s.hourGrace().Minutes(), "archive_queue": s.archiveQueueState(ctx), "indexes": s.ArchiveIndexes})
+		"hour_grace_minutes": s.hourGrace().Minutes(), "archive_queue": s.archiveQueueState(ctx), "indexes": s.ArchiveIndexes,
+		"remote_delete_enabled": s.ArchiveRemoteDelete})
 }
 
 func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User) {
@@ -1504,7 +1526,7 @@ func saveRule(ctx context.Context, exec sqlExecer, rule dailyRule, now time.Time
 		rule.Period, rule.UpdateMetadata, rule.LateTranscripts, rule.LateAudio, rule.SkipPartial, rule.UploadIndexes, rule.StationID)
 }
 
-func (s *Server) dailyDayAction(w http.ResponseWriter, r *http.Request) {
+func (s *Server) dailyDayAction(w http.ResponseWriter, r *http.Request, user User) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/daily-archive/days/"), "/")
 	if len(parts) != 3 {
 		http.NotFound(w, r)
@@ -1518,6 +1540,12 @@ func (s *Server) dailyDayAction(w http.ResponseWriter, r *http.Request) {
 	ctx, day := r.Context(), parts[1]
 	now := s.clock()
 	switch parts[2] {
+	case "rename":
+		s.dayRename(w, r, station, day, user)
+		return
+	case "delete":
+		s.dayDelete(w, r, station, day, user)
+		return
 	case "retry":
 		var busy int
 		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_destination_uploads WHERE source_kind='daily'
@@ -1613,7 +1641,7 @@ func (s *Server) retryDay(ctx context.Context, station int64, day string, now ti
 		return "", err
 	}
 	stamp := now.Format(time.RFC3339Nano)
-	if kept == 0 && period != "hour" && (status == "failed" || status == "empty" || status == "skipped") {
+	if kept == 0 && period != "hour" && (status == "failed" || status == "empty" || status == "skipped" || status == "deleted") {
 		_, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='pending',error='',updated_at=? WHERE station_id=? AND day=?`,
 			stamp, station, day)
 		return "pending", err

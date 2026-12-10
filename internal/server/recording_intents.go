@@ -30,7 +30,10 @@ func (s *Server) RunRecorderIntents(ctx context.Context) error {
 }
 
 func (s *Server) reconcileRecorderIntents(ctx context.Context) error {
-	rows, err := s.DB.QueryContext(ctx, `SELECT station_id,desired,last_attempt,error FROM go_station_intents ORDER BY station_id`)
+	// A station in maintenance (identifier rename, deletion) is never
+	// started; stopping it is still allowed.
+	rows, err := s.DB.QueryContext(ctx, `SELECT station_id,desired,last_attempt,error,
+		NOT `+stationActive("go_station_intents.station_id")+` FROM go_station_intents ORDER BY station_id`)
 	if err != nil {
 		return err
 	}
@@ -39,11 +42,12 @@ func (s *Server) reconcileRecorderIntents(ctx context.Context) error {
 		desired     bool
 		lastAttempt int64
 		message     string
+		maintenance bool
 	}
 	var intents []intent
 	for rows.Next() {
 		var item intent
-		if err := rows.Scan(&item.id, &item.desired, &item.lastAttempt, &item.message); err != nil {
+		if err := rows.Scan(&item.id, &item.desired, &item.lastAttempt, &item.message, &item.maintenance); err != nil {
 			rows.Close()
 			return err
 		}
@@ -59,6 +63,9 @@ func (s *Server) reconcileRecorderIntents(ctx context.Context) error {
 	for _, item := range intents {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if item.desired && item.maintenance {
+			continue
 		}
 		state, _, _ := s.Recorders.Snapshot(item.id)
 		active := state != "stopped" && state != "failed" && state != "unavailable"

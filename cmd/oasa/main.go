@@ -80,6 +80,9 @@ type config struct {
 	offloadBackfill                         bool
 	offloadLocalKeep                        time.Duration
 	offloadCache                            int64
+	// Archive management: deleting files on Archive.org, and management
+	// from Telegram.
+	archiveRemoteDelete, telegramManage bool
 }
 
 func settings() (config, error) {
@@ -143,6 +146,12 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, errors.New("OASA_TRANSCRIBE_API_URL, OASA_TRANSCRIBE_API_KEY and OASA_TRANSCRIBE_API_MODEL must be configured together")
 	}
 	if c.retentionDelete, err = envBool(get, "OASA_RETENTION_DELETE", false); err != nil {
+		return c, err
+	}
+	if c.archiveRemoteDelete, err = envBool(get, "OASA_ARCHIVE_REMOTE_DELETE", false); err != nil {
+		return c, err
+	}
+	if c.telegramManage, err = envBool(get, "OASA_TELEGRAM_MANAGE", false); err != nil {
 		return c, err
 	}
 	if c.minFree, err = server.ParseMinFree(get("OASA_DISK_MIN_FREE")); err != nil {
@@ -548,9 +557,15 @@ func main() {
 	cfg, err := settings()
 	if err == nil && len(os.Args) > 1 && os.Args[1] == "config" {
 		err = configCommand(context.Background(), cfg, os.Args[2:], os.Stdout)
+	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "move-storage" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = moveStorage(ctx, cfg, os.Args[2], os.Stdout)
+	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "delete-old-storage" {
+		err = deleteOldStorage(context.Background(), cfg, os.Args[2], os.Stdin, os.Stdout)
 	} else if err == nil && len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "migrate-user" {
-			err = errors.New("usage: oasa [migrate-user | config export [--include-secrets] | config import FILE [--dry-run]]")
+			err = errors.New("usage: oasa [migrate-user | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
 		} else {
 			err = migrateUser(cfg)
 			if err == nil {
@@ -672,6 +687,11 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		return err
 	}
 	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	if to, moved, err := server.MovedTo(cfg.storage); err != nil {
+		return err
+	} else if moved {
+		return fmt.Errorf("this data directory was moved to %s; set OASA_STORAGE to it (or delete .oasa-moved-to.json to keep using this copy)", to)
+	}
 	db, err := server.OpenDatabase(ctx, cfg.storage)
 	if err != nil {
 		return err
@@ -716,6 +736,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	app.ArchivePacing = server.ArchivePacing{MinInterval: cfg.archiveMinInterval, ItemSpacing: cfg.archiveItemSpacing, DailyFileCap: cfg.archiveDailyFileCap}
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
 	app.ArchiveIndexes = cfg.archiveIndexes
+	app.ArchiveRemoteDelete, app.TelegramManage = cfg.archiveRemoteDelete, cfg.telegramManage
 	if cfg.streamFinder {
 		fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
 		// The scraping User-Agent is the finder's default for station pages
@@ -830,7 +851,8 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
 				Transcribers: app.Transcribers, FileLimit: cfg.telegramFileLimit, DailyBudget: cfg.telegramDailyFiles,
 				Downloads: cfg.telegramDownloads, Destinations: destinationNames,
-				Backups: func() bool { return app.Backups != nil }, Offload: func() bool { return app.Offload != nil }}, Sender: client}
+				Backups: func() bool { return app.Backups != nil }, Offload: func() bool { return app.Offload != nil },
+				Manage: cfg.telegramManage, ArchiveRemoteDelete: cfg.archiveRemoteDelete}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {
@@ -859,7 +881,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	}
 	if cfg.autoStart {
 		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
-			WHERE COALESCE(i.desired,s.auto_start)=1 ORDER BY s.id`)
+			WHERE COALESCE(i.desired,s.auto_start)=1 AND s.id NOT IN (SELECT station_id FROM go_station_maintenance) ORDER BY s.id`)
 		if err != nil {
 			return err
 		}
@@ -893,6 +915,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		func() error { return app.RunRecorderIntents(workerCtx) },
 		func() error { return app.RunLiveness(workerCtx, 30*time.Second, alerts) },
 		func() error { return app.RunRetention(workerCtx, 2*time.Minute, time.Hour) },
+		func() error { return app.RunManagement(workerCtx) },
 	}
 	if app.Archive != nil {
 		workersToRun = append(workersToRun, func() error { return app.RunArchiveUploads(workerCtx) })

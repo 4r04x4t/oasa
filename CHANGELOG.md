@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Archive management: rename clips (title, download name), daily archive
+  titles (also on Archive.org) and stations (name, identifier and folder);
+  delete clips, days (optionally their Archive.org files,
+  `OASA_ARCHIVE_REMOTE_DELETE`), time ranges and whole stations with the
+  current password, crash-safe and respecting retention protections; move a
+  time range to another station or to the offload storage; preview before
+  every change; resumable jobs with Retry/Cancel. Moves, renames and
+  deletions also cover the titles-only TXT logs, the per-day metadata files
+  and the station index, which are rebuilt afterwards.
+- `oasa move-storage NEWDIR` and `oasa delete-old-storage OLDDIR`: offline,
+  verified move of the data directory; the old copy is kept, and refuses to
+  start, until deleted explicitly.
+- Audit log of management actions and automatic deletions (web, Telegram,
+  CLI, system), shown to admins (`GET /api/audit`, Archive management →
+  Audit log).
+- Telegram (admins, `OASA_TELEGRAM_MANAGE`): `/delete_clip`, `/delete_day`,
+  `/delete_range` with `/confirm` or the Confirm button, `/cancel_op`,
+  `/ops`.
 - Database backups: scheduled, on request (web, Telegram `/backup`) and at
   shutdown; an online SQLite snapshot (`VACUUM INTO`), compressed and
   encrypted (`OASA_BACKUP_KEY`), uploaded to an S3 or FTP destination; the
@@ -435,6 +453,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The retention freed-space total no longer counts files moved to another
+  station. Retention, the daily archive's recording deletion, private-copy
+  remote deletions, programme source deletions and backup pruning are now
+  written to the audit log.
+- The station identifier can only be changed with Rename (it was already
+  read-only in the station form).
 - Retention and the daily archive's recording deletion keep the offloaded
   copies unless `OASA_OFFLOAD_DELETE_REMOTE` is enabled; every deletion is
   logged with its reason (`retention` or `daily`).
@@ -574,6 +598,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segments whose local copy offload removed (they stay listed but their
   files are missing), so turn `OASA_OFFLOAD_DELETE_LOCAL` off and download
   them back before a downgrade.
+  Archive management adds the tables `go_manage_ops` (jobs),
+  `go_station_maintenance` and `go_audit_log` (created at startup) and the
+  column `go_daily_archive_days.title_override` (added at startup, empty);
+  clips, days and daily files gain the statuses `deleting`, `deleted`,
+  `removing`, `remote_deleting` and `remote_deleted`, and
+  `go_retention_deletions.reason` the values `manual` and `moved`. No
+  existing row is changed. An older binary ignores the tables: it lists
+  deleted clips again (their files are gone), shows the new statuses as
+  unknown, ignores title overrides, does not run unfinished jobs, and
+  starts stations left in maintenance; finish or cancel running jobs before a
+  downgrade.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

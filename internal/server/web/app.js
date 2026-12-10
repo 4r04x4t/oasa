@@ -426,7 +426,8 @@ async function loadStations() {
       zone.textContent = " · " + where.join(" · ");
       row.firstChild.appendChild(zone);
     }
-    const status = cell(row, t(station.recorder_error || station.recorder_state || "unknown"));
+    const status = cell(row, station.maintenance_op ? t("Maintenance: {phase}", { phase: opPhaseLabel(station.maintenance_phase) })
+      : t(station.recorder_error || station.recorder_state || "unknown"));
     if (station.source) {
       const source = document.createElement("small");
       source.className = "source-format";
@@ -463,12 +464,14 @@ async function loadStations() {
     const actions = cell(row, "");
     const running = station.is_running === undefined ? station.is_recording : station.is_running;
     const titlesOnly = station.capture === "metadata";
-    actions.appendChild(button(running ? (titlesOnly ? t("Stop collecting titles") : t("Stop recording"))
+    const toggle = button(running ? (titlesOnly ? t("Stop collecting titles") : t("Stop recording"))
       : (titlesOnly ? t("Start collecting titles") : t("Start recording")), async () => {
       await request(`/api/stations/${station.id}/${running ? "stop" : "start"}`, "POST", {});
       notice(t("Action accepted."));
       await loadStations();
-    }));
+    });
+    toggle.disabled = Boolean(station.maintenance_op);
+    actions.appendChild(toggle);
     const profile = document.createElement("select");
     profile.setAttribute("aria-label", t("{name} recording profile", { name: station.name }));
     for (const [value, label] of profileOptions()) {
@@ -509,6 +512,18 @@ async function loadStations() {
       $("station-details").open = true;
       form.elements.name.focus();
     }));
+    if (isAdmin()) {
+      const rename = button(t("Rename"), () => renameStation(station));
+      if (station.declared) {
+        rename.disabled = true;
+        rename.title = t("Declared in OASA_STATIONS; change it there");
+      }
+      const remove = button(t("Delete"), () => deleteStation(station));
+      remove.className = "danger";
+      rename.disabled = rename.disabled || Boolean(station.maintenance_op);
+      remove.disabled = Boolean(station.maintenance_op);
+      actions.append(rename, remove);
+    }
     rows.appendChild(row);
   }
 }
@@ -764,6 +779,12 @@ async function loadClips() {
         $("share-result").replaceChildren(t("Shareable link:") + " ", link);
       }));
     }
+    if (isAdmin() && job.status !== "deleting" && job.status !== "running") {
+      actions.append(" ", button(t("Rename"), () => renameClip(job)));
+      const remove = button(t("Delete"), () => deleteClip(job));
+      remove.className = "danger";
+      actions.append(remove);
+    }
     if (!preserveRows) rows.appendChild(row);
   }
   updateOptions($("publish-clip"), available);
@@ -971,7 +992,7 @@ async function loadDaily() {
       link.textContent = "Archive.org";
       actions.append(link, " ");
     }
-    const retryable = ["failed", "empty", "skipped"].includes(day.status) ||
+    const retryable = ["failed", "empty", "skipped", "deleted"].includes(day.status) ||
       (["verified", "updating", "hourly"].includes(day.status) && (day.files.some((file) => file.status === "failed") ||
         (day.parts || []).some((part) => part.status === "failed") || (metadata && metadata.status === "failed")));
     if (currentUser && currentUser.role === "admin" && day.item_id && ["verified", "updating"].includes(day.status)) {
@@ -994,6 +1015,14 @@ async function loadDaily() {
         await request(`/api/daily-archive/days/${day.station_id}/${day.day}/skip`, "POST", {});
         await loadDaily();
       }));
+    }
+    if (isAdmin() && day.status !== "pending") {
+      actions.append(button(t("Rename title"), () => renameDay(day)));
+      if (!["rendering", "uploading", "hourly", "updating"].includes(day.status)) {
+        const remove = button(t("Delete"), () => deleteDay(day, data.remote_delete_enabled));
+        remove.className = "danger";
+        actions.append(remove);
+      }
     }
     rows.appendChild(row);
   }
@@ -1233,7 +1262,7 @@ $("send-form").addEventListener("submit", async (event) => {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadDestinations()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadDestinations()]); await loadDaily(); await loadManagement(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -1460,6 +1489,8 @@ function showSettingsFor(user) {
   $("settings-section").hidden = !admin;
   $("epg-details").hidden = !admin;
   $("backup-details").hidden = !admin;
+  $("manage-section").hidden = !admin;
+  $("manage-from-timeline").hidden = !admin;
   if (admin) loadSettings().catch(() => {});
 }
 
@@ -2029,7 +2060,9 @@ function confirmDestructive(opts) {
   $("confirm-extra").checked = false;
   $("confirm-extra-label").textContent = opts.extra || "";
   $("confirm-typed-field").hidden = !opts.typed;
+  $("confirm-typed-label").textContent = opts.typedLabel || t("Type the name to confirm");
   $("confirm-typed").value = "";
+  $("confirm-ok").textContent = opts.okLabel || t("Confirm");
   $("confirm-password").value = "";
   const updatePassword = () => {
     $("confirm-password-field").hidden = !(passwordMode === "always" || (passwordMode === "extra" && $("confirm-extra").checked));
@@ -2437,6 +2470,345 @@ $("station-details").addEventListener("toggle", () => {
     list.appendChild(option);
   }
 });
+// ---- Archive management ----
+
+function isAdmin() {
+  return Boolean(currentUser && currentUser.role === "admin");
+}
+
+// API keywords are translated through these explicit maps.
+function opKindLabel(kind) {
+  return ({
+    "clip-delete": t("Clip deletion"), "day-delete": t("Daily archive deletion"), "range-delete": t("Recordings deleted"),
+    "range-reassign": t("Recordings moved to another station"), "range-offload": t("Recordings moved to other storage"),
+    "station-rename": t("Station identifier change"), "station-delete": t("Station deletion")
+  })[kind] || kind;
+}
+
+function opStatusLabel(status) {
+  return ({
+    awaiting_confirmation: t("awaiting confirmation"), pending: t("waiting"), running: t("running"), failed: t("failed"),
+    completed: t("completed"), cancelled: t("cancelled")
+  })[status] || status;
+}
+
+function opPhaseLabel(phase) {
+  return ({
+    "": "", maintenance: t("stopping the station"), wait: t("waiting for running work"), segments: t("recordings"), metadata: t("track history"),
+    "recordings-dir": t("recordings folder renamed"), "daily-dir": t("daily archive folder renamed"), children: t("extra streams deleted"),
+    clips: t("clips deleted"), "archive-history": t("upload history recorded"), index: t("index deleted"), files: t("files deleted"),
+    local: t("local files deleted"), remote: t("waiting for Archive.org"), queue: t("queueing copies"), upload: t("waiting for copies"),
+    free: t("freeing local copies"), done: t("done")
+  })[phase] || phase || "";
+}
+
+function auditActionLabel(action) {
+  return ({
+    "clip.rename": t("Clip renamed"), "clip.delete": t("Clip deleted"), "day.delete": t("Daily archive day deleted"),
+    "day.retitle": t("Day title changed"), "range.delete": t("Recordings deleted"), "range.reassign": t("Recordings moved to another station"),
+    "range.offload": t("Recordings moved to other storage"), "station.rename": t("Station renamed"), "station.delete": t("Station deleted"),
+    "storage.move": t("Data directory moved"), "storage.delete_old": t("Old data directory deleted"),
+    "retention.delete": t("Deleted by retention"), "daily.delete_recordings": t("Deleted after daily archiving"),
+    "copy.delete_remote": t("Private copy deleted"), "epg.delete_source": t("Programme source deleted"), "backup.prune": t("Old backups removed")
+  })[action] || action;
+}
+
+function auditOutcomeLabel(outcome) {
+  return ({
+    requested: t("requested"), confirmed: t("confirmed"), completed: t("completed"), failed: t("failed"), cancelled: t("cancelled"),
+    refused: t("refused")
+  })[outcome] || outcome;
+}
+
+function manageReadUTC(input) {
+  const result = OasaTime.toUTC(input.value, "UTC");
+  return result.ok ? result.iso : "";
+}
+
+function manageSetUTC(input, ms) {
+  input.value = Number.isFinite(ms) ? OasaTime.wall(ms, "UTC") : "";
+}
+
+let managePreviewKey = "";
+let manageTimer = 0;
+let auditBefore = null;
+
+function manageBody() {
+  const action = $("manage-action").value;
+  const body = {
+    station_id: Number($("manage-station").value), start: manageReadUTC($("manage-start")), end: manageReadUTC($("manage-end"))
+  };
+  if (action === "delete") body.include_metadata = $("manage-metadata").checked;
+  if (action === "reassign") {
+    body.target_station_id = Number($("manage-target").value);
+    body.move_metadata = $("manage-metadata").checked;
+  }
+  if (action === "offload") {
+    body.destination = $("manage-destination").value;
+    body.free_local = $("manage-free-local").checked;
+  }
+  return { action, body };
+}
+
+function updateManageFields() {
+  const action = $("manage-action").value;
+  $("manage-target-field").hidden = action !== "reassign";
+  $("manage-destination-field").hidden = action !== "offload";
+  $("manage-free-local-field").hidden = action !== "offload";
+  $("manage-metadata-field").hidden = action === "offload";
+  if (JSON.stringify(manageBody()) !== managePreviewKey) $("manage-submit").disabled = true;
+}
+
+function describePreview(data, action) {
+  const parts = [t("{count} segments ({size}) will be changed.", { count: data.candidates, size: formatBytes(data.candidate_bytes) })];
+  if (data.protected) {
+    const by = data.protected_by || {};
+    parts.push(t("{count} are kept because they are still needed (published: {published}, clips: {export}, transcripts: {transcript}, daily archive: {daily}).",
+      { count: data.protected, published: by.published || 0, export: by.export || 0, transcript: by.transcript || 0, daily: by.daily || 0 }));
+  }
+  if (data.partial) parts.push(t("Segments only partly inside the range are kept ({count}).", { count: data.partial }));
+  if (data.missing_files) parts.push(t("{count} segments have no file and are kept.", { count: data.missing_files }));
+  if ((data.archived_days || []).length) parts.push(t("Archived days that will be out of date: {days}.", { days: data.archived_days.join(", ") }));
+  if (action === "reassign" && data.target_overlap) parts.push(t("The target station already has {count} segments in this range.", { count: data.target_overlap }));
+  if (data.metadata_rows) parts.push(t("Track history rows in the range: {count}.", { count: data.metadata_rows }));
+  if (data.under_maintenance) parts.push(t("The station is under maintenance."));
+  return parts.join(" ");
+}
+
+async function previewRange() {
+  const { action, body } = manageBody();
+  if (!body.start || !body.end) throw new Error(t("Invalid time range"));
+  const kind = { delete: "range-delete", reassign: "range-reassign", offload: "range-offload" }[action];
+  const data = await request("/api/manage/preview", "POST", { ...body, kind });
+  $("manage-preview-result").textContent = describePreview(data, action);
+  managePreviewKey = JSON.stringify({ action, body });
+  $("manage-submit").disabled = !(data.candidates > 0 || (action === "delete" && body.include_metadata && data.metadata_rows > 0));
+  $("manage-submit").dataset.count = String(data.candidates);
+  $("manage-submit").dataset.size = formatBytes(data.candidate_bytes);
+}
+
+async function submitRange(event) {
+  event.preventDefault();
+  const { action, body } = manageBody();
+  if (JSON.stringify({ action, body }) !== managePreviewKey) {
+    $("manage-submit").disabled = true;
+    throw new Error(t("Preview the range again before starting."));
+  }
+  const count = $("manage-submit").dataset.count;
+  const size = $("manage-submit").dataset.size;
+  if (action === "delete" && !confirm(t("{count} segments ({size}) will be deleted permanently. Continue?", { count, size }))) return;
+  const password = $("manage-password").value;
+  $("manage-password").value = "";
+  await request(`/api/manage/ranges/${action}`, "POST", { ...body, password });
+  $("manage-submit").disabled = true;
+  managePreviewKey = "";
+  notice(t("The operation is queued."));
+  await loadManagement();
+}
+
+function describeOp(op) {
+  const p = op.progress || {};
+  let text = p.total ? t("{done} of {total}", { done: p.done || 0, total: p.total }) : "";
+  if (p.bytes) text += (text ? ", " : "") + formatBytes(p.bytes);
+  if (p.protected) text += (text ? ", " : "") + t("{count} kept", { count: p.protected });
+  return text;
+}
+
+async function loadManagement() {
+  clearTimeout(manageTimer);
+  if (!isAdmin()) return;
+  updateOptions($("manage-station"), stationList.map((station) => [String(station.id), station.name]));
+  updateOptions($("manage-target"), stationList.map((station) => [String(station.id), station.name]));
+  const data = await request("/api/manage/ops?limit=50");
+  const destinations = data.offload_configured ? [["", t("Offload storage")]] : [];
+  updateOptions($("manage-destination"), destinations);
+  const offloadOption = $("manage-action").querySelector('option[value="offload"]');
+  if (offloadOption) offloadOption.disabled = !data.offload_configured;
+  const rows = $("manage-op-rows");
+  if (!rows.contains(document.activeElement)) {
+    rows.replaceChildren();
+    for (const op of data.ops) {
+      const row = document.createElement("tr");
+      cell(row, opKindLabel(op.kind));
+      cell(row, op.kind === "clip-delete" || op.kind === "day-delete" ? `${op.station || ""} ${op.target}` : (op.station || op.target || ""));
+      let status = opStatusLabel(op.status);
+      if (op.phase && op.status !== "completed") status += ` (${opPhaseLabel(op.phase)})`;
+      if (op.error) status += `: ${t(op.error)}`;
+      cell(row, status);
+      cell(row, describeOp(op));
+      const actions = cell(row, "");
+      if (op.status === "failed") {
+        actions.append(button(t("Retry"), async () => {
+          await request(`/api/manage/ops/${encodeURIComponent(op.id)}/retry`, "POST", {});
+          await loadManagement();
+        }));
+      }
+      if (op.status === "awaiting_confirmation" || op.status === "pending") {
+        actions.append(button(t("Cancel"), async () => {
+          await request(`/api/manage/ops/${encodeURIComponent(op.id)}/cancel`, "POST", {});
+          await loadManagement();
+        }));
+      }
+      rows.appendChild(row);
+    }
+  }
+  if (data.ops.some((op) => op.status === "pending" || op.status === "running")) {
+    manageTimer = setTimeout(() => {
+      loadManagement().catch(() => {});
+      loadStations().catch(() => {});
+    }, 3000);
+  }
+}
+
+async function loadAudit(before) {
+  const query = before ? `?limit=100&before=${encodeURIComponent(before)}` : "?limit=100";
+  const data = await request("/api/audit" + query);
+  const rows = $("audit-rows");
+  if (!before) rows.replaceChildren();
+  for (const entry of data.entries) {
+    const row = document.createElement("tr");
+    cell(row, String(entry.at).slice(0, 19).replace("T", " "));
+    cell(row, entry.actor_kind === "system" ? t("system") : `${entry.actor} (${entry.actor_kind})`);
+    cell(row, auditActionLabel(entry.action));
+    cell(row, `${entry.object_kind} ${entry.object_id}`);
+    cell(row, auditOutcomeLabel(entry.outcome));
+    const details = cell(row, "");
+    details.className = "audit-details";
+    details.textContent = JSON.stringify(entry.details || {});
+    rows.appendChild(row);
+  }
+  auditBefore = data.next_before;
+  $("audit-more").hidden = !auditBefore;
+}
+
+// renameDialog asks for new names in #rename-dialog. opts.fields maps
+// title, filename, name and slug to their current values; it resolves to
+// the edited values or null.
+function renameDialog(opts) {
+  const dialog = $("rename-dialog");
+  const fields = ["title", "filename", "name", "slug"];
+  if (!dialog || typeof dialog.showModal !== "function") {
+    const out = {};
+    for (const field of fields) {
+      if (!(field in opts.fields)) continue;
+      const value = prompt(t("New value"), opts.fields[field]);
+      if (value === null) return Promise.resolve(null);
+      out[field] = value;
+    }
+    return Promise.resolve(out);
+  }
+  for (const field of fields) {
+    $(`rename-${field}-field`).hidden = !(field in opts.fields);
+    $(`rename-${field}`).value = opts.fields[field] || "";
+  }
+  $("rename-note").textContent = opts.note || "";
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      if (dialog.returnValue !== "ok") return resolve(null);
+      const out = {};
+      for (const field of fields) if (field in opts.fields) out[field] = $(`rename-${field}`).value.trim();
+      resolve(out);
+    };
+    dialog.returnValue = "";
+    dialog.showModal();
+  });
+}
+
+async function renameClip(job) {
+  const answer = await renameDialog({ fields: { title: job.title || "", filename: job.output_filename || "" } });
+  if (!answer) return;
+  const body = { title: answer.title };
+  if (answer.filename) body.filename = answer.filename;
+  await request(`/api/exports/${encodeURIComponent(job.id)}/rename`, "POST", body);
+  notice(t("Saved."));
+  await loadClips();
+}
+
+async function deleteClip(job) {
+  const answer = await confirmDestructive({ message: t("The clip, its file and its share links will be deleted. Copies published on Archive.org stay public."),
+    password: "always", okLabel: t("Delete") });
+  if (!answer) return;
+  const result = await request(`/api/exports/${encodeURIComponent(job.id)}/delete`, "POST", { password: answer.password });
+  notice(result.status === "deleted" ? t("The clip was deleted.") : t("The operation is queued."));
+  await Promise.all([loadClips(), loadManagement()]);
+}
+
+async function renameDay(day) {
+  const answer = await renameDialog({ fields: { title: day.title_override ? day.title : "" },
+    note: t("If the day is on Archive.org, its item title is updated there too.") + " " + t("Leave it empty to use the generated title.") });
+  if (!answer) return;
+  await request(`/api/daily-archive/days/${day.station_id}/${day.day}/rename`, "POST", { title: answer.title });
+  notice(t("Saved."));
+  await loadDaily();
+}
+
+async function deleteDay(day, remoteEnabled) {
+  const remote = Boolean(remoteEnabled && day.remote_deletable);
+  const answer = await confirmDestructive({
+    message: t("The local files of {day} ({station}) will be deleted.", { day: day.day, station: day.station }) +
+      (day.uploaded ? " " + t("Copies on Archive.org stay public unless you also delete them.") : ""),
+    extra: remote ? t("Also delete the public copy on Archive.org (the item page remains)") : "",
+    password: "always", okLabel: t("Delete") });
+  if (!answer) return;
+  const result = await request(`/api/daily-archive/days/${day.station_id}/${day.day}/delete`, "POST",
+    { password: answer.password, local: true, remote: answer.extra, confirm_remote: answer.extra });
+  notice(result.status === "deleted" ? t("The day's files were deleted.") : t("The operation is queued."));
+  await Promise.all([loadDaily(), loadManagement()]);
+}
+
+async function renameStation(station) {
+  const answer = await renameDialog({ fields: { name: station.name, slug: station.slug },
+    note: t("Changing the identifier stops recording for a moment, renames the station folder and restarts it.") });
+  if (!answer) return;
+  const result = await request(`/api/stations/${station.id}/rename`, "POST", { name: answer.name, slug: answer.slug });
+  notice(result.op_id ? t("The identifier change is queued.") : t("Saved."));
+  await Promise.all([loadStations(), loadManagement()]);
+}
+
+async function deleteStation(station) {
+  const preview = await request("/api/manage/preview", "POST", { kind: "station-delete", station_id: station.id });
+  const streams = preview.extra_streams || [];
+  let message = t("Delete {name} with {segments} recordings ({size}), {clips} clips, {days} daily archive days and {metadata} track history rows? This cannot be undone.",
+    { name: preview.name, segments: preview.segments, size: formatBytes(preview.segment_bytes), clips: preview.clips, days: preview.daily_days,
+      metadata: preview.metadata_rows });
+  if (preview.published_segments || preview.remote_copies || preview.offloaded_segments) {
+    message += " " + t("Copies on Archive.org and in private storage are kept.");
+  }
+  if (streams.length) message += " " + t("Extra streams: {list}.", { list: streams.map((s) => s.name).join(", ") });
+  const answer = await confirmDestructive({ message, typed: preview.slug, typedLabel: t("Type the station identifier to confirm"),
+    extra: streams.length ? t("Also delete its extra streams") : "", password: "always", okLabel: t("Delete") });
+  if (!answer) return;
+  await request(`/api/stations/${station.id}/delete`, "POST", { password: answer.password, confirm_slug: preview.slug,
+    include_streams: Boolean(answer.extra) });
+  notice(t("The station deletion is queued."));
+  await Promise.all([loadStations(), loadManagement()]);
+}
+
+for (const id of ["manage-action", "manage-station", "manage-start", "manage-end", "manage-target", "manage-destination", "manage-metadata", "manage-free-local"]) {
+  $(id).addEventListener("change", updateManageFields);
+  $(id).addEventListener("input", updateManageFields);
+}
+$("manage-preview").addEventListener("click", () => { previewRange().catch((err) => notice(err.message)); });
+$("manage-form").addEventListener("submit", (event) => { submitRange(event).catch((err) => notice(err.message)); });
+$("audit-details").addEventListener("toggle", () => { if ($("audit-details").open) loadAudit(null).catch((err) => notice(err.message)); });
+$("audit-more").addEventListener("click", () => { loadAudit(auditBefore).catch((err) => notice(err.message)); });
+$("manage-from-timeline").addEventListener("click", () => {
+  $("manage-station").value = $("station-select").value;
+  const selection = timelineSelection();
+  if (selection) {
+    manageSetUTC($("manage-start"), selection.start);
+    manageSetUTC($("manage-end"), selection.end);
+  } else {
+    const day = Date.parse($("day").value + "T00:00:00Z");
+    manageSetUTC($("manage-start"), day);
+    manageSetUTC($("manage-end"), day + 24 * 3600 * 1000);
+  }
+  updateManageFields();
+  $("manage-section").scrollIntoView({ behavior: "smooth" });
+  $("manage-preview").focus();
+});
+updateManageFields();
+
 updateZoneHints();
 $("day").value = new Date().toISOString().slice(0, 10);
 loadLanguage().then(() => { initTimeline(); return request("/api/auth/me"); }).then((data) => {

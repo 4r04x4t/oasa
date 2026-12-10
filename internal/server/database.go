@@ -123,6 +123,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	// manual, moved, offload) and the operation that deleted it.
 	{"go_retention_deletions", "reason", "TEXT NOT NULL DEFAULT 'retention'"},
 	{"go_retention_deletions", "op_id", "TEXT NOT NULL DEFAULT ''"},
+	// archive-management: a day title set by an admin; renderDay and the
+	// Archive.org metadata use it instead of the generated title.
+	{"go_daily_archive_days", "title_override", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
@@ -518,4 +521,26 @@ CREATE TABLE IF NOT EXISTS go_offload_remote_deletions (
 );
 CREATE INDEX IF NOT EXISTS idx_go_offload_remote_pending ON go_offload_remote_deletions(state);
 CREATE TABLE IF NOT EXISTS go_offload_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS go_manage_ops (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('clip-delete','day-delete','range-delete','range-reassign','range-offload','station-rename','station-delete')),
+  station_id INTEGER, target TEXT NOT NULL DEFAULT '', params TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL CHECK(status IN ('awaiting_confirmation','pending','running','failed','completed','cancelled')),
+  phase TEXT NOT NULL DEFAULT '', progress TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '',
+  actor_kind TEXT NOT NULL CHECK(actor_kind IN ('web','telegram','cli','system')), actor TEXT NOT NULL,
+  chat_id INTEGER NOT NULL DEFAULT 0, after TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '',
+  not_before TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_manage_ops_status ON go_manage_ops(status,created_at);
+CREATE TABLE IF NOT EXISTS go_station_maintenance (
+  station_id INTEGER PRIMARY KEY, op_id TEXT NOT NULL, since TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS go_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL,
+  actor_kind TEXT NOT NULL CHECK(actor_kind IN ('web','telegram','cli','system')), actor TEXT NOT NULL,
+  action TEXT NOT NULL, object_kind TEXT NOT NULL, object_id TEXT NOT NULL, op_id TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL CHECK(outcome IN ('requested','confirmed','completed','failed','cancelled','refused')),
+  details TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_go_audit_at ON go_audit_log(at);
 `

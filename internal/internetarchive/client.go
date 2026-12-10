@@ -1,9 +1,11 @@
 // Package internetarchive is the Archive.org client of OASA: IA-S3 uploads
-// (PUT), the Metadata Read and Write APIs, check_limit and the search layer
-// used to avoid duplicates. The server's single upload worker
-// (Server.RunArchiveUploads) is its only caller for network writes; the
-// client itself never sleeps or retries a rejected upload, it reports typed
-// errors so the queue can back off durably.
+// (PUT) and file deletions (DELETE), the Metadata Read and Write APIs,
+// check_limit and the search layer used to avoid duplicates. The server's
+// upload worker (Server.RunArchiveUploads) and, for admin-confirmed file
+// deletions, the archive management worker (Server.RunManagement) are its
+// only callers for network writes; the client itself never sleeps or
+// retries a rejected request, it reports typed errors so the queues can back
+// off durably.
 package internetarchive
 
 import (

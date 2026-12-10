@@ -325,6 +325,9 @@ func (s *Server) backupOnce(ctx context.Context, id int64, key string, finish fu
 	if pruneErr != nil {
 		log.Printf("backups: pruning old backups: %v", pruneErr)
 	}
+	if len(deleted) > 0 {
+		s.systemAudit(ctx, "backup.prune", "backup", c.Destination, map[string]any{"deleted": deleted})
+	}
 	return nil
 }
 

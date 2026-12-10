@@ -296,7 +296,8 @@ func (s *Server) nextArchiveCandidate(ctx context.Context, now time.Time) (archi
 		SELECT 'index',x.id,x.id,x.item_id,x.filename,x.title,x.description,0,'','','index',x.revision,0,'','',x.created_at,0
 			FROM go_archive_index_files x WHERE x.status='pending' AND x.item_id!='' AND x.next_attempt_at<=?
 			AND NOT EXISTS (SELECT 1 FROM go_archive_index_files n WHERE n.station_id=x.station_id AND n.filename=x.filename AND n.revision>x.revision)
-		) WHERE ?='' OR item_id NOT IN (SELECT item_id FROM go_archive_puts WHERE sent_at>?)
+		) q WHERE (?='' OR q.item_id NOT IN (SELECT item_id FROM go_archive_puts WHERE sent_at>?))
+		AND (q.kind='index' OR `+stationActive("q.station_id")+`)
 		ORDER BY seq,created_at,id LIMIT 1`, stamp, stamp, stamp, stamp, spacing, spacing).
 		Scan(&c.kind, &c.id, &c.sourceID, &c.item, &c.name, &c.title, &c.description, &c.station, &c.day, &c.part, &c.fileKind,
 			&c.revision, &c.derive, &start, &end)

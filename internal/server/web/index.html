@@ -233,7 +233,7 @@
         <div><label for="station-select">Station</label><select id="station-select"></select></div>
         <div><label for="day">Day (UTC)</label><input id="day" type="date"></div>
         <div><label for="time-mode">Show and enter times in</label><select id="time-mode"><option value="station">Station time zone</option><option value="utc">UTC</option></select></div>
-        <div><button id="load-timeline" type="button">Load timeline</button></div>
+        <div><button id="load-timeline" type="button">Load timeline</button> <button id="manage-from-timeline" type="button" hidden>Delete or move this range…</button></div>
       </div>
       <p>Times are estimated recording times, not the broadcaster's exact times. Missing parts are not joined together.</p>
       <p id="timeline-summary"></p>
@@ -412,6 +412,50 @@
         </table>
       </div>
     </section>
+    <section id="manage-section" aria-labelledby="manage-heading" hidden>
+      <h2 id="manage-heading">Archive management</h2>
+      <p>Deleting cannot be undone. Deletions and moves need your current password; segments still needed by clips, transcripts, the daily archive or Archive.org uploads are kept.</p>
+      <form id="manage-form" class="grid">
+        <div><label for="manage-action">Action</label><select id="manage-action"><option value="delete">Delete recordings</option><option value="reassign">Move to another station</option><option value="offload">Move to other storage</option></select></div>
+        <div><label for="manage-station">Station</label><select id="manage-station"></select></div>
+        <div><label for="manage-start">Start (UTC)</label><input id="manage-start" type="datetime-local" step="1" required></div>
+        <div><label for="manage-end">End (UTC)</label><input id="manage-end" type="datetime-local" step="1" required></div>
+        <div id="manage-target-field" hidden><label for="manage-target">Target station</label><select id="manage-target"></select></div>
+        <div id="manage-destination-field" hidden><label for="manage-destination">Storage destination</label><select id="manage-destination"></select></div>
+        <div id="manage-metadata-field" class="wide"><input id="manage-metadata" type="checkbox"><label for="manage-metadata">Also move or delete the track history of this range</label></div>
+        <div id="manage-free-local-field" class="wide" hidden><input id="manage-free-local" type="checkbox"><label for="manage-free-local">Free the local copy after verification</label></div>
+        <div><label for="manage-password">Current password</label><input id="manage-password" type="password" autocomplete="current-password" maxlength="1024"></div>
+        <div class="wide"><button id="manage-preview" type="button">Preview</button> <button id="manage-submit" class="danger" disabled>Start</button></div>
+      </form>
+      <p id="manage-preview-result" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table><caption>Archive management jobs</caption>
+          <thead><tr><th scope="col">Operation</th><th scope="col">Object</th><th scope="col">Status</th><th scope="col">Progress</th><th scope="col">Actions</th></tr></thead>
+          <tbody id="manage-op-rows"></tbody>
+        </table>
+      </div>
+      <details id="audit-details">
+        <summary>Audit log</summary>
+        <div class="table-wrap">
+          <table><caption>Audit log</caption>
+            <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Who</th><th scope="col">Action</th><th scope="col">Object</th><th scope="col">Outcome</th><th scope="col">Details</th></tr></thead>
+            <tbody id="audit-rows"></tbody>
+          </table>
+        </div>
+        <p><button id="audit-more" type="button" hidden>Older entries</button></p>
+      </details>
+    </section>
+    <dialog id="rename-dialog" aria-labelledby="rename-heading">
+      <form id="rename-form" method="dialog">
+        <p id="rename-heading"><strong>Rename</strong></p>
+        <div id="rename-title-field" hidden><label for="rename-title">Title</label><input id="rename-title" maxlength="256"></div>
+        <div id="rename-filename-field" hidden><label for="rename-filename">Download file name</label><input id="rename-filename" maxlength="200"></div>
+        <div id="rename-name-field" hidden><label for="rename-name">Name</label><input id="rename-name" maxlength="200"></div>
+        <div id="rename-slug-field" hidden><label for="rename-slug">Identifier (letters, digits, hyphen)</label><input id="rename-slug" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,100}" spellcheck="false"></div>
+        <p><small id="rename-note"></small></p>
+        <p><button id="rename-ok" value="ok">Save</button> <button id="rename-cancel" value="cancel" formnovalidate>Cancel</button></p>
+      </form>
+    </dialog>
     <dialog id="confirm-dialog" aria-labelledby="confirm-message">
       <form id="confirm-form" method="dialog">
         <p id="confirm-message"></p>

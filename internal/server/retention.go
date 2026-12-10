@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,18 +69,38 @@ type timeRange struct{ start, end time.Time }
 type retentionProtections struct {
 	published map[int64]bool
 	ranges    []timeRange
+	// kinds names why each range is protected: export, transcript or
+	// daily; it is parallel to ranges.
+	kinds []string
+}
+
+// tag labels the ranges added since the last tag with kind.
+func (p *retentionProtections) tag(kind string) {
+	for len(p.kinds) < len(p.ranges) {
+		p.kinds = append(p.kinds, kind)
+	}
+}
+
+// protectedBy says why a segment must be kept: "published" (an
+// Archive.org job or an unfinished private copy), "export", "transcript",
+// "daily", or "" when nothing protects it.
+func (p retentionProtections) protectedBy(c retentionCandidate) string {
+	if p.published[c.id] {
+		return "published"
+	}
+	for i, r := range p.ranges {
+		if c.start.Before(r.end) && c.end.After(r.start) {
+			if i < len(p.kinds) {
+				return p.kinds[i]
+			}
+			return "export"
+		}
+	}
+	return ""
 }
 
 func (p retentionProtections) protects(c retentionCandidate) bool {
-	if p.published[c.id] {
-		return true
-	}
-	for _, r := range p.ranges {
-		if c.start.Before(r.end) && c.end.After(r.start) {
-			return true
-		}
-	}
-	return false
+	return p.protectedBy(c) != ""
 }
 
 func tableExists(ctx context.Context, q rowQuerier, name string) (bool, error) {
@@ -160,6 +181,7 @@ func loadProtections(ctx context.Context, q rowQuerier, stationID int64, now tim
 	if p.ranges, err = scanRanges(rows, p.ranges); err != nil {
 		return p, err
 	}
+	p.tag("export")
 	// Days the daily archive has not rendered yet stay complete until it has.
 	if from, ok, err := dailyProtectFrom(ctx, q, stationID); err != nil {
 		return p, err
@@ -171,6 +193,7 @@ func loadProtections(ctx context.Context, q rowQuerier, stationID int64, now tim
 		return p, err
 	}
 	p.ranges = append(p.ranges, late...)
+	p.tag("daily")
 	transcripts, err := tableExists(ctx, q, "go_transcript_jobs")
 	if err != nil || !transcripts {
 		return p, err
@@ -181,6 +204,7 @@ func loadProtections(ctx context.Context, q rowQuerier, stationID int64, now tim
 		return p, err
 	}
 	p.ranges, err = scanRanges(rows, p.ranges)
+	p.tag("transcript")
 	return p, err
 }
 
@@ -192,7 +216,7 @@ func (s *Server) RetentionPlan(ctx context.Context) ([]StationRetention, error) 
 	}
 	now := s.clock()
 	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,s.name,s.retention_days,p.station_id IS NOT NULL
-		FROM stations s LEFT JOIN go_retention_policies p ON p.station_id=s.id ORDER BY s.id`)
+		FROM stations s LEFT JOIN go_retention_policies p ON p.station_id=s.id WHERE `+stationActive("s.id")+` ORDER BY s.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -230,39 +254,94 @@ func (s *Server) planStation(ctx context.Context, now time.Time, station *Statio
 	if err != nil {
 		return err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT g.id,g.filepath,g.start_time,COALESCE(g.end_time,''),COALESCE(g.size_bytes,0),
-		v.segment_id IS NOT NULL FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
-		WHERE g.station_id=? AND g.status='completed'`, station.StationID)
+	var plan rangePlan
+	err = s.scanCandidates(ctx, s.DB, station.StationID, func(c retentionCandidate) string {
+		if c.end.Before(cutoff) {
+			return "in"
+		}
+		return ""
+	}, protections, &plan)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	station.candidates = plan.Candidates
+	station.Candidates, station.CandidateBytes = plan.Count, plan.Bytes
+	station.Protected, station.ProtectedBytes = plan.Protected, plan.ProtectedBytes
+	station.MissingFiles, station.Skipped = plan.Missing, plan.Skipped
+	station.OldestStart, station.NewestEnd = plan.Oldest, plan.Newest
+	return nil
+}
+
+// rangePlan is what a deletion or move would touch.
+type rangePlan struct {
+	Candidates     []retentionCandidate
+	Count          int
+	Bytes          int64
+	Protected      int
+	ProtectedBytes int64
+	ProtectedBy    map[string]int
+	Partial        int
+	Missing        int
+	Skipped        int
+	Oldest, Newest *time.Time
+}
+
+// scanCandidates reads a station's completed segments. filter returns
+// "in" for a segment to consider, "partial" for one that only partly
+// overlaps the selection (it is counted, never touched), and "" for others.
+// Protected segments and segments whose file is missing are counted and
+// left out.
+func (s *Server) scanCandidates(ctx context.Context, q rowQuerier, stationID int64, filter func(retentionCandidate) string,
+	protections retentionProtections, plan *rangePlan) error {
+	if plan.ProtectedBy == nil {
+		plan.ProtectedBy = map[string]int{"published": 0, "export": 0, "transcript": 0, "daily": 0}
+	}
+	rows, err := q.QueryContext(ctx, `SELECT g.id,g.filepath,g.start_time,COALESCE(g.end_time,''),COALESCE(g.size_bytes,0),
+		v.segment_id IS NOT NULL FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
+		WHERE g.station_id=? AND g.status='completed' ORDER BY g.start_time,g.id`, stationID)
+	if err != nil {
+		return err
+	}
+	var list []retentionCandidate
 	for rows.Next() {
 		var c retentionCandidate
 		var startText, endText string
 		if err := rows.Scan(&c.id, &c.stored, &startText, &endText, &c.size, &c.salvaged); err != nil {
+			rows.Close()
 			return err
 		}
 		var okStart, okEnd bool
 		c.start, okStart = parseStoredTime(startText)
 		c.end, okEnd = parseStoredTime(endText)
 		if !okStart || !okEnd {
-			station.Skipped++
+			plan.Skipped++
 			continue
 		}
-		if !c.end.Before(cutoff) {
+		list = append(list, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, c := range list {
+		switch filter(c) {
+		case "in":
+		case "partial":
+			plan.Partial++
+			continue
+		default:
 			continue
 		}
-		if protections.protects(c) {
-			station.Protected++
-			station.ProtectedBytes += c.size
+		if kind := protections.protectedBy(c); kind != "" {
+			plan.Protected++
+			plan.ProtectedBytes += c.size
+			plan.ProtectedBy[kind]++
 			continue
 		}
 		c.path, err = archive.SafePath(s.Recordings, c.stored)
 		if errors.Is(err, fs.ErrNotExist) {
 			// A segment whose local copy offload removed is still deleted,
 			// with its remote copy tombstoned.
-			if path, ok, offErr := s.offloadRemovedPath(ctx, s.DB, c.id, c.stored); offErr != nil {
+			if path, ok, offErr := s.offloadRemovedPath(ctx, q, c.id, c.stored); offErr != nil {
 				return offErr
 			} else if ok {
 				c.path, err = path, nil
@@ -271,25 +350,25 @@ func (s *Server) planStation(ctx context.Context, now time.Time, station *Statio
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			// A missing file may be an unmounted volume; its row is kept.
-			station.MissingFiles++
+			plan.Missing++
 			continue
 		case err != nil:
-			station.Skipped++
+			plan.Skipped++
 			continue
 		}
-		station.candidates = append(station.candidates, c)
-		station.Candidates++
-		station.CandidateBytes += c.size
-		if station.OldestStart == nil || c.start.Before(*station.OldestStart) {
+		plan.Candidates = append(plan.Candidates, c)
+		plan.Count++
+		plan.Bytes += c.size
+		if plan.Oldest == nil || c.start.Before(*plan.Oldest) {
 			start := c.start
-			station.OldestStart = &start
+			plan.Oldest = &start
 		}
-		if station.NewestEnd == nil || c.end.After(*station.NewestEnd) {
+		if plan.Newest == nil || c.end.After(*plan.Newest) {
 			end := c.end
-			station.NewestEnd = &end
+			plan.Newest = &end
 		}
 	}
-	return rows.Err()
+	return nil
 }
 
 // withinRoot is a lexical check used before removing a recorded path.
@@ -531,6 +610,10 @@ func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
 		}
 		pass.Deleted += deleted
 		pass.FreedBytes += freed
+		if deleted > 0 {
+			s.systemAudit(ctx, "retention.delete", "station", strconv.FormatInt(station.StationID, 10),
+				map[string]any{"deleted": deleted, "freed_bytes": freed})
+		}
 		log.Printf("retention station %d: deleted %d segments, %d bytes, ended before %s",
 			station.StationID, deleted, freed, station.Cutoff.Format(time.RFC3339))
 	}
@@ -580,7 +663,7 @@ func (s *Server) retentionReport(w http.ResponseWriter, r *http.Request) {
 	}
 	var deleted, freed int64
 	if err := s.DB.QueryRowContext(r.Context(), `SELECT count(*),COALESCE(sum(size_bytes),0) FROM go_retention_deletions
-		WHERE file_removed=1`).Scan(&deleted, &freed); err != nil {
+		WHERE file_removed=1 AND reason!='moved'`).Scan(&deleted, &freed); err != nil {
 		failure(w, http.StatusInternalServerError, "The retention log cannot be read")
 		return
 	}

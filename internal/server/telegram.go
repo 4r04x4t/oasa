@@ -41,6 +41,11 @@ type TelegramCommands struct {
 	// offload are configured (/backup, /backups).
 	Backups func() bool
 	Offload func() bool
+	// Manage allows /delete_clip, /delete_day and /delete_range with
+	// /confirm (OASA_TELEGRAM_MANAGE); ArchiveRemoteDelete allows
+	// /delete_day … remote (OASA_ARCHIVE_REMOTE_DELETE).
+	Manage              bool
+	ArchiveRemoteDelete bool
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -71,6 +76,8 @@ var helpLines = []string{
 	"/backups - backups and offload",
 	"/backup - back up the database now (admin)",
 	"/config - configuration export without secrets (admin, private chat)",
+	"/ops - archive management jobs (admin)",
+	"/delete_clip JOB, /delete_day ID DAY [remote], /delete_range ID START END - delete after /confirm (admin, when enabled)",
 }
 
 func (h *TelegramCommands) help() string {
@@ -136,6 +143,8 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.queueBackup(ctx, tx, update)
 	case "backups":
 		return h.backupsReport(ctx, tx)
+	case "ops", "confirm", "cancel_op", "delete_clip", "delete_day", "delete_range":
+		return h.manage(ctx, tx, update)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)
@@ -164,7 +173,7 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		}
 		return telegramText(h.Language, i18n.T(h.Language, "Stations"), lines), nil
 	case "jobs":
-		rows, err := tx.QueryContext(ctx, `SELECT id,status FROM export_jobs ORDER BY created_at DESC LIMIT 10`)
+		rows, err := tx.QueryContext(ctx, `SELECT id,status FROM export_jobs WHERE status!='deleted' ORDER BY created_at DESC LIMIT 10`)
 		if err != nil {
 			return "", err
 		}

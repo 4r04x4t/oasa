@@ -314,7 +314,7 @@ func (s *Server) resetInterruptedTranscripts(ctx context.Context) error {
 
 func (s *Server) processTranscript(ctx context.Context) error {
 	job, err := scanTranscript(s.DB.QueryRowContext(ctx, `SELECT `+transcriptColumns+` FROM go_transcript_jobs
-		WHERE status='pending' ORDER BY created_at LIMIT 1`))
+		WHERE status='pending' AND `+stationActive("go_transcript_jobs.station_id")+` ORDER BY created_at LIMIT 1`))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

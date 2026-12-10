@@ -120,3 +120,8 @@ tr.gap-row td { font-style: italic; color: #4a5568; color: light-dark(#4a5568, #
 .copy-line { display: block; }
 .muted { opacity: 0.8; }
 #destinations-panel .warning { display: inline-block; }
+#rename-dialog { max-width: min(36rem, calc(100vw - 2em)); }
+dialog::backdrop { background: rgba(0, 0, 0, .45); }
+button.danger { background: #a3261b; background: light-dark(#a3261b, #c4473b); color: #fff; border: 1px solid transparent; border-radius: .25rem; }
+button.danger:disabled { opacity: .5; cursor: not-allowed; }
+td.audit-details { font-family: ui-monospace, monospace; font-size: .8em; word-break: break-all; }

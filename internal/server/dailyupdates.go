@@ -160,7 +160,11 @@ func (s *Server) desiredMetadata(ctx context.Context, station int64, day string,
 	if err != nil {
 		return internetarchive.Metadata{}, "", err
 	}
-	m := dailyUploadMetadata(dayTitle(info.station, day), info.description(), day, info.station)
+	title := dayTitle(info.station, day)
+	if override := dayTitleOverride(ctx, s.DB, station, day); override != "" {
+		title = override
+	}
+	m := dailyUploadMetadata(title, info.description(), day, info.station)
 	return m, metadataHash(m), nil
 }
 

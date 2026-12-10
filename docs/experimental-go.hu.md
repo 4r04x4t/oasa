@@ -1708,6 +1708,162 @@ vagy FTP-kiszolgálót nem teszteltünk (csak az utánzatokat és a dokumentált
 AWS aláíráspéldákat); az FTP-listázás nem rekurzív; a GLACIER objektumok
 olvasás előtt visszaállítást igényelnek.
 
+## Az archívum kezelése: átnevezés, törlés, áthelyezés
+
+Az adminok a webes felület **Archívumkezelés** részében, valamint az
+állomás-, részlet- és napi archívum-táblázatok Átnevezés és Törlés gombjaival
+kezelik az archívumot. Minden törlés és minden helyi fájlt felszabadító
+áthelyezés a jelenlegi jelszót kéri (5 hibás próbálkozás után egy percig
+zárolva), és minden változtatás előbb előnézetet mutat. Semmi sem vonható
+vissza; kétség esetén előbb készítsen mentést.
+
+### Mit lehet átnevezni
+
+- **Részletek:** a cím és a letöltési fájlnév. A lemezen lévő fájl neve nem
+  változik (`<exports>/<azonosító>.<kiterjesztés>`); a letöltési név
+  kiterjesztése mindig a részlet valódi kiterjesztése. Az Archive.org-on már
+  közzétett példányok neve marad.
+- **Napi archívum napjai:** a cím. Újrarendereléskor (Újra) megmarad, és az
+  Archive.org-on lévő napnál az elem címe a szokásos leírásfrissítéssel
+  (ugyanazon ütemezett soron, mint a Frissítés) ott is frissül. Üres cím
+  visszaállítja a generált címet. A régi elemazonosítók nem változnak.
+- **Állomások:** a név azonnal; az azonosító (és vele a `recordings/<az>`,
+  `exports/daily/<az>` és `exports/index/<az>` mappanév) feladatként. Az
+  állomás rögzítése rövid időre leáll, és a feladat végén újraindul. Nem
+  módosítható az azonosító az `OASA_STATIONS`-ban megadott állomásoknál (ott
+  módosítsa), foglalt vagy már létező mappájú azonosítóra, és ha az állomás
+  egyes felvételei a mappáján kívül vannak (régi elrendezés). A kiegészítő
+  streamek megtartják azonosítójukat. A csak címeket gyűjtő állomások TXT
+  naplói az állomás mappájában vannak és vele együtt költöznek; az állomás
+  indexe az új néven újraépül.
+
+### Részletek, napok és időszakok törlése
+
+- **Részlet:** törli a fájlt és a megosztási linkjeit. A sor sírkőként
+  (`deleted` állapot) megmarad és rejtett; az Archive.org-on lévő példányok
+  nyilvánosak maradnak. Készülő vagy feltöltés alatt álló részlet nem
+  törölhető.
+- **Nap:** törli a nap helyi fájljait (hang, jegyzetek, metaadatfájlok, TXT
+  címfájlok). Az a nap, amely sehová sem került fel, `deleted` állapotú lesz,
+  és az Újra gomb újra elkészíti a felvételekből; az Archive.org-on vagy
+  privát tárhelyen is meglévő nap megtartja állapotát és példányait.
+  Renderelés vagy feltöltés alatt álló nap nem törölhető.
+- **Egy nap Archive.org-fájljai:** csak `OASA_ARCHIVE_REMOTE_DELETE=true`
+  mellett és a külön megerősítő jelölőnégyzettel. Az OASA minden fájlnév
+  legutóbbi fájlját IA-S3 `DELETE` kéréssel (`x-archive-cascade-delete: 1`)
+  törli, leállítja az elem automatikus frissítését, majd 5 percenként
+  ellenőrzi a nyilvános metaadatokat, amíg a fájlok eltűnnek a listából
+  (legfeljebb 48 óráig, utána a feladat sikertelen és újraindítható). Az
+  Archive.org aszinkron dolgozza fel a törlést; az elem oldala, metaadatai és
+  előzményei megmaradnak. Ezt csak tesztkiszolgálón próbáltuk ki, magán az
+  Archive.org-on nem.
+- **Időszak** (Archívumkezelés → Felvételek törlése): a **teljesen** az
+  időszakba eső szegmenseket törli. A csak részben beleeső szegmensek
+  megmaradnak, így a törölt rész mindkét szélén legfeljebb egy szegmensnyivel
+  rövidebb lehet; az előnézet ezeket részlegesként mutatja. A még szükséges
+  szegmensek pontosan úgy maradnak meg, mint a megőrzésnél (közzétett vagy
+  másolás alatt álló, függő részletek és átiratok, a napi archívumnak még
+  kellő napok), és a hiányzó fájlú sorok is megmaradnak, jelentve. A törlés
+  ugyanazt az összeomlásbiztos utat használja, mint a megőrzés (előbb
+  naplósor, aztán a fájl), `manual` okkal. **Nem** kell hozzá
+  `OASA_RETENTION_DELETE`, az csak az automatikus törlést engedélyezi; itt a
+  jelszó a megerősítés. „A műsorváltozások is…” bejelölésével az időszak
+  címei is törlődnek, és a befejezett napok TXT címnaplói és napi
+  metaadatfájljai újraépülnek. Az időszak UTC-ben adandó meg, legfeljebb
+  366 nap.
+
+### Állomás törlése
+
+Az Állomás → Törlés megmutatja, mi törlődik (felvételek, részletek, napok,
+átiratok, műsorváltozások, közzétett szegmensek, másolatok), és a jelszó
+mellett az állomás azonosítójának újbóli beírását kéri. Kiegészítő
+streamekkel rendelkező állomás csak azokkal együtt törölhető
+(jelölőnégyzet). Az `OASA_STATIONS`-ban megadott és a befejezetlen
+feltöltésű állomások nem törölhetők. A feladat leállítja az állomást,
+megvárja, amíg semmi sem használja a fájljait, törli a részleteit, a
+műveleti naplóba írja Archive.org- és privátmásolat-előzményeit, törli az
+indexsorait, átnevezi, majd eltávolítja a mappáit, végül törli az állomás
+sorát mindennel együtt, ami hozzá tartozik. Az Archive.org-on és a privát
+tárhelyeken lévő példányok nem törlődnek.
+
+### Felvételek áthelyezése másik állomáshoz
+
+Az Archívumkezelés → Áthelyezés másik állomáshoz az időszakba teljesen eső
+szegmenseket a célállomáshoz helyezi (például rossz állomáshoz rögzített
+felvételeket). Minden fájl kemény linkként (vagy ha a fájlrendszer nem tud
+linkelni, fsync-kel másolva) a `recordings/<cél>/moved-<feladat>/<futás>/`
+mappába kerül, a szegmenssor egy tranzakcióban költözik, a régi fájl pedig
+egy `moved` naplósoron át törlődik, így a régi futás könyvtárának
+helyreállítása átugorja. A szegmensazonosítók megmaradnak, így a
+közzétételi és lezárási sorok követik. „A műsorváltozások is…”
+bejelölésével a címek és lefedettségük pontosan az áthelyezett időszakokra
+költöznek. A már archivált napok, részletek és átiratok nem változnak; az
+előnézet felsorolja az elavult napokat, ezeknél használja az Újra gombot.
+
+### Felvételek áthelyezése másik tárhelyre
+
+Beállított szegmens-kiszervezéssel (`OASA_OFFLOAD_DESTINATION`, lásd
+[Biztonsági mentés és távoli tárolás](#biztonsági-mentés-és-távoli-tárolás))
+az Archívumkezelés → Áthelyezés másik tárhelyre egy időszak szegmenseit a
+kiszervezési célra másolja, megvárja minden másolat ellenőrzését, és „A
+helyi példány törlése ellenőrzés után” bejelölésével a kiszervezés
+motorján át törli a helyi fájlokat. A szegmensek az idővonalon maradnak, és
+igény szerint letöltődnek. Az Archive.org nem kiszervezési cél.
+
+### Az adatkönyvtár áthelyezése
+
+Az adatkönyvtár (`OASA_STORAGE`) offline helyezhető át:
+
+1. Állítsa le a szolgáltatást: `systemctl stop oasa` (Docker:
+   `docker compose stop`).
+2. Futtassa az `oasa move-storage /uj/konyvtar` parancsot a szolgáltatás
+   felhasználójaként, ugyanazzal a környezettel (Docker: egyszeri konténer
+   mindkét kötettel). Az összes fájlnak plusz 5%-nak és az adatbázisnak
+   kell hely. Minden fájlt fsync-kel másol, az adatbázisról `VACUUM INTO`
+   pillanatképet készít, átírja az abszolút útvonalakat az új adatbázisban,
+   minden fájlt SHA-256-tal ellenőriz, és lefuttatja a
+   `PRAGMA integrity_check`-et. Megszakadt másolás újrafuttatva folytatódik.
+3. Állítsa be: `OASA_STORAGE=/uj/konyvtar` (például az `oasa.env`-ben),
+   indítsa el a szolgáltatást, és ellenőrizze az archívumot.
+4. Törölje a régi példányt: `oasa delete-old-storage /regi/konyvtar`; a régi
+   útvonalat újra be kell gépelni.
+
+Törlésig a régi könyvtárban `.oasa-moved-to.json` jelölő van, és a
+szolgáltatás nem indul el rajta, így tévedésből sem rögzít a régi
+példányba. Ha a könyvtár régi mentését állítja vissza, ezt a jelölőt kézzel
+törölje. A régi könyvtáron kívüli, régebbi elrendezésű útvonalakat a parancs
+jelzi és változatlanul hagyja.
+
+### Feladatok, összeomlás és a műveleti napló
+
+A törlések és áthelyezések feladatként futnak (Archívumkezelés → feladatok
+táblázata) haladásjelzéssel, a sikerteleneknél Újra, a fájlokat még nem
+módosítóknál Mégse gombbal. Minden feladat rögzíti a befejezett fázist;
+összeomlás vagy újraindítás után onnan folytatódik, és egy lépés
+megismétlése ártalmatlan. Az azonosító módosítása és az állomás törlése
+**karbantartásba** teszi az állomást: rögzítése leáll, és minden háttérfolyamat
+kihagyja, amíg a feladat be nem fejeződik (vagy még a módosítások előtt meg
+nem hiúsul).
+
+A műveleti napló (Archívumkezelés → Műveleti napló, `GET /api/audit`)
+rögzíti, ki kérte és ki erősítette meg az egyes műveleteket és hogyan
+végződtek, valamint a megőrzés, a napi archívum, a mentések ritkítása és a
+privát másolatok törléseit. Jelszót vagy fájltartalmat sosem tartalmaz, és
+sosem törlődik.
+
+### Telegram
+
+`OASA_TELEGRAM_MANAGE=true` mellett a Telegram-adminok használhatják a
+`/delete_clip FELADAT`, `/delete_day AZONOSÍTÓ NAP [remote]` és
+`/delete_range AZONOSÍTÓ KEZDET VÉG` (legfeljebb 7 nap) parancsokat. A parancs
+csak kérést hoz létre és megmutatja, mit törölne; a törlés a
+`/confirm op-tg…` paranccsal vagy a Megerősítés gombbal indul 10 percen
+belül, és csak a kérő admin erősítheti meg ugyanabban a chatben. A
+`/cancel_op` visszavonja a kérést, az `/ops` a legutóbbi feladatokat
+listázza. Állomás törlése, az átnevezések és az áthelyezések csak a webes
+felületen érhetők el. Csoportos chatben a többi tag is látja az
+összefoglalókat.
+
 ## Hibrid előtér és Telegram
 
 A felvétel, SQLite, fájlok és export-/feltöltési sorok mindig tartós,
@@ -1923,3 +2079,8 @@ sincs vészhelyzeti törlés, és a tárhelybecslés nem számol a megőrzés á
 később felszabadított hellyel. A törlés nem vonható vissza; a mentésből
 való visszaállítás az egyetlen visszaút. Archive.org-ra feltöltött példány
 a helyi törléstől függetlenül nyilvános marad.
+
+Az Archívumkezelésből indított kézi törlések ugyanígy, `manual` okkal
+történnek, és beleszámítanak a felszabadított helybe; a másik állomáshoz
+áthelyezett felvételek nem. Lásd:
+[Az archívum kezelése](#az-archívum-kezelése-átnevezés-törlés-áthelyezés).

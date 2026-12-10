@@ -673,6 +673,11 @@ func (s *Server) destinationUploadAction(w http.ResponseWriter, r *http.Request,
 			WHERE id=? AND status IN ('verified','failed','uncertain') AND local_state IN ('kept','removed')`, stamp, c.id)
 		if err == nil {
 			log.Printf("destination copy %s (%s): remote deletion requested by user %d", c.id, c.dest, user.ID)
+			kind, actor := actorOf(user)
+			if auditErr := writeAudit(ctx, s.DB, s.clock(), auditEntry{ActorKind: kind, Actor: actor, Action: "copy.delete_remote",
+				ObjectKind: "copy", ObjectID: c.id, Outcome: "confirmed", Details: map[string]any{"destination": c.dest}}); auditErr != nil {
+				log.Printf("audit log: %v", auditErr)
+			}
 		}
 		changed(result, err, "deleting")
 	case "restore":
@@ -734,7 +739,7 @@ func (s *Server) destinationPass(ctx context.Context) error {
 	}
 	pick := func(where string, args ...any) (copyRow, bool, error) {
 		c, err := scanCopy(s.DB.QueryRowContext(ctx, `SELECT `+copyColumns+` FROM go_destination_uploads WHERE `+where+
-			` AND destination IN (?,?) ORDER BY created_at,id LIMIT 1`, append(args, configured...)...))
+			` AND destination IN (?,?) AND `+stationActive("go_destination_uploads.station_id")+` ORDER BY created_at,id LIMIT 1`, append(args, configured...)...))
 		if errors.Is(err, sql.ErrNoRows) {
 			return c, false, nil
 		}

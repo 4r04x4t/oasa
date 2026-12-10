@@ -8,6 +8,15 @@ import (
 )
 
 func navigationButtons(lang string, update AcceptedUpdate) [][]InlineButton {
+	switch update.Command {
+	case "delete_clip", "delete_day", "delete_range":
+		// The job id is deterministic, so the buttons need no lookup.
+		op := "op-tg" + strconv.FormatInt(update.ID, 10)
+		return [][]InlineButton{{
+			{Text: i18n.T(lang, "Confirm"), Data: "confirm:" + op},
+			{Text: i18n.T(lang, "Cancel"), Data: "cancel_op:" + op},
+		}}
+	}
 	if update.Command == "programmes" {
 		return programmeButtons(lang, update.Argument, time.Now().UTC())
 	}

@@ -1642,6 +1642,152 @@ server was tested during development (only the fakes and the documented AWS
 signature examples); FTP listing is not recursive; GLACIER objects need a
 restore before they can be read.
 
+## Managing the archive: rename, delete, move
+
+Admins manage the archive in the **Archive management** section of the web
+interface and with the Rename and Delete buttons of the station, clip and
+daily archive tables. Every deletion and every move that frees local files
+asks for the current password (5 wrong attempts lock the confirmation for a
+minute), and every change first shows a preview. Nothing here can be undone;
+make a backup first if in doubt.
+
+### What can be renamed
+
+- **Clips:** the title and the download file name. The file on disk keeps
+  its name (`<exports>/<id>.<ext>`); the extension of the download name is
+  always the clip's real one. Copies already published on Archive.org keep
+  their old name.
+- **Daily archive days:** the title. It is kept when the day is rendered
+  again (Retry), and for a day on Archive.org the item title is updated
+  there through the normal description update (the same paced queue as
+  Refresh). An empty title goes back to the generated one. Old item
+  identifiers are not renamed.
+- **Stations:** the name at once; the identifier (and with it the folder
+  name `recordings/<id>`, `exports/daily/<id>` and `exports/index/<id>`) as
+  a job. The station stops recording for a moment and starts again when the
+  job is done. Identifier changes are refused for stations declared in
+  `OASA_STATIONS` (change them there), for an identifier already in use or
+  whose folder exists, and when some recordings of the station are stored
+  outside its folder (older layouts). Extra streams keep their identifiers.
+  The titles-only TXT logs live in the station folder and move with it; the
+  station index is rebuilt under the new name.
+
+### Deleting clips, days and time ranges
+
+- **Clip:** deletes the file and its share links. The row stays as a
+  tombstone (status `deleted`) and is hidden; copies already on Archive.org
+  stay public. Clips being made or being uploaded are refused.
+- **Day:** deletes the day's local files (audio, notes, metadata files,
+  TXT title files). A day that was never uploaded anywhere becomes
+  `deleted` and Retry renders it again from the recordings; a day with
+  copies on Archive.org or in private storage keeps its status and its
+  copies. Days being rendered or uploaded are refused.
+- **Archive.org files of a day:** only with `OASA_ARCHIVE_REMOTE_DELETE=true`
+  and the extra confirmation checkbox. OASA deletes the latest file of every
+  name with IA-S3 `DELETE` (`x-archive-cascade-delete: 1`), stops automatic
+  updates of the item and then checks the public metadata every 5 minutes
+  until the files are no longer listed (at most 48 hours, then the job fails
+  and can be retried). Archive.org processes deletions asynchronously; the
+  item page, its metadata and its history stay. This was tested only
+  against a fake server, not against Archive.org itself.
+- **Time range** (Archive management → Delete recordings): deletes the
+  segments that lie **fully** inside the range. Segments only partly inside
+  are kept, so the deleted span can be up to one segment shorter at each
+  edge; the preview shows them as partial. Segments still needed are kept
+  exactly as retention keeps them (published or being copied, pending
+  clips and transcripts, days the daily archive still needs), and rows whose
+  file is missing are kept and reported. Deletion uses the same crash-safe
+  path as retention (log row first, then the file) with the reason
+  `manual`. It does **not** need `OASA_RETENTION_DELETE`, which only gates
+  automatic deletion; the password is the confirmation. With "Also delete
+  the track history", the titles of the range are deleted too and the TXT
+  title logs and day metadata files of the finished days are rebuilt.
+  Ranges are entered in UTC and may be at most 366 days long.
+
+### Deleting a station
+
+Station → Delete shows what will be removed (recordings, clips, days,
+transcripts, track history, published segments, copies) and needs the
+password plus the station identifier typed again. A station with extra
+streams can be deleted only together with them (checkbox). Stations
+declared in `OASA_STATIONS` and stations with unfinished uploads are
+refused. The job stops the station, waits until nothing uses its files,
+deletes its clips, records its Archive.org and private copy history in the
+audit log, deletes its index rows, renames and then removes its folders, and
+finally deletes the station row with everything that belongs to it. Copies
+on Archive.org and in private storage are not deleted.
+
+### Moving recordings to another station
+
+Archive management → Move to another station moves the segments fully inside
+a range to the target station (for example recordings made with the wrong
+station). Each file is hard-linked (or, when the file system cannot link,
+copied with fsync) into `recordings/<target>/moved-<job>/<run>/`, the
+segment row moves in one transaction and the old file is removed through a
+`moved` log row, so recovery of the old run directory skips it. Segment
+IDs are kept, so publication and finalization rows follow. With "Also move
+the track history", the titles and their coverage move for exactly the moved
+time spans. Already archived days, clips and transcripts are not changed;
+the preview lists the days that are now out of date, use Retry on them.
+
+### Moving recordings to other storage
+
+With segment offload configured (`OASA_OFFLOAD_DESTINATION`, see
+[Backups and offload](#backups-and-offload)), Archive management → Move to
+other storage copies the segments of a range to the offload destination,
+waits until every copy is verified and, with "Free the local copy after
+verification", removes the local files through the offload engine. The
+segments stay on the timeline and are downloaded on demand. Archive.org is
+not an offload target.
+
+### Moving the data directory
+
+The data directory (`OASA_STORAGE`) is moved offline:
+
+1. Stop the service: `systemctl stop oasa` (Docker: `docker compose stop`).
+2. Run `oasa move-storage /new/dir` as the service user with the same
+   environment (Docker: a one-off container with both volumes mounted). It
+   needs free space for all files plus 5% and the database. It copies every
+   file with fsync, snapshots the database with `VACUUM INTO`, rewrites the
+   absolute paths in the new database, checks every file by SHA-256 and runs
+   `PRAGMA integrity_check`. An interrupted copy resumes when run again.
+3. Set `OASA_STORAGE=/new/dir` (for example in `oasa.env`), start the
+   service and check the archive.
+4. Delete the old copy with `oasa delete-old-storage /old/dir`; it asks for
+   the old path to be typed again.
+
+Until it is deleted, the old directory has a `.oasa-moved-to.json` marker and
+the service refuses to start on it, so it never records into the old copy by
+mistake. If you restore an old backup of the directory, delete that marker by
+hand. Paths of older layouts outside the old directory are reported and left
+unchanged.
+
+### Jobs, crashes and the audit log
+
+Deletions and moves run as jobs (Archive management → jobs table) with
+progress, Retry for failed jobs and Cancel for jobs that have not started
+changing files. Each job records the phase it finished; after a crash or
+restart it continues from there, and repeating a step is harmless. Renaming
+an identifier and deleting a station put the station in **maintenance**:
+its recording stops and every background worker skips it until the job is
+done (or fails before changing anything).
+
+The audit log (Archive management → Audit log, `GET /api/audit`) records who
+asked for and confirmed each action and how it ended, plus automatic
+deletions by retention, the daily archive, backup pruning and private copy
+deletions. It never contains passwords or file contents and is never pruned.
+
+### Telegram
+
+With `OASA_TELEGRAM_MANAGE=true`, Telegram admins can use `/delete_clip JOB`,
+`/delete_day ID DAY [remote]` and `/delete_range ID START END` (at most
+7 days). Each command only creates a request and shows what it would delete;
+it runs after `/confirm op-tg…` or the Confirm button within 10 minutes, and
+only the admin who asked, in the same chat, can confirm it. `/cancel_op`
+cancels a request and `/ops` lists the latest jobs. Station deletion,
+renames and moves are only available in the web interface. In group chats
+other members see the summaries.
+
 ## Hybrid frontend and Telegram
 
 Recording, SQLite, files and the export/upload queues always belong on a
@@ -1857,3 +2003,8 @@ no emergency deletion even when storage is low, and the storage estimate does
 not account for space that retention will free later. Deletion cannot be
 undone; restoring from backup is the only way back. A copy uploaded to
 Archive.org stays public regardless of local deletion.
+
+Manual deletions from Archive management are made the same way, with the
+reason `manual`, and count in the freed-space total; recordings moved to
+another station do not count. See
+[Managing the archive](#managing-the-archive-rename-delete-move).

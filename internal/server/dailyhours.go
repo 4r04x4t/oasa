@@ -69,7 +69,7 @@ func (s *Server) scheduleHours(ctx context.Context) error {
 func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,d.day FROM go_daily_archive_days d
 		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1 AND r.period='hour'
-		WHERE d.status='hourly' ORDER BY d.day,d.station_id LIMIT 50`)
+		WHERE d.status='hourly' AND `+stationActive("d.station_id")+` ORDER BY d.day,d.station_id LIMIT 50`)
 	if err != nil {
 		return false, err
 	}
@@ -131,6 +131,13 @@ func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// dayTitleOverride is the title an admin set for a day, or "".
+func dayTitleOverride(ctx context.Context, q rowQuerier, station int64, day string) string {
+	var title string
+	_ = q.QueryRowContext(ctx, `SELECT title_override FROM go_daily_archive_days WHERE station_id=? AND day=?`, station, day).Scan(&title)
+	return title
 }
 
 // dayTitle is the item title of a day, at most 200 characters.

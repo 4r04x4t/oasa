@@ -192,7 +192,7 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT e.id,e.station_id,COALESCE(e.title,''),e.start_time,e.end_time,COALESCE(e.format,''),
 		COALESCE(e.bitrate,''),COALESCE(o.channels,'keep'),COALESCE(o.sample_rate,0),COALESCE(e.output_path,''),
 		COALESCE(e.output_filename,''),COALESCE(e.file_size,0),e.status,COALESCE(e.error_msg,''),e.created_at
-		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id ORDER BY e.created_at DESC LIMIT 100`)
+		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id WHERE e.status!='deleted' ORDER BY e.created_at DESC LIMIT 100`)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
@@ -307,7 +307,7 @@ func (s *Server) processNextExport(ctx context.Context) error {
 	err := s.DB.QueryRowContext(ctx, `SELECT e.id,e.station_id,e.start_time,e.end_time,COALESCE(e.format,''),COALESCE(e.bitrate,''),
 		COALESCE(o.channels,'keep'),COALESCE(o.sample_rate,0),COALESCE(o.source_extension,''),COALESCE(e.output_path,'')
 		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id
-		WHERE e.id LIKE 'go-%' AND e.status='pending' ORDER BY e.created_at,e.id LIMIT 1`).Scan(&id, &stationID, &startText, &endText,
+		WHERE e.id LIKE 'go-%' AND e.status='pending' AND `+stationActive("e.station_id")+` ORDER BY e.created_at,e.id LIMIT 1`).Scan(&id, &stationID, &startText, &endText,
 		&format, &bitrate, &channels, &sampleRate, &sourceExtension, &path)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

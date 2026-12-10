@@ -23,7 +23,9 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		s.segment_minutes,s.auto_start,COALESCE(s.description,''),COALESCE(s.retention_days,30),COALESCE(p.profile,'legacy'),COALESCE(i.error,''),
 		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,''),
 		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(o.location,''),COALESCE(o.country,''),o.latitude,o.longitude,
-		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]') FROM stations s
+		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]'),
+		COALESCE(m.op_id,''),COALESCE(mo.phase,'') FROM stations s
+		LEFT JOIN go_station_maintenance m ON m.station_id=s.id LEFT JOIN go_manage_ops mo ON mo.id=m.op_id
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
 		LEFT JOIN go_station_sources src ON src.station_id=s.id
 		LEFT JOIN go_retention_policies rp ON rp.station_id=s.id LEFT JOIN go_station_streams l ON l.station_id=s.id
@@ -45,9 +47,10 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		var streamLabel, userAgent, zone, place, country string
 		var latitude, longitude sql.NullFloat64
 		var capture, logFormat, order, ignore string
+		var maintenanceOp, maintenancePhase string
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
 			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel, &userAgent,
-			&zone, &place, &country, &latitude, &longitude, &capture, &logFormat, &order, &ignore); err != nil {
+			&zone, &place, &country, &latitude, &longitude, &capture, &logFormat, &order, &ignore, &maintenanceOp, &maintenancePhase); err != nil {
 			failure(w, http.StatusInternalServerError, "The stations cannot be read")
 			return
 		}
@@ -78,7 +81,12 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 			"parent_id": parentID, "stream_label": streamLabel, "declared": s.DeclaredSlugs[slug],
 			"timezone": displayZoneName(zone), "location": locationJSON(place, country, latitude, longitude),
 			"capture": capture, "metadata_log": logFormat, "title_order": order, "title_ignore": parseIgnoreList(ignore),
-			"is_running": state != "stopped" && state != "failed" && state != "unavailable", "metadata_source": metadataSource}
+			"is_running": state != "stopped" && state != "failed" && state != "unavailable", "metadata_source": metadataSource,
+			"maintenance_op": nil}
+		if maintenanceOp != "" {
+			station["maintenance_op"] = maintenanceOp
+			station["maintenance_phase"] = maintenancePhase
+		}
 		// Some providers issue User-Agents that act as access tokens, and
 		// only admins can change the value, so only admins see it.
 		if user.Role == "admin" {

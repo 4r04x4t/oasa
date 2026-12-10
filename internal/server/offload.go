@@ -348,6 +348,7 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 		LEFT JOIN go_finalized_segments f ON f.segment_id=g.id LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
 		LEFT JOIN go_segment_offloads o ON o.segment_id=g.id
 		WHERE g.status='completed' AND o.segment_id IS NULL AND (f.segment_id IS NOT NULL OR v.segment_id IS NOT NULL) AND g.id>?
+		AND `+stationActive("g.station_id")+`
 		ORDER BY g.id LIMIT ?`, lower, limit+len(s.offloadMem().skip))
 	if err != nil {
 		return err
@@ -464,7 +465,7 @@ func (s *Server) uploadPending(ctx context.Context, batch int) error {
 		COALESCE(f.size_bytes,-1),COALESCE(f.mtime_ns,0),v.segment_id IS NOT NULL
 		FROM go_segment_offloads o JOIN segments g ON g.id=o.segment_id
 		LEFT JOIN go_finalized_segments f ON f.segment_id=g.id LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
-		WHERE o.status='pending' AND (o.next_attempt_at='' OR o.next_attempt_at<=?)
+		WHERE o.status='pending' AND (o.next_attempt_at='' OR o.next_attempt_at<=?) AND `+stationActive("g.station_id")+`
 		ORDER BY o.next_attempt_at,o.segment_id LIMIT ?`, stamp(s.clock()), batch)
 	if err != nil {
 		return err

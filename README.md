@@ -87,6 +87,10 @@ systems or architectures has not been verified.
   at startup, live segment offload with optional local deletion, and a
   configuration export and import. Details:
   [backups and offload](docs/experimental-go.md#backups-and-offload).
+- Archive management: rename, delete (password-confirmed, crash-safe) and
+  move clips, daily archives, time ranges and stations; offline
+  data-directory move; audit log. Details:
+  [managing the archive](docs/experimental-go.md#managing-the-archive-rename-delete-move).
 - Expiring, revocable local shares and separately approved, **public**
   Archive.org upload, with processing status tracked separately from
   acceptance.

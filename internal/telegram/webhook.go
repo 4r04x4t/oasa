@@ -225,8 +225,30 @@ func parseCommand(text, botName string) (string, string, bool) {
 	switch name {
 	case "start":
 		return "help", "", len(fields) == 1
-	case "help", "stations", "jobs", "backup", "backups", "config":
+	case "help", "stations", "jobs", "backup", "backups", "config", "ops":
 		return name, "", len(fields) == 1
+	case "delete_clip":
+		return name, argument, len(fields) == 2 && shareIDPattern.MatchString(argument)
+	case "delete_day":
+		// /delete_day ID YYYY-MM-DD [remote]; the argument is
+		// "ID:YYYY-MM-DD[:remote]".
+		if len(fields) != 3 && len(fields) != 4 || len(fields) == 4 && fields[3] != "remote" {
+			return "", "", false
+		}
+		_, day, ok := ParseStationDay(fields[1] + ":" + fields[2])
+		return name, strings.Join(fields[1:], ":"), ok && day != ""
+	case "delete_range":
+		// /delete_range ID START END, at most 7 days.
+		if len(fields) != 4 {
+			return "", "", false
+		}
+		id, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] || !ValidTimeRange(fields[2], fields[3], 7*24*time.Hour) {
+			return "", "", false
+		}
+		return name, strings.Join(fields[1:], " "), true
+	case "confirm", "cancel_op":
+		return name, argument, len(fields) == 2 && OpIDPattern.MatchString(argument)
 	case "clip", "clip_mp3", "clip_opus", "clip_flac", "clip_copy":
 		// The format is part of the command name because a command has at
 		// most 4 fields; /clip_FORMAT becomes "clip" with the format as the
@@ -399,6 +421,10 @@ func ValidTimeRange(a, b string, max time.Duration) bool {
 
 var shareIDPattern = regexp.MustCompile(`^go-[A-Za-z0-9_-]{1,97}$`)
 
+// OpIDPattern is an archive management job id: op-tg<update id> for jobs
+// requested in Telegram, op-<24 characters> otherwise.
+var OpIDPattern = regexp.MustCompile(`^op-(tg[0-9]{1,19}|[A-Za-z0-9_-]{24})$`)
+
 var transcriptIDPattern = regexp.MustCompile(`^tr-[A-Za-z0-9_-]{24}$`)
 
 // safeExportIDPattern is the clip ID accepted by /get.
@@ -410,7 +436,8 @@ var callbackExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,56}$`)
 
 // adminCommands are the commands only admins may use.
 var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true,
-	"programme_clip": true, "send": true, "refresh": true, "backup": true, "config": true}
+	"programme_clip": true, "send": true, "refresh": true, "backup": true, "config": true,
+	"delete_clip": true, "delete_day": true, "delete_range": true, "confirm": true, "cancel_op": true, "ops": true}
 
 // adminOnly reports whether command needs an admin. /get is admin-only
 // unless the downloads policy is "users"; /day is open to every allowed
@@ -563,6 +590,8 @@ func parseCallback(data string) (string, string, bool) {
 	case "now", "start", "stop":
 		id, err := strconv.ParseInt(argument, 10, 64)
 		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument
+	case "confirm", "cancel_op":
+		return name, argument, OpIDPattern.MatchString(argument)
 	default:
 		return "", "", false
 	}
