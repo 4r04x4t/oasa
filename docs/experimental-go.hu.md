@@ -97,6 +97,46 @@ Az állomások beállításai szerkeszthetők, az állandó azonosítójuk nem; 
 futó felvétel a következő indításakor veszi át a módosításokat.
 Ne használjon élő adattárat próbához.
 
+### Fejlesztői ellenőrzés
+
+A [Go gate](../.github/workflows/gate.yml) pull requesteknél és a `main`
+ágra küldött pushoknál fut Ubuntu 24.04-en, stabil Go-val, CGO-val,
+C fordítóval, FFmpeg/ffprobe-bal és Node.js-szel. A Go-modulok és a fordítás
+eredményei a `go.sum` alapján gyorsítótárazódnak. Az azonos ref korábbi
+futását az új megszakítja. Tesztparancsonként 45 perc, a teljes feladatra
+180 perc az időkorlát.
+
+Ugyanez helyben, a tároló gyökeréből, a fenti eszközök telepítése után:
+
+```sh
+set -eu
+export CGO_ENABLED=1
+export TMPDIR="$PWD/.tmp"
+mkdir -p "$TMPDIR"
+files=$(gofmt -l ./cmd ./internal)
+if [ -n "$files" ]; then
+  printf '%s\n' "$files"
+  exit 1
+fi
+go build ./...
+go vet ./...
+go test -timeout 45m ./...
+go test -timeout 45m -tags sqlite_fts5 ./internal/server/...
+go build -tags sqlite_fts5 ./...
+for f in internal/server/web/*.js; do
+  node --check "$f"
+done
+go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./internal/telegram/...
+```
+
+A tesztek ideiglenes adattárakat és helyi mintákat használnak, nem élő
+archívumot. Az `OASA_TEST_S3_ENDPOINT`, `OASA_TEST_FTP_URL`,
+`OASA_BROWSER_TEST` és `OASA_UPDATE_GOLDEN` maradjon beállítatlan: a valódi
+szolgáltatások tesztjei, az opcionális böngészős ellenőrzés és a
+referenciafájlok frissítése nem része a CI-nak. Hitelesítő adatok és felhős
+szolgáltatások nem szükségesek. A tesztkimenet nincs szűrve, így a hibakód
+és a hiba részletei megmaradnak. A `.tmp` eldobható helyi tesztfájlokat tárol.
+
 ### Nyelv
 
 A webes felület, a Telegram-bot és az üzemeltetői riasztások alapértelmezett

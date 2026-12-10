@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- GitHub Actions Go gate for pull requests and pushes to `main`, with
+  stable Go, FFmpeg, CGO and Node.js, a `go.sum`-keyed cache, formatting,
+  build/vet, full tests, FTS5 tests/build, JavaScript syntax checks and
+  targeted race tests. Test commands have a 45-minute timeout; superseded
+  runs are cancelled. The English and Hungarian operations guides document
+  the same local gate.
 - `OASA_ARCHIVE_MIN_KBPS` (default 200 kbit/s, 8 to 1,000,000; Settings →
   Archive.org): the slowest upload speed the Archive.org upload deadline
   assumes. One upload may take 6 hours, or longer when the file would need

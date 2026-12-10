@@ -92,6 +92,44 @@ Station settings can be edited, but their permanent ID cannot; a running
 recording picks up the changes the next time it starts.
 Do not use a live data store for trials.
 
+### Development gate
+
+The [Go gate](../.github/workflows/gate.yml) runs on pull requests and pushes
+to `main`, on Ubuntu 24.04 with stable Go, CGO, a C compiler, FFmpeg/ffprobe
+and Node.js. Go modules and build outputs are cached using `go.sum`.
+Superseded runs on the same ref are cancelled. Each test command has a
+45-minute timeout; the whole job has a 180-minute limit.
+
+Run the same gate locally from the repository root with these tools installed:
+
+```sh
+set -eu
+export CGO_ENABLED=1
+export TMPDIR="$PWD/.tmp"
+mkdir -p "$TMPDIR"
+files=$(gofmt -l ./cmd ./internal)
+if [ -n "$files" ]; then
+  printf '%s\n' "$files"
+  exit 1
+fi
+go build ./...
+go vet ./...
+go test -timeout 45m ./...
+go test -timeout 45m -tags sqlite_fts5 ./internal/server/...
+go build -tags sqlite_fts5 ./...
+for f in internal/server/web/*.js; do
+  node --check "$f"
+done
+go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./internal/telegram/...
+```
+
+Tests use temporary stores and local fixtures, not a live archive. Leave
+`OASA_TEST_S3_ENDPOINT`, `OASA_TEST_FTP_URL`, `OASA_BROWSER_TEST` and
+`OASA_UPDATE_GOLDEN` unset: real-service tests, the optional browser check and
+golden-file updates are not part of CI. No credentials or cloud services
+are required. Test output is not filtered, so failures retain their exit
+status and diagnostics. `.tmp` contains disposable local test files.
+
 ### Language
 
 English is the default language of the web interface, the Telegram bot and
