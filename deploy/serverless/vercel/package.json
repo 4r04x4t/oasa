@@ -1,0 +1,5 @@
+{
+  "name": "oasa-telegram-relay",
+  "type": "module",
+  "private": true
+}

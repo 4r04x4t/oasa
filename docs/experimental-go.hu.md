@@ -108,6 +108,53 @@ megjelenítéskor), és a szervernapló is angol marad. A korábban mentett
 adatok megtartják eredeti nyelvüket: például egy korábbi verzió által
 tárolt hibaüzenet magyar marad.
 
+### Beállítások oldal
+
+Az adminok minden futásidejű beállítást a **Beállítások → Összes beállítás**
+alatt találnak, csoportosítva, a forrásukkal együtt: itt mentve,
+környezetből vagy alapértelmezés. Az itt mentett érték felülírja a környezetet
+(`oasa.env`); az „Alapértelmezés” vagy „Környezeti érték” törli a mentett
+értéket. Mentéskor a teljes beállítást ugyanazokkal a szabályokkal
+ellenőrizzük, mint induláskor; az **Alkalmazás** ezután folyamaton belül
+újraindítja a workert (a felvételek néhány másodpercre megállnak, majd
+folytatódnak; a bejelentkezés megmarad). Ha a mentett értékekkel az indulás
+valaha sikertelen, a worker csak a környezettel indul, és az oldal megmutatja
+az okát.
+
+- A 🔒 jelű beállításokhoz (figyelési cím, biztonságos sütik,
+  programútvonalak, törlés, privát hálózati stream-keresés, külső átírás,
+  minden hitelesítő adat és a Telegram hozzáférési listák) a jelenlegi jelszó
+  kell.
+- A titkok (bot token, Archive.org kulcsok, API kulcsok, közös titkok) csak
+  írhatók: az oldal csak azt mutatja, be vannak-e állítva. A mentett értékek,
+  a titkokat is beleértve, az adatkönyvtár adatbázisában vannak; ennek
+  megfelelően védje azt és a mentéseit.
+- Az `OASA_STORAGE`, az első adminisztrátor és az `OASA_LOCKED_SETTINGS` csak
+  a környezetből jön. Az `OASA_LOCKED_SETTINGS` (vesszővel elválasztott
+  kulcsok) a környezethez köti a megadott beállításokat, pl. felügyelt
+  telepítésekben.
+
+### Telegram: polling, webhook vagy serverless
+
+Az `OASA_TELEGRAM_MODE=polling` mellett a worker maga kéri le a frissítéseket
+(`getUpdates`): nem kell nyilvános cím, reverse proxy vagy webhook, és egy
+frissítést csak a sorba kerülése után igazolunk a Telegramnak. `webhook`
+módban (alapértelmezés, mint eddig) a Telegram az
+`OASA_TELEGRAM_WEBHOOK_URL` vagy az `OASA_PUBLIC_URL` + `/telegram/webhook`
+címet hívja, ami lehet ez a szerver reverse proxy mögött, a hibrid előtér vagy
+egy serverless továbbító ([deploy/serverless](../deploy/serverless/README.md):
+Cloudflare Workers, Vercel, Netlify, AWS Lambda, DigitalOcean Functions,
+Google Cloud és Telegram Serverless). A Beállítások → Telegram rész mutatja a
+bot és a webhook állapotát, regisztrálja a webhookot és tesztriasztást küld.
+
+### Felhős konténerek
+
+A [deploy/cloud](../deploy/cloud/README.md) leírja az OASA futtatását Google
+Cloud Runon vagy DigitalOcean App Platformon a `Dockerfile.cloud` képpel: egy
+mindig futó példány, Telegram-központú beállítás környezeti attribútumokkal,
+`OASA_STATIONS`-ben megadott állomások, valamint költséghatékony, Archive.org
+alapú archiválás tartós tárhely nélküli konténerekhez.
+
 ## Meglévő adatok és visszaállítás
 
 A migráció előtt állítsa le a régi kiszolgálót **és minden felvevőjét**, majd

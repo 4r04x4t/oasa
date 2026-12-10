@@ -40,3 +40,14 @@ func TestLookupPrecedence(t *testing.T) {
 		t.Fatal("line breaks accepted")
 	}
 }
+
+func TestLockedSettings(t *testing.T) {
+	env := map[string]string{"OASA_LOCKED_SETTINGS": "OASA_LISTEN, OASA_BACKEND_SECRET", "OASA_LISTEN": "127.0.0.1:8000"}
+	get := Lookup(map[string]string{"OASA_LISTEN": "127.0.0.1:9999", "OASA_LANGUAGE": "hu"}, func(key string) string { return env[key] })
+	if get("OASA_LISTEN") != "127.0.0.1:8000" || get("OASA_LANGUAGE") != "hu" {
+		t.Fatal("locked settings must come from the environment only")
+	}
+	if !Locked(func(key string) string { return env[key] }, "OASA_BACKEND_SECRET") || Locked(func(key string) string { return env[key] }, "OASA_LANGUAGE") {
+		t.Fatal("lock list")
+	}
+}

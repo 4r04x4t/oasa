@@ -102,6 +102,49 @@ English (the web interface translates them for display), and server logs stay
 English. Old records keep the language they were written in: for example, an
 error message stored by an earlier version stays Hungarian.
 
+### Settings page
+
+Admins find every runtime setting under **Settings → All settings**, grouped,
+with its source: saved here, from the environment, or the default. A value
+saved here overrides the environment (`oasa.env`); "Use default" or "Use
+environment" removes the saved value. Saving checks the whole configuration
+with the same rules as startup; **Apply** then restarts the worker
+in-process (recordings pause for a few seconds and resume; you stay logged
+in). If saved values ever fail at startup, the worker starts with the
+environment alone and the page shows why.
+
+- Settings marked 🔒 (listen address, secure cookies, program paths,
+  deletion, private-network stream finding, external transcription, all
+  credentials and Telegram access lists) need your current password.
+- Secrets (bot token, Archive.org keys, API keys, shared secrets) are
+  write-only: the page shows whether they are set, never their value.
+  Saved values, including secrets, are stored in the database in the data
+  directory; protect it and its backups accordingly.
+- `OASA_STORAGE`, the first administrator and `OASA_LOCKED_SETTINGS` come
+  from the environment only. `OASA_LOCKED_SETTINGS` (comma-separated keys)
+  pins settings to the environment, e.g. in managed deployments.
+
+### Telegram: polling, webhook or serverless
+
+`OASA_TELEGRAM_MODE=polling` makes the worker fetch updates itself
+(`getUpdates`): no public address, reverse proxy or webhook is needed, and
+an update is confirmed to Telegram only after it was queued. With `webhook`
+(default, as before) Telegram calls `OASA_TELEGRAM_WEBHOOK_URL` or
+`OASA_PUBLIC_URL` + `/telegram/webhook`, which can be this server behind a
+reverse proxy, the hybrid frontend or a serverless relay
+([deploy/serverless](../deploy/serverless/README.md): Cloudflare Workers,
+Vercel, Netlify, AWS Lambda, DigitalOcean Functions, Google Cloud and
+Telegram Serverless). Settings → Telegram shows the bot and webhook status,
+registers the webhook and sends a test alert.
+
+### Cloud containers
+
+[deploy/cloud](../deploy/cloud/README.md) describes running OASA on Google
+Cloud Run or DigitalOcean App Platform with `Dockerfile.cloud`: one
+always-on instance, Telegram-first configuration through environment
+attributes, stations declared in `OASA_STATIONS`, and cost-effective,
+Archive.org-first archiving for containers without lasting storage.
+
 ## Existing data and restore
 
 Before migrating, stop the old server **and all of its recorders**, then

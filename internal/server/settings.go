@@ -79,6 +79,7 @@ type settingView struct {
 	IsSet       bool   `json:"is_set"`
 	Source      string `json:"source"`
 	Environment bool   `json:"environment_set"`
+	Locked      bool   `json:"locked"`
 }
 
 func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request, user User) {
@@ -96,7 +97,8 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request, user User)
 	views := make([]settingView, 0, len(settings.Definitions))
 	for _, d := range settings.Definitions {
 		value := get(d.Key)
-		view := settingView{Definition: d, IsSet: value != "", Source: settings.Source(saved, env, d.Key), Environment: env(d.Key) != ""}
+		view := settingView{Definition: d, IsSet: value != "", Source: settings.Source(saved, env, d.Key), Environment: env(d.Key) != "",
+			Locked: settings.Locked(env, d.Key)}
 		if d.Kind != settings.Secret {
 			view.Value = value
 		}
@@ -139,14 +141,14 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, user User)
 	for key, value := range request.Values {
 		d, ok := settings.Find(key)
 		cleaned, valid := settings.Clean(value)
-		if !ok || d.Bootstrap || !valid {
+		if !ok || d.Bootstrap || settings.Locked(env, key) || !valid {
 			failure(w, http.StatusBadRequest, "Invalid settings")
 			return
 		}
 		next[key] = cleaned
 	}
 	for _, key := range request.Reset {
-		if d, ok := settings.Find(key); !ok || d.Bootstrap {
+		if d, ok := settings.Find(key); !ok || d.Bootstrap || settings.Locked(env, key) {
 			failure(w, http.StatusBadRequest, "Invalid settings")
 			return
 		}

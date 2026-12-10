@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Settings page: every runtime setting can be viewed and changed in the web
+  interface (admins), grouped, with its source. Saved values override the
+  environment; secrets are write-only; protected settings need the current
+  password; saves are validated like startup; Apply restarts the worker
+  in-process and keeps sessions; invalid saved values fall back to the
+  environment. `OASA_LOCKED_SETTINGS` pins settings to the environment.
+- Telegram long polling (`OASA_TELEGRAM_MODE=polling`): the bot works
+  without any public address. Settings → Telegram shows the bot and webhook
+  status, registers the webhook (`OASA_TELEGRAM_WEBHOOK_URL`) and sends a
+  test alert.
+- Serverless Telegram webhook relays in `deploy/serverless` for Cloudflare
+  Workers, Vercel, Netlify, AWS Lambda, DigitalOcean Functions, Google Cloud
+  and Telegram Serverless (the latter untested on Telegram's platform),
+  built with `build.sh` and tested against the real worker endpoint.
+- Cloud containers: `Dockerfile.cloud` runs worker and frontend in one
+  container for Google Cloud Run and DigitalOcean App Platform
+  (`deploy/cloud`), with Telegram-first configuration and stations declared
+  in `OASA_STATIONS` (created or updated at every start, with daily
+  Archive.org archiving) for containers without lasting storage.
+- Daily archive format `auto` (default): the recorded codec unchanged when
+  possible, otherwise FLAC; and an option to delete a day's recordings once
+  its Archive.org upload is verified (needs `OASA_RETENTION_DELETE`).
 - `install.sh` installs OASA on Linux as a hardened systemd service: it
   checks FFmpeg, Go and a C compiler (optionally installing them with
   `--install-deps`), builds the binary, creates the `oasa` user, data and
@@ -170,6 +192,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The frontend and its Telegram relay accept plain HTTP to the worker only
+  on a loopback address (same host or container); otherwise HTTPS as before.
+- Telegram bot ID lists and secrets are validated with the other settings,
+  so a bad combination is refused when saved instead of at startup.
 - Copying the stream unchanged is presented as the default: it is the first
   profile in the web interface, labelled bit-identical, and the station form's
   "Copy original" mode says so. New stations already copied by default.

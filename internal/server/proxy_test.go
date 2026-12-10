@@ -81,3 +81,15 @@ func TestFrontendProxyKeepsWorkerAuthenticationAndSessions(t *testing.T) {
 		t.Fatal("plaintext backend accepted")
 	}
 }
+
+func TestFrontendAcceptsPlainHTTPOnlyOnLoopback(t *testing.T) {
+	secret := strings.Repeat("s", 40)
+	for endpoint, ok := range map[string]bool{
+		"https://worker.example": true, "http://127.0.0.1:8000": true, "http://localhost:8000": true, "http://[::1]:8000": true,
+		"http://worker.example": false, "http://10.0.0.5:8000": false, "ftp://127.0.0.1": false,
+	} {
+		if _, err := NewFrontendProxy(endpoint, secret); (err == nil) != ok {
+			t.Errorf("%s: accepted=%v", endpoint, err == nil)
+		}
+	}
+}

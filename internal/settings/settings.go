@@ -42,6 +42,8 @@ type Definition struct {
 var Definitions = []Definition{
 	{Key: "OASA_STORAGE", Group: "General", Label: "Data directory", Kind: Text, Bootstrap: true,
 		Help: "Recordings, exports and the database (which also stores these settings). Set only in the environment."},
+	{Key: "OASA_LOCKED_SETTINGS", Group: "General", Label: "Settings locked to the environment", Kind: Text, Bootstrap: true,
+		Help: "Comma-separated settings that always come from the environment and cannot be changed here (the cloud image locks its own wiring)."},
 	{Key: "OASA_LISTEN", Group: "General", Label: "Listen address", Kind: Text, Default: "127.0.0.1:8000", Sensitive: true,
 		Help: "Loopback address and port of the web interface. After applying, the interface moves to the new address."},
 	{Key: "OASA_LANGUAGE", Group: "General", Label: "Default language", Kind: Choice, Default: "en", Choices: []string{"en", "hu"},
@@ -124,10 +126,25 @@ func Find(key string) (Definition, bool) {
 	return Definition{}, false
 }
 
+// Locked reports whether key is taken from the environment only: bootstrap
+// settings, and those listed in OASA_LOCKED_SETTINGS (comma-separated), which
+// lets a deployment pin settings it manages itself.
+func Locked(env func(string) string, key string) bool {
+	if d, ok := Find(key); ok && d.Bootstrap {
+		return true
+	}
+	for _, locked := range strings.Split(env("OASA_LOCKED_SETTINGS"), ",") {
+		if strings.TrimSpace(locked) == key {
+			return true
+		}
+	}
+	return false
+}
+
 // Lookup returns the effective value: saved > environment > default.
 func Lookup(saved map[string]string, env func(string) string) func(string) string {
 	return func(key string) string {
-		if d, ok := Find(key); ok && !d.Bootstrap {
+		if _, ok := Find(key); ok && !Locked(env, key) {
 			if value, ok := saved[key]; ok {
 				return value
 			}
@@ -144,8 +161,7 @@ func Lookup(saved map[string]string, env func(string) string) func(string) strin
 
 // Source tells where the effective value of key comes from.
 func Source(saved map[string]string, env func(string) string, key string) string {
-	d, _ := Find(key)
-	if _, ok := saved[key]; ok && !d.Bootstrap {
+	if _, ok := saved[key]; ok && !Locked(env, key) {
 		return "web"
 	}
 	if env(key) != "" {

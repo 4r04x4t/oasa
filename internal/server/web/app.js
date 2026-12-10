@@ -744,7 +744,7 @@ function showSettingsFor(user) {
 let settingsData = null;
 
 function settingSourceText(item) {
-  if (item.bootstrap) return t("environment only");
+  if (item.bootstrap || item.locked) return t("environment only");
   return { web: t("saved here"), environment: t("from environment"), default: t("default") }[item.source] || item.source;
 }
 
@@ -785,7 +785,7 @@ function settingInput(item) {
   input.id = id;
   input.dataset.key = item.key;
   input.dataset.initial = input.value;
-  if (item.bootstrap) input.disabled = true;
+  if (item.bootstrap || item.locked) input.disabled = true;
   return input;
 }
 
@@ -830,7 +830,7 @@ function renderSettings(data) {
     source.className = "source";
     source.textContent = settingSourceText(item);
     side.appendChild(source);
-    if (item.kind === "secret" && item.is_set && !item.bootstrap) {
+    if (item.kind === "secret" && item.is_set && !item.bootstrap && !item.locked) {
       const clear = document.createElement("label");
       const box = document.createElement("input");
       box.type = "checkbox";
@@ -838,7 +838,7 @@ function renderSettings(data) {
       clear.append(box, " " + t("clear"));
       side.appendChild(clear);
     }
-    if (item.source === "web" && !item.bootstrap) {
+    if (item.source === "web" && !item.bootstrap && !item.locked) {
       side.appendChild(button(item.environment_set ? t("Use environment") : t("Use default"), () => saveSettings({ reset: [item.key] })));
     }
     row.append(label, input, side);

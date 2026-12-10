@@ -26,9 +26,20 @@ func validBackendSecret(secret string) bool {
 
 // NewFrontendProxy forwards browser traffic over TLS to the always-on worker.
 // Authentication and persistent state remain on the worker.
+// secureOrLocal accepts HTTPS, or plain HTTP to a loopback address, which
+// only occurs when frontend and worker share a host or container.
+func secureOrLocal(u *url.URL) bool {
+	if u.Scheme == "https" {
+		return true
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	return u.Scheme == "http" && (host == "localhost" || ip != nil && ip.IsLoopback())
+}
+
 func NewFrontendProxy(endpoint, secret string) (*httputil.ReverseProxy, error) {
 	target, err := url.Parse(endpoint)
-	if !validBackendSecret(secret) || err != nil || target.Scheme != "https" || target.Hostname() == "" ||
+	if !validBackendSecret(secret) || err != nil || !secureOrLocal(target) || target.Hostname() == "" ||
 		target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") {
 		return nil, errors.New("invalid backend proxy configuration")
 	}

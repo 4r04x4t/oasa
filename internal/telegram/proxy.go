@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,11 +21,22 @@ type Proxy struct {
 	http          *http.Client
 }
 
+// secureOrLocal accepts HTTPS, or plain HTTP to a loopback address (a
+// worker in the same host or container).
+func secureOrLocal(u *url.URL) bool {
+	if u.Scheme == "https" {
+		return true
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	return u.Scheme == "http" && (host == "localhost" || ip != nil && ip.IsLoopback())
+}
+
 func NewProxy(webhookSecret, workerSecret, endpoint string) (*Proxy, error) {
 	u, err := url.Parse(endpoint)
 	if !webhookSecretPattern.MatchString(webhookSecret) || webhookSecret == workerSecret ||
 		len(workerSecret) < 32 || len(workerSecret) > 256 ||
-		strings.ContainsAny(workerSecret, " \t\r\n") || err != nil || u.Scheme != "https" || u.Hostname() == "" ||
+		strings.ContainsAny(workerSecret, " \t\r\n") || err != nil || !secureOrLocal(u) || u.Hostname() == "" ||
 		u.User != nil || u.Fragment != "" || u.RawQuery != "" {
 		return nil, errors.New("invalid Telegram proxy configuration")
 	}

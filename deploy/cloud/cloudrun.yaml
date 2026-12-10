@@ -1,0 +1,61 @@
+# Google Cloud Run: gcloud run services replace deploy/cloud/cloudrun.yaml
+# Build the image first, e.g.:
+#   gcloud builds submit --tag REGION-docker.pkg.dev/PROJECT/oasa/oasa:latest -f Dockerfile.cloud .
+# Recording must never be scaled to zero or to two instances: min and max
+# instances are 1 and CPU stays allocated. Without a mounted volume the data
+# directory lives in memory and is lost on every restart; archive to
+# Archive.org (OASA_STATIONS) so finished days are kept there.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: oasa
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/startup-cpu-boost: "true"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 3600
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT/oasa/oasa:latest
+          ports:
+            - containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          env:
+            - name: OASA_PUBLIC_URL
+              value: https://oasa-HASH-REGION.a.run.app
+            - name: OASA_TELEGRAM_MODE
+              value: polling
+            - name: OASA_TELEGRAM_USERS
+              value: "123456789"
+            - name: OASA_TELEGRAM_CHATS
+              value: "123456789"
+            - name: OASA_TELEGRAM_ADMINS
+              value: "123456789"
+            - name: OASA_TELEGRAM_ALERT_CHATS
+              value: "123456789"
+            - name: OASA_RETENTION_DELETE
+              value: "true"
+            - name: OASA_STATIONS
+              value: >-
+                [{"slug":"vaporwaves","name":"Vaporwaves","url":"https://ice2.somafm.com/vaporwaves-128-aac",
+                "archive":{"upload":true,"item_prefix":"my-vaporwaves","rights_confirmed":true,"delete_recordings":true}}]
+            - name: OASA_TELEGRAM_TOKEN
+              valueFrom: {secretKeyRef: {name: oasa-telegram-token, key: latest}}
+            - name: OASA_ARCHIVE_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: oasa-archive-access, key: latest}}
+            - name: OASA_ARCHIVE_SECRET_KEY
+              valueFrom: {secretKeyRef: {name: oasa-archive-secret, key: latest}}
+            - name: OASA_ADMIN_ID
+              valueFrom: {secretKeyRef: {name: oasa-admin-id, key: latest}}
+            - name: OASA_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: oasa-admin-password, key: latest}}

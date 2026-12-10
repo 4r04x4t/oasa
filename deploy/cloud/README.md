@@ -1,0 +1,65 @@
+# OASA on cloud container platforms
+
+`Dockerfile.cloud` builds one image with the worker and `oasa-frontend`:
+
+- the worker records and listens on `127.0.0.1:8000` inside the container;
+- `oasa-frontend` serves the platform's public port (`$PORT`, default 8080),
+  proxies the web interface to the worker and relays Telegram webhooks;
+- the entrypoint generates the internal secrets, enables secure cookies (the
+  platform terminates TLS) and locks this wiring
+  (`OASA_LOCKED_SETTINGS`), so the settings page cannot break it.
+
+Specs: [cloudrun.yaml](cloudrun.yaml) (Google Cloud Run) and
+[do-app.yaml](do-app.yaml) (DigitalOcean App Platform).
+
+## Priorities in the cloud
+
+1. **Telegram bot first.** Configure everything as environment attributes in
+   the platform console: `OASA_TELEGRAM_TOKEN` (as a secret),
+   `OASA_TELEGRAM_USERS`, `OASA_TELEGRAM_CHATS` and `OASA_TELEGRAM_ADMINS` (the
+   whitelist of numeric Telegram IDs), `OASA_TELEGRAM_ALERT_CHATS`.
+   `OASA_TELEGRAM_MODE=polling` needs no webhook at all. The web interface
+   also works (log in with `OASA_ADMIN_ID`/`OASA_ADMIN_PASSWORD`), but
+   exchanging credentials is easier through the bot.
+2. **Archive.org first.** Without lasting storage the database and recordings
+   are lost on every restart or redeploy. Declare stations in `OASA_STATIONS`
+   so they come back at each start, and archive every finished day to
+   Archive.org:
+
+   ```json
+   [{"slug": "vaporwaves", "name": "Vaporwaves",
+     "url": "https://ice2.somafm.com/vaporwaves-128-aac",
+     "archive": {"upload": true, "item_prefix": "my-vaporwaves",
+                 "rights_confirmed": true, "delete_recordings": true}}]
+   ```
+
+   Station fields: `slug`, `name`, `url`, optional `description`,
+   `profile` (default `copy`), `segment_minutes` (default 5), `record`
+   (default true). Archive fields: `format` (`auto` default, `original`,
+   `flac`), `first_day` (default: the first start), `upload`,
+   `item_prefix` and `rights_confirmed: true` (uploads are **public**),
+   `keep_day_files` (default false: day files are removed after Archive.org
+   verified them), `delete_recordings` (deletes the day's recordings after a
+   verified upload; also needs `OASA_RETENTION_DELETE=true`).
+3. **Cost first.** The defaults avoid paid CPU and storage: recording copies
+   the stream (no re-encoding), days are archived in the recorded codec
+   (`auto`), day files and — if allowed — recordings are deleted once
+   Archive.org has verified them. Archive.org storage is free.
+
+## Limits — read before deploying
+
+- **One instance, always on.** Recording needs a single running instance
+  with CPU allocated all the time (`minScale`/`maxScale` 1, no CPU
+  throttling). Two instances would record twice into separate databases;
+  scale-to-zero stops recording.
+- **Unarchived audio is at risk.** Everything not yet verified on
+  Archive.org (the current day plus the grace period) is lost when the
+  container restarts without a volume. On Cloud Run the container file
+  system lives in memory: size memory for one day of recordings plus the day
+  file (about 1.4 GB per day for a 128 kbit/s station) or mount a volume.
+- **Settings saved in the web interface** are stored in the database and are
+  lost with it; use environment attributes for anything that must survive.
+- Telegram webhooks through the frontend work when `OASA_TELEGRAM_SECRET` is
+  set and the mode is `webhook`; register them in Settings → Telegram.
+- Not tested on the real platforms during development: the image was built
+  and run locally with Docker.
