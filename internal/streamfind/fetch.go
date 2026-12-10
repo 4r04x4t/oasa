@@ -166,6 +166,11 @@ type response struct {
 // headers have arrived (live streams never end). ua is the User-Agent of this
 // request; "" means the fetcher's default.
 func (f *Fetcher) get(ctx context.Context, raw, ua string, limit int64, wait time.Duration, accept string) (*response, error) {
+	return f.getWithHeader(ctx, raw, ua, limit, wait, accept, nil)
+}
+
+// getWithHeader is get with extra request headers, such as Icy-MetaData.
+func (f *Fetcher) getWithHeader(ctx context.Context, raw, ua string, limit int64, wait time.Duration, accept string, extra http.Header) (*response, error) {
 	u, err := checkURL(raw)
 	if err != nil {
 		return nil, err
@@ -187,6 +192,11 @@ func (f *Fetcher) get(ctx context.Context, raw, ua string, limit int64, wait tim
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Accept", accept)
+	for key, values := range extra {
+		for _, value := range values {
+			req.Header.Add(key, value)
+		}
+	}
 	resp, err := f.client.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrBlockedAddress) {

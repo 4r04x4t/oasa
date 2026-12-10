@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Stream finder: each candidate says whether track titles are available
+  (ICY StreamTitle sampled during the check: present, empty, only the station
+  name or address, or none; titles in Ogg comments and in HLS DATERANGE or ID3
+  tags are noted as not recorded by OASA), and streams with titles rank
+  higher. Results are grouped by channel with bit rate variants side by side,
+  each with its own Use and Add as extra stream buttons; a filter box appears
+  for many channels. HLS candidates list their variants and get a name from
+  the playlist or the address. A scan now also finds player data attributes
+  (`data-src-hd`, `data-stream`), mounts named in status URLs
+  (`mount=%2Flive.mp3`) and stream settings in JSON, and when a page has no
+  working stream it follows one level of linked player or "Listen" pages,
+  further same-site scripts and JSON status replies (bounded, same address
+  checks). Directory hits are ranked by name similarity and by the scanned
+  site's domain, country and language; a domain such as `kissfm.ua` can be
+  searched; unrelated hits are dropped when enough related ones exist.
+
 - Per-station time zone (IANA name, default UTC) for display: the timeline,
   track lists, input fields, transcript list, daily notes files, Archive.org
   descriptions and Telegram replies show station time with its UTC offset
@@ -221,6 +237,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Stream finder: a page scan checks 32 addresses per request (was 12) and a
+  directory search 16; addresses beyond that are no longer dropped silently:
+  the result reports how many were not checked, and "Check N more addresses"
+  checks the next batch (`offset` in `POST /api/stream-finder`; `hint_url`
+  passes the scanned page to a directory search). The same mount reached over
+  http and https or on another port is shown once, preferring a working https
+  address. Now-playing and station APIs are labelled as such instead of as
+  failed audio, and addresses that are not audio are folded into a separate
+  list. FLAC is shown with its container and "bit rate unknown". A second
+  search waits up to 30 seconds for a running one before answering 429 (now
+  with `Retry-After`).
+
 - Track list TXT downloads and Telegram `/history` and `/archives` show
   readable station-time and UTC stamps instead of raw RFC3339; the track list
   CSV gains `local_time` and `time_zone` columns at the end. Labels in the web
@@ -268,6 +296,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segments remain readable.
 
 ### Fixed
+
+- Stream finder: HLS master playlists with `AVERAGE-BANDWIDTH` showed a
+  corrupted bit rate (65945 and 64190 read as 6594564190 bit/s) and could pick
+  the wrong best variant; attributes are now parsed whole. Latin-1 ICY names
+  are no longer shown with missing letters, and a background `<video>` file
+  is no longer offered as a candidate.
 
 - Recording no longer fails on servers that send a burst of buffered audio
   when a listener connects (most Icecast servers, e.g. SomaFM). The first

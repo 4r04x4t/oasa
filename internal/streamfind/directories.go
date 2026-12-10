@@ -7,16 +7,17 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
-const directoryHits = 15
+const directoryHits = 30
 
 // searchRadioBrowser uses the public radio-browser.info API, which is meant
 // for applications and asks for a descriptive User-Agent.
 func (f *Finder) searchRadioBrowser(ctx context.Context, query string) ([]Candidate, error) {
-	params := url.Values{"name": {query}, "limit": {"15"}, "hidebroken": {"true"}, "order": {"votes"}, "reverse": {"true"}}
+	params := url.Values{"name": {query}, "limit": {strconv.Itoa(directoryHits)}, "hidebroken": {"true"}, "order": {"votes"}, "reverse": {"true"}}
 	// Directory APIs always get the finder's own descriptive User-Agent,
 	// never a station's custom one: these requests do not go to the station,
 	// and radio-browser asks applications to identify themselves.
@@ -34,6 +35,8 @@ func (f *Finder) searchRadioBrowser(ctx context.Context, query string) ([]Candid
 		URLResolved string `json:"url_resolved"`
 		Homepage    string `json:"homepage"`
 		Country     string `json:"country"`
+		CountryCode string `json:"countrycode"`
+		Language    string `json:"language"`
 		Codec       string `json:"codec"`
 		Bitrate     int64  `json:"bitrate"`
 	}
@@ -51,7 +54,8 @@ func (f *Finder) searchRadioBrowser(ctx context.Context, query string) ([]Candid
 			continue
 		}
 		c := Candidate{URL: u.String(), Found: "radio-browser.info", Name: cleanText(station.Name, 200),
-			Country: cleanText(station.Country, 80), DirectoryCodec: cleanText(station.Codec, 40)}
+			Country: cleanText(station.Country, 80), DirectoryCodec: cleanText(station.Codec, 40),
+			countryCode: cleanText(station.CountryCode, 2), language: cleanText(station.Language, 100)}
 		if station.Bitrate > 0 && station.Bitrate < 10000 {
 			c.DirectoryBitRate = station.Bitrate * 1000
 		}

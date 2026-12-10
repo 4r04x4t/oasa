@@ -61,7 +61,9 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   és tartós webhook-sor; a bot jelenleg nem támogat minden webes műveletet.
 - Stream-cím kereső az állomásűrlapon: az állomás weboldalából vagy név
   alapján a radio-browser.info és rcast.net címtárakból keres, a jelölteket
-  rövid beolvasással ellenőrzi (kodek, bitráta, élő-e). Privát hálózatot nem
+  rövid beolvasással ellenőrzi (kodek, bitráta, élő-e, küld-e számcímeket);
+  a találatokat csatornánként, a bitráta-változatokat egymás mellett mutatja.
+  Privát hálózatot nem
   ér el, semmit nem ment; részletek:
   [stream-cím keresése](docs/experimental-go.hu.md#stream-cím-keresése).
 - Kísérleti rögzítésfigyelés: a hitelesített állapotjelzés és opcionális

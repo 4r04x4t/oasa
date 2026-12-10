@@ -3,10 +3,14 @@ package streamfind
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -23,9 +27,23 @@ const (
 	probeWait      = 4 * time.Second
 	maxFrames      = 3
 	maxScripts     = 4
-	maxVerified    = 12
-	parallelProbes = 4
+	parallelProbes = 6
+	// pageBatch and searchBatch are how many addresses one request checks;
+	// the rest are counted in Result.Unchecked and checked on request with
+	// Options.Offset, so nothing is dropped silently.
+	pageBatch   = 32
+	searchBatch = 16
+	// Fallback when a page yields no working stream: at most this many
+	// linked player pages and further same-site scripts are read.
+	maxPlayerPages  = 2
+	maxOtherScripts = 3
+	// maxUpgrades bounds the https checks of working http addresses.
+	maxUpgrades = 4
 )
+
+// httpsPort is the port tried when an http stream is checked over https;
+// "" means the default 443. Tests replace it.
+var httpsPort = ""
 
 // Candidate is a possible stream address and what was learned about it.
 // Verified means the first bytes were read and recognized; it is not a
@@ -48,8 +66,32 @@ type Candidate struct {
 	DirectoryCodec   string `json:"directory_codec,omitempty"`
 	DirectoryBitRate int64  `json:"directory_bit_rate,omitempty"`
 	Problem          string `json:"problem,omitempty"`
-	score            int
-	match            int
+	// Label is a name derived from the address when the stream has none.
+	Label string `json:"label,omitempty"`
+	// Group is the channel or station the candidate belongs to, so bit rate
+	// variants of one channel are shown together. A directory that knows
+	// the channel may set it; otherwise it is derived from the name.
+	Group string `json:"group,omitempty"`
+	// Container is set when it differs from the codec: "ogg" or "hls".
+	Container string `json:"container,omitempty"`
+	// Metadata says where track titles were found (Metadata* constants);
+	// MetadataSample is one title read during the check.
+	Metadata       string    `json:"metadata,omitempty"`
+	MetadataSample string    `json:"metadata_sample,omitempty"`
+	Variants       []Variant `json:"variants,omitempty"`
+	// Alternates are other addresses of the same mount (http/https, other
+	// ports) that were folded into this candidate.
+	Alternates []string `json:"alternates,omitempty"`
+	// SameSite is true when the stream is served from the domain of the
+	// station's web site (the scanned page or the directory's homepage).
+	SameSite    bool `json:"same_site,omitempty"`
+	score       int
+	match       int
+	relevance   int
+	countryCode string
+	language    string
+	// body keeps a JSON reply for the fallback scan of status data.
+	body []byte
 }
 
 // Link is a directory page the operator can open in their own browser.
@@ -63,6 +105,13 @@ type Result struct {
 	Candidates []Candidate `json:"candidates"`
 	Links      []Link      `json:"links,omitempty"`
 	Notes      []string    `json:"notes,omitempty"`
+	// Unchecked is how many further addresses were found but not checked;
+	// a request with Options.Offset = NextOffset checks the next batch.
+	Unchecked  int `json:"unchecked,omitempty"`
+	NextOffset int `json:"next_offset,omitempty"`
+	// Query is the name searched for when it differs from the input, for
+	// example when a web address was given.
+	Query string `json:"query,omitempty"`
 }
 
 // Finder scans station pages and queries directories.
@@ -82,7 +131,7 @@ func NewFinder(fetcher *Fetcher, ffprobe string, directories []string) *Finder {
 }
 
 func cleanText(value string, limit int) string {
-	value = strings.ToValidUTF8(value, "")
+	value = latin1(value)
 	value = strings.Join(strings.FieldsFunc(value, func(r rune) bool { return r < 32 || r == 127 || r == ' ' }), " ")
 	if utf8.RuneCountInString(value) > limit {
 		value = string([]rune(value)[:limit])
@@ -96,9 +145,18 @@ type Options struct {
 	// every candidate stream; "" means the fetcher's default. Directory API
 	// requests never use it.
 	UserAgent string
+	// Offset skips the addresses already checked by an earlier request.
+	Offset int
+	// Hint is the station's web page, if known; a directory search ranks
+	// hits on that site, country and language first.
+	Hint string
 }
 
-// FromPage scans a station web page, its frames and player scripts.
+// FromPage scans a station web page, its frames and player scripts. When
+// the page itself yields no working stream, it also reads, one level deep,
+// the web player or "Listen" pages it links to, further scripts of the same
+// site and the JSON status replies found on the page. Every request goes
+// through the same address checks.
 func (f *Finder) FromPage(ctx context.Context, pageURL string, opts Options) (Result, error) {
 	ua := opts.UserAgent
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -115,12 +173,16 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string, opts Options) (Re
 	// The address may already be a stream or playlist.
 	if !strings.Contains(resp.ContentType, "html") && (strings.HasPrefix(resp.ContentType, "audio/") ||
 		strings.Contains(resp.ContentType, "mpegurl") || isHLS(resp.Body) || looksLikePlaylist(resp.ContentType, resp.Body, resp.URL)) {
-		return Result{Candidates: f.verifyAll(ctx, []found{{URL: base.String(), From: "given address", Score: 10}}, "", ua)}, nil
+		list := f.verifyAll(ctx, []found{{URL: base.String(), From: "given address", Score: 10}}, "", ua)
+		return Result{Candidates: f.finish(ctx, list, siteHint{}, ua)}, nil
 	}
-	candidates, frames, scripts := extract(resp.URL, string(resp.Body))
-	title := titleOf(string(resp.Body))
-	var notes []string
-	for i, frame := range frames {
+	page := string(resp.Body)
+	scan := extractPage(resp.URL, page)
+	candidates := scan.candidates
+	title := titleOf(page)
+	hint := hintFromURL(resp.URL, scan.lang)
+	scripts := scan.scripts
+	for i, frame := range scan.frames {
 		if i >= maxFrames {
 			break
 		}
@@ -128,9 +190,9 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string, opts Options) (Re
 		if err != nil {
 			continue
 		}
-		more, _, moreScripts := extract(frameResp.URL, string(frameResp.Body))
-		candidates = mergeFound(candidates, more, "embedded player")
-		scripts = append(scripts, moreScripts...)
+		more := extractPage(frameResp.URL, string(frameResp.Body))
+		candidates = mergeFound(candidates, more.candidates, "embedded player")
+		scripts = append(scripts, more.scripts...)
 	}
 	for i, script := range scripts {
 		if i >= maxScripts {
@@ -143,15 +205,96 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string, opts Options) (Re
 		more, _, _ := extract(scriptResp.URL, string(scriptResp.Body))
 		candidates = mergeFound(candidates, more, "player script")
 	}
-	verified := f.verifyAll(ctx, candidates, title, ua)
-	working := false
-	for _, c := range verified {
-		working = working || c.Verified
+	offset := max(opts.Offset, 0)
+	batch, unchecked := window(candidates, offset, pageBatch)
+	verified := f.verifyAll(ctx, batch, title, ua)
+	if offset == 0 && !working(verified) {
+		verified = append(verified, f.fallback(ctx, scan, verified, title, ua)...)
 	}
-	if !working {
-		notes = append(notes, "No working stream address was found on the page. This finder cannot see addresses loaded later by JavaScript; try the directories.")
+	result := Result{Candidates: f.finish(ctx, verified, hint, ua), Unchecked: unchecked}
+	if unchecked > 0 {
+		result.NextOffset = offset + len(batch)
 	}
-	return Result{Candidates: verified, Notes: notes}, nil
+	if !working(result.Candidates) {
+		result.Notes = append(result.Notes, "No working stream address was found on the page or on the player pages it links to. Addresses that the page loads later with JavaScript cannot be seen; try the directories.")
+	}
+	return result, nil
+}
+
+// window returns the batch of list starting at offset and how many remain
+// after it.
+func window(list []found, offset, size int) ([]found, int) {
+	if offset >= len(list) {
+		return nil, 0
+	}
+	end := min(offset+size, len(list))
+	return list[offset:end], len(list) - end
+}
+
+func working(list []Candidate) bool {
+	for _, c := range list {
+		if c.Verified && (c.Kind == "audio" || c.Kind == "hls") {
+			return true
+		}
+	}
+	return false
+}
+
+// fallback checks what the page points to when it has no working stream
+// itself: linked player pages, further same-site scripts and JSON status
+// replies already read. It is bounded by maxPlayerPages, maxOtherScripts
+// and pageBatch.
+func (f *Finder) fallback(ctx context.Context, scan pageScan, checked []Candidate, title, ua string) []Candidate {
+	var more []found
+	for i, link := range scan.players {
+		if i >= maxPlayerPages {
+			break
+		}
+		resp, err := f.Fetcher.get(ctx, link, ua, pageLimit, 10*time.Second, "text/html,*/*;q=0.5")
+		if err != nil || !strings.Contains(resp.ContentType, "html") {
+			continue
+		}
+		player := extractPage(resp.URL, string(resp.Body))
+		more = mergeFound(more, player.candidates, "player page")
+		for j, script := range player.scripts {
+			if j >= 2 {
+				break
+			}
+			if scriptResp, err := f.Fetcher.get(ctx, script, ua, scriptLimit, 10*time.Second, "*/*"); err == nil {
+				found, _, _ := extract(scriptResp.URL, string(scriptResp.Body))
+				more = mergeFound(more, found, "player script")
+			}
+		}
+	}
+	for i, script := range scan.otherScripts {
+		if i >= maxOtherScripts {
+			break
+		}
+		if resp, err := f.Fetcher.get(ctx, script, ua, scriptLimit, 10*time.Second, "*/*"); err == nil {
+			found, _, _ := extract(resp.URL, string(resp.Body))
+			more = mergeFound(more, found, "site script")
+		}
+	}
+	for _, c := range checked {
+		if c.Kind == "metadata" && len(c.body) > 0 {
+			if u, err := url.Parse(c.URL); err == nil {
+				found, _, _ := extract(u, string(c.body))
+				more = mergeFound(more, found, "status data")
+			}
+		}
+	}
+	done := map[string]bool{}
+	for _, c := range checked {
+		done[c.URL] = true
+	}
+	var fresh []found
+	for _, item := range more {
+		if !done[item.URL] {
+			fresh = append(fresh, item)
+		}
+	}
+	batch, _ := window(fresh, 0, pageBatch)
+	return f.verifyAll(ctx, batch, title, ua)
 }
 
 func mergeFound(list, more []found, from string) []found {
@@ -170,14 +313,11 @@ func mergeFound(list, more []found, from string) []found {
 	return list
 }
 
-// verifyAll probes the best candidates in parallel and orders the result.
+// verifyAll probes candidates in parallel and orders the result.
 // A stream whose name shares words with the page title ranks first among
 // otherwise equal streams, so a broadcaster page listing several channels
 // offers its own channel on top.
 func (f *Finder) verifyAll(ctx context.Context, list []found, title, ua string) []Candidate {
-	if len(list) > maxVerified {
-		list = list[:maxVerified]
-	}
 	results := make([][]Candidate, len(list))
 	sem := make(chan struct{}, parallelProbes)
 	var wg sync.WaitGroup
@@ -203,10 +343,83 @@ func (f *Finder) verifyAll(ctx context.Context, list []found, title, ua string) 
 		}
 	}
 	rank(out)
-	if out == nil {
-		out = []Candidate{}
-	}
 	return out
+}
+
+// finish folds duplicate addresses, prefers working https addresses, marks
+// streams on the station's own domain, groups channels and ranks the list.
+func (f *Finder) finish(ctx context.Context, list []Candidate, hint siteHint, ua string) []Candidate {
+	rank(list)
+	list = foldDuplicates(list)
+	f.upgradeHTTPS(ctx, list, ua)
+	for i := range list {
+		c := &list[i]
+		c.body = nil
+		site := siteOf(hostOf(c.URL))
+		c.SameSite = c.Kind != "metadata" && ((hint.site != "" && site == hint.site) ||
+			(c.Homepage != "" && site == siteOf(strings.TrimPrefix(hostOf(c.Homepage), "www."))))
+	}
+	assignGroups(list)
+	rank(list)
+	if list == nil {
+		list = []Candidate{}
+	}
+	return list
+}
+
+// upgradeHTTPS checks whether working http streams are also served over
+// https, on the same port or the default one, and then offers the https
+// address with the http one as an alternate. Only a few are checked, with a
+// short read.
+func (f *Finder) upgradeHTTPS(ctx context.Context, list []Candidate, ua string) {
+	var wg sync.WaitGroup
+	checked := 0
+	for i := range list {
+		c := &list[i]
+		if checked >= maxUpgrades || !c.Verified || !strings.HasPrefix(c.URL, "http:") || (c.Kind != "audio" && c.Kind != "hls") {
+			continue
+		}
+		hasHTTPS := false
+		for _, alt := range c.Alternates {
+			hasHTTPS = hasHTTPS || strings.HasPrefix(alt, "https:")
+		}
+		if hasHTTPS {
+			continue
+		}
+		checked++
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			u, err := url.Parse(c.URL)
+			if err != nil {
+				return
+			}
+			var tries []string
+			if port := u.Port(); port != "" && port != "80" {
+				tries = append(tries, port)
+			}
+			tries = append(tries, httpsPort)
+			for _, port := range tries {
+				secure := *u
+				secure.Scheme, secure.Host = "https", u.Hostname()
+				if port != "" && port != "443" {
+					secure.Host = net.JoinHostPort(u.Hostname(), port)
+				}
+				resp, err := f.Fetcher.get(ctx, secure.String(), ua, 16<<10, 3*time.Second,
+					"audio/*,application/vnd.apple.mpegurl;q=0.9,*/*;q=0.5")
+				if err != nil || resp.ContentType != c.ContentType || len(resp.Body) == 0 {
+					continue
+				}
+				if c.Kind == "hls" && !isHLS(resp.Body) {
+					continue
+				}
+				c.Alternates = appendUnique(c.Alternates, c.URL)
+				c.URL = secure.String()
+				return
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func rank(list []Candidate) {
@@ -221,12 +434,27 @@ func rank(list []Candidate) {
 		}
 		return 0
 	}
+	titles := func(c Candidate) int {
+		switch c.Metadata {
+		case MetadataICY, MetadataOgg, MetadataHLSDateRange, MetadataHLSID3:
+			return 2
+		case MetadataICYUnknown:
+			return 1
+		}
+		return 0
+	}
 	sort.SliceStable(list, func(i, j int) bool {
 		if wi, wj := weight(list[i]), weight(list[j]); wi != wj {
 			return wi > wj
 		}
 		if list[i].match != list[j].match {
 			return list[i].match > list[j].match
+		}
+		if list[i].relevance != list[j].relevance {
+			return list[i].relevance > list[j].relevance
+		}
+		if ti, tj := titles(list[i]), titles(list[j]); ti != tj {
+			return ti > tj
 		}
 		if list[i].score != list[j].score {
 			return list[i].score > list[j].score
@@ -235,12 +463,26 @@ func rank(list []Candidate) {
 	})
 }
 
+// looksJSON reports a reply that is JSON data rather than audio.
+func looksJSON(contentType string, body []byte) bool {
+	if strings.Contains(contentType, "json") {
+		return true
+	}
+	if strings.HasPrefix(contentType, "audio/") || strings.HasPrefix(contentType, "video/") {
+		return false
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")))
+	return len(trimmed) > 1 && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid(trimmed)
+}
+
 // verify reads the first bytes of a candidate. Playlists are expanded one
-// level; their entries are verified instead of the playlist itself.
+// level; their entries are verified instead of the playlist itself. ICY
+// metadata is requested, so the first StreamTitle can be sampled; the audio
+// is separated from it before ffprobe reads it.
 func (f *Finder) verify(ctx context.Context, item found, expand bool, ua string) []Candidate {
 	c := Candidate{URL: item.URL, Found: item.From, Kind: "unknown", score: item.Score}
-	resp, err := f.Fetcher.get(ctx, item.URL, ua, probeLimit, probeWait,
-		"audio/*,application/vnd.apple.mpegurl,audio/x-mpegurl,audio/x-scpls;q=0.9,*/*;q=0.5")
+	resp, err := f.Fetcher.getWithHeader(ctx, item.URL, ua, probeLimit, probeWait,
+		"audio/*,application/vnd.apple.mpegurl,audio/x-mpegurl,audio/x-scpls;q=0.9,*/*;q=0.5", http.Header{"Icy-Metadata": {"1"}})
 	if err != nil {
 		c.Problem = describeError(err)
 		return []Candidate{c}
@@ -251,13 +493,21 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool, ua string)
 	}
 	switch {
 	case isHLS(resp.Body):
-		c.Kind, c.Verified = "hls", true
+		c.Kind, c.Verified, c.Container = "hls", true, "hls"
 		c.Live = !bytes.Contains(resp.Body, []byte("#EXT-X-ENDLIST"))
-		c.BitRate, c.Codec = hlsInfo(resp.Body)
-		c.Codec = cleanText(c.Codec, 60)
+		playlist := parseHLS(resp.URL, resp.Body)
+		if len(playlist.Variants) > 0 {
+			c.Variants = playlist.Variants
+			c.BitRate, c.Codec = playlist.Variants[0].BitRate, playlist.Variants[0].Codecs
+		}
+		if c.Name == "" {
+			c.Name = playlist.Name
+		}
 		if !c.Live {
 			c.Problem = "Ended HLS playlist (not a live stream)"
+			return []Candidate{c}
 		}
+		c.Metadata = f.hlsTitles(ctx, playlist, ua)
 		return []Candidate{c}
 	case looksLikePlaylist(resp.ContentType, resp.Body, resp.URL) && !strings.HasPrefix(resp.ContentType, "audio/mpeg"):
 		c.Kind = "playlist"
@@ -282,17 +532,46 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool, ua string)
 	case strings.Contains(resp.ContentType, "html"):
 		c.Kind, c.Problem = "page", "Web page, not an audio stream"
 		return []Candidate{c}
+	case looksJSON(resp.ContentType, resp.Body):
+		// A now-playing or station API: useful to know, but not audio.
+		c.Kind = "metadata"
+		if !resp.Truncated {
+			c.body = resp.Body
+		}
+		return []Candidate{c}
 	}
-	info, err := f.probeBytes(ctx, resp.Body)
+	data := resp.Body
+	interval := icyInterval(resp.Header.Get("icy-metaint"))
+	if interval > 0 {
+		var titles []string
+		data, titles = splitICY(data, interval)
+		c.Metadata, c.MetadataSample = icyMetadata(titles, c.Name)
+	}
+	info, err := f.probeBytes(ctx, data)
 	if err != nil {
 		c.Problem = "No audio recognized in the first bytes"
+		c.Metadata, c.MetadataSample = "", ""
 		return []Candidate{c}
 	}
 	c.Kind, c.Verified = "audio", true
 	c.Codec, c.Profile, c.BitRate, c.Channels, c.SampleRate = info.Codec, info.Profile, info.BitRate, info.Channels, info.SampleRate
-	_, icy := resp.Header["Icy-Br"]
-	if _, ok := resp.Header["Icy-Name"]; ok {
-		icy = true
+	if strings.Contains(resp.ContentType, "ogg") || bytes.HasPrefix(data, []byte("OggS")) {
+		c.Container = "ogg"
+		if interval == 0 {
+			c.Metadata = MetadataNone
+			if sample, ok := oggComment(data); ok {
+				c.Metadata, c.MetadataSample = MetadataOgg, sample
+			}
+		}
+	}
+	if c.Metadata == "" {
+		c.Metadata = MetadataNone
+	}
+	icy := interval > 0
+	for _, key := range []string{"Icy-Br", "Icy-Name"} {
+		if _, ok := resp.Header[key]; ok {
+			icy = true
+		}
 	}
 	c.Live = icy || resp.Length < 0 || resp.Length > 512<<20
 	if !c.Live {
@@ -336,14 +615,27 @@ func describeError(err error) string {
 }
 
 // Search queries the enabled directories by station name and verifies the
-// best hits. The query is sent to those third-party services.
+// most relevant hits. The query is sent to those third-party services. A web
+// address or domain as query is searched by the name its page gives (or the
+// domain name), and hits on that site, country and language rank first.
 func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result, error) {
+	address := cleanText(query, 2048)
 	query = cleanText(query, 100)
 	if utf8.RuneCountInString(query) < 2 {
 		return Result{}, fmt.Errorf("%w: query is too short", ErrInvalidInput)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	var hint siteHint
+	if opts.Hint != "" {
+		if u, err := checkURL(opts.Hint); err == nil {
+			hint = hintFromURL(u, "")
+		}
+	}
+	searched := query
+	if site, ok := looksLikeDomain(address); ok {
+		searched, hint = f.nameOfSite(ctx, site, opts.UserAgent)
+	}
 	var (
 		mu    sync.Mutex
 		hits  = map[string][]Candidate{}
@@ -359,7 +651,7 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			found, err := search(ctx, query)
+			found, err := search(ctx, searched)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -370,16 +662,18 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 		}()
 	}
 	wg.Wait()
-	// Interleave directories so one cannot crowd out the other.
+	// Interleave directories, so equally relevant hits alternate, then rank
+	// by relevance to the name and the site hint.
 	var merged []Candidate
 	seen := map[string]bool{}
-	for i := 0; len(merged) < maxVerified; i++ {
+	for i := 0; ; i++ {
 		added := false
 		for _, name := range f.Directories {
 			if i < len(hits[name]) {
 				added = true
-				if c := hits[name][i]; !seen[c.URL] && len(merged) < maxVerified {
+				if c := hits[name][i]; !seen[c.URL] {
 					seen[c.URL] = true
+					c.relevance = relevance(searched, hint, c)
 					merged = append(merged, c)
 				}
 			}
@@ -388,9 +682,90 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 			break
 		}
 	}
-	candidates := f.verifyHits(ctx, merged, opts.UserAgent)
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].relevance > merged[j].relevance })
+	merged = dropUnrelated(merged, searched, hint)
+	offset := max(opts.Offset, 0)
+	var batch []Candidate
+	unchecked := 0
+	if offset < len(merged) {
+		end := min(offset+searchBatch, len(merged))
+		batch, unchecked = merged[offset:end], len(merged)-end
+	}
+	candidates := f.finish(ctx, f.verifyHits(ctx, batch, opts.UserAgent), hint, opts.UserAgent)
 	sort.Strings(notes)
-	return Result{Candidates: candidates, Links: ManualLinks(query), Notes: notes}, nil
+	result := Result{Candidates: candidates, Links: ManualLinks(searched), Notes: notes, Unchecked: unchecked}
+	if unchecked > 0 {
+		result.NextOffset = offset + len(batch)
+	}
+	if searched != query {
+		result.Query = searched
+	}
+	return result, nil
+}
+
+// dropUnrelated removes hits that share no distinctive word with the
+// searched name and are not on the hinted site, but only when enough
+// related hits remain; directories match loosely and fill their pages.
+func dropUnrelated(list []Candidate, searched string, hint siteHint) []Candidate {
+	wanted := words(searched)
+	if len(wanted) == 0 {
+		return list
+	}
+	related := func(c Candidate) bool {
+		if hint.site != "" && (siteOf(hostOf(c.URL)) == hint.site || siteOf(strings.TrimPrefix(hostOf(c.Homepage), "www.")) == hint.site) {
+			return true
+		}
+		have := map[string]bool{}
+		for _, word := range tokens(c.Name) {
+			have[word] = true
+		}
+		for _, word := range wanted {
+			if have[word] {
+				return true
+			}
+		}
+		// "KissFM" for "Kiss FM": compare without spaces too.
+		return strings.Contains(strings.Join(tokens(c.Name), ""), strings.Join(tokens(searched), ""))
+	}
+	var keep, rest []Candidate
+	for _, c := range list {
+		if related(c) {
+			keep = append(keep, c)
+		} else {
+			rest = append(rest, c)
+		}
+	}
+	if len(keep) >= 8 {
+		return keep
+	}
+	return append(keep, rest...)
+}
+
+var titleSeparator = regexp.MustCompile(`\s+[|–—:-]+\s+|\s*\|\s*`)
+
+// nameOfSite reads a station's home page to name a directory search after
+// it: the part of the page title that resembles the domain, else the
+// domain's own name. The page's language and domain become the site hint.
+func (f *Finder) nameOfSite(ctx context.Context, site *url.URL, ua string) (string, siteHint) {
+	name := nameFromDomain(site)
+	resp, err := f.Fetcher.get(ctx, site.String(), ua, pageLimit, 10*time.Second, "text/html,*/*;q=0.5")
+	if err != nil || !strings.Contains(resp.ContentType, "html") {
+		return name, hintFromURL(site, "")
+	}
+	page := string(resp.Body)
+	hint := hintFromURL(resp.URL, extractPage(resp.URL, page).lang)
+	parts := titleSeparator.Split(titleOf(page), -1)
+	domain := groupKey(name)
+	for _, part := range parts {
+		key := groupKey(part)
+		if key != "" && domain != "" && (strings.Contains(key, domain) || strings.Contains(domain, key)) {
+			return cleanText(part, 100), hint
+		}
+	}
+	if len(parts) > 0 && utf8.RuneCountInString(strings.TrimSpace(parts[0])) >= 2 && len(words(parts[0])) > 0 {
+		return cleanText(parts[0], 100), hint
+	}
+	return name, hint
 }
 
 // verifyHits probes directory hits while keeping the directory's own data.
@@ -409,6 +784,8 @@ func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []
 				group[j].Name = hit.Name
 				group[j].Homepage, group[j].Country = hit.Homepage, hit.Country
 				group[j].DirectoryCodec, group[j].DirectoryBitRate = hit.DirectoryCodec, hit.DirectoryBitRate
+				group[j].Group = hit.Group
+				group[j].relevance, group[j].countryCode, group[j].language = hit.relevance, hit.countryCode, hit.language
 			}
 			out[i] = group
 		}()
@@ -423,10 +800,6 @@ func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []
 				flat = append(flat, c)
 			}
 		}
-	}
-	rank(flat)
-	if flat == nil {
-		flat = []Candidate{}
 	}
 	return flat
 }
