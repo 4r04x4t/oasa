@@ -257,7 +257,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusForbidden, "Invalid request origin")
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && user.Role != "admin" && !s.llmUserRequest(r) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && user.Role != "admin" && !s.llmUserRequest(r) && !selfServiceRequest(r) {
 		failure(w, http.StatusForbidden, "Administrator rights required")
 		return
 	}
@@ -283,7 +283,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodGet:
 		s.stations(w, r, user)
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodPost:
-		s.createStation(w, r)
+		s.createStation(w, r, user)
 	case isTrackStatsPath(r.URL.Path):
 		s.trackStatsRoute(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && r.Method == http.MethodPost:
@@ -373,7 +373,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/destinations/") && strings.HasSuffix(r.URL.Path, "/objects") && r.Method == http.MethodGet:
 		s.listDestinationObjects(w, r, user)
 	case r.URL.Path == "/api/uploads" && r.Method == http.MethodGet:
-		s.uploadsList(w, r)
+		s.uploadsList(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/send") && r.Method == http.MethodPost:
 		s.sendExport(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/segments/") && strings.HasSuffix(r.URL.Path, "/send") && r.Method == http.MethodPost:
@@ -518,4 +518,10 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "success"})
+}
+
+// selfServiceRequest reports whether a signed-in user of any role may send
+// this request: logging out and changing their own credentials.
+func selfServiceRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && (r.URL.Path == "/api/auth/logout" || r.URL.Path == "/api/auth/credentials")
 }

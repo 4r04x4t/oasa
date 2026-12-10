@@ -55,6 +55,10 @@ type stationSettings struct {
 	MetadataLog *string   `json:"metadata_log,omitempty"`
 	TitleOrder  *string   `json:"title_order,omitempty"`
 	TitleIgnore *[]string `json:"title_ignore,omitempty"`
+	// Password is the current password of the user; it is needed only when
+	// retention deletion is enabled (OASA_RETENTION_DELETE) and the change
+	// turns retention on or shortens the retention period.
+	Password string `json:"password,omitempty"`
 }
 
 // mergeTitles applies the sent title options to current.
@@ -215,7 +219,7 @@ func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool)
 	return tx.Commit()
 }
 
-func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createStation(w http.ResponseWriter, r *http.Request, user User) {
 	var request stationSettings
 	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, "Invalid station details")
@@ -235,6 +239,10 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 	}
 	if !request.valid() {
 		failure(w, http.StatusBadRequest, "Invalid station details")
+		return
+	}
+	if s.RetentionDelete && request.RetentionEnabled != nil && *request.RetentionEnabled &&
+		!s.requireConfirmation(w, r, user, request.Password, "Enter your current password to turn on deletion") {
 		return
 	}
 	tx, err := s.DB.BeginTx(r.Context(), nil)
@@ -333,6 +341,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request, user User
 			failure(w, http.StatusBadRequest, "Invalid station details")
 			return
 		}
+		if !s.confirmRetentionChange(w, r, id, user, request) {
+			return
+		}
 		tx, updateErr := s.DB.BeginTx(r.Context(), nil)
 		if updateErr != nil {
 			failure(w, http.StatusInternalServerError, "The station cannot be changed")
@@ -414,4 +425,39 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request, user User
 		return
 	}
 	jsonResponse(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+// confirmRetentionChange asks for the current password when a station
+// settings change widens automatic deletion: retention turned on, or the
+// retention period shortened while retention is on. It matters only with
+// OASA_RETENTION_DELETE, since without it retention only previews. It
+// answers the request and reports false when the change may not go on.
+func (s *Server) confirmRetentionChange(w http.ResponseWriter, r *http.Request, id int64, user User, request stationSettings) bool {
+	if !s.RetentionDelete {
+		return true
+	}
+	var wasDays sql.NullInt64
+	var wasEnabled bool
+	err := s.DB.QueryRowContext(r.Context(), `SELECT s.retention_days,p.station_id IS NOT NULL FROM stations s
+		LEFT JOIN go_retention_policies p ON p.station_id=s.id WHERE s.id=?`, id).Scan(&wasDays, &wasEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true // the UPDATE answers 404
+	}
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be changed")
+		return false
+	}
+	enabled := wasEnabled
+	if request.RetentionEnabled != nil {
+		enabled = *request.RetentionEnabled
+	}
+	switch {
+	case !enabled:
+		return true
+	case !wasEnabled:
+		return s.requireConfirmation(w, r, user, request.Password, "Enter your current password to turn on deletion")
+	case wasDays.Valid && int64(request.RetentionDays) < wasDays.Int64:
+		return s.requireConfirmation(w, r, user, request.Password, "Enter your current password to shorten the retention period")
+	}
+	return true
 }

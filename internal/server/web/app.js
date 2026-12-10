@@ -573,6 +573,8 @@ async function loadStations() {
       form.elements.retention_enabled.checked = station.retention_enabled;
       $("station-declared-note").hidden = !station.declared;
       form.dataset.retentionWas = station.retention_enabled ? "1" : "";
+      form.dataset.retentionDaysWas = String(station.retention_days);
+      updateStationPassword();
       form.elements.slug.readOnly = true;
       $("extra-stream").hidden = Boolean(station.parent_id);
       $("station-details").open = true;
@@ -1958,6 +1960,7 @@ $("station-form").addEventListener("submit", async (event) => {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
       segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
+      password: $("station-password-field").hidden ? "" : $("station-password").value,
       auto_start: data.has("auto_start"), retention_enabled: retention, user_agent: userAgent,
       timezone: canonicalZone(data.get("timezone")), location,
       capture: data.get("capture") || "audio", metadata_log: data.get("metadata_log") || "timestamps",
@@ -2216,12 +2219,32 @@ $("settings-details").addEventListener("toggle", () => {
   if ($("settings-details").open) loadSettings().catch((err) => notice(err.message));
 });
 
+// updateStationPassword shows the password field when the station change
+// widens automatic deletion: retention newly turned on, or the retention
+// period shortened while it is on. The server asks for the password only
+// when the operator has enabled deletion.
+function updateStationPassword() {
+  const form = $("station-form");
+  const enabled = form.elements.retention_enabled.checked;
+  const was = form.dataset.retentionDaysWas;
+  const lowered = was !== undefined && Number(form.elements.retention_days.value) < Number(was);
+  const widened = enabled && (!form.dataset.retentionWas || lowered);
+  $("station-password-field").hidden = !widened;
+  if (!widened) $("station-password").value = "";
+}
+
+$("retention-enabled").addEventListener("change", updateStationPassword);
+$("retention-days").addEventListener("input", updateStationPassword);
+
 function resetStationForm() {
   const form = $("station-form");
   form.reset();
   finderHint = null;
   delete form.dataset.edit;
   delete form.dataset.retentionWas;
+  delete form.dataset.retentionDaysWas;
+  $("station-password").value = "";
+  $("station-password-field").hidden = true;
   form.elements.slug.readOnly = false;
   $("extra-stream").hidden = true;
   $("station-declared-note").hidden = true;

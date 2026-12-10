@@ -389,11 +389,8 @@ func (s *Server) saveUsageCaps(w http.ResponseWriter, r *http.Request, user User
 			protected = true
 		}
 	}
-	if protected {
-		if _, err := authenticate(ctx, s.DB, user.Identifier, request.Password); err != nil {
-			failure(w, http.StatusForbidden, "Enter your current password to let a storage cap delete recordings")
-			return
-		}
+	if protected && !s.requireConfirmation(w, r, user, request.Password, "Enter your current password to let a storage cap delete recordings") {
+		return
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {

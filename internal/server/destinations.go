@@ -333,7 +333,10 @@ func (s *Server) listDestinationObjects(w http.ResponseWriter, r *http.Request, 
 }
 
 // uploadsList is the unified view of Archive.org uploads and private copies.
-func (s *Server) uploadsList(w http.ResponseWriter, r *http.Request) {
+// Like /api/destinations and /api/uploads/overview, it keeps the remote
+// keys and error messages (hosts, paths, provider answers) for admins.
+func (s *Server) uploadsList(w http.ResponseWriter, r *http.Request, user User) {
+	admin := user.Role == "admin"
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT id,destination,source,station_id,target,status,error,size_bytes,verify_grade,
 		local_state,created_at,updated_at FROM (
 		SELECT id,destination,source_kind||':'||source_id AS source,station_id,remote_key AS target,status,error,size_bytes,verify_grade,
@@ -357,6 +360,9 @@ func (s *Server) uploadsList(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&id, &dest, &source, &station, &target, &status, &message, &size, &grade, &local, &created, &updated); err != nil {
 			failure(w, http.StatusInternalServerError, "The upload queue cannot be read")
 			return
+		}
+		if !admin {
+			target, message = "", ""
 		}
 		list = append(list, map[string]any{"id": id, "destination": dest, "source": source, "station_id": station, "target": target,
 			"status": status, "error": message, "size_bytes": size, "verify_grade": grade, "local_state": local,

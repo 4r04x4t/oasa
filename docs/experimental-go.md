@@ -2301,6 +2301,10 @@ Archive.org code.
 The "Uploads and Archive.org" section (also `GET /api/uploads/overview`)
 answers where and how often each station uploads. Every logged-in user sees
 the read-only overview; admins also see the account details and can act.
+The upload list (`GET /api/uploads`) follows the same rule: every user sees
+the destination, source, status, grade and size of each copy, while the
+remote key and the error message (which may name hosts, paths or a
+provider's answer) are kept for admins.
 
 - **Per station:** the destinations (Archive.org, S3, FTP, or "local only"),
   the frequency (daily, the configured delay after the UTC day ends; hourly,
@@ -2977,6 +2981,16 @@ separate steps:
 Recommended order: enable it on the station, check the preview and the log,
 make a fresh backup, and only then set `OASA_RETENTION_DELETE=true`.
 
+Once `OASA_RETENTION_DELETE=true` is set, turning retention on for a station,
+or shortening its retention period while retention is on, asks for the
+current password (`POST /api/stations` and `POST /api/stations/{id}/settings`
+take it in `password`); the station form shows the field only for such a
+change. Turning retention off, lengthening the period, or saving the station
+unchanged needs no password, and without `OASA_RETENTION_DELETE` neither does
+any retention change, because nothing is deleted. Wrong passwords are counted
+like every other password confirmation: five failures in a minute lock the
+check for that user until the minute has passed.
+
 The first run happens 2 minutes after the worker starts, then every hour.
 Only finalized segments whose end is older than the retention period are
 deleted. The following are kept:
@@ -3022,8 +3036,10 @@ of the web interface, which shows a meter for each one; a compact meter
 appears in the header when any cap passes 80%. The panel's form (admins)
 saves the caps and applies them at once, without "Apply". Raising a cap needs
 no password; switching `delete-oldest` on, or lowering a cap whose action is
-`delete-oldest`, needs the current password (on the settings page the
-action setting is protected like other sensitive settings).
+`delete-oldest`, needs the current password. The settings page follows the
+same rule: the action setting is protected like other sensitive settings,
+and lowering `OASA_STORAGE_CAP` there while the action is `delete-oldest`
+also needs the password; raising or removing the cap does not.
 
 **Local storage.** `OASA_STORAGE_CAP` (e.g. `50GiB`) caps everything under
 `OASA_STORAGE`; a station can have its own cap. The size is measured by a

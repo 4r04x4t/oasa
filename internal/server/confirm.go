@@ -98,3 +98,19 @@ type confirmLimitedError struct{ until time.Time }
 func (confirmLimitedError) Error() string { return errConfirmLimited.Error() }
 
 func (confirmLimitedError) Unwrap() error { return errConfirmLimited }
+
+// requireConfirmation checks password for user before a protected change
+// and answers the request when it fails: an empty password gets message
+// with 403, a wrong or rate-limited one the confirmFailure answer. It
+// reports whether the handler may continue.
+func (s *Server) requireConfirmation(w http.ResponseWriter, r *http.Request, user User, password, message string) bool {
+	if password == "" {
+		failure(w, http.StatusForbidden, message)
+		return false
+	}
+	if err := s.confirmPassword(r.Context(), user, password); err != nil {
+		confirmFailure(w, err)
+		return false
+	}
+	return true
+}

@@ -2429,6 +2429,11 @@ A „Feltöltések és Archive.org” szakasz (és a `GET /api/uploads/overview`
 megmutatja, hová és milyen gyakran tölt fel az egyes állomás. Minden
 bejelentkezett felhasználó látja a csak olvasható áttekintést; az adminok a
 fiók részleteit is látják, és műveleteket is végezhetnek.
+A feltöltési lista (`GET /api/uploads`) ugyanezt a szabályt követi: minden
+felhasználó látja az egyes másolatok célhelyét, forrását, állapotát,
+minősítését és méretét, a távoli kulcs és a hibaüzenet (amely gépneveket,
+útvonalakat vagy a szolgáltató válaszát tartalmazhatja) viszont csak az
+adminoké.
 
 - **Állomásonként:** a célhelyek (Archive.org, S3, FTP vagy „csak helyben”),
   a gyakoriság (naponta, a beállított késleltetéssel az UTC-nap vége után;
@@ -3133,6 +3138,18 @@ külön lépéssel kapcsolható be:
 Javasolt sorrend: bekapcsolás az állomásnál, az előnézet és a napló
 ellenőrzése, friss mentés, és csak ezután az `OASA_RETENTION_DELETE=true`.
 
+Amikor az `OASA_RETENTION_DELETE=true` be van állítva, a megőrzés
+bekapcsolása egy állomásnál, illetve a megőrzési idő lerövidítése
+bekapcsolt megőrzés mellett a jelenlegi jelszót kéri (a `POST /api/stations`
+és a `POST /api/stations/{id}/settings` a `password` mezőben fogadja); az
+állomás-űrlap csak ilyen változtatásnál mutatja a mezőt. A megőrzés
+kikapcsolásához, az idő meghosszabbításához vagy az állomás változatlan
+mentéséhez nem kell jelszó, és `OASA_RETENTION_DELETE` nélkül egyik
+megőrzési változtatáshoz sem, mert ilyenkor semmi nem törlődik. A hibás
+jelszavakat a rendszer ugyanúgy számolja, mint minden más jelszavas
+megerősítésnél: egy percen belül öt hiba a perc végéig zárolja az
+ellenőrzést az adott felhasználónál.
+
 Az első futás a worker indulása után 2 perccel, utána óránként történik.
 Csak azok a lezárt szegmensek törlődnek, amelyek vége régebbi a megőrzési
 időnél. Megmaradnak:
@@ -3180,8 +3197,10 @@ jelenik meg, ha bármelyik korlát 80% fölé ér. A panel űrlapja (adminoknak)
 elmenti a korlátokat, és azonnal érvénybe lépteti őket, „Alkalmazás” nélkül.
 Egy korlát emeléséhez nem kell jelszó; a `delete-oldest` bekapcsolásához vagy
 egy `delete-oldest` műveletű korlát csökkentéséhez meg kell adnia a jelenlegi
-jelszavát (a beállítások oldalán a művelet beállítása a többi védett
-beállításhoz hasonlóan védett).
+jelszavát. A beállítások oldala ugyanezt a szabályt követi: a művelet
+beállítása a többi védett beállításhoz hasonlóan védett, és az
+`OASA_STORAGE_CAP` csökkentése `delete-oldest` művelet mellett ott is
+jelszót kér; a korlát emeléséhez vagy törléséhez nem kell.
 
 **Helyi tárhely.** Az `OASA_STORAGE_CAP` (pl. `50GiB`) az `OASA_STORAGE`
 alatti összes adatot korlátozza; egy állomásnak saját korlátja is lehet. A

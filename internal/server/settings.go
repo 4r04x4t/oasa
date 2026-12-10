@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/settings"
+	"onlineaudiostreamarchiver/internal/usage"
 )
 
 // SettingsHooks connect the settings page to the program that runs the
@@ -161,11 +162,13 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, user User)
 			sensitive = true
 		}
 	}
-	if sensitive {
-		if _, err := authenticate(r.Context(), s.DB, user.Identifier, request.Password); err != nil {
-			failure(w, http.StatusForbidden, "Enter your current password to change protected settings")
-			return
-		}
+	// Lowering the storage cap while the cap deletes the oldest recordings
+	// widens deletion, exactly as through /api/usage/caps.
+	if after("OASA_STORAGE_CAP_ACTION") == usage.ActionDeleteOldest && storageCapLowered(before("OASA_STORAGE_CAP"), after("OASA_STORAGE_CAP")) {
+		sensitive = true
+	}
+	if sensitive && !s.requireConfirmation(w, r, user, request.Password, "Enter your current password to change protected settings") {
+		return
 	}
 	if err := s.Settings.Validate(after); err != nil {
 		failure(w, http.StatusBadRequest, err.Error())
@@ -214,4 +217,19 @@ func (s *Server) applySettings(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(300 * time.Millisecond)
 		restart()
 	}()
+}
+
+// storageCapLowered reports whether the storage cap goes from none or a
+// larger size to a smaller one. An unparsable value is not lowered: the
+// validation after the password check rejects it with its own message.
+func storageCapLowered(before, after string) bool {
+	old, err := usage.ParseBytes(before)
+	if err != nil {
+		old = 0
+	}
+	next, err := usage.ParseBytes(after)
+	if err != nil {
+		return false
+	}
+	return next > 0 && (old == 0 || next < old)
 }

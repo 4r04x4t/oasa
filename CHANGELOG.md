@@ -1106,6 +1106,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The Hungarian interface and documentation say "átirat" for a transcript
   everywhere; a few texts (the Archive.org settings, the transcript heading)
   still said "leirat".
+- Authorization fixes from a review of who may do what:
+  - Non-admin users can log out and change their own password again. The
+    admin-only rule for every non-GET request also caught
+    `POST /api/auth/logout` and `POST /api/auth/credentials`.
+  - Every password check before a protected change now uses the same rule:
+    five wrong passwords in a minute lock the check for that user, and a
+    confirmation never updates the last login time. Before, the protected
+    settings, the storage caps form and the credential change had no lockout.
+  - `GET /api/uploads` keeps the remote keys and error messages of uploads for
+    admins, as `/api/destinations` and `/api/uploads/overview` already did;
+    other users still see destination, source, status, grade and size.
+  - With `OASA_RETENTION_DELETE=true`, turning retention on for a station or
+    shortening its retention period (`POST /api/stations`,
+    `POST /api/stations/{id}/settings`) needs the current password, like the
+    other deletion options; the station form shows the password field only
+    for such a change. Without `OASA_RETENTION_DELETE` nothing changes.
+  - Lowering `OASA_STORAGE_CAP` on the settings page while the action is
+    `delete-oldest` needs the current password, as it already did through
+    the caps form.
 - The recorder's encoding decision in the station list ("Source") and the
   capacity panel is translated in Hungarian. Before, every decision other
   than an unchanged copy stayed in English, for example "flac (lossless
