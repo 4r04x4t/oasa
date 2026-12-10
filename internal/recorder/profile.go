@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"onlineaudiostreamarchiver/internal/archive"
 )
 
 // Profile selects how a station's audio is stored: an unchanged copy of the
@@ -85,7 +87,7 @@ func opusArgs(rate int64, channels int, forceMono bool, effort Effort) []string 
 	case channels > 2:
 		args = append(args, "-ac", "2")
 	}
-	return args
+	return append(args, archive.ThreadArgs()...)
 }
 
 // autoOpusRate follows the source bit rate within Opus' useful range so that
@@ -122,7 +124,7 @@ func efficientRate(info SourceInfo) int64 {
 }
 
 func flacArgs(effort Effort) []string {
-	return []string{"-c:a", "flac", "-compression_level", strconv.Itoa(effort.flac())}
+	return append([]string{"-c:a", "flac", "-compression_level", strconv.Itoa(effort.flac())}, archive.ThreadArgs()...)
 }
 
 // Plan chooses the encoding for a probed source with the default encoder

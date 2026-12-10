@@ -36,12 +36,36 @@ func TestDefaultsEqualPreviousConstants(t *testing.T) {
 		"OASA_UPLOAD_KBPS":         0, // no upload throttle
 		"OASA_TELEGRAM_SEND_RATE":  TelegramMaxPerSecond,
 		"OASA_TELEGRAM_CHAT_RATE":  TelegramMaxChatMinute,
+		"OASA_TELEGRAM_RATE":       0, // no bot command limit
+		"OASA_SHARE_RATE":          0, // no shared-link limit
 	}
 	defaults := Defaults()
 	for key, want := range previous {
 		got, ok := defaults.Value(key)
 		if !ok || got != want {
 			t.Errorf("%s default %d, previous behaviour %d", key, got, want)
+		}
+	}
+	// Limits that did not exist before and are on by default. Each is keyed
+	// by session (API, downloads) or protects other people's servers
+	// (scraping, which the spec gives a polite default); a new entry here
+	// must be a deliberate decision.
+	newLimits := map[string]int{
+		"OASA_API_RATE":      600,
+		"OASA_API_BURST":     120,
+		"OASA_DOWNLOAD_RATE": 600,
+		"OASA_SCRAPE_RATE":   30,
+	}
+	for key, want := range newLimits {
+		if got, _ := defaults.Value(key); got != want {
+			t.Errorf("%s default %d, want %d", key, got, want)
+		}
+	}
+	for _, s := range Specs {
+		_, old := previous[s.Key]
+		_, added := newLimits[s.Key]
+		if !old && !added {
+			t.Errorf("%s: default not covered by this test", s.Key)
 		}
 	}
 	// A configuration built without Parse never refuses every login or

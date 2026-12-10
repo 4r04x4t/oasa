@@ -2,6 +2,7 @@ package archive
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,18 @@ func TestFFmpegThreadArgs(t *testing.T) {
 	}
 }
 
-type countingGate struct{ entered, left int }
+type countingGate struct {
+	entered, left int
+	full          bool
+}
+
+func (g *countingGate) TryAcquire() (func(), bool) {
+	if g.full {
+		return func() {}, false
+	}
+	g.entered++
+	return func() { g.left++ }, true
+}
 
 func (g *countingGate) Acquire(context.Context) (func(), error) {
 	g.entered++
@@ -32,6 +44,25 @@ func TestIndexGateWrapsIndexing(t *testing.T) {
 	// The file does not exist: indexing fails, but the slot is released.
 	if err := indexFile(context.Background(), nil, 1, t.TempDir()+"/missing.mp3", time.Time{}, 0, "ffprobe"); err == nil {
 		t.Fatal("missing file indexed")
+	}
+	if gate.entered != 1 || gate.left != 1 {
+		t.Fatalf("gate: %+v", gate)
+	}
+}
+
+// A running recorder's periodic indexing never waits for a slot: when the
+// pool is full it gets ErrIndexBusy at once and tries again later.
+func TestIndexWithoutWaitReturnsBusy(t *testing.T) {
+	gate := &countingGate{full: true}
+	SetIndexGate(gate)
+	defer SetIndexGate(nil)
+	ctx := WithoutIndexWait(context.Background())
+	if err := indexFile(ctx, nil, 1, t.TempDir()+"/missing.mp3", time.Time{}, 0, "ffprobe"); !errors.Is(err, ErrIndexBusy) {
+		t.Fatalf("got %v", err)
+	}
+	gate.full = false
+	if err := indexFile(ctx, nil, 1, t.TempDir()+"/missing.mp3", time.Time{}, 0, "ffprobe"); err == nil || errors.Is(err, ErrIndexBusy) {
+		t.Fatalf("free slot: %v", err)
 	}
 	if gate.entered != 1 || gate.left != 1 {
 		t.Fatalf("gate: %+v", gate)

@@ -47,3 +47,11 @@ func (f *Finder) parallel() int {
 	}
 	return parallelProbes
 }
+
+// probeContext exempts candidate probes from the per-host rate. A probe
+// reads the first bytes of a stream (or a .pls/.m3u playlist pointing at
+// one), not a web page; each search probes at most maxVerified candidates
+// with OASA_FINDER_PARALLEL at once, and OASA_FINDER_MAX_REQUESTS bounds the
+// searches. Counting probes would make a page with many candidates on one
+// host wait longer than the search deadline.
+func probeContext(ctx context.Context) context.Context { return WithoutHostLimit(ctx) }

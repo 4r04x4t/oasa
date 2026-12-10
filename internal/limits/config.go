@@ -80,8 +80,8 @@ var Specs = []Spec{
 	{Key: "OASA_DOWNLOAD_RATE", Default: 600, Min: 0, Max: 100000, field: func(c *Config) *int { return &c.DownloadRate }, ZeroDisables: true},
 	{Key: "OASA_DOWNLOAD_KBPS", Default: 0, Min: 0, Max: 10000000, field: func(c *Config) *int { return &c.DownloadKbps }, ZeroDisables: true, PreviousValue: "no limit"},
 	{Key: "OASA_DOWNLOAD_PARALLEL", Default: 0, Min: 0, Max: 64, field: func(c *Config) *int { return &c.DownloadParallel }, ZeroDisables: true, PreviousValue: "no limit"},
-	{Key: "OASA_TELEGRAM_RATE", Default: 20, Min: 0, Max: 600, field: func(c *Config) *int { return &c.TelegramRate }, ZeroDisables: true},
-	{Key: "OASA_SHARE_RATE", Default: 60, Min: 0, Max: 100000, field: func(c *Config) *int { return &c.ShareRate }, ZeroDisables: true},
+	{Key: "OASA_TELEGRAM_RATE", Default: 0, Min: 0, Max: 600, field: func(c *Config) *int { return &c.TelegramRate }, ZeroDisables: true},
+	{Key: "OASA_SHARE_RATE", Default: 0, Min: 0, Max: 100000, field: func(c *Config) *int { return &c.ShareRate }, ZeroDisables: true},
 
 	{Key: "OASA_SCRAPE_RATE", Default: 30, Min: 1, Max: 600, field: func(c *Config) *int { return &c.ScrapeRate }},
 	{Key: "OASA_UPLOAD_KBPS", Default: 0, Min: 0, Max: 10000000, field: func(c *Config) *int { return &c.UploadKbps }, ZeroDisables: true, PreviousValue: "no limit"},

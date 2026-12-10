@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/useragent"
 )
 
@@ -456,16 +457,18 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		}
 		return nil
 	}
-	index := func() {
+	indexWith := func(base context.Context) {
 		if !anchorReady {
 			return
 		}
-		indexCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		indexCtx, cancel := context.WithTimeout(base, 30*time.Second)
 		defer cancel()
 		if err := indexManifest(indexCtx, w.DB, root, station.ID, dir, w.ffprobe(), indexed); err != nil {
 			w.logf("station %d indexing finalized segments: %v", station.ID, err)
 		}
 	}
+	// index waits for an indexing slot; it runs only after recording ended.
+	index := func() { indexWith(context.Background()) }
 	// salvage runs only after FFmpeg has exited, so no file is still written.
 	salvage := func() {
 		salvageCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -512,8 +515,11 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		case <-ticker.C:
 			// Segments are indexed only with a settled anchor; at the end
 			// of the run the best anchor so far is used.
+			// While recording, indexing never waits for a slot of
+			// OASA_INDEX_WORKERS, so this loop keeps reacting to Stop,
+			// Apply and stalls; busy segments are indexed at a later tick.
 			if settled {
-				index()
+				indexWith(archive.WithoutIndexWait(context.Background()))
 			}
 			size, err := totalAudioBytes(dir, ext)
 			if err == nil && w.OnProgress != nil {

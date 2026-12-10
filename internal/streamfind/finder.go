@@ -177,6 +177,7 @@ func mergeFound(list, more []found, from string) []found {
 // otherwise equal streams, so a broadcaster page listing several channels
 // offers its own channel on top.
 func (f *Finder) verifyAll(ctx context.Context, list []found, title, ua string) []Candidate {
+	ctx = probeContext(ctx)
 	if len(list) > maxVerified {
 		list = list[:maxVerified]
 	}
@@ -397,6 +398,7 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 
 // verifyHits probes directory hits while keeping the directory's own data.
 func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []Candidate {
+	ctx = probeContext(ctx)
 	out := make([][]Candidate, len(hits))
 	sem := make(chan struct{}, f.parallel())
 	var wg sync.WaitGroup

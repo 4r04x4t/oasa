@@ -118,15 +118,15 @@ func (c *Client) call(ctx context.Context, method string, payload any) error {
 			return nil
 		}
 		if resp.StatusCode != http.StatusTooManyRequests || result.ErrorCode != http.StatusTooManyRequests ||
-			result.Parameters.RetryAfter < 1 || result.Parameters.RetryAfter > 60 || attempt == 2 {
+			!validRetryAfter(result.Parameters.RetryAfter) {
 			return fmt.Errorf("Telegram request rejected (HTTP %d)", resp.StatusCode)
 		}
-		timer := time.NewTimer(time.Duration(result.Parameters.RetryAfter) * time.Second)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
+		c.holdSends(result.Parameters.RetryAfter)
+		if attempt == 2 || !waitRetryAfter(ctx, result.Parameters.RetryAfter) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return fmt.Errorf("Telegram request rejected (HTTP %d)", resp.StatusCode)
 		}
 	}
 	return errors.New("Telegram retry limit reached")

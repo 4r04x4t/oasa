@@ -364,10 +364,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - New request limits with generous defaults: 600 API requests per minute
   per session (burst 120), 600 downloads and playback requests per minute
-  per session, 60 shared-link requests per minute per IP address, 20 bot
-  commands per user per minute and 30 requests per minute to one web host
-  for scraping (burst 10); Telegram sends are paced at Telegram's own limits.
-  Set a rate to `0` (where allowed) for the earlier unlimited behaviour.
+  per session and 30 requests per minute to one web host for scraping
+  (burst 10); Telegram sends are paced at Telegram's own limits. Set a rate
+  to `0` (where allowed) for the earlier unlimited behaviour. The shared-link
+  limit (`OASA_SHARE_RATE`) and the bot command limit (`OASA_TELEGRAM_RATE`)
+  are off by default; behind the hybrid frontend, per-IP limits now count
+  each visitor's own address, which the frontend passes to the worker.
+- `OASA_LOGIN_RATE` counts failed logins per login identifier as well as
+  per IP address, so guesses for one account from many addresses are
+  limited too; the account's owner is then also refused for the rest of
+  that minute. A refused password confirmation now answers 429 with
+  `Retry-After`.
+- `OASA_FFMPEG_THREADS` also applies to recorders that transcode (Opus or
+  FLAC), from their next start.
+- Telegram: a `429` with `retry_after` (now up to an hour; longer values
+  are still refused) holds every send, from any chat, for that long, instead
+  of delaying only the refused message; a send whose own deadline is shorter
+  fails at once. Taps on inline buttons do not count toward
+  `OASA_TELEGRAM_RATE`.
+- Outbound per-host limit: a request that is abandoned, or whose wait would
+  outlast its own timeout, gives its place back and fails at once instead of
+  leaving a debt for later requests to that host; the stream finder's
+  candidate probes (at most 12 per search) are not counted. A running
+  recorder never waits for an `OASA_INDEX_WORKERS` slot (it indexes at its
+  next check). The keyed limiters evict the least recently used key in
+  constant time when their map is full.
   Refused logins and stream finder searches now also send `Retry-After`.
 - Title change handling: every change is stored with its observation time;
   an identical consecutive title is not stored again, also not after a

@@ -1216,10 +1216,10 @@ Performance (threads and concurrency):
 
 | Setting | Default | Range | What it does |
 | --- | --- | --- | --- |
-| `OASA_FFMPEG_THREADS` | `0` | 0–64 | `-threads` for exports, clips, day renders, the FLAC re-encode and speech audio; `0` lets FFmpeg decide. Stream copies and recorders are not affected. |
+| `OASA_FFMPEG_THREADS` | `0` | 0–64 | `-threads` for exports, clips, day renders, the FLAC re-encode, speech audio and recorders that transcode (Opus or FLAC; from their next start, for example after Apply); `0` lets FFmpeg decide. Stream copies, including recorders that copy, are not affected. |
 | `OASA_EXPORT_WORKERS` | `1` | 1–16 | Export and clip jobs at once. |
 | `OASA_RENDER_WORKERS` | `1` | 1–8 | Daily archive days rendered at once. |
-| `OASA_INDEX_WORKERS` | `0` | 0–64 | Finished segments indexed and probed at once across all recorders; `0` means every recorder indexes its own, as before. A small value can delay indexing on a busy machine (it is retried with the next segment); recording never waits for it. |
+| `OASA_INDEX_WORKERS` | `0` | 0–64 | Finished segments indexed and probed at once across all recorders; `0` means every recorder indexes its own, as before. A small value can delay indexing on a busy machine: while all slots are taken, a running recorder skips indexing and tries again at its next check, so its supervision (stop, Apply, stall detection) never waits. Only the final indexing after a run has ended waits for a slot (at most 30 s). |
 | `OASA_FINDER_PARALLEL` | `4` | 1–16 | Candidate probes per stream finder search. |
 | `OASA_FINDER_MAX_REQUESTS` | `1` | 1–8 | Stream finder searches at once; more are refused with 429. |
 | `OASA_EPG_PARALLEL` | `1` | 1–8 | Programme sources refreshed at once (sources sharing one XMLTV download stay together). |
@@ -1239,28 +1239,34 @@ restart.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `OASA_LOGIN_RATE` | `5` | Failed logins per IP address (and failed password confirmations per user) within a minute before further attempts are refused until the minute has passed. |
+| `OASA_LOGIN_RATE` | `5` | Failed logins per IP address and per login identifier (and failed password confirmations per user) within a minute before further attempts are refused until the minute has passed. Counting per identifier stops guesses for one account spread over many addresses; the price is that such guessing also locks the real owner out of that account for the rest of the minute. |
 | `OASA_API_RATE`, `OASA_API_BURST` | `600`, `120` | API requests per minute per session, with a burst. `0` turns the rate off. |
 | `OASA_DOWNLOAD_RATE` | `600` | Downloads and playback requests per minute per session (each played segment counts). They are exempt from the API rate. |
 | `OASA_DOWNLOAD_KBPS` | `0` | Bandwidth per download or playback stream, including shared links; `0` is no limit. |
 | `OASA_DOWNLOAD_PARALLEL` | `0` | Downloads at once per user (per IP address for shared links); `0` is no limit. |
-| `OASA_TELEGRAM_RATE` | `20` | Bot commands per user per minute. Over the limit the bot answers once ("too many requests, wait N s") and then ignores that user's commands silently until the limit allows them again. |
-| `OASA_SHARE_RATE` | `60` | Requests to shared and public links per IP address per minute. |
+| `OASA_TELEGRAM_RATE` | `0` (off) | Bot commands per user per minute. Over the limit the bot answers once ("too many requests, wait N s") and then ignores that user's commands silently until the limit allows them again. Taps on inline buttons (paging through an answer) are not counted. |
+| `OASA_SHARE_RATE` | `0` (off) | Requests to shared and public links per IP address per minute. |
 
-The API, download, bot command and share limits did not exist before; their
-defaults are generous so normal use (the interface polls every 10 seconds)
-never reaches them. Set a rate to `0` for the earlier unlimited behaviour.
-Behind the hybrid frontend or a reverse proxy, shared links are keyed by the
-proxy's address unless the proxy is the only client.
+The API and download limits did not exist before; they are keyed by
+session and generous, so normal use (the interface polls every 10 seconds)
+never reaches them. Set them to `0` for the earlier unlimited behaviour. The
+bot command and shared-link limits are off by default, as before they
+existed. Behind the hybrid frontend (`oasa-frontend`) the worker counts each
+visitor's own address: the frontend passes it in a header that the worker
+trusts only together with the backend secret. Behind any other reverse proxy
+every request comes from the proxy's address, so a per-IP limit
+(`OASA_SHARE_RATE`, `OASA_DOWNLOAD_PARALLEL` for shared links, the IP part of
+`OASA_LOGIN_RATE`) applies to all visitors together; keep `OASA_SHARE_RATE`
+at `0` there.
 
 Network (outbound limits):
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `OASA_SCRAPE_RATE` | `30` | Requests per web host per minute (burst 10), one bucket per host shared by the stream finder, programme guide pages and feeds, the Icecast observer and the directories. Reading a station's HLS stream for ID3 titles is not scraping and is not counted. A directory with its own documented etiquette keeps it as an upper bound. |
+| `OASA_SCRAPE_RATE` | `30` | Requests per web host per minute (burst 10), one bucket per host shared by the stream finder, programme guide pages and feeds, the Icecast observer and the directories. Reading a station's HLS stream for ID3 titles is not scraping and is not counted. Probing the stream finder's candidates (at most 12 per search) reads streams, not pages, and is not counted either. A directory with its own documented etiquette keeps it as an upper bound. A request whose wait would outlast its own timeout fails at once, and a request that is abandoned gives its place back, so it costs the host nothing. |
 | `OASA_UPLOAD_KBPS` | `0` | Upload bandwidth per destination, shared by parallel uploads to it; `0` is no limit. It applies to Archive.org uploads now, and to S3 and FTP destinations where those exist. Data caps apply separately. |
 | `OASA_TELEGRAM_SEND_RATE` | `30` | Bot API messages and files per second in total (1–30; 30 is Telegram's limit). |
-| `OASA_TELEGRAM_CHAT_RATE` | `60` | Messages per chat per minute (1–60; groups at most 20, Telegram's limits). A `429` answer with `retry_after` from Telegram is still honoured. |
+| `OASA_TELEGRAM_CHAT_RATE` | `60` | Messages per chat per minute (1–60; groups at most 20, Telegram's limits). When Telegram answers `429` with `retry_after` (up to an hour), every send waits that long, whichever chat it is for; a send whose own deadline is shorter fails instead of waiting. |
 
 The Archive.org pacing (one upload at a time per account) stays where it is;
 none of these settings loosens it.
@@ -1276,9 +1282,15 @@ Deliberately fixed: the encoder benchmark runs FFmpeg with one thread (it
 measures one core); the Telegram dispatcher sends one reply at a time (order
 matters); the stream finder verifies at most 12 candidates per search;
 retention, liveness checks and the programme guide's HLS title readers run
-one per server or station; sessions are capped at 1,000. Untested against
-real services: the throttles and pacing were tested only against local fake
-servers.
+one per server or station; sessions are capped at 1,000; the failed-login
+table holds at most 2,048 addresses and identifiers (when it is full,
+logins from addresses it does not hold are refused with 429 until entries
+expire a minute after their first failure); one programme guide pass refreshes
+at most 4 web sources (or `OASA_EPG_PARALLEL`, when larger) and reads at most 15 day pages per source;
+the Archive.org upload queue checks for work every 5 seconds; a download
+refused by `OASA_DOWNLOAD_PARALLEL` gets `Retry-After: 5`; the stream finder
+keeps at most 4 idle connections. Untested against real services: the
+throttles and pacing were tested only against local fake servers.
 
 ### Monitoring recording progress
 

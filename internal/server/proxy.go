@@ -52,6 +52,7 @@ func NewFrontendProxy(endpoint, secret string) (*httputil.ReverseProxy, error) {
 			req.SetURL(target)
 			req.Out.Host = req.In.Host
 			req.Out.Header.Set(backendSecretHeader, secret)
+			setClientAddress(req.Out, req.In)
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			if resp.Header.Get("X-Oasa-Backend-Authenticated") != "1" {
@@ -80,6 +81,7 @@ func BackendHandler(next http.Handler, secret string) (http.Handler, error) {
 			return
 		}
 		r.Header.Del(backendSecretHeader)
+		useClientAddress(r)
 		w.Header().Set("X-Oasa-Backend-Authenticated", "1")
 		next.ServeHTTP(w, r)
 	}), nil

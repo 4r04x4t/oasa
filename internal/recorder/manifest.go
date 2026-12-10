@@ -214,6 +214,10 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 			continue
 		}
 		if err := archive.IndexFileAtWithProbe(ctx, db, root, stationID, path, anchor.UTC.Add(startOffset), duration, ffprobe); err != nil {
+			if errors.Is(err, archive.ErrIndexBusy) {
+				// Every indexing slot is taken; the next pass continues here.
+				break
+			}
 			failures = append(failures, fmt.Errorf("%s: %w", row.name, err))
 			continue
 		}

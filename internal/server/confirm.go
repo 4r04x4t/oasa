@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/limits"
 )
 
 var (
@@ -34,7 +36,7 @@ func (s *Server) confirmPassword(ctx context.Context, user User, password string
 	}
 	if failed.count >= s.loginLimit() {
 		s.Limits.Login().Note()
-		return errConfirmLimited
+		return confirmLimitedError{until: failed.until}
 	}
 	fail := func() error {
 		if failed.count == 0 {
@@ -75,6 +77,12 @@ func (s *Server) confirmPassword(ctx context.Context, user User, password string
 func confirmFailure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, errConfirmLimited):
+		var limited confirmLimitedError
+		if errors.As(err, &limited) {
+			w.Header().Set("Retry-After", strconv.Itoa(limits.RetryAfterSeconds(time.Until(limited.until))))
+		} else {
+			w.Header().Set("Retry-After", "60")
+		}
 		failure(w, http.StatusTooManyRequests, errConfirmLimited.Error())
 	case errors.Is(err, errConfirmWrong):
 		failure(w, http.StatusForbidden, errConfirmWrong.Error())
@@ -82,3 +90,11 @@ func confirmFailure(w http.ResponseWriter, err error) {
 		failure(w, http.StatusInternalServerError, "The password cannot be verified")
 	}
 }
+
+// confirmLimitedError is errConfirmLimited with the time the attempts are
+// allowed again, for the Retry-After header.
+type confirmLimitedError struct{ until time.Time }
+
+func (confirmLimitedError) Error() string { return errConfirmLimited.Error() }
+
+func (confirmLimitedError) Unwrap() error { return errConfirmLimited }

@@ -313,26 +313,22 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 			delete(s.loginFailures, key)
 		}
 	}
-	if len(s.loginFailures) >= 2048 {
+	keys := loginKeys(host, request.Identifier)
+	if len(s.loginFailures) >= maxLoginFailureKeys {
 		if _, ok := s.loginFailures[host]; !ok {
 			s.noteLoginLimited(w, now.Add(time.Minute))
 			failure(w, http.StatusTooManyRequests, "Too many failed logins")
 			return
 		}
 	}
-	if s.loginFailures[host].count >= s.loginLimit() {
-		s.noteLoginLimited(w, s.loginFailures[host].until)
+	if until, limited := s.loginLimited(keys); limited {
+		s.noteLoginLimited(w, until)
 		failure(w, http.StatusTooManyRequests, "Too many failed logins; try again later")
 		return
 	}
 	user, err := authenticate(r.Context(), s.DB, request.Identifier, request.Password)
 	if errors.Is(err, sql.ErrNoRows) {
-		failures := s.loginFailures[host]
-		if failures.count == 0 {
-			failures.until = now.Add(time.Minute)
-		}
-		failures.count++
-		s.loginFailures[host] = failures
+		s.noteLoginFailure(keys, now)
 		failure(w, http.StatusUnauthorized, "Wrong identifier or password")
 		return
 	}
@@ -340,7 +336,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "Authentication failed")
 		return
 	}
-	delete(s.loginFailures, host)
+	for _, key := range keys {
+		delete(s.loginFailures, key)
+	}
 	random := make([]byte, 32)
 	if _, err := rand.Read(random); err != nil {
 		failure(w, http.StatusInternalServerError, "The session cannot be created")
