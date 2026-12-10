@@ -1,419 +1,444 @@
-# OASA – kísérleti Go-változat
+# OASA – experimental Go version
 
-**Nem éles üzemre kész.** A rögzítő, a helyreállítás és a telepítési
-határfelületek kísérletiek; rövid helyi tesztek nem igazolják a folyamatos
-üzemet. A régi Python-kiszolgáló nem biztonságos nyilvános használatra.
-Ne futtassa a két változatot ugyanazon az adattáron egyszerre.
+Magyarul: [experimental-go.hu.md](experimental-go.hu.md)
 
-## Fordítás és helyi indítás
+**Not ready for production.** The recorder, recovery and the deployment
+boundaries are experimental; short local tests do not prove continuous
+operation. The old Python server is not safe for public use.
+Do not run the two versions on the same data store at the same time.
 
-A fordításhoz Go 1.24, C fordító és CGO szükséges (`go-sqlite3`).
-Futtatáskor az FFmpeg és az ffprobe is szükséges, az alkalmazás nem igényel
-Python-futtatókörnyezetet. Az MP3 és Opus használatához az FFmpeg megfelelő
-`libmp3lame` és `libopus` kódolói szükségesek. A fordítás és a tesztek Linuxon
-futottak; más operációs rendszer vagy architektúra nincs igazolva. A CGO
-miatt a lefordított bináris a célrendszer C-futtatókörnyezetétől és
-architektúrájától függhet.
+## Building and running locally
+
+Building requires Go 1.24, a C compiler and CGO (`go-sqlite3`).
+FFmpeg and ffprobe are also required at runtime; the application does not
+need a Python runtime. MP3 and Opus require the corresponding FFmpeg
+`libmp3lame` and `libopus` encoders. Building and tests were run on Linux;
+other operating systems or architectures have not been verified. Because of
+CGO, the compiled binary may depend on the target system's C runtime and
+architecture.
 
 ```sh
 CGO_ENABLED=1 go build -o oasa ./cmd/oasa
 go build -o oasa-frontend ./cmd/oasa-frontend
 ```
 
-Új, **üres**, védett adattárhoz állítsa be az `OASA_STORAGE` abszolút
-könyvtárat, az `OASA_ADMIN_ID` pontosan 16 karakteres azonosítót és az
-`OASA_ADMIN_PASSWORD` legalább 12 bájtos, egyedi jelszót egy védett
-folyamatkörnyezetben, majd indítsa a `./oasa` programot. Nincs beépített
-alapértelmezett jelszó. Ne írja a titkokat verziókezelésbe vagy chatbe.
-Az alapértelmezett cím `127.0.0.1:8000`; az `OASA_LISTEN` jelenleg csak
-loopback címet fogad. A médiaeszközök az `OASA_FFMPEG` és `OASA_FFPROBE`
-változóval választhatók.
+For a new, **empty**, protected data store, set `OASA_STORAGE` to an absolute
+directory, `OASA_ADMIN_ID` to an identifier of exactly 16 characters and
+`OASA_ADMIN_PASSWORD` to a unique password of at least 12 bytes in a
+protected process environment, then start the `./oasa` program. There is no
+built-in default password. Do not put secrets in version control or chat.
+The default address is `127.0.0.1:8000`; `OASA_LISTEN` currently accepts
+only a loopback address. The media tools can be selected with the
+`OASA_FFMPEG` and `OASA_FFPROBE` variables.
 
-Az `OASA_AUTOSTART=false` csak a régi állomások induláskori automatikus
-kiválasztását tiltja; a korábban tartósan mentett indítási kérések ettől
-függetlenül újraindulnak. Új állomás létrehozása nem indít rögzítést.
-Az állomások beállításai szerkeszthetők, az állandó azonosítójuk nem; a
-futó felvétel a következő indításakor veszi át a módosításokat.
-Ne használjon élő adattárat próbához.
+`OASA_AUTOSTART=false` only disables the automatic selection of old stations
+at startup; start requests that were saved persistently earlier are restarted
+regardless. Creating a new station does not start recording.
+Station settings can be edited, but their permanent ID cannot; a running
+recording picks up the changes the next time it starts.
+Do not use a live data store for trials.
 
-## Meglévő adatok és visszaállítás
+### Language
 
-A migráció előtt állítsa le a régi kiszolgálót **és minden felvevőjét**, majd
-készítsen ellenőrzött mentést a teljes adattárról. SQLite WAL esetén használjon
-SQLite online backupot vagy készítsen mentést az adatbázis és az összes
-tartozó WAL/SHM állomány teljes leállítása után. Ellenőrizze a mentésből
-történő visszaállítást. A Go változat saját zárolása nem állítja meg a Python
-folyamatokat.
+English is the default language of the web interface, the Telegram bot and
+operator alerts. `OASA_LANGUAGE=hu` makes Hungarian the default for all
+three. In the web interface each user can also switch language in the header;
+the choice is stored in that browser only. API error messages are always
+English (the web interface translates them for display), and server logs stay
+English. Old records keep the language they were written in: for example, an
+error message stored by an earlier version stays Hungarian.
 
-Meglévő felhasználó esetén a Go szolgáltatás csak külön, offline
-jelszócserével engedélyezi a fiókot: az `OASA_STORAGE`,
-`OASA_LEGACY_IDENTIFIER`, `OASA_LEGACY_PASSWORD` és `OASA_NEW_PASSWORD`
-védett környezeti változókkal indítsa az `oasa migrate-user` parancsot.
-Az új jelszó legalább 12 bájt és különbözzön a régitől. A művelet a régi
-felhasználó jelszavát is módosítja. Visszalépéshez az előzetes adatbázis-
-és fájlmentés szükséges. A régi adatbázis abszolút fájlutakat tartalmazhat;
-más helyre másolás önmagában nem írja át ezeket. Az eredeti útvonalakat
-őrizze meg, és az áthelyezést külön ellenőrizze, mielőtt a régi adatokat
-eltávolítaná. Ne támaszkodjon a Go zárolásra biztonsági mentésként.
+## Existing data and restore
 
-## Idővonal, rögzítés és megosztás
+Before migrating, stop the old server **and all of its recorders**, then
+make a verified backup of the entire data store. With SQLite WAL, use SQLite
+online backup, or make the backup of the database and all associated WAL/SHM
+files after a complete shutdown. Verify restoring from the backup. The Go
+version's own locking does not stop the Python processes.
 
-A felvétel egyedi futáskönyvtárba kerül, a lezárt FFmpeg-szegmenseket
-ellenőrzés után indexeli. A médiaóra és a megfigyelt UTC közti eltérés vagy
-hiányos helyreállítás esetén egyes fájlok index nélkül maradhatnak;
-ellenőrizze a kiszolgálónaplót és a felület állapotát. Az időpontok becsült
-beérkezési időt jelentenek, nem hiteles adásidőt. Szüneten át nem lehet
-részletet exportálni; egy export legfeljebb 12 óra és 256 szegmens lehet.
-A korábban nem indexelt, lezárásukat nem igazoló régi fájlokat a Go
-helyreállítás nem indexeli találgatással; a meglévő régi indexet megőrzi.
+For an existing user, the Go service enables the account only after a
+separate, offline password change: run the `oasa migrate-user` command with
+the protected environment variables `OASA_STORAGE`,
+`OASA_LEGACY_IDENTIFIER`, `OASA_LEGACY_PASSWORD` and `OASA_NEW_PASSWORD`.
+The new password must be at least 12 bytes and differ from the old one. The
+operation also changes the old user's password. Rolling back requires the
+prior database and file backup. The old database may contain absolute file
+paths; copying it to another location does not rewrite them by itself. Keep
+the original paths, and verify the relocation separately before removing the
+old data. Do not rely on the Go locking as a backup.
 
-### Stream-cím keresése
+## Timeline, recording and sharing
 
-Az állomásűrlap „Stream keresése” mezője két módon segít megtalálni a
-rögzíthető címet; az eredményt a **Használat** gomb csak beírja az űrlapba,
-menteni külön kell.
+A recording goes into a unique run directory; finalized FFmpeg segments are
+indexed after verification. If the media clock and the observed UTC time
+diverge, or recovery is incomplete, some files may remain unindexed; check
+the server log and the interface status. Timestamps are estimated arrival
+times, not authoritative broadcast times. A clip cannot be exported across a
+gap; one export may be at most 12 hours and 256 segments.
+Go recovery does not index, by guessing, old files that were not indexed
+before and whose finalization is not verified; it keeps the existing old
+index.
 
-- **Weboldal átvizsgálása**: a megadott állomásoldalon `audio`/`source`
-  elemeket, hivatkozásokat, beágyazott lejátszóbeállításokat, legfeljebb három
-  beágyazott lejátszót (`iframe`) és négy lejátszó-szkriptet keres. A PLS/M3U
-  listákat kibontja, a HLS címet felismeri. Ha a cím maga stream vagy lista,
-  azt ellenőrzi.
-- **Keresés címtárakban**: a nevet elküldi a radio-browser.info nyilvános
-  API-jának és az rcast.net keresőjének. Az FMSTREAM és a Streaming Radio
-  Directories lista csak hivatkozásként jelenik meg, a saját böngészőben
-  nyílik meg; ezeket a program nem olvassa (az FMSTREAM a címeket saját
-  szkriptből tölti, nem az oldalba írja).
+### Finding a stream URL
 
-Minden jelöltből legfeljebb 256 KiB-ot, kb. 4 másodpercnyi adatot olvas, és
-az ffprobe hálózati hozzáférés nélkül, csak a letöltött bájtokból állapítja
-meg a kodeket, bitrátát, csatornaszámot és mintavételt. Élőnek számít a cím,
-ha ICY fejlécet küld vagy nincs megadott hossza; a véges fájl (például
-podcast) figyelmeztetést kap. Az oldal címével egyező nevű stream kerül
-előre, így a több csatornát felsoroló műsorszolgáltatói oldalon a saját adó
-áll az első helyen.
+The station form's "Find stream" field helps find a recordable URL in two
+ways; the **Use** button only fills the result into the form, saving it is a
+separate step.
 
-Biztonság: csak admin indíthatja, egyszerre egy keresés fut, és semmit nem
-ment. A loopback, privát, link-local és egyéb nem nyilvános címeket
-feloldás után és átirányításkor is elutasítja, így a kereső nem használható
-belső szolgáltatások elérésére. Helyi hálózati adóhoz
-`OASA_STREAM_FINDER_ALLOW_PRIVATE=true` engedélyezi ezeket; ezt csak
-megbízható adminisztrátorok mellett kapcsolja be. A `OASA_STREAM_DIRECTORIES`
-értéke `radio-browser`, `rcast`, ezek vesszővel elválasztva, vagy `none`
-(alapértelmezés: mindkettő); `OASA_STREAM_FINDER=false` az egész funkciót
-kikapcsolja. A régi SHOUTcast `ICY 200 OK` válaszokat is kezeli.
+- **Scan web page**: on the given station page, it looks for `audio`/`source`
+  elements, links, embedded player settings, at most three embedded players
+  (`iframe`) and four player scripts. It expands PLS/M3U playlists and
+  recognizes HLS URLs. If the URL itself is a stream or playlist, it checks
+  that.
+- **Search directories**: it sends the name to the radio-browser.info public
+  API and to the rcast.net search. The FMSTREAM and Streaming Radio
+  Directories lists appear only as links and open in your own browser; the
+  program does not read them (FMSTREAM loads the URLs from its own script
+  rather than writing them into the page).
 
-Korlátok: JavaScriptből később betöltött címeket nem lát (ilyenkor a
-címtárak segíthetnek); legfeljebb 12 jelöltet ellenőriz; a „működik” csak az
-ellenőrzés pillanatára igaz; a címtárak adatai harmadik féltől származnak, és
-a talált stream rögzítésének jogszerűségét az üzemeltetőnek kell megítélnie.
-Érvénytelen fejlécet (például vezérlőkaraktert) küldő szerver jelöltje
-hibásként jelenik meg.
+From each candidate it reads at most 256 KiB, about 4 seconds of data, and
+ffprobe determines the codec, bitrate, channel count and sample rate from the
+downloaded bytes only, without network access. A URL counts as live if it
+sends an ICY header or has no declared length; a finite file (for example a
+podcast) gets a warning. A stream whose name matches the page title is moved
+to the front, so on a broadcaster page that lists several channels, the
+station's own channel comes first.
 
-### Formátumválasztás
+Security: only an admin can start it, one search runs at a time, and it saves
+nothing. Loopback, private, link-local and other non-public addresses are
+rejected both after resolution and on redirects, so the finder cannot be used
+to reach internal services. For a station on the local network,
+`OASA_STREAM_FINDER_ALLOW_PRIVATE=true` allows these; only enable it when all
+administrators are trusted. `OASA_STREAM_DIRECTORIES` is `radio-browser`,
+`rcast`, both separated by a comma, or `none` (default: both);
+`OASA_STREAM_FINDER=false` disables the whole feature. Old SHOUTcast
+`ICY 200 OK` responses are also handled.
 
-Minden indításkor és újracsatlakozáskor az ffprobe külön kapcsolaton
-megvizsgálja a forrást (kodek, bitráta, csatornaszám, mintavétel), az
-eredményt és a választott kódolást az állomáslista „Forrás” sora és az
-`/api/stations` `source` mezője mutatja. Élő adásnál a bitráta gyakran
-nem ismert; ilyenkor a döntés óvatos (másolás, illetve alapértelmezett
-Opus-bitráta). A profil csak leállított állomáson módosítható.
+Limitations: it does not see URLs loaded later by JavaScript (the directories
+may help in that case); it checks at most 12 candidates; "works" is only true
+at the moment of the check; directory data comes from third parties, and the
+operator must judge whether recording the found stream is lawful.
+A candidate from a server that sends an invalid header (for example a control
+character) is shown as failed.
 
-| Profil | Mit csinál | Veszteség | Mikor ajánlott |
+### Format selection
+
+On every start and reconnect, ffprobe probes the source over a separate
+connection (codec, bitrate, channel count, sample rate); the result and the
+chosen encoding are shown in the "Source" row of the station list and in the
+`source` field of `/api/stations`. For live streams the bitrate is often
+unknown; in that case the decision is conservative (copy, or the default
+Opus bitrate). The profile can only be changed on a stopped station.
+
+| Profile | What it does | Loss | When recommended |
 | --- | --- | --- | --- |
-| `auto` (ajánlott) | Másolja a forrást; ha a kodek nem másolható (pl. MP2, AC-3, PCM), Opusra kódol a forrás bitrátájához igazítva (sztereó 32–128, mono 24–64 kbit/s, ismeretlennél 96/48), 2-nél több csatornát sztereóra kever | másolásnál nincs | általános archiválás |
-| `auto-compact` | Mint az `auto`, de 160 kbit/s feletti sztereó, 96 kbit/s feletti mono vagy FLAC forrást Opus 128/64 kbit/s-ra kódol | átkódoláskor kicsi, de visszafordíthatatlan | sok állomás, kevés tárhely |
-| `copy` | Csak másol; nem másolható kodeknél hibát jelez és újrapróbál | nincs | ha a bitazonos hang kötelező |
-| `music-64/96/128` | Opus zene a megadott bitrátán, de soha nem a forrás ismert bitrátája fölött | van | méretre optimalizált zene |
-| `speech-mono-24/32` | Opus mono beszéd | van | beszédrádió, podcast |
-| `legacy` | a régi mód/kodek/bitráta beállítás változatlanul | átkódolásnál van | meglévő állomások |
+| `auto` (recommended) | Copies the source; if the codec cannot be copied (e.g. MP2, AC-3, PCM), encodes to Opus matched to the source bitrate (stereo 32–128, mono 24–64 kbit/s, 96/48 when unknown), downmixes more than 2 channels to stereo | none when copying | general archiving |
+| `auto-compact` | Like `auto`, but encodes stereo sources above 160 kbit/s, mono sources above 96 kbit/s, or FLAC sources to Opus 128/64 kbit/s | small when transcoding, but irreversible | many stations, little storage |
+| `copy` | Only copies; with a non-copyable codec it reports an error and retries | none | when bit-identical audio is mandatory |
+| `music-64/96/128` | Opus music at the given bitrate, but never above the source's known bitrate | yes | size-optimized music |
+| `speech-mono-24/32` | Opus mono speech | yes | talk radio, podcasts |
+| `legacy` | the old mode/codec/bitrate setting, unchanged | yes when transcoding | existing stations |
 
-Másolható kodekek és tárolók: MP3 (`.mp3`), AAC/HE-AAC (ADTS `.aac`),
+Copyable codecs and containers: MP3 (`.mp3`), AAC/HE-AAC (ADTS `.aac`),
 Opus (`.opus`), Vorbis (`.ogg`), FLAC (`.flac`).
 
-**Veszteségmentesség.** A másolás nem kódol újra: a hangkeretek bitre
-azonosak azzal, amit az adó küld; csak a tároló és a szegmenshatárok (keret
-határán) változnak, ezért a fájl nem bitazonos a teljes adásfolyammal. Az
-internetes rádiók szinte mind veszteséges (MP3, AAC, Opus) adást
-sugároznak; ennél jobb minőség nem nyerhető vissza, és veszteséges forrást
-FLAC-ba menteni csak a méretet növeli. Valódi veszteségmentes archívum csak
-FLAC forrás másolásával készül. Minden átkódolás újabb, visszafordíthatatlan
-veszteség; az Opus a forrásnál alacsonyabb bitrátán is gyakran hasonló
-minőséget ad, de ez műsorfüggő, és itt nem hallásvizsgálattal igazolt.
-A transzkódolás CPU-t igényel; a másolás gyakorlatilag nem.
+**Losslessness.** Copying does not re-encode: the audio frames are
+bit-identical to what the station sends; only the container and the segment
+boundaries (at frame boundaries) change, so the file is not bit-identical to
+the full broadcast stream. Almost all internet radio stations broadcast lossy
+streams (MP3, AAC, Opus); better quality than that cannot be recovered, and
+saving a lossy source to FLAC only increases the size. A truly lossless
+archive is produced only by copying a FLAC source. Every transcode is a
+further, irreversible loss; Opus often gives similar quality even at a lower
+bitrate than the source, but this depends on the program material and has
+not been verified here by listening tests.
+Transcoding requires CPU; copying practically does not.
 
-A szintetikus tesztek ellenőrzik a profilok döntéseit, a kimeneti kodeket,
-a beszédprofilok monó csatornáját és hogy a 128k zenei profil az adott
-zajmintán nagyobb fájlt készít a 64k profilnál. Ez nem hallásos
-minőségértékelés. Az automatikus törlést lásd: [Megőrzés és tárhelyfigyelés](#megőrzés-és-tárhelyfigyelés).
+The synthetic tests check the profiles' decisions, the output codec, the mono
+channel of the speech profiles, and that the 128k music profile produces a
+larger file than the 64k profile on the given noise sample. This is not a
+listening quality assessment. For automatic deletion see:
+[Retention and storage monitoring](#retention-and-storage-monitoring).
 
-### Megszakítások és sérülés elleni védelem
+### Protection against interruptions and corruption
 
-A felvétel önálló szegmensfájlokból áll, ezért egy hiba legfeljebb az éppen
-írt szegmenst érinti, a korábbiakat soha. A rögzítő:
+A recording consists of independent segment files, so a failure affects at
+most the segment currently being written, never earlier ones. The recorder:
 
-- minden csomagot azonnal átad az operációs rendszernek (Ogg/Opus/Vorbis
-  esetén 0,5 másodperces lapokkal), így az FFmpeg leállása vagy kilövése
-  után a félkész szegmens a megszakításig olvasható marad;
-- a lezárt szegmenst indexelés előtt `fsync`-kel lemezre írja, és az
-  SQLite `synchronous=FULL` módban fut, így áramszünet után sem maradhat
-  indexelt, de üres fájl;
-- leálláskor, adásvégen, újracsatlakozáskor és induláskori helyreállításkor
-  „menti” a futás végét: a lezárt, de az utolsó időellenőrzés után végződő
-  szegmenst indexeli, a félkész szegmens olvasható részét pedig külön
-  `salvaged-*.ext` fájlba másolja (az eredeti fájlt nem módosítja) és azt
-  indexeli. Korábban minden leállás után az utolsó szegmens kimaradt az
-  idővonalból.
+- hands every packet to the operating system immediately (with 0.5-second
+  pages for Ogg/Opus/Vorbis), so after FFmpeg stops or is killed, the partial
+  segment remains readable up to the interruption;
+- writes a finalized segment to disk with `fsync` before indexing it, and
+  SQLite runs in `synchronous=FULL` mode, so even after a power failure no
+  indexed but empty file can remain;
+- on stop, end of stream, reconnect and startup recovery, it "salvages" the
+  end of the run: it indexes the finalized segment that ends after the last
+  time check, and copies the readable part of the partial segment to a
+  separate `salvaged-*.ext` file (without modifying the original file) and
+  indexes that. Previously, the last segment was missing from the timeline
+  after every stop.
 
-A mentett szegmensek az idővonalon `salvaged` jelölést kapnak, lejátszhatók
-és kivághatók, de nem számítanak igazoltan lezártnak, ezért eredeti
-szegmensként nem tehetők közzé. Időzítésük legfeljebb 2 másodperccel
-nyúlhat túl az utolsó tartósan mentett médiaidőn; ha ennél tovább tartana,
-vagy nincs mentett időhorgony, a rögzítő nem indexeli találgatással.
-Régi `.m4a` (MP4) félkész szegmens nem menthető, ezért új AAC-felvétel
-ADTS `.aac` tárolót használ; a meglévő `.m4a` fájlok olvashatók maradnak.
+Salvaged segments are marked `salvaged` on the timeline; they can be played
+and clipped, but they do not count as verified finalized, so they cannot be
+published as original segments. Their timing may extend at most 2 seconds
+beyond the last persistently saved media time; if it would extend further,
+or there is no saved time anchor, the recorder does not index them by
+guessing. An old `.m4a` (MP4) partial segment cannot be salvaged, so new AAC
+recordings use the ADTS `.aac` container; existing `.m4a` files remain
+readable.
 
-Korlátok: áramszünetkor az utolsó, még le nem zárt szegmensnek az a része
-elveszhet, amely csak az operációs rendszer gyorsítótárában volt; a
-kapcsolat megszakadása és az újracsatlakozás közti adás nem pótolható
-(az idővonalon hézag marad); a merevlemez vagy fájlrendszer meghibásodása
-ellen csak a mentés véd.
+Limitations: on a power failure, the part of the last, not yet finalized
+segment that was only in the operating system's cache may be lost; the
+broadcast between a dropped connection and the reconnect cannot be recovered
+(a gap remains on the timeline); only backups protect against disk or file
+system failure.
 
-Az ICY StreamTitle-t külön kapcsolat figyeli; a két kapcsolat pufferelése
-eltérhet, ezért az időzítés hozzávetőleges. A történeti cím csak igazolt
-metaadat-lefedettségen belül jelenik meg. HLS timed ID3 és külső felismerés
-nincs megvalósítva; sok adó egyáltalán nem szolgáltat címet. A nyers cím
-és a felismerhető előadó/cím a naplóban marad. A részlet megosztási linkje
-lejáró bearer titok: bárki letöltheti, aki megszerzi. Ne ossza meg
-bizalmas tartalomhoz jogosulatlanokkal.
+The ICY StreamTitle is watched by a separate connection; the buffering of the
+two connections may differ, so timing is approximate. Historical titles are
+shown only within verified metadata coverage. HLS timed ID3 and external
+recognition are not implemented; many stations provide no titles at all. The
+raw title and the recognizable artist/title remain in the log. A clip's share
+link is an expiring bearer secret: anyone who obtains it can download the
+clip. Do not share it for confidential content with people who are not
+authorized.
 
-## Átirat (beszédfelismerés)
+## Transcripts (speech recognition)
 
-Adminisztrátor kérhet átiratot egy legfeljebb 4 órás, hézagmentes archív
-tartományról a webes felületen (Átirat szakasz), az API-n
-(`POST /api/transcripts`) vagy a botban (`/transcribe ID KEZDET VÉG`). A
-feladat tartós sorba kerül; a worker 10 perces részekben dolgozza fel,
-minden kész rész szövegét azonnal menti, így megszakítás után a következő
-résztől folytatja. Az eredmény a felületen TXT (UTC időbélyegekkel), SRT
-és VTT (a tartomány elejéhez viszonyított időkkel) formában tölthető le;
-a bot `/transcript FELADAT` paranccsal az első kb. 3500 karaktert mutatja.
-Az átirat törlése a hangfelvételt nem érinti.
+An administrator can request a transcript of a gap-free archived range of up
+to 4 hours in the web interface (Transcript section), through the API
+(`POST /api/transcripts`) or in the bot (`/transcribe ID START END`). The
+job goes into a persistent queue; the worker processes it in 10-minute parts
+and saves the text of every completed part immediately, so after an
+interruption it continues from the next part. In the interface the result can
+be downloaded as TXT (with UTC timestamps), SRT and VTT (with times relative
+to the start of the range); the bot's `/transcript JOB` command shows the
+first ~3500 characters.
+Deleting a transcript does not affect the audio recording.
 
-**Helyi motor (alapértelmezett, a hang nem hagyja el a gépet).** A
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp) `whisper-cli`
-programját és egy ggml modellfájlt az üzemeltetőnek kell telepítenie, majd:
+**Local engine (default; the audio does not leave the machine).** The
+operator must install the `whisper-cli` program of
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) and a ggml model file,
+then:
 
 ```sh
 OASA_WHISPER_CLI=/usr/local/bin/whisper-cli
 OASA_WHISPER_MODEL=/var/lib/oasa-models/ggml-small.bin
-OASA_WHISPER_THREADS=4   # opcionális
+OASA_WHISPER_THREADS=4   # optional
 ```
 
-A modell mérete és a hardver határozza meg a sebességet és a pontosságot;
-nagyobb modell pontosabb, de lassabb és több memóriát igényel. Ezt a
-fejlesztés során valódi whisper.cpp-vel és modellel nem mértük; mérje meg
-a saját gépén egy rövid tartományon, mielőtt hosszú feladatokat indít.
-A feldolgozás egyszerre egy feladaton fut, de közben CPU-t vesz el a
-rögzítéstől: transzkódoló állomások mellett korlátozza a szálak számát.
-A mellékelt Docker-kép nem tartalmazza a whisper.cpp-t.
+The model size and the hardware determine speed and accuracy; a larger model
+is more accurate but slower and needs more memory. We did not measure this
+during development with a real whisper.cpp and model; measure it on your own
+machine on a short range before starting long jobs.
+Processing runs on one job at a time, but meanwhile it takes CPU away from
+recording: limit the number of threads alongside transcoding stations.
+The bundled Docker image does not include whisper.cpp.
 
-**Külső szolgáltató (csak kifejezett beállítással).** OpenAI-kompatibilis
-`/v1/audio/transcriptions` végpont:
+**External provider (only when explicitly configured).** An
+OpenAI-compatible `/v1/audio/transcriptions` endpoint:
 
 ```sh
-OASA_TRANSCRIBE_API_URL=https://szolgaltato.example/v1/audio/transcriptions
-OASA_TRANSCRIBE_API_KEY=...   # titok, ne kerüljön verziókezelésbe
+OASA_TRANSCRIBE_API_URL=https://provider.example/v1/audio/transcriptions
+OASA_TRANSCRIBE_API_KEY=...   # secret, keep it out of version control
 OASA_TRANSCRIBE_API_MODEL=...
 ```
 
-Ilyenkor a kijelölt hang (16 kHz mono, 32 kbit/s MP3 részekben) a
-szolgáltatóhoz kerül, aki látja a tartalmat és díjat számolhat fel.
-Csak olyan felvételhez használja, amelynek ilyen feldolgozására jogosult.
-A külső motort minden feladatnál külön ki kell választani és a felületen
-megerősíteni; a bot soha nem használja. Átirányítást és nem HTTPS címet
-nem fogad el. Újraindítás vagy leállítás után a külső feladat nem
-folytatódik magától (`interrupted`), mert a folytatás ismét elküldi a
-hangot; a helyi feladat automatikusan folytatódik.
+In that case the selected audio (16 kHz mono, 32 kbit/s MP3, in parts) is
+sent to the provider, who can see the content and may charge for it.
+Only use it for recordings you are entitled to have processed this way.
+The external engine must be selected separately for every job and confirmed
+in the interface; the bot never uses it. Redirects and non-HTTPS URLs are not
+accepted. After a restart or stop, an external job does not resume by itself
+(`interrupted`), because resuming would send the audio again; a local job
+resumes automatically.
 
-Korlátok: a felismerés hibázhat, különösen zene, átfedő beszéd, gyenge
-minőség vagy ritka nevek esetén; az időbélyegek a szegmensekéhez hasonlóan
-becslések. A 10 perces részek határán egy szó kettéválhat. Hézagot
-tartalmazó tartomány nem írható át (a hézag két oldalát külön kell kérni).
-A sorban legfeljebb 20 várakozó vagy futó feladat lehet. Az átiratok az
-SQLite adatbázisban vannak, a mentés része; tartalmuk ugyanolyan
-bizalmas, mint a hangé.
+Limitations: recognition can make mistakes, especially with music,
+overlapping speech, poor quality or rare names; the timestamps are estimates,
+like those of the segments. A word may be split at the boundary of the
+10-minute parts. A range that contains a gap cannot be transcribed (the two
+sides of the gap must be requested separately).
+At most 20 queued or running jobs can be in the queue. Transcripts are stored
+in the SQLite database and are part of the backup; their content is as
+confidential as the audio.
 
 ## Archive.org
 
-Az `OASA_ARCHIVE_ACCESS_KEY` és `OASA_ARCHIVE_SECRET_KEY` együtt szükséges;
-a kulcsokat az [Archive.org S3 kulcsoldalán](https://archive.org/account/s3.php)
-lehet beszerezni. Kulcsok nélkül a helyi export és megosztás működik, de a
-közzététel nem. A felület kizárólag elkészült részlet vagy a Go rögzítő által
-igazoltan lezárt eredeti szegmens explicit kijelölése, metaadatok és
-jognyilatkozat után indít feltöltést. Régi, nem igazolt lezárású fájlok
-közvetlen feltöltése nem támogatott; belőlük készített részlet közzétehető.
-Az Archive.org feltöltés
-**nyilvános**, nem privát mentés. A fogadás nem egyenlő a feldolgozással:
-a `staged`/`uncertain` nem kész, a `verified` csak a megfelelő méret és MD5
-megjelenését igazolja a nyilvános metaadatokban. A helyi fájl nem törlődik.
-Félbeszakadt, bizonytalan feltöltést nem ismétel automatikusan. Valódi
-feltöltés ezen fejlesztés során nem történt.
+`OASA_ARCHIVE_ACCESS_KEY` and `OASA_ARCHIVE_SECRET_KEY` are required
+together; the keys can be obtained on the
+[Archive.org S3 keys page](https://archive.org/account/s3.php).
+Without keys, local export and sharing work, but publishing does not. The
+interface starts an upload only after an explicit selection of a completed
+clip or of an original segment verified as finalized by the Go recorder,
+plus metadata and a rights statement. Direct upload of old files whose
+finalization is not verified is not supported; a clip made from them can be
+published.
+Archive.org upload is
+**public**, not a private backup. Acceptance is not the same as processing:
+`staged`/`uncertain` means not finished, and `verified` only confirms that the
+matching size and MD5 appeared in the public metadata. The local file is not
+deleted. An interrupted, uncertain upload is not retried automatically. No
+real upload was performed during this development.
 
-## Hibrid előtér és Telegram
+## Hybrid frontend and Telegram
 
-A felvétel, SQLite, fájlok és export-/feltöltési sorok mindig tartós,
-folyamatosan futó workerre tartoznak. A rövid életű függvény nem alkalmas
-folyamatos felvételre. Az `oasa-frontend` állapot nélküli HTTP-folyamat;
-az `OASA_BACKEND_URL` HTTPS worker origin és az egyező, legalább 32
-karakteres `OASA_BACKEND_SECRET` szükséges mindkét oldalon. A worker
-`OASA_SECURE_COOKIES=true` beállítást is igényel. A külső és worker oldali
-TLS-t megbízható reverse proxy zárja le; csak a frontend férjen hozzá a
-worker végpontjához. Az alap előtér-cím `127.0.0.1:8080`, felülírása:
-`OASA_FRONTEND_LISTEN`. Az `internal/server.NewFrontendProxy` és
-`internal/telegram.NewProxy` azonos modulon belüli adapterben közvetlenül
-HTTP handlerként is használható. Konkrét felhőszolgáltatói adapter vagy
-telepítés nincs mellékelve. A munkamenetek a worker memóriájában vannak;
-újraindításkor új bejelentkezés szükséges.
+Recording, SQLite, files and the export/upload queues always belong on a
+persistent, continuously running worker. A short-lived function is not
+suitable for continuous recording. `oasa-frontend` is a stateless HTTP
+process; it requires `OASA_BACKEND_URL`, the HTTPS worker origin, and a
+matching `OASA_BACKEND_SECRET` of at least 32 characters on both sides. The
+worker also requires `OASA_SECURE_COOKIES=true`. External and worker-side
+TLS is terminated by a trusted reverse proxy; only the frontend should have
+access to the worker endpoint. The default frontend address is
+`127.0.0.1:8080`, overridden with `OASA_FRONTEND_LISTEN`.
+`internal/server.NewFrontendProxy` and `internal/telegram.NewProxy` can also
+be used directly as HTTP handlers in an adapter within the same module. No
+specific cloud provider adapter or deployment is included. Sessions are held
+in the worker's memory; a new login is required after a restart.
 
-A Telegram BotFatherrel létrehozott tokenjét csak a workeren állítsa be
-`OASA_TELEGRAM_TOKEN` néven. Szükséges még az
-`OASA_TELEGRAM_SECRET` (16–256 betű/szám/kötőjel/aláhúzás),
-`OASA_TELEGRAM_USERS` és `OASA_TELEGRAM_CHATS` (vesszővel elválasztott
-azonosítók), opcionálisan `OASA_TELEGRAM_ADMINS`,
-`OASA_TELEGRAM_BOT_NAME` és `OASA_TELEGRAM_ALERT_CHATS` (riasztások,
-lásd lent). Az admin is legyen engedélyezett felhasználó.
-A webhook URL HTTPS legyen; hibrid módban az előtéren és workeren közös,
-eltérő `OASA_TELEGRAM_WORKER_SECRET` is szükséges. A webhook regisztrálása
-üzemeltetői feladat; a bot nem indíthat beszélgetést, amíg a felhasználó
-nem kezdte el. A kérések tartós elfogadás után kapnak választ, a
-felvételi parancsok adminhoz kötöttek. A jelenlegi parancsok: `/help`,
-`/start`, `/stations`, `/now ID`, `/history ID`, `/archives ID`, `/jobs`,
-`/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG`
-(RFC3339 időpontokkal), valamint `/share FELADAT` a kész részlethez.
-Az utóbbi négy parancs adminjogot igényel. A műsorlista és archívum
-parancs opcionális oldalszámot és navigációs gombokat is támogat. Közvetlen
-hangküldés, a rögzítésfigyelésen kívüli értesítések és Archive.org-közzététel
-a botban még nincs; a `/share` 24 órás letöltési linket ad. A létrehozás és megosztás nem azonos a nyilvános
-Archive.org-közzététellel.
-Üzenetküldési bizonytalanságnál nincs vak automatikus ismétlés.
+Set the Telegram token created with BotFather only on the worker, as
+`OASA_TELEGRAM_TOKEN`. Also required are
+`OASA_TELEGRAM_SECRET` (16–256 letters/digits/hyphens/underscores),
+`OASA_TELEGRAM_USERS` and `OASA_TELEGRAM_CHATS` (comma-separated IDs),
+and optionally `OASA_TELEGRAM_ADMINS`, `OASA_TELEGRAM_BOT_NAME` and
+`OASA_TELEGRAM_ALERT_CHATS` (alerts, see below). Admins must also be allowed
+users.
+The webhook URL must be HTTPS; in hybrid mode a distinct
+`OASA_TELEGRAM_WORKER_SECRET`, shared by the frontend and the worker, is also
+required. Registering the webhook is an operator task; the bot cannot start a
+conversation until the user has started it. Requests receive a reply after
+persistent acceptance; the recording commands are restricted to admins. The
+current commands: `/help`, `/start`, `/stations`, `/now ID`, `/history ID`,
+`/archives ID`, `/jobs`, `/start_recording ID`, `/stop_recording ID`,
+`/clip ID START END` (with RFC3339 timestamps), and `/share JOB` for a
+completed clip. The last four commands require admin rights. The playlist and
+archive commands also support an optional page number and navigation buttons.
+Direct audio sending, notifications other than recording monitoring, and
+Archive.org publishing are not yet available in the bot; `/share` gives a
+24-hour download link. Creating and sharing are not the same as public
+Archive.org publishing.
+When message delivery is uncertain, there is no blind automatic retry.
 
-## Üzemeltetési korlátok
+## Operational limits
 
-Linuxon egy nem privilegizált systemd szolgáltatás `Restart=on-failure`
-beállítással és az adattárhoz írási joggal indítható. A folyamat SIGTERM-re
-leállítja a workereket; a [deploy/oasa.service](../deploy/oasa.service) példa
-csak fájl, nem telepít szolgáltatást. A példa az `oasa` rendszerfelhasználót,
-az `/usr/local/bin/oasa` binárist, az `/etc/oasa/oasa.env` csak az
-üzemeltető számára olvasható konfigurációt és az `OASA_STORAGE=/var/lib/oasa`
-adattárat feltételezi; ezeket az üzemeltetőnek kell létrehoznia.
-Az adattár legyen tartós kötet, ne a bináris könyvtára. Internetes
-eléréshez HTTPS reverse proxy, erős hitelesítés, korlátozott hálózati
-hozzáférés, `OASA_SECURE_COOKIES=true` és a megosztási URL-ek naplókból
-történő kitakarása szükséges. A menedzsment API-t ne tegye közvetlenül
-nyilvánossá. Az opcionális [Dockerfile](../Dockerfile) és
-[Compose-példa](../deploy/compose.yaml) Linux host hálózatot használ, így a
-loopback-cím a hostról, de nem közvetlenül az internetről érhető el. A
-`deploy/oasa.env` helyi, nem verziókezelt titokfájl szükséges. A `oasa-data`
-névvel jelölt tartós kötetet ne törölje frissítéskor; meglévő adattár
-használatakor a 10001-es UID-nek írási jog kell. A képfájlt és az ideiglenes
-adattáras helyi indítást Linuxon ellenőriztük; a tartós kötet, Compose-os
-üzem és konkrét felhőszolgáltatói telepítés még nincs validálva.
+On Linux, it can be started as an unprivileged systemd service with
+`Restart=on-failure` and write access to the data store. On SIGTERM the
+process stops the workers; the [deploy/oasa.service](../deploy/oasa.service)
+example is only a file and does not install a service. The example assumes
+the `oasa` system user, the `/usr/local/bin/oasa` binary, the
+`/etc/oasa/oasa.env` configuration readable only by the operator, and the
+`OASA_STORAGE=/var/lib/oasa` data store; the operator must create these.
+The data store should be a persistent volume, not the binary's directory.
+Internet access requires an HTTPS reverse proxy, strong authentication,
+restricted network access, `OASA_SECURE_COOKIES=true` and redaction of
+share URLs from logs. Do not expose the management API directly to the
+public. The optional [Dockerfile](../Dockerfile) and
+[Compose example](../deploy/compose.yaml) use Linux host networking, so the
+loopback address is reachable from the host but not directly from the
+internet. A local, unversioned `deploy/oasa.env` secrets file is required.
+Do not delete the persistent volume named `oasa-data` when upgrading; when
+using an existing data store, UID 10001 needs write access. The image and a
+local start with a temporary data store were checked on Linux; the
+persistent volume, Compose-based operation and any specific cloud provider
+deployment have not been validated yet.
 
-### Rögzítés haladásának figyelése
+### Monitoring recording progress
 
-A worker 30 másodpercenként ellenőrzi azokat az állomásokat, amelyeknek
-rögzíteniük kell: ahol a tartós indítási kérés aktív, vagy kérés nélkül
-(például `OASA_AUTOSTART` miatt) a folyamat felvevője nincs leállítva.
-Ha a legutóbb indexelt szegmens óta eltelt idő meghaladja a szegmenshossz
-kétszeresét plusz két percet (5 perces szegmensnél 12 perc), az állomás
-`stale` állapotú, a `/api/health` `recording_status` mezője `degraded`, és
-a naplóban egy sor jelzi az átmenetet. Az indítás utáni első ilyen
-időtartam alatt az állapot `waiting`/`starting`. A megszakított futásokból
-mentett (`salvaged`) szegmensek nem számítanak haladásnak. A figyelő nem indít újra,
-nem állít le és nem módosít felvételt vagy fájlt.
+Every 30 seconds the worker checks the stations that should be recording:
+those with an active persistent start request, or, without a request (for
+example because of `OASA_AUTOSTART`), whose recorder in the process is not
+stopped. If the time elapsed since the most recently indexed segment exceeds
+twice the segment length plus two minutes (12 minutes for 5-minute segments),
+the station's state is `stale`, the `recording_status` field of `/api/health`
+is `degraded`, and a log line records the transition. During the first such
+period after a start, the state is `waiting`/`starting`. Segments salvaged
+from interrupted runs (`salvaged`) do not count as progress. The monitor does
+not restart, stop or modify any recording or file.
 
-Opcionális Telegram-riasztáshoz az `OASA_TELEGRAM_ALERT_CHATS` vesszővel
-elválasztott chatazonosítóit kell megadni; mindegyiknek szerepelnie kell az
-`OASA_TELEGRAM_CHATS` listában is, és a botnak írhatnia kell oda (privát
-chatben a felhasználónak előbb el kell indítania a botot). Átmenetenként
-(`stale`, illetve helyreállás) egy üzenet megy, az állomás azonosítójával,
-nevével, az utolsó szegmens idejével és a felvevő állapotával, URL és
-hibaüzenet nélkül. Sikertelen vagy bizonytalan kézbesítést csak naplóz,
-nem ismétel; a riasztás nem tartós sor.
+For optional Telegram alerts, set `OASA_TELEGRAM_ALERT_CHATS` to
+comma-separated chat IDs; each must also appear in the
+`OASA_TELEGRAM_CHATS` list, and the bot must be able to write there (in a
+private chat the user must first start the bot). One message is sent per
+transition (`stale`, or recovery), with the station's ID, name, the time of
+the last segment and the recorder state, without URLs or error messages.
+Failed or uncertain delivery is only logged, not retried; alerts are not a
+persistent queue.
 
-Korlátok: a jelzés az indexelt szegmenseken alapul, ezért a hangminőséget,
-a csendet vagy a szegmenseken belüli rövid kimaradásokat nem észleli, és
-legalább egy szegmensnyi késéssel reagál. A grace időszak és a riasztási
-állapot csak memóriában él, így minden újraindítás után újrakezdődik; a
-worker leállását vagy lefagyását, a gép vagy a hálózat kiesését ez a
-folyamat nem tudja jelezni. A `/api/health` bejelentkezést igényel és
-`degraded` esetén is HTTP 200-at ad. Tartós üzemhez ezért külső
-megfigyelés is szükséges (például systemd `OnFailure=`, a napló
-figyelése, vagy a gépen futó, hitelesített ellenőrzés), és a menedzsment
-API-t ehhez sem szabad nyilvánossá tenni.
+Limitations: the signal is based on indexed segments, so it does not detect
+audio quality, silence or short dropouts within segments, and it reacts with
+a delay of at least one segment. The grace period and the alert state live
+only in memory, so they start over after every restart; this process cannot
+report the worker stopping or hanging, or the machine or the network going
+down. `/api/health` requires login and returns HTTP 200 even when
+`degraded`. Continuous operation therefore also requires external monitoring
+(for example systemd `OnFailure=`, log monitoring, or an authenticated check
+running on the machine), and the management API must not be made public for
+this purpose either.
 
-128 kbit/s folyam közel 1,38 GB/nap/adó, 96 kbit/s közel 1,04 GB/nap,
-a konténer- és metaadat-többlet nélkül. Hagyjon helyet az exportoknak,
-WAL-nak, átmeneti fájloknak és a mentésnek; a hálózatot és transzkódolási
-CPU-t adónként méretezze. Az autentikált `/api/health` adatbázis- és
-médiaeszköz-ellenőrzést, Linuxon szabad helyet, valamint a fent leírt
-szegmensalapú rögzítési állapotot jelzi; ez sem igazolja a hézagmentes
-vagy hallhatóan helyes felvételt. Rendszeresen
-ellenőrizze a rögzítő állapotát, naplóit, szabad helyét és a visszaállítást.
+A 128 kbit/s stream is about 1.38 GB/day/station, 96 kbit/s about
+1.04 GB/day, excluding container and metadata overhead. Leave room for
+exports, WAL, temporary files and backups; size the network and transcoding
+CPU per station. The authenticated `/api/health` reports database and media
+tool checks, free space on Linux, and the segment-based recording status
+described above; this does not prove gap-free or audibly correct recording
+either. Regularly
+check the recorder's status, logs, free space and restores.
 
-### Megőrzés és tárhelyfigyelés
+### Retention and storage monitoring
 
-**Tárhelyfigyelés.** A `/api/health` és a webes állapotsor a felvételi
-kötet szabad helyét, a beállított minimumot, az elmúlt 24 órában rögzített
-(ott véget ért) szegmensek alapján számolt napi mennyiséget és azt mutatja, kb.
-hány óra múlva csökken a szabad hely a minimum alá. A minimum az
-`OASA_DISK_MIN_FREE` változóval állítható méretként (`20GiB`, `500MB`) vagy
-százalékként (`10%`); alapértéke 1 GiB vagy a kötet 5 %-a, amelyik nagyobb.
-Az állapot `warning`, ha a becslés 72 óránál kevesebb, és `low`, ha a szabad
-hely már a minimum alatt van; a küszöbök körüli ingadozás nem vált
-állapotot minden ellenőrzéskor. A figyelő a rögzítésfigyeléssel együtt
-30 másodpercenként fut, és beállított riasztási chat esetén romlásonként
-és helyreálláskor egy Telegram-üzenetet küld, URL és fájlútvonal nélkül.
-A figyelő soha nem állítja le a rögzítést és nem töröl semmit.
+**Storage monitoring.** `/api/health` and the web status bar show the free
+space on the recording volume, the configured minimum, the daily volume
+calculated from the segments recorded in the last 24 hours (those that ended
+in that period), and approximately how many hours remain until free space
+drops below the minimum. The minimum can be set with the `OASA_DISK_MIN_FREE`
+variable as a size (`20GiB`, `500MB`) or a percentage (`10%`); the default is
+1 GiB or 5% of the volume, whichever is larger.
+The state is `warning` if the estimate is less than 72 hours, and `low` if
+free space is already below the minimum; fluctuation around the thresholds
+does not switch the state on every check. The monitor runs every 30 seconds
+together with recording monitoring and, if an alert chat is configured, sends
+one Telegram message per degradation and on recovery, without URLs or file
+paths. The monitor never stops recording and never deletes anything.
 
-**Megőrzés.** Az automatikus törlés alapból ki van kapcsolva, és két
-külön lépéssel kapcsolható be:
+**Retention.** Automatic deletion is off by default and is enabled in two
+separate steps:
 
-1. Az állomás szerkesztésekor a „régebbi felvételek automatikus törlése”
-   jelölőnégyzettel állomásonként. A megőrzési idő a meglévő „Megőrzés (nap)”
-   mező; ez a régi adatbázisokban alapból 30, ezért önmagában soha nem töröl.
-2. Az üzemeltető az `OASA_RETENTION_DELETE=true` beállítással engedélyezi a
-   tényleges törlést. Enélkül a worker óránként csak naplózza, mit törölne, a
-   webes felület „Megőrzés és tárhely” része és a hitelesített
-   `/api/retention` pedig állomásonként előnézetet ad (szegmensszám, méret,
-   legrégebbi és legújabb érintett idő, védett szegmensek).
+1. Per station, when editing the station, with the "Automatically delete
+   recordings older than the retention period" checkbox. The retention period is the existing
+   "Retention (days)" field; in old databases it defaults to 30, so on its
+   own it never deletes anything.
+2. The operator enables actual deletion with `OASA_RETENTION_DELETE=true`.
+   Without it, the worker only logs every hour what it would delete, while
+   the "Retention and storage" part of the web interface and the
+   authenticated `/api/retention` give a per-station preview (segment count,
+   size, oldest and newest affected time, protected segments).
 
-Javasolt sorrend: bekapcsolás az állomásnál, az előnézet és a napló
-ellenőrzése, friss mentés, és csak ezután az `OASA_RETENTION_DELETE=true`.
+Recommended order: enable it on the station, check the preview and the log,
+make a fresh backup, and only then set `OASA_RETENTION_DELETE=true`.
 
-Az első futás a worker indulása után 2 perccel, utána óránként történik.
-Csak azok a lezárt szegmensek törlődnek, amelyek vége régebbi a megőrzési
-időnél. Megmaradnak:
+The first run happens 2 minutes after the worker starts, then every hour.
+Only finalized segments whose end is older than the retention period are
+deleted. The following are kept:
 
-- a szegmensek, amelyekhez bármilyen Archive.org szegmensfeltöltési feladat
-  tartozik;
-- a még nem kész (`pending`, `running`) részletexportok és a még nem kész
-  átiratfeladatok időtartományába eső szegmensek;
-- azok az indexsorok, amelyek fájlja hiányzik (például leválasztott kötet
-  miatt), vagy a felvételi könyvtáron kívül van; ezeket az előnézet külön
-  jelzi.
+- segments that have any Archive.org segment upload job;
+- segments that fall within the time range of clip exports that are not yet
+  complete (`pending`, `running`) or of transcript jobs that are not yet
+  complete;
+- index rows whose file is missing (for example because of a detached
+  volume) or is outside the recording directory; the preview flags these
+  separately.
 
-Minden törlés előbb bekerül a `go_retention_deletions` naplóba, a szegmens
-indexsorával együtt egy tranzakcióban, és csak utána törlődik a fájl; ha a
-folyamat közben leáll, a következő futás befejezi. Egy mentett
-(`salvaged-*`) szegmenssel együtt törlődik a megszakított, nem indexelt
-eredeti is. A futáskönyvtárak, a `segments.csv` és `run.json` fájlok és a
-műsorlista (`metadata_logs`) megmaradnak; az újraindításkori helyreállítás a
-törölt fájlokat kihagyja, nem jelzi hiányzóként. A már elkészült részletek
-külön fájlok, ezért a forrásszegmensek törlése nem érinti őket.
+Every deletion is first written to the `go_retention_deletions` log, in one
+transaction together with the segment's index row, and only then is the file
+deleted; if the process stops in between, the next run finishes it. Deleting
+a salvaged (`salvaged-*`) segment also deletes the interrupted, unindexed
+original. Run directories, the `segments.csv` and `run.json` files and the
+playlist (`metadata_logs`) are kept; recovery on restart skips the deleted
+files and does not report them as missing. Already completed clips are
+separate files, so deleting the source segments does not affect them.
 
-Korlátok: a megőrzés csak az indexelt sorok alapján dönt; nem indexelt vagy
-a régi alkalmazás által máshová írt fájlokat nem töröl. Kevés tárhely esetén
-sincs vészhelyzeti törlés, és a tárhelybecslés nem számol a megőrzés által
-később felszabadított hellyel. A törlés nem vonható vissza; a mentésből
-való visszaállítás az egyetlen visszaút. Archive.org-ra feltöltött példány
-a helyi törléstől függetlenül nyilvános marad.
+Limitations: retention decides only based on indexed rows; it does not delete
+unindexed files or files written elsewhere by the old application. There is
+no emergency deletion even when storage is low, and the storage estimate does
+not account for space that retention will free later. Deletion cannot be
+undone; restoring from backup is the only way back. A copy uploaded to
+Archive.org stays public regardless of local deletion.

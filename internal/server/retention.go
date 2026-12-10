@@ -478,13 +478,13 @@ func (s *Server) retentionReport(w http.ResponseWriter, r *http.Request) {
 	plan, err := s.RetentionPlan(r.Context())
 	if err != nil {
 		log.Printf("retention preview: %v", err)
-		failure(w, http.StatusInternalServerError, "A megőrzési előnézet nem készíthető el")
+		failure(w, http.StatusInternalServerError, "The retention preview cannot be prepared")
 		return
 	}
 	var deleted, freed int64
 	if err := s.DB.QueryRowContext(r.Context(), `SELECT count(*),COALESCE(sum(size_bytes),0) FROM go_retention_deletions
 		WHERE file_removed=1`).Scan(&deleted, &freed); err != nil {
-		failure(w, http.StatusInternalServerError, "A megőrzési napló nem olvasható")
+		failure(w, http.StatusInternalServerError, "The retention log cannot be read")
 		return
 	}
 	last := s.retentionLast.Load()

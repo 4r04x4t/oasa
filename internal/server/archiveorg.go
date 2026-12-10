@@ -37,31 +37,31 @@ func (request publicationRequest) valid() bool {
 
 func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
 	if s.Archive == nil {
-		failure(w, http.StatusServiceUnavailable, "Az Archive.org nincs beállítva")
+		failure(w, http.StatusServiceUnavailable, "Archive.org is not configured")
 		return
 	}
 	exportID := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/exports/"), "/publish")
 	var request publicationRequest
 	if decodeJSON(w, r, &request) != nil || !safeJobID.MatchString(exportID) ||
 		!request.valid() {
-		failure(w, http.StatusBadRequest, "Érvénytelen közzétételi adatok vagy hiányzó jognyilatkozat")
+		failure(w, http.StatusBadRequest, "Invalid publishing details or missing rights confirmation")
 		return
 	}
 	var status, format string
 	if err := s.DB.QueryRowContext(r.Context(), "SELECT status,format FROM export_jobs WHERE id=?", exportID).Scan(&status, &format); errors.Is(err, sql.ErrNoRows) || err == nil && status != "completed" {
-		failure(w, http.StatusNotFound, "Az elkészült export nem található")
+		failure(w, http.StatusNotFound, "Completed export not found")
 		return
 	} else if err != nil {
-		failure(w, http.StatusInternalServerError, "Az export nem olvasható")
+		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
 	if format != "mp3" && format != "opus" {
-		failure(w, http.StatusBadRequest, "Az export formátuma nem támogatott")
+		failure(w, http.StatusBadRequest, "The export format is not supported")
 		return
 	}
 	id, err := randomID(18)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A feltöltés nem indítható")
+		failure(w, http.StatusInternalServerError, "The upload cannot be started")
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -74,15 +74,15 @@ func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
-			failure(w, http.StatusConflict, "Ez az export már szerepel az adott elem feltöltési sorában")
+			failure(w, http.StatusConflict, "This export is already queued for that item")
 		} else {
 			log.Printf("archive job creation failed: %v", err)
-			failure(w, http.StatusInternalServerError, "A feltöltés nem menthető")
+			failure(w, http.StatusInternalServerError, "The upload cannot be saved")
 		}
 		return
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		failure(w, http.StatusServiceUnavailable, "A feltöltési sor megtelt")
+		failure(w, http.StatusServiceUnavailable, "The upload queue is full")
 		return
 	}
 	jsonResponse(w, http.StatusAccepted, map[string]string{"id": id, "status": "pending"})
@@ -90,37 +90,37 @@ func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) publishSegment(w http.ResponseWriter, r *http.Request) {
 	if s.Archive == nil {
-		failure(w, http.StatusServiceUnavailable, "Az Archive.org nincs beállítva")
+		failure(w, http.StatusServiceUnavailable, "Archive.org is not configured")
 		return
 	}
 	raw := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/segments/"), "/publish")
 	id, err := strconv.ParseInt(raw, 10, 64)
 	var request publicationRequest
 	if err != nil || id < 1 || strconv.FormatInt(id, 10) != raw || decodeJSON(w, r, &request) != nil || !request.valid() {
-		failure(w, http.StatusBadRequest, "Érvénytelen közzétételi adatok vagy hiányzó jognyilatkozat")
+		failure(w, http.StatusBadRequest, "Invalid publishing details or missing rights confirmation")
 		return
 	}
 	var path string
 	err = s.DB.QueryRowContext(r.Context(), `SELECT s.filepath FROM segments s
 		JOIN go_finalized_segments f ON f.segment_id=s.id WHERE s.id=? AND s.status='completed'`, id).Scan(&path)
 	if errors.Is(err, sql.ErrNoRows) {
-		failure(w, http.StatusNotFound, "Az ellenőrzött szegmens nem található")
+		failure(w, http.StatusNotFound, "Verified segment not found")
 		return
 	}
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A szegmens nem olvasható")
+		failure(w, http.StatusInternalServerError, "The segment cannot be read")
 		return
 	}
 	extension := strings.ToLower(filepath.Ext(path))
 	switch extension {
 	case ".mp3", ".aac", ".opus", ".ogg", ".m4a", ".flac":
 	default:
-		failure(w, http.StatusBadRequest, "A szegmens formátuma nem támogatott")
+		failure(w, http.StatusBadRequest, "The segment format is not supported")
 		return
 	}
 	jobID, err := randomID(18)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A feltöltés nem indítható")
+		failure(w, http.StatusInternalServerError, "The upload cannot be started")
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -133,15 +133,15 @@ func (s *Server) publishSegment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
-			failure(w, http.StatusConflict, "Ez a szegmens már szerepel az adott elem feltöltési sorában")
+			failure(w, http.StatusConflict, "This segment is already queued for that item")
 		} else {
 			log.Printf("segment archive job creation failed: %v", err)
-			failure(w, http.StatusInternalServerError, "A feltöltés nem menthető")
+			failure(w, http.StatusInternalServerError, "The upload cannot be saved")
 		}
 		return
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		failure(w, http.StatusServiceUnavailable, "A feltöltési sor megtelt")
+		failure(w, http.StatusServiceUnavailable, "The upload queue is full")
 		return
 	}
 	jsonResponse(w, http.StatusAccepted, map[string]string{"id": jobID, "status": "pending"})
@@ -153,7 +153,7 @@ func (s *Server) archiveJobs(w http.ResponseWriter, r *http.Request) {
 		UNION ALL SELECT id,'segment:' || segment_id,item_id,filename,title,status,error,created_at,updated_at FROM go_archive_segment_jobs
 		) ORDER BY created_at DESC LIMIT 100`)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A feltöltési sor nem olvasható")
+		failure(w, http.StatusInternalServerError, "The upload queue cannot be read")
 		return
 	}
 	defer rows.Close()
@@ -161,14 +161,14 @@ func (s *Server) archiveJobs(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id, exportID, item, name, title, status, message, created, updated string
 		if err := rows.Scan(&id, &exportID, &item, &name, &title, &status, &message, &created, &updated); err != nil {
-			failure(w, http.StatusInternalServerError, "A feltöltési sor nem olvasható")
+			failure(w, http.StatusInternalServerError, "The upload queue cannot be read")
 			return
 		}
 		jobs = append(jobs, map[string]string{"id": id, "export_id": exportID, "item_id": item, "filename": name,
 			"title": title, "status": status, "error": message, "created_at": created, "updated_at": updated})
 	}
 	if err := rows.Err(); err != nil {
-		failure(w, http.StatusInternalServerError, "A feltöltési sor nem olvasható")
+		failure(w, http.StatusInternalServerError, "The upload queue cannot be read")
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"configured": s.Archive != nil, "jobs": jobs})
@@ -182,7 +182,7 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	}
 	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs"} {
 		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',
-			error='A feltöltés megszakadt; ellenőrzésre vár',updated_at=? WHERE status='uploading'`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
@@ -230,18 +230,18 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 		table, root = "go_archive_segment_jobs", s.Recordings
 	}
 	if sourceStatus != "completed" {
-		return s.archiveJobStatus(ctx, table, id, "failed", "A helyi hanganyag már nem teljes")
+		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio is no longer complete")
 	}
 	path, err = archive.SafePath(root, path)
 	if err != nil {
-		return s.archiveJobStatus(ctx, table, id, "failed", "A helyi hanganyag nem érhető el")
+		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio is not available")
 	}
 	before, err := os.Stat(path)
 	if err != nil {
-		return s.archiveJobStatus(ctx, table, id, "failed", "A helyi hanganyag nem olvasható")
+		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio cannot be read")
 	}
 	if kind == "segment" && (before.Size() != attestedSize || before.ModTime().UnixNano() != attestedModified) {
-		return s.archiveJobStatus(ctx, table, id, "failed", "A lezárt szegmens megváltozott")
+		return s.archiveJobStatus(ctx, table, id, "failed", "The finalized segment has changed")
 	}
 	checksum, strongHash, size, err := uploadFingerprint(ctx, path)
 	after, statErr := os.Stat(path)
@@ -249,7 +249,7 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 		return ctx.Err()
 	}
 	if err != nil || statErr != nil || !os.SameFile(before, after) || before.Size() != size || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
-		return s.archiveJobStatus(ctx, table, id, "failed", "A helyi hanganyag megváltozott vagy nem olvasható")
+		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio has changed or cannot be read")
 	}
 	if kind == "export" {
 		var publishedHash string
@@ -259,7 +259,7 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 			return err
 		}
 		if err == nil && (strongHash != publishedHash || size != publishedSize) {
-			return s.archiveJobStatus(ctx, table, id, "failed", "A helyi export eltér az eredetitől")
+			return s.archiveJobStatus(ctx, table, id, "failed", "The local export differs from the original")
 		}
 	}
 	result, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uploading',md5=?,size_bytes=?,error='',updated_at=?
@@ -278,9 +278,9 @@ func (s *Server) processArchiveUpload(ctx context.Context) error {
 		if err != nil {
 			log.Printf("Archive.org job %s upload: %v", id, err)
 		}
-		return s.archiveJobStatus(context.Background(), table, id, "uncertain", "A feltöltés állapota bizonytalan; ellenőrzésre vár")
+		return s.archiveJobStatus(context.Background(), table, id, "uncertain", "The upload state is uncertain; waiting for verification")
 	}
-	return s.archiveJobStatus(context.Background(), table, id, "staged", "A feldolgozás és ellenőrzés folyamatban van")
+	return s.archiveJobStatus(context.Background(), table, id, "staged", "Processing and verification are in progress")
 }
 
 func uploadFingerprint(ctx context.Context, path string) (string, string, int64, error) {
@@ -315,7 +315,7 @@ func (s *Server) verifyArchiveUpload(ctx context.Context, table string) error {
 	if err != nil {
 		log.Printf("Archive.org job %s verification: %v", id, err)
 		_, updateErr := s.DB.ExecContext(ctx, "UPDATE "+table+" SET error=?,updated_at=? WHERE id=?",
-			"Az Archive.org ellenőrzése sikertelen; újrapróbálás", time.Now().UTC().Format(time.RFC3339Nano), id)
+			"Archive.org verification failed; retrying", time.Now().UTC().Format(time.RFC3339Nano), id)
 		return updateErr
 	}
 	if verified {

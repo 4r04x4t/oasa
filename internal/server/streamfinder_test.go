@@ -48,7 +48,7 @@ func TestStreamFinderEndpoint(t *testing.T) {
 	if code, _ := post("admin", `{"page_url":"ftp://x.example/"}`); code != http.StatusBadRequest {
 		t.Errorf("ftp page accepted: %d", code)
 	}
-	if code, out := post("admin", `{"page_url":"http://127.0.0.1:9/"}`); code != http.StatusBadRequest || !strings.Contains(out["detail"].(string), "privát") {
+	if code, out := post("admin", `{"page_url":"http://127.0.0.1:9/"}`); code != http.StatusBadRequest || !strings.Contains(out["detail"].(string), "private network") {
 		t.Errorf("private page: %d %v", code, out)
 	}
 	// With no directories configured, the manual links are still offered.

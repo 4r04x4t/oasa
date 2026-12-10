@@ -15,7 +15,7 @@ import (
 // into the station form.
 func (s *Server) findStream(w http.ResponseWriter, r *http.Request) {
 	if s.StreamFinder == nil {
-		failure(w, http.StatusServiceUnavailable, "A stream-kereső ki van kapcsolva")
+		failure(w, http.StatusServiceUnavailable, "The stream finder is turned off")
 		return
 	}
 	var request struct {
@@ -23,16 +23,16 @@ func (s *Server) findStream(w http.ResponseWriter, r *http.Request) {
 		Query   string `json:"query"`
 	}
 	if decodeJSON(w, r, &request) != nil {
-		failure(w, http.StatusBadRequest, "Érvénytelen kérés")
+		failure(w, http.StatusBadRequest, "Invalid request")
 		return
 	}
 	request.PageURL, request.Query = strings.TrimSpace(request.PageURL), strings.TrimSpace(request.Query)
 	if (request.PageURL == "") == (request.Query == "") {
-		failure(w, http.StatusBadRequest, "Adjon meg egy weboldalt vagy egy keresett nevet")
+		failure(w, http.StatusBadRequest, "Enter a web page or a name to search for")
 		return
 	}
 	if !s.finderBusy.CompareAndSwap(false, true) {
-		failure(w, http.StatusTooManyRequests, "Már fut egy keresés; várjon, amíg befejeződik")
+		failure(w, http.StatusTooManyRequests, "A search is already running; wait until it finishes")
 		return
 	}
 	defer s.finderBusy.Store(false)
@@ -45,22 +45,22 @@ func (s *Server) findStream(w http.ResponseWriter, r *http.Request) {
 	} else {
 		if len(s.StreamFinder.Directories) == 0 {
 			jsonResponse(w, http.StatusOK, streamfind.Result{Candidates: []streamfind.Candidate{},
-				Links: streamfind.ManualLinks(request.Query), Notes: []string{"A címtárkeresés ki van kapcsolva."}})
+				Links: streamfind.ManualLinks(request.Query), Notes: []string{"Directory search is turned off."}})
 			return
 		}
 		result, err = s.StreamFinder.Search(r.Context(), request.Query)
 	}
 	if err != nil {
 		if errors.Is(err, streamfind.ErrBlockedAddress) {
-			failure(w, http.StatusBadRequest, "A cím helyi vagy privát hálózatra mutat; biztonsági okból nem olvassuk be")
+			failure(w, http.StatusBadRequest, "The address points to a local or private network; it is not read, for security")
 			return
 		}
 		if errors.Is(err, streamfind.ErrInvalidInput) {
-			failure(w, http.StatusBadRequest, "Érvénytelen cím vagy túl rövid keresés")
+			failure(w, http.StatusBadRequest, "Invalid address or search text too short")
 			return
 		}
 		log.Printf("stream finder: %v", err)
-		failure(w, http.StatusBadGateway, "A keresés nem sikerült; ellenőrizze a címet vagy próbálja később")
+		failure(w, http.StatusBadGateway, "The search failed; check the address or try again later")
 		return
 	}
 	jsonResponse(w, http.StatusOK, result)

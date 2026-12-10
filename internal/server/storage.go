@@ -3,12 +3,13 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/i18n"
 )
 
 // storageWarningHours is the projected time left before free space reaches
@@ -177,16 +178,16 @@ func gib(bytes uint64) string {
 	return strconv.FormatFloat(float64(bytes)/(1<<30), 'f', 1, 64) + " GiB"
 }
 
-func storageMessage(status StorageStatus) string {
+func storageMessage(lang string, status StorageStatus) string {
 	switch status.State {
 	case "low":
-		return fmt.Sprintf("Kevés tárhely: %s szabad, a beállított minimum %s. A rögzítés folytatódik, de a lemez megtelése megszakítja; szabadítson fel helyet vagy bővítse a tárhelyet.",
+		return i18n.Tf(lang, "Low storage: %s free, configured minimum %s. Recording continues, but a full disk will stop it; free up space or add storage.",
 			gib(status.FreeBytes), gib(status.MinFreeBytes))
 	case "warning":
-		return fmt.Sprintf("Tárhely-figyelmeztetés: %s szabad; a jelenlegi rögzítési ütem (%s/nap) mellett kb. %.0f óra múlva csökken a minimum (%s) alá.",
+		return i18n.Tf(lang, "Storage warning: %s free; at the current recording rate (%s/day) it drops below the minimum (%[4]s) in about %.0[3]f hours.",
 			gib(status.FreeBytes), gib(uint64(max(status.BytesPerDay, 0))), *status.HoursLeft, gib(status.MinFreeBytes))
 	default:
-		return fmt.Sprintf("Tárhely rendben: %s szabad.", gib(status.FreeBytes))
+		return i18n.Tf(lang, "Storage OK: %s free.", gib(status.FreeBytes))
 	}
 }
 
@@ -215,7 +216,7 @@ func (s *Server) checkStorage(ctx context.Context, notifier LivenessNotifier) {
 		log.Printf("storage: %s (free %d bytes, minimum %d bytes)", status.State, status.FreeBytes, status.MinFreeBytes)
 	}
 	if notify && notifier != nil {
-		if err := notifier.Notify(ctx, storageMessage(status)); err != nil && ctx.Err() == nil {
+		if err := notifier.Notify(ctx, storageMessage(s.Language, status)); err != nil && ctx.Err() == nil {
 			log.Printf("storage alert not delivered: %v", err)
 		}
 	}

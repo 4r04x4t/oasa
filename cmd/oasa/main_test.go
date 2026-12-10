@@ -133,6 +133,21 @@ func TestSettingsRejectsAlertChatsWithoutTelegram(t *testing.T) {
 	}
 }
 
+func TestLanguageSetting(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	if c, err := settings(); err != nil || c.language != "en" {
+		t.Fatalf("default language: %q %v", c.language, err)
+	}
+	t.Setenv("OASA_LANGUAGE", "HU")
+	if c, err := settings(); err != nil || c.language != "hu" {
+		t.Fatalf("Hungarian: %q %v", c.language, err)
+	}
+	t.Setenv("OASA_LANGUAGE", "de")
+	if _, err := settings(); err == nil {
+		t.Fatal("unsupported language accepted")
+	}
+}
+
 func TestStreamFinderSettings(t *testing.T) {
 	t.Setenv("OASA_STORAGE", t.TempDir())
 	c, err := settings()

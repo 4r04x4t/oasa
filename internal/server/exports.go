@@ -34,52 +34,52 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 		Title     string `json:"title"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil || request.StationID <= 0 || len(request.Title) > 256 {
-		failure(w, http.StatusBadRequest, "Érvénytelen exportkérés")
+		failure(w, http.StatusBadRequest, "Invalid export request")
 		return
 	}
 	start, e1 := time.Parse(time.RFC3339Nano, request.StartTime)
 	end, e2 := time.Parse(time.RFC3339Nano, request.EndTime)
 	if e1 != nil || e2 != nil || !end.After(start) || end.Sub(start) > 12*time.Hour || (request.Format != "mp3" && request.Format != "opus") {
-		failure(w, http.StatusBadRequest, "Érvénytelen időtartomány vagy formátum")
+		failure(w, http.StatusBadRequest, "Invalid time range or format")
 		return
 	}
 	if request.Bitrate != "" && request.Bitrate != "192k" {
-		failure(w, http.StatusBadRequest, "Csak a 192k export bitráta támogatott")
+		failure(w, http.StatusBadRequest, "Only the 192k export bit rate is supported")
 		return
 	}
 	segments, err := archive.Segments(r.Context(), s.DB, request.StationID)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az archívum indexe nem olvasható")
+		failure(w, http.StatusInternalServerError, "The archive index cannot be read")
 		return
 	}
 	spans, err := archive.Resolve(segments, start, end)
 	if err != nil || len(spans) > 256 {
-		failure(w, http.StatusBadRequest, "A kiválasztott időtartomány nem teljes vagy túl sok szegmensből áll")
+		failure(w, http.StatusBadRequest, "The selected time range is incomplete or has too many segments")
 		return
 	}
 	var queued int
 	if err := s.DB.QueryRowContext(r.Context(), "SELECT count(*) FROM export_jobs WHERE id LIKE 'go-%' AND status IN ('pending','running')").Scan(&queued); err != nil {
-		failure(w, http.StatusInternalServerError, "Az export sor nem olvasható")
+		failure(w, http.StatusInternalServerError, "The export queue cannot be read")
 		return
 	}
 	if queued >= 100 {
-		failure(w, http.StatusServiceUnavailable, "Az export sor megtelt")
+		failure(w, http.StatusServiceUnavailable, "The export queue is full")
 		return
 	}
 	random := make([]byte, 18)
 	if _, err := rand.Read(random); err != nil {
-		failure(w, http.StatusInternalServerError, "Az export nem indítható")
+		failure(w, http.StatusInternalServerError, "The export cannot be started")
 		return
 	}
 	id := "go-" + base64.RawURLEncoding.EncodeToString(random)
 	outputDir, err := filepath.Abs(s.Exports)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az exportkönyvtár nem érhető el")
+		failure(w, http.StatusInternalServerError, "The export directory is not available")
 		return
 	}
 	if err := os.MkdirAll(outputDir, 0700); err != nil {
 		log.Printf("export directory: %v", err)
-		failure(w, http.StatusInternalServerError, "Az exportkönyvtár nem érhető el")
+		failure(w, http.StatusInternalServerError, "The export directory is not available")
 		return
 	}
 	filename := id + "." + request.Format
@@ -89,7 +89,7 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 		VALUES (?,?,?,?,?,?,?, ?,?,'pending',?)`, id, request.StationID, request.Title, start.UTC().Format(time.RFC3339Nano),
 		end.UTC().Format(time.RFC3339Nano), request.Format, "192k", path, filename, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az export nem menthető")
+		failure(w, http.StatusInternalServerError, "The export cannot be saved")
 		return
 	}
 	jsonResponse(w, http.StatusAccepted, map[string]string{"id": id, "status": "pending"})
@@ -99,7 +99,7 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT id,station_id,COALESCE(title,''),start_time,end_time,format,
 		COALESCE(output_filename,''),COALESCE(file_size,0),status,COALESCE(error_msg,''),created_at FROM export_jobs ORDER BY created_at DESC LIMIT 100`)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az exportlista nem olvasható")
+		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
 	}
 	defer rows.Close()
@@ -108,14 +108,14 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 		var id, title, start, end, format, filename, status, message, created string
 		var station, size int64
 		if err := rows.Scan(&id, &station, &title, &start, &end, &format, &filename, &size, &status, &message, &created); err != nil {
-			failure(w, http.StatusInternalServerError, "Az exportlista nem olvasható")
+			failure(w, http.StatusInternalServerError, "The export list cannot be read")
 			return
 		}
 		jobs = append(jobs, map[string]any{"id": id, "station_id": station, "title": title, "start_time": start, "end_time": end,
 			"format": format, "output_filename": filename, "file_size": size, "status": status, "error_msg": message, "created_at": created})
 	}
 	if err := rows.Err(); err != nil {
-		failure(w, http.StatusInternalServerError, "Az exportlista nem olvasható")
+		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs})
@@ -128,34 +128,34 @@ func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, id string) {
 	if !safeJobID.MatchString(id) {
-		failure(w, http.StatusBadRequest, "Érvénytelen exportazonosító")
+		failure(w, http.StatusBadRequest, "Invalid export ID")
 		return
 	}
 	var path, filename, status string
 	err := s.DB.QueryRowContext(r.Context(), `SELECT COALESCE(output_path,''),COALESCE(output_filename,''),status
 		FROM export_jobs WHERE id=?`, id).Scan(&path, &filename, &status)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && status != "completed" {
-		failure(w, http.StatusNotFound, "Az export nem található")
+		failure(w, http.StatusNotFound, "Export not found")
 		return
 	}
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az export nem olvasható")
+		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
 	path, err = archive.SafePath(s.Exports, path)
 	if err != nil {
-		failure(w, http.StatusNotFound, "Az export nem érhető el")
+		failure(w, http.StatusNotFound, "The export is not available")
 		return
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		failure(w, http.StatusNotFound, "Az export nem érhető el")
+		failure(w, http.StatusNotFound, "The export is not available")
 		return
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		failure(w, http.StatusNotFound, "Az export nem érhető el")
+		failure(w, http.StatusNotFound, "The export is not available")
 		return
 	}
 	filename = filepath.Base(filename)
@@ -305,7 +305,7 @@ func exportFingerprint(ctx context.Context, path string) (string, int64, error) 
 
 func (s *Server) failExport(id string, cause error) error {
 	log.Printf("export %s failed: %v", id, cause)
-	_, err := s.DB.ExecContext(context.Background(), "UPDATE export_jobs SET status='failed',error_msg=? WHERE id=?", "Az export sikertelen; részletek a szervernaplóban", id)
+	_, err := s.DB.ExecContext(context.Background(), "UPDATE export_jobs SET status='failed',error_msg=? WHERE id=?", "Export failed; details are in the server log", id)
 	if err != nil {
 		return fmt.Errorf("save export failure: %w", err)
 	}

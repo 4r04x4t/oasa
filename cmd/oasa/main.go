@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
@@ -37,6 +38,7 @@ type config struct {
 	minFree                                                                                  server.MinFree
 	streamFinder, streamFinderPrivate                                                        bool
 	streamDirectories                                                                        []string
+	language                                                                                 string
 }
 
 func settings() (config, error) {
@@ -98,6 +100,9 @@ func settings() (config, error) {
 	}
 	if c.minFree, err = server.ParseMinFree(os.Getenv("OASA_DISK_MIN_FREE")); err != nil {
 		return c, err
+	}
+	if c.language, err = i18n.Parse(os.Getenv("OASA_LANGUAGE")); err != nil {
+		return c, errors.New("OASA_LANGUAGE must be en or hu")
 	}
 	if c.streamFinder, err = envBool("OASA_STREAM_FINDER", true); err != nil {
 		return c, err
@@ -257,6 +262,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	manager := recorder.NewManager(workerCtx, db, recordings, cfg.ffmpeg, cfg.ffprobe)
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
+	app.Language = cfg.language
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
 	if cfg.streamFinder {
 		app.StreamFinder = streamfind.NewFinder(streamfind.NewFetcher(cfg.streamFinderPrivate), cfg.ffprobe, cfg.streamDirectories)
@@ -322,7 +328,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 				return err
 			}
 		}
-		dispatcher = &telegram.Dispatcher{Inbox: inbox, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports,
+		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
 			Transcribers: app.Transcribers}, Sender: client}
 	}
 	var appHandler http.Handler = app

@@ -33,6 +33,8 @@ type Dispatcher struct {
 	Inbox   *Inbox
 	Handler CommandHandler
 	Sender  Messenger
+	// Language is used for button labels ("en" or "hu").
+	Language string
 }
 
 func (d *Dispatcher) Run(ctx context.Context) error {
@@ -119,7 +121,7 @@ func (d *Dispatcher) process(ctx context.Context) error {
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return err
 	}
-	buttons := navigationButtons(update)
+	buttons := navigationButtons(d.Language, update)
 	if sender, ok := d.Sender.(buttonMessenger); ok && len(buttons) != 0 {
 		err = sender.SendMessageWithButtons(ctx, update.ChatID, reply, buttons)
 	} else {

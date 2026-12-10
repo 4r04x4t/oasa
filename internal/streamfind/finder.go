@@ -105,7 +105,7 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string) (Result, error) {
 	// The address may already be a stream or playlist.
 	if !strings.Contains(resp.ContentType, "html") && (strings.HasPrefix(resp.ContentType, "audio/") ||
 		strings.Contains(resp.ContentType, "mpegurl") || isHLS(resp.Body) || looksLikePlaylist(resp.ContentType, resp.Body, resp.URL)) {
-		return Result{Candidates: f.verifyAll(ctx, []found{{URL: base.String(), From: "megadott cím", Score: 10}}, "")}, nil
+		return Result{Candidates: f.verifyAll(ctx, []found{{URL: base.String(), From: "given address", Score: 10}}, "")}, nil
 	}
 	candidates, frames, scripts := extract(resp.URL, string(resp.Body))
 	title := titleOf(string(resp.Body))
@@ -119,7 +119,7 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string) (Result, error) {
 			continue
 		}
 		more, _, moreScripts := extract(frameResp.URL, string(frameResp.Body))
-		candidates = mergeFound(candidates, more, "beágyazott lejátszó")
+		candidates = mergeFound(candidates, more, "embedded player")
 		scripts = append(scripts, moreScripts...)
 	}
 	for i, script := range scripts {
@@ -131,7 +131,7 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string) (Result, error) {
 			continue
 		}
 		more, _, _ := extract(scriptResp.URL, string(scriptResp.Body))
-		candidates = mergeFound(candidates, more, "lejátszó szkript")
+		candidates = mergeFound(candidates, more, "player script")
 	}
 	verified := f.verifyAll(ctx, candidates, title)
 	working := false
@@ -139,7 +139,7 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string) (Result, error) {
 		working = working || c.Verified
 	}
 	if !working {
-		notes = append(notes, "Az oldalon nem található működő stream cím. A JavaScriptből később betöltött címeket ez a kereső nem látja; próbálja a címtárakat.")
+		notes = append(notes, "No working stream address was found on the page. This finder cannot see addresses loaded later by JavaScript; try the directories.")
 	}
 	return Result{Candidates: verified, Notes: notes}, nil
 }
@@ -246,14 +246,14 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool) []Candidat
 		c.BitRate, c.Codec = hlsInfo(resp.Body)
 		c.Codec = cleanText(c.Codec, 60)
 		if !c.Live {
-			c.Problem = "Lezárt HLS lista (nem élő adás)"
+			c.Problem = "Ended HLS playlist (not a live stream)"
 		}
 		return []Candidate{c}
 	case looksLikePlaylist(resp.ContentType, resp.Body, resp.URL) && !strings.HasPrefix(resp.ContentType, "audio/mpeg"):
 		c.Kind = "playlist"
 		entries := parsePlaylist(resp.URL, string(resp.Body))
 		if !expand || len(entries) == 0 {
-			c.Problem = "Lejátszási lista érvényes bejegyzés nélkül"
+			c.Problem = "Playlist without a valid entry"
 			return []Candidate{c}
 		}
 		var out []Candidate
@@ -261,7 +261,7 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool) []Candidat
 			if i >= 3 {
 				break
 			}
-			for _, sub := range f.verify(ctx, found{URL: entry, From: "lejátszási lista (" + item.From + ")", Score: item.Score}, false) {
+			for _, sub := range f.verify(ctx, found{URL: entry, From: "playlist", Score: item.Score}, false) {
 				if sub.Name == "" {
 					sub.Name = c.Name
 				}
@@ -270,12 +270,12 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool) []Candidat
 		}
 		return out
 	case strings.Contains(resp.ContentType, "html"):
-		c.Kind, c.Problem = "page", "Weboldal, nem hangfolyam"
+		c.Kind, c.Problem = "page", "Web page, not an audio stream"
 		return []Candidate{c}
 	}
 	info, err := f.probeBytes(ctx, resp.Body)
 	if err != nil {
-		c.Problem = "Nem ismerhető fel hang az első bájtokban"
+		c.Problem = "No audio recognized in the first bytes"
 		return []Candidate{c}
 	}
 	c.Kind, c.Verified = "audio", true
@@ -286,7 +286,7 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool) []Candidat
 	}
 	c.Live = icy || resp.Length < 0 || resp.Length > 512<<20
 	if !c.Live {
-		c.Problem = "Véges hangfájl, nem élő adás"
+		c.Problem = "Finite audio file, not a live stream"
 	}
 	return []Candidate{c}
 }
@@ -314,15 +314,15 @@ func (f *Finder) probeBytes(ctx context.Context, data []byte) (recorder.SourceIn
 func describeError(err error) string {
 	switch {
 	case errors.Is(err, ErrBlockedAddress):
-		return "Helyi vagy privát hálózati cím; biztonsági okból nem ellenőrizzük"
+		return "Local or private network address; not checked, for security"
 	case errors.Is(err, context.DeadlineExceeded):
-		return "Időtúllépés"
+		return "Timed out"
 	}
 	text := err.Error()
 	if strings.HasPrefix(text, "HTTP status ") {
-		return "HTTP-hiba: " + strings.TrimPrefix(text, "HTTP status ")
+		return "HTTP error: " + strings.TrimPrefix(text, "HTTP status ")
 	}
-	return "Nem érhető el"
+	return "Not reachable"
 }
 
 // Search queries the enabled directories by station name and verifies the
@@ -353,7 +353,7 @@ func (f *Finder) Search(ctx context.Context, query string) (Result, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				notes = append(notes, fmt.Sprintf("%s: a keresés nem sikerült (%s)", name, describeError(err)))
+				notes = append(notes, fmt.Sprintf("%s: search failed (%s)", name, describeError(err)))
 				return
 			}
 			hits[name] = found
@@ -425,7 +425,7 @@ func (f *Finder) verifyHits(ctx context.Context, hits []Candidate) []Candidate {
 // archiver does not read them.
 func ManualLinks(query string) []Link {
 	return []Link{
-		{Name: "FMSTREAM keresés", URL: "https://fmstream.org/index.php?s=" + url.QueryEscape(query)},
-		{Name: "Streaming Radio Directories (címtárlista)", URL: "https://mw.rat.bz/srd/"},
+		{Name: "FMSTREAM search", URL: "https://fmstream.org/index.php?s=" + url.QueryEscape(query)},
+		{Name: "Streaming Radio Directories (list of directories)", URL: "https://mw.rat.bz/srd/"},
 	}
 }

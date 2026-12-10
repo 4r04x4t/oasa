@@ -25,3 +25,5 @@ small { display: block; }
 audio { width: 100%; margin-top: 1rem; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 #notice { min-height: 1.5em; }
+header label { margin-top: 0; font-weight: 400; }
+header select#language { width: auto; }

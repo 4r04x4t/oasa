@@ -121,14 +121,14 @@ func TestFromPageVerifiesStreams(t *testing.T) {
 		t.Errorf("live mp3: %+v", live)
 	}
 	aac := got[srv.URL+"/live.aac"]
-	if !aac.Verified || !aac.Live || aac.Codec != "aac" || aac.Channels != 1 || !strings.HasPrefix(aac.Found, "lejátszási lista") {
+	if !aac.Verified || !aac.Live || aac.Codec != "aac" || aac.Channels != 1 || !strings.HasPrefix(aac.Found, "playlist") {
 		t.Errorf("aac from playlist: %+v", aac)
 	}
 	if _, ok := got[srv.URL+"/listen.pls"]; ok {
 		t.Errorf("playlist itself offered instead of its entry")
 	}
 	hls := got[srv.URL+"/hls/master.m3u8"]
-	if !hls.Verified || !hls.Live || hls.Kind != "hls" || hls.BitRate != 96000 || hls.Found != "lejátszó szkript" {
+	if !hls.Verified || !hls.Live || hls.Kind != "hls" || hls.BitRate != 96000 || hls.Found != "player script" {
 		t.Errorf("hls from player script: %+v", hls)
 	}
 	podcast := got[srv.URL+"/podcast/episode1.mp3"]
@@ -250,7 +250,7 @@ func TestSearchDirectories(t *testing.T) {
 	if !aac.Verified || aac.Name != "Test & AAC" || aac.Found != "rcast.net" || aac.Homepage != directory.URL+"/dir/1/test-aac" {
 		t.Errorf("rcast hit: %+v", aac)
 	}
-	if gone := got[srv.URL+"/missing"]; gone.Verified || gone.Problem != "HTTP-hiba: 404" {
+	if gone := got[srv.URL+"/missing"]; gone.Verified || gone.Problem != "HTTP error: 404" {
 		t.Errorf("broken hit: %+v", gone)
 	}
 	if result.Candidates[len(result.Candidates)-1].URL != srv.URL+"/missing" {

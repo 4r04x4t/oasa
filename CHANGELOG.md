@@ -127,6 +127,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- English is now the default language of the web interface, API messages,
+  Telegram bot and operator alerts. Hungarian remains available:
+  `OASA_LANGUAGE=hu` makes it the default, and the web interface has a
+  per-browser language switch. The README and operator guide are in English,
+  with the Hungarian versions kept as `README.hu.md` and
+  `docs/experimental-go.hu.md`. API error messages are always English; stored
+  messages written by earlier versions keep their original language.
 - Recovery skips run-manifest entries whose files retention deleted instead
   of reporting them as missing.
 - Fixed Opus profiles no longer exceed a known source bit rate.

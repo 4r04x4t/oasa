@@ -77,12 +77,12 @@ func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool)
 func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 	var request stationSettings
 	if decodeJSON(w, r, &request) != nil || !request.valid() {
-		failure(w, http.StatusBadRequest, "Érvénytelen állomásadatok")
+		failure(w, http.StatusBadRequest, "Invalid station details")
 		return
 	}
 	tx, err := s.DB.BeginTx(r.Context(), nil)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az állomás nem menthető")
+		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
 	}
 	defer tx.Rollback()
@@ -95,25 +95,25 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request) {
 		log.Printf("station creation failed: %v", err)
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
-			failure(w, http.StatusConflict, "Az állomás azonosítója már használatban van")
+			failure(w, http.StatusConflict, "The station identifier is already in use")
 		} else {
-			failure(w, http.StatusInternalServerError, "Az állomás nem menthető")
+			failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		}
 		return
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az állomásazonosító nem olvasható")
+		failure(w, http.StatusInternalServerError, "The station ID cannot be read")
 		return
 	}
 	if request.RetentionEnabled != nil && *request.RetentionEnabled {
 		if err := setRetentionPolicy(r.Context(), tx, id, true, s.clock()); err != nil {
-			failure(w, http.StatusInternalServerError, "Az állomás nem menthető")
+			failure(w, http.StatusInternalServerError, "The station cannot be saved")
 			return
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		failure(w, http.StatusInternalServerError, "Az állomás nem menthető")
+		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
 	}
 	jsonResponse(w, http.StatusCreated, map[string]int64{"id": id})
@@ -127,19 +127,19 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || id < 1 {
-		failure(w, http.StatusBadRequest, "Érvénytelen állomás")
+		failure(w, http.StatusBadRequest, "Invalid station")
 		return
 	}
 	switch parts[1] {
 	case "settings":
 		var request stationSettings
 		if decodeJSON(w, r, &request) != nil || !request.valid() {
-			failure(w, http.StatusBadRequest, "Érvénytelen állomásadatok")
+			failure(w, http.StatusBadRequest, "Invalid station details")
 			return
 		}
 		tx, updateErr := s.DB.BeginTx(r.Context(), nil)
 		if updateErr != nil {
-			failure(w, http.StatusInternalServerError, "Az állomás nem módosítható")
+			failure(w, http.StatusInternalServerError, "The station cannot be changed")
 			return
 		}
 		defer tx.Rollback()
@@ -149,49 +149,49 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 			request.Bitrate, request.SegmentMinutes, request.AutoStart, request.RetentionDays, id, request.Slug)
 		if updateErr != nil {
 			log.Printf("station settings update failed: %v", updateErr)
-			failure(w, http.StatusInternalServerError, "Az állomás nem módosítható")
+			failure(w, http.StatusInternalServerError, "The station cannot be changed")
 			return
 		}
 		n, updateErr := result.RowsAffected()
 		if updateErr != nil {
-			failure(w, http.StatusInternalServerError, "Az állomás nem módosítható")
+			failure(w, http.StatusInternalServerError, "The station cannot be changed")
 			return
 		}
 		if n != 1 {
-			failure(w, http.StatusNotFound, "Az állomás vagy változatlan azonosítója nem található")
+			failure(w, http.StatusNotFound, "The station, or its unchanged identifier, was not found")
 			return
 		}
 		if request.RetentionEnabled != nil {
 			updateErr = setRetentionPolicy(r.Context(), tx, id, *request.RetentionEnabled, s.clock())
 		}
 		if updateErr != nil || tx.Commit() != nil {
-			failure(w, http.StatusInternalServerError, "Az állomás nem módosítható")
+			failure(w, http.StatusInternalServerError, "The station cannot be changed")
 			return
 		}
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "saved"})
 		return
 	case "start":
 		if s.Recorders == nil {
-			failure(w, http.StatusServiceUnavailable, "A rögzítő nem érhető el")
+			failure(w, http.StatusServiceUnavailable, "The recorder is not available")
 			return
 		}
 		err = s.setRecordingIntent(r.Context(), id, true)
 	case "stop":
 		if s.Recorders == nil {
-			failure(w, http.StatusServiceUnavailable, "A rögzítő nem érhető el")
+			failure(w, http.StatusServiceUnavailable, "The recorder is not available")
 			return
 		}
 		err = s.setRecordingIntent(r.Context(), id, false)
 	case "profile":
 		if s.Recorders == nil {
-			failure(w, http.StatusServiceUnavailable, "A rögzítő nem érhető el")
+			failure(w, http.StatusServiceUnavailable, "The recorder is not available")
 			return
 		}
 		var payload struct {
 			Profile string `json:"profile"`
 		}
 		if decodeJSON(w, r, &payload) != nil {
-			failure(w, http.StatusBadRequest, "Érvénytelen profil")
+			failure(w, http.StatusBadRequest, "Invalid profile")
 			return
 		}
 		err = s.Recorders.SetProfile(r.Context(), id, payload.Profile)
@@ -200,12 +200,12 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		failure(w, http.StatusNotFound, "Az állomás nem található")
+		failure(w, http.StatusNotFound, "Station not found")
 		return
 	}
 	if err != nil {
 		log.Printf("station %d %s: %v", id, parts[1], err)
-		failure(w, http.StatusConflict, "A művelet nem hajtható végre; részletek a szervernaplóban")
+		failure(w, http.StatusConflict, "The action cannot be performed; details are in the server log")
 		return
 	}
 	jsonResponse(w, http.StatusAccepted, map[string]string{"status": "accepted"})

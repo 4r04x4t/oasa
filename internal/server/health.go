@@ -7,12 +7,12 @@ import (
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	if err := s.DB.PingContext(r.Context()); err != nil {
-		failure(w, http.StatusServiceUnavailable, "Az adatbázis nem érhető el")
+		failure(w, http.StatusServiceUnavailable, "The database is not available")
 		return
 	}
 	for _, binary := range []string{s.FFmpeg, s.FFprobe} {
 		if _, err := exec.LookPath(binary); err != nil {
-			failure(w, http.StatusServiceUnavailable, "A szükséges médiaeszköz nem érhető el")
+			failure(w, http.StatusServiceUnavailable, "A required media tool is not available")
 			return
 		}
 	}

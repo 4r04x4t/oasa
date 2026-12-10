@@ -26,32 +26,32 @@ func randomID(bytes int) (string, error) {
 func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/exports/"), "/share")
 	if !safeJobID.MatchString(id) {
-		failure(w, http.StatusBadRequest, "Érvénytelen exportazonosító")
+		failure(w, http.StatusBadRequest, "Invalid export ID")
 		return
 	}
 	var payload struct {
 		TTLSeconds int `json:"ttl_seconds"`
 	}
 	if err := decodeJSON(w, r, &payload); err != nil || payload.TTLSeconds < 60 || payload.TTLSeconds > 7*24*3600 {
-		failure(w, http.StatusBadRequest, "Az érvényesség 60 másodperc és 7 nap között lehet")
+		failure(w, http.StatusBadRequest, "Validity must be between 60 seconds and 7 days")
 		return
 	}
 	var status string
 	if err := s.DB.QueryRowContext(r.Context(), "SELECT status FROM export_jobs WHERE id=?", id).Scan(&status); errors.Is(err, sql.ErrNoRows) || err == nil && status != "completed" {
-		failure(w, http.StatusNotFound, "Az export nem található")
+		failure(w, http.StatusNotFound, "Export not found")
 		return
 	} else if err != nil {
-		failure(w, http.StatusInternalServerError, "Az export nem olvasható")
+		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
 	token, err := randomID(32)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A megosztás nem hozható létre")
+		failure(w, http.StatusInternalServerError, "The share cannot be created")
 		return
 	}
 	shareID, err := randomID(18)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A megosztás nem hozható létre")
+		failure(w, http.StatusInternalServerError, "The share cannot be created")
 		return
 	}
 	now := time.Now().UTC()
@@ -60,7 +60,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	_, err = s.DB.ExecContext(r.Context(), `INSERT INTO share_tokens (id,token_hash,export_id,expires_at,created_at)
 		VALUES (?,?,?,?,?)`, shareID, hex.EncodeToString(hash[:]), id, expires.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A megosztás nem menthető")
+		failure(w, http.StatusInternalServerError, "The share cannot be saved")
 		return
 	}
 	jsonResponse(w, http.StatusCreated, map[string]string{"id": shareID, "path": "/share/" + token, "expires_at": expires.Format(time.RFC3339Nano)})
@@ -80,7 +80,7 @@ func (s *Server) sharedDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A megosztás nem olvasható")
+		failure(w, http.StatusInternalServerError, "The share cannot be read")
 		return
 	}
 	expires, err := time.Parse(time.RFC3339Nano, expiresText)
@@ -94,17 +94,17 @@ func (s *Server) sharedDownload(w http.ResponseWriter, r *http.Request) {
 func (s *Server) revokeShare(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/shares/")
 	if !safeJobID.MatchString(id) {
-		failure(w, http.StatusBadRequest, "Érvénytelen megosztás")
+		failure(w, http.StatusBadRequest, "Invalid share")
 		return
 	}
 	result, err := s.DB.ExecContext(r.Context(), "DELETE FROM share_tokens WHERE id=?", id)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A megosztás nem vonható vissza")
+		failure(w, http.StatusInternalServerError, "The share cannot be revoked")
 		return
 	}
 	count, err := result.RowsAffected()
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A megosztás nem vonható vissza")
+		failure(w, http.StatusInternalServerError, "The share cannot be revoked")
 		return
 	}
 	if count == 0 {
