@@ -23,8 +23,10 @@ func TestParseBackupCommands(t *testing.T) {
 		}
 	}
 	inbox := &Inbox{}
-	if !inbox.adminOnly("backup") || !inbox.adminOnly("config") || inbox.adminOnly("backups") {
-		t.Fatal("/backup and /config are admin-only, /backups is not")
+	// /backups shows backup times, sizes and failure texts, which the API
+	// (GET /api/backups) also keeps to admins.
+	if !inbox.adminOnly("backup") || !inbox.adminOnly("config") || !inbox.adminOnly("backups") {
+		t.Fatal("/backup, /backups and /config are admin-only")
 	}
 }
 
@@ -52,5 +54,11 @@ func TestNonAdminBackupIsRejected(t *testing.T) {
 	}
 	if code := call("10", "/backup"); code != http.StatusOK {
 		t.Fatalf("admin /backup=%d", code)
+	}
+	if code := call("11", "/backups"); code != http.StatusForbidden {
+		t.Fatalf("non-admin /backups=%d", code)
+	}
+	if code := call("10", "/backups"); code != http.StatusOK {
+		t.Fatalf("admin /backups=%d", code)
 	}
 }

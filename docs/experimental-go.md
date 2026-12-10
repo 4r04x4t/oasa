@@ -276,7 +276,8 @@ destination configured under [Private copies](#private-copies-s3-and-ftp)
 (`s3` or `ftp`); nothing is ever made public. Status: Stations → Backups
 and offload (admins), `backup_status`, `offload_status` and
 `offload_pending` in `/api/health`, the health line of the web interface,
-the Telegram command `/backups` and alerts to the alert chats.
+the Telegram command `/backups` (admins only, like `GET /api/backups`) and
+alerts to the alert chats.
 
 Only one OASA installation may use a destination prefix (`OASA_S3_PREFIX`
 or the FTP folder): backup pruning and the re-index treat everything under

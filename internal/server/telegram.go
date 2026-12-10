@@ -91,7 +91,7 @@ var helpLines = []string{
 	"/usage - data and storage use and caps (destinations for admins)",
 	"/send JOB s3|ftp - private copy of a clip (admin)",
 	"/refresh ID DATE - update the day on Archive.org (admin)",
-	"/backups - backups and offload",
+	"/backups - backups and offload (admin)",
 	"/backup - back up the database now (admin)",
 	"/config - configuration export without secrets (admin, private chat)",
 	"/ops - archive management jobs (admin)",
@@ -187,7 +187,7 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 	case "backup":
 		return h.queueBackup(ctx, tx, update)
 	case "backups":
-		return h.backupsReport(ctx, tx)
+		return h.backupsReport(ctx, tx, update)
 	case "ops", "confirm", "cancel_op", "delete_clip", "delete_day", "delete_range":
 		return h.manage(ctx, tx, update)
 	case "stations":

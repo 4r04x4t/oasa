@@ -1081,6 +1081,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     link is only posted for an admin in a private chat with the bot and never
     while the downloads policy is `off`. Before, it was posted into any
     allowed group and ignored the policy.
+  - `/backups` is admin-only, like `GET /api/backups`: the last backup time
+    and size and the last failure text were shown to every allowed Telegram
+    user.
 - The recorder's encoding decision in the station list ("Source") and the
   capacity panel is translated in Hungarian. Before, every decision other
   than an unchanged copy stayed in English, for example "flac (lossless

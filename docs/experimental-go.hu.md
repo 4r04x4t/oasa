@@ -296,7 +296,8 @@ az indexelés után azonnal privát célhelyre másolhat. Mindkettő a
 célhelyet használja (`s3` vagy `ftp`); semmi sem lesz nyilvános. Állapot:
 Állomások → Biztonsági mentés és távoli tárolás (adminoknak), a
 `/api/health` `backup_status`, `offload_status` és `offload_pending` mezői,
-a webes felület állapotsora, a `/backups` Telegram-parancs és a riasztási
+a webes felület állapotsora, a `/backups` Telegram-parancs (csak adminoknak,
+mint a `GET /api/backups`) és a riasztási
 csevegésekbe küldött riasztások.
 
 Egy célhely-előtagot (`OASA_S3_PREFIX` vagy az FTP-mappa) csak egy

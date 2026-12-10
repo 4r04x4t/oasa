@@ -493,7 +493,7 @@ var (
 
 // adminCommands are the commands only admins may use.
 var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true,
-	"programme_clip": true, "limits": true, "sclip": true, "send": true, "refresh": true, "backup": true, "config": true,
+	"programme_clip": true, "limits": true, "sclip": true, "send": true, "refresh": true, "backup": true, "backups": true, "config": true,
 	"delete_clip": true, "delete_day": true, "delete_range": true, "confirm": true, "cancel_op": true, "ops": true,
 	"ia": true, "ia_station": true, "ia_set": true, "ia_confirm_rights": true, "ia_rights": true, "ia_pause": true,
 	"ia_resume": true, "ia_retry": true, "ia_skip": true, "ia_keys": true, "apply": true}

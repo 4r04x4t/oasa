@@ -48,8 +48,12 @@ func (h *TelegramCommands) queueBackup(ctx context.Context, tx *sql.Tx, u telegr
 }
 
 // backupsReport answers /backups with the last backup, the last failure,
-// the offload queue and the restore.
-func (h *TelegramCommands) backupsReport(ctx context.Context, tx *sql.Tx) (string, error) {
+// the offload queue and the restore. Like GET /api/backups it is for admins
+// only: backup times, sizes and failure texts describe the operation.
+func (h *TelegramCommands) backupsReport(ctx context.Context, tx *sql.Tx, u telegram.AcceptedUpdate) (string, error) {
+	if !u.Admin {
+		return i18n.T(h.Language, "Backup status is shown to admins only."), nil
+	}
 	var lines []string
 	if h.Backups == nil || !h.Backups() {
 		lines = append(lines, i18n.T(h.Language, "Backups are not configured."))
