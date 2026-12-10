@@ -168,7 +168,10 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return "help", "", len(fields) == 1
 	case "help", "stations", "jobs":
 		return name, "", len(fields) == 1
-	case "clip":
+	case "clip", "clip_mp3", "clip_opus", "clip_flac", "clip_copy":
+		// The format is part of the command name because a command has at
+		// most 4 fields; /clip_FORMAT becomes "clip" with the format as the
+		// fourth argument field.
 		if len(fields) != 4 {
 			return "", "", false
 		}
@@ -176,7 +179,11 @@ func parseCommand(text, botName string) (string, string, bool) {
 		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != fields[1] || !ValidTimeRange(fields[2], fields[3], 12*time.Hour) {
 			return "", "", false
 		}
-		return name, strings.Join(fields[1:], " "), true
+		argument = strings.Join(fields[1:], " ")
+		if name != "clip" {
+			argument += " " + strings.TrimPrefix(name, "clip_")
+		}
+		return "clip", argument, true
 	case "share":
 		return name, argument, len(fields) == 2 && shareIDPattern.MatchString(argument)
 	case "transcribe":

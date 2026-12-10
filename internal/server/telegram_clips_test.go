@@ -105,3 +105,79 @@ func TestTelegramClipAndShareAreDurableAndAdminOnly(t *testing.T) {
 		t.Fatalf("share download=%d %q", w.Code, w.Body)
 	}
 }
+
+func TestTelegramClipFormats(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := OpenDatabase(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,auto_start,created_at)
+		VALUES(1,'AAC','aac','https://invalid.example',0,'2026-01-01'),(2,'Mixed','mixed','https://invalid.example',0,'2026-01-01');
+		INSERT INTO segments(station_id,filename,filepath,start_time,end_time,status,created_at) VALUES
+		(1,'a.aac','a.aac','2026-01-01T00:00:00Z','2026-01-01T00:00:05Z','completed','2026-01-01'),
+		(1,'b.aac','b.aac','2026-01-01T00:00:05Z','2026-01-01T00:00:10Z','completed','2026-01-01'),
+		(2,'a.mp3','a.mp3','2026-01-01T00:00:00Z','2026-01-01T00:00:05Z','completed','2026-01-01'),
+		(2,'b.aac','b.aac','2026-01-01T00:00:05Z','2026-01-01T00:00:10Z','completed','2026-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	h := &TelegramCommands{Exports: filepath.Join(dir, "exports")}
+	clip := func(argument string) string {
+		t.Helper()
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		reply, err := h.queueClip(ctx, tx, argument)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	job := func(reply string) (format, bitrate, filename string) {
+		t.Helper()
+		id, _, ok := strings.Cut(strings.TrimPrefix(reply, "The clip has been queued: "), "\n")
+		if !ok || !strings.HasPrefix(id, "go-") {
+			t.Fatalf("reply %q", reply)
+		}
+		if err := db.QueryRow("SELECT format,bitrate,output_filename FROM export_jobs WHERE id=?", id).Scan(&format, &bitrate, &filename); err != nil {
+			t.Fatal(err)
+		}
+		return format, bitrate, filename
+	}
+	const span = "2026-01-01T00:00:02Z 2026-01-01T00:00:08Z"
+	if format, bitrate, filename := job(clip("1 " + span + " copy")); format != "copy" || bitrate != "" || !strings.HasSuffix(filename, ".aac") {
+		t.Fatalf("copy: %s %s %s", format, bitrate, filename)
+	}
+	if format, bitrate, filename := job(clip("1 " + span + " opus")); format != "opus" || bitrate != "96k" || !strings.HasSuffix(filename, ".opus") {
+		t.Fatalf("opus: %s %s %s", format, bitrate, filename)
+	}
+	// Three fields: plain /clip and inbox rows from before the upgrade.
+	if format, bitrate, filename := job(clip("1 " + span)); format != "mp3" || bitrate != "192k" || !strings.HasSuffix(filename, ".mp3") {
+		t.Fatalf("plain: %s %s %s", format, bitrate, filename)
+	}
+	var before int
+	if err := db.QueryRow("SELECT count(*) FROM export_jobs").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if reply := clip("2 " + span + " copy"); reply != "The selected recordings use more than one format; choose MP3, Opus or FLAC" {
+		t.Fatalf("mixed reply %q", reply)
+	}
+	if reply := clip("1 " + span + " wav"); reply != "Clip requests are unavailable or the request is invalid." {
+		t.Fatalf("invalid format reply %q", reply)
+	}
+	h.Language = "hu"
+	if reply := clip("2 " + span + " copy"); !strings.Contains(reply, "több formátumot") {
+		t.Fatalf("Hungarian reply %q", reply)
+	}
+	var after int
+	if err := db.QueryRow("SELECT count(*) FROM export_jobs").Scan(&after); err != nil || after != before {
+		t.Fatalf("rejected clips were queued: %d -> %d", before, after)
+	}
+}

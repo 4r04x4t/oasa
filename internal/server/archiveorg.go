@@ -35,6 +35,9 @@ func (request publicationRequest) valid() bool {
 		strings.TrimSpace(request.Title) != "" && len(request.Title) <= 1024 && len(request.Description) <= 8192
 }
 
+// archiveAudioExtensions are the audio file types published to Archive.org.
+var archiveAudioExtensions = map[string]bool{".mp3": true, ".aac": true, ".opus": true, ".ogg": true, ".m4a": true, ".flac": true}
+
 func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
 	if s.Archive == nil {
 		failure(w, http.StatusServiceUnavailable, "Archive.org is not configured")
@@ -47,15 +50,17 @@ func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid publishing details or missing rights confirmation")
 		return
 	}
-	var status, format string
-	if err := s.DB.QueryRowContext(r.Context(), "SELECT status,format FROM export_jobs WHERE id=?", exportID).Scan(&status, &format); errors.Is(err, sql.ErrNoRows) || err == nil && status != "completed" {
+	var status, outputPath string
+	if err := s.DB.QueryRowContext(r.Context(), "SELECT status,COALESCE(output_path,'') FROM export_jobs WHERE id=?", exportID).Scan(&status, &outputPath); errors.Is(err, sql.ErrNoRows) || err == nil && status != "completed" {
 		failure(w, http.StatusNotFound, "Completed export not found")
 		return
 	} else if err != nil {
 		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
-	if format != "mp3" && format != "opus" && format != "flac" {
+	// Clips in the original format keep their container (.aac, .ogg, ...).
+	ext := exportExtension(outputPath)
+	if !archiveAudioExtensions[ext] {
 		failure(w, http.StatusBadRequest, "The export format is not supported")
 		return
 	}
@@ -70,7 +75,7 @@ func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
 		SELECT ?,?,?,?,?,?,'pending',?,? WHERE
 		((SELECT count(*) FROM go_archive_jobs WHERE status IN ('pending','uploading','staged','uncertain')) +
 		(SELECT count(*) FROM go_archive_segment_jobs WHERE status IN ('pending','uploading','staged','uncertain'))) < 100`,
-		id, exportID, request.ItemID, "oasa-"+id+"."+format, request.Title, request.Description, now, now)
+		id, exportID, request.ItemID, "oasa-"+id+ext, request.Title, request.Description, now, now)
 	if err != nil {
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
@@ -112,9 +117,7 @@ func (s *Server) publishSegment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	extension := strings.ToLower(filepath.Ext(path))
-	switch extension {
-	case ".mp3", ".aac", ".opus", ".ogg", ".m4a", ".flac":
-	default:
+	if !archiveAudioExtensions[extension] {
 		failure(w, http.StatusBadRequest, "The segment format is not supported")
 		return
 	}

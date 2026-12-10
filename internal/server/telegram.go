@@ -36,6 +36,7 @@ var helpLines = []string{
 	"/archives ID [PAGE] - archive",
 	"/jobs - jobs",
 	"/clip ID START END - MP3 clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset",
+	"/clip_opus, /clip_flac, /clip_copy ID START END - Opus, FLAC or original-format clip (admin)",
 	"/share JOB - 24-hour link (admin)",
 	"/start_recording ID and /stop_recording ID - recording (admin)",
 	"/transcribe ID START END - local transcript, at most 4 hours (admin)",

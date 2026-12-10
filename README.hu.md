@@ -44,6 +44,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   nélkül.
 - Lezárt szegmensekből álló idővonal, tartománykérések, hézagokat tiszteletben
   tartó visszajátszás és legfeljebb 12 órás MP3/Opus/FLAC részletek.
+- Részletek MP3, Opus, FLAC vagy az eredeti kodek formájában, részletenként
+  választható bitrátával, csatornaszámmal és mintavétellel; az eredeti
+  szegmensek letölthetők az idővonalról. Részletek:
+  [részletformátumok és eredeti szegmensek](docs/experimental-go.hu.md#részletformátumok-és-eredeti-szegmensek).
 - ICY címváltozások és történeti műsorlista; a külön metadata-kapcsolat
   pufferelése miatt a címek időzítése hozzávetőleges. Sok adó nem ad címet.
 - Kísérleti, kérésre készülő átirat (legfeljebb 4 órás tartomány) helyi

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Clip options: each clip chooses MP3, Opus, FLAC or the original codec
+  without re-encoding (cut at frame boundaries; only for ranges recorded in
+  one format and with the same audio settings), plus bit rate, channels and
+  sample rate. Settings are kept per job; existing jobs are unchanged.
+  `GET /api/exports/options` describes the choices.
+- Original recorded segments can be downloaded from the timeline
+  (`/api/timeshift/segment/{id}?download=1`); the segment table shows
+  length, format, size, status and gaps.
+- Telegram: `/clip_opus`, `/clip_flac` and `/clip_copy` (and `/clip_mp3`,
+  the same as `/clip`).
 - Per-station time zone (IANA name, default UTC) for display: the timeline,
   track lists, input fields, transcript list, daily notes files, Archive.org
   descriptions and Telegram replies show station time with its UTC offset
@@ -221,6 +231,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Opus clips default to 96 kbit/s (MP3 stays 192 kbit/s) when no bit rate
+  is given; the API no longer accepts a bit rate for FLAC clips. Downloads
+  send explicit audio content types; clips in the original format can be
+  published to Archive.org with their own file extension. A failed clip
+  shows a specific reason when the recordings cannot be kept unchanged.
 - Track list TXT downloads and Telegram `/history` and `/archives` show
   readable station-time and UTC stamps instead of raw RFC3339; the track list
   CSV gains `local_time` and `time_zone` columns at the end. Labels in the web
@@ -233,6 +248,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them, so a downgrade keeps working but loses the zones and locations, and
   older binaries refuse an `OASA_STATIONS` value with `timezone` or
   `location`.
+  New and existing databases also get the `go_export_options` table (per-clip
+  channels, sample rate and source extension; a clip without a row keeps
+  the old behaviour), and new clips may store `format` `copy` and an empty
+  `bitrate` in `export_jobs`. An older binary ignores the table and renders
+  pending MP3/Opus/FLAC clips with its defaults, but fails pending `copy`
+  clips ("invalid stored export destination"); no data is lost.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

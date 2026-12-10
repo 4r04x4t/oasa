@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"errors"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -168,7 +169,9 @@ func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
 		duration += segment.End.Sub(segment.Start).Seconds()
 		result = append(result, map[string]any{"id": segment.ID, "start_time": segment.Start.UTC().Format(time.RFC3339Nano),
 			"end_time": segment.End.UTC().Format(time.RFC3339Nano), "duration_sec": segment.End.Sub(segment.Start).Seconds(),
-			"publishable": finalized[segment.ID], "salvaged": salvaged[segment.ID]})
+			"publishable": finalized[segment.ID], "salvaged": salvaged[segment.ID],
+			"format": strings.TrimPrefix(strings.ToLower(filepath.Ext(segment.Path)), "."), "size_bytes": segment.Size,
+			"download_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10) + "?download=1"})
 	}
 	query := `SELECT id,COALESCE(artist,''),COALESCE(title,''),raw_text,timestamp,timestamp_epoch,COALESCE(duration_sec,0)
 		FROM metadata_logs WHERE station_id=?`
@@ -273,8 +276,9 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid segment")
 		return
 	}
-	var path string
-	err = s.DB.QueryRowContext(r.Context(), "SELECT filepath FROM segments WHERE id=? AND status='completed'", id).Scan(&path)
+	var path, slug, startText string
+	err = s.DB.QueryRowContext(r.Context(), `SELECT s.filepath,st.slug,s.start_time FROM segments s JOIN stations st ON st.id=s.station_id
+		WHERE s.id=? AND s.status='completed'`, id).Scan(&path, &slug, &startText)
 	if errors.Is(err, sql.ErrNoRows) {
 		failure(w, http.StatusNotFound, "Segment not found")
 		return
@@ -299,22 +303,57 @@ func (s *Server) segment(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusNotFound, "The segment is not available")
 		return
 	}
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".mp3":
-		w.Header().Set("Content-Type", "audio/mpeg")
-	case ".opus", ".ogg":
-		w.Header().Set("Content-Type", "audio/ogg")
-	case ".aac":
-		w.Header().Set("Content-Type", "audio/aac")
-	case ".m4a":
-		w.Header().Set("Content-Type", "audio/mp4")
-	case ".flac":
-		w.Header().Set("Content-Type", "audio/flac")
-	default:
+	ext := strings.ToLower(filepath.Ext(path))
+	if contentType, ok := audioContentType(ext); ok {
+		w.Header().Set("Content-Type", contentType)
+	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	if r.URL.Query().Get("download") == "1" {
+		start, _ := time.Parse(time.RFC3339Nano, startText)
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment",
+			map[string]string{"filename": segmentDownloadName(slug, start, id, ext)}))
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+}
+
+// audioContentType is the Content-Type of an audio file extension.
+func audioContentType(ext string) (string, bool) {
+	switch strings.ToLower(ext) {
+	case ".mp3":
+		return "audio/mpeg", true
+	case ".opus", ".ogg":
+		return "audio/ogg", true
+	case ".aac":
+		return "audio/aac", true
+	case ".m4a":
+		return "audio/mp4", true
+	case ".flac":
+		return "audio/flac", true
+	case ".wav":
+		return "audio/wav", true
+	}
+	return "", false
+}
+
+// segmentDownloadName is the file name of a downloaded original segment:
+// <slug>_<UTC start>_<id><ext>.
+func segmentDownloadName(slug string, start time.Time, id int64, ext string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+		return '_'
+	}, slug)
+	if strings.Trim(clean, "._") == "" {
+		clean = "segment"
+	}
+	stamp := "unknown"
+	if !start.IsZero() {
+		stamp = start.UTC().Format("20060102T150405Z")
+	}
+	return clean + "_" + stamp + "_" + strconv.FormatInt(id, 10) + strings.ToLower(ext)
 }
 
 // sourceSummary reports the last probed source format and the encoding the

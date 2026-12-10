@@ -38,3 +38,5 @@ tr.extra-stream td:first-child { padding-left: 1.5rem; }
 .zone-hint { color: #4a5568; color: light-dark(#4a5568, #b8c2d3); font-size: .85em; }
 .station-zone { font-size: .85em; opacity: .8; }
 fieldset.station-location { border: 1px solid #c6cedb; border-color: light-dark(#c6cedb, #5b687b); border-radius: .25rem; margin: 0; }
+th.num, td.num { text-align: right; white-space: nowrap; }
+tr.gap-row td { font-style: italic; color: #4a5568; color: light-dark(#4a5568, #b8c2d3); }

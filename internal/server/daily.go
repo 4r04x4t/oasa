@@ -939,6 +939,9 @@ func (s *Server) downloadDayFile(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The file cannot be read")
 		return
 	}
+	if contentType, ok := audioContentType(filepath.Ext(filename)); ok {
+		w.Header().Set("Content-Type", contentType)
+	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	http.ServeContent(w, r, filename, info.ModTime(), file)
 }

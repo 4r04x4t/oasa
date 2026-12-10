@@ -22,6 +22,10 @@ type Segment struct {
 	Path      string
 	Start     time.Time
 	End       time.Time
+	// Codec is the recorded codec as indexed (often the file extension);
+	// Size is the file size in bytes, 0 when unknown.
+	Codec string
+	Size  int64
 }
 
 // Span is the portion of a segment needed to cover an interval.
@@ -36,7 +40,7 @@ type Span struct {
 func Segments(ctx context.Context, db interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, stationID int64) ([]Segment, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, station_id, filepath, start_time, end_time
+	rows, err := db.QueryContext(ctx, `SELECT id, station_id, filepath, start_time, end_time, COALESCE(codec,''), CAST(COALESCE(size_bytes,0) AS INTEGER)
 		FROM segments WHERE station_id = ? AND status = 'completed'`, stationID)
 	if err != nil {
 		return nil, err
@@ -47,7 +51,7 @@ func Segments(ctx context.Context, db interface {
 		var s Segment
 		var start string
 		var end sql.NullString
-		if err := rows.Scan(&s.ID, &s.StationID, &s.Path, &start, &end); err != nil {
+		if err := rows.Scan(&s.ID, &s.StationID, &s.Path, &start, &end, &s.Codec, &s.Size); err != nil {
 			return nil, err
 		}
 		if !end.Valid {

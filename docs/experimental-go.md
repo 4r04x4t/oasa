@@ -186,6 +186,59 @@ Go recovery does not index, by guessing, old files that were not indexed
 before and whose finalization is not verified; it keeps the existing old
 index.
 
+### Clip formats and original segments
+
+Each clip ("Create an audio clip") has its own conversion settings, stored
+with the job; jobs created before this option existed render exactly as
+before (MP3 or Opus at 192 kbit/s, or FLAC).
+
+| Format | Bit rates | Sample rates | Channels | Default |
+| --- | --- | --- | --- | --- |
+| MP3 | 64, 96, 128, 160, 192, 256, 320k | keep, 16, 22.05, 24, 32, 44.1, 48 kHz | keep, mono, stereo | 192k |
+| Opus | 24, 32, 48, 64, 96, 128, 160, 192, 256k | keep only (Opus always plays at 48 kHz) | keep, mono, stereo | 96k |
+| FLAC (lossless) | – | keep, 16, 22.05, 24, 32, 44.1, 48 kHz | keep, mono, stereo | – |
+| Original (no re-encoding) | – | keep | keep | – |
+
+MP3 at 24 kHz or less allows at most 160k, because the encoder would cap a
+higher rate silently. With sample rate "keep" and a 22.05 or 24 kHz source,
+a higher MP3 bit rate is capped by the encoder without an error. A source
+with more than two channels is downmixed by FFmpeg for MP3 and Opus with
+"keep".
+
+**Original (no re-encoding)** cuts the recorded audio at audio frame
+(packet) boundaries and joins the pieces without decoding, so it is the
+cheapest choice in CPU time and the smallest file, with no quality loss. The
+clip can start or end about 20–50 ms away from the chosen time per recording
+boundary; MP3 can have a short artefact right after a cut (bit reservoir).
+It needs every selected recording to use the same file format (checked when
+the clip is requested) and the same codec, profile, sample rate, channels and
+codec headers (checked by the worker with ffprobe); otherwise the clip fails
+with a message asking you to choose MP3, Opus or FLAC. Recordings that
+cannot be cut unchanged (for example WAV) are refused when requested. FLAC
+recordings in this mode are decoded and re-encoded losslessly, so the
+samples stay identical and the cut is exact. The file keeps its recorded
+container: `.mp3`, `.aac`, `.opus`, `.ogg` or `.flac`. The cut behaviour was
+checked with FFmpeg n9.1 only (each span is cut with output-side `-ss/-t`
+and stream copy, because the concat demuxer ignores in- and outpoints when
+copying Ogg and FLAC).
+
+Cost guidance: Original is the cheapest and smallest; Opus 96k is a good,
+transparent default for speech and music; FLAC of a lossy stream is several
+times larger than the original and adds no quality.
+
+Original recorded segments can be downloaded from the Archive section's
+segment table (**Download**), using
+`GET /api/timeshift/segment/{id}?download=1`. The file name is
+`<station-slug>_<UTC start as YYYYMMDDTHHMMSSZ>_<segment id>.<ext>`. Every
+logged-in user can download them, the same users who can already play them
+back; nothing becomes public, and `/share` links remain clip-only. The table
+shows start, end, length, format, size and status (Verified: finalized by
+the Go recorder; Salvaged: recovered after an interruption), plus a Stored
+column reserved for later storage features. A gap row ("No recording for
+…") appears between recordings more than 50 ms apart; a clip cannot cross
+it. Clip, share, segment and daily-archive downloads send an explicit audio
+`Content-Type` (for example `audio/aac`, `audio/ogg`, `audio/flac`).
+
 ### Station time zone and location
 
 Each station has an IANA time zone (default `UTC`), set in the station form
@@ -387,8 +440,9 @@ chosen.
 | `speech-mono-24/32` | Opus mono speech | yes | talk radio, podcasts |
 | `legacy` | the old mode/codec/bitrate setting, unchanged | yes when transcoding | existing stations |
 
-Clips can be exported as MP3 (192 kbit/s), Opus (192 kbit/s) or FLAC
-(lossless, compression level 8). FLAC clips are bit-exact cuts of lossless
+Clips can be exported as MP3 (default 192 kbit/s), Opus (default 96 kbit/s),
+FLAC (lossless, compression level 8) or in the original format without
+re-encoding; see [clip formats and original segments](#clip-formats-and-original-segments). FLAC clips are bit-exact cuts of lossless
 recordings; of a lossy recording they are a lossless copy of the decoded
 audio, larger but without a further generation loss.
 
@@ -552,6 +606,9 @@ Archive.org upload is
 matching size and MD5 appeared in the public metadata. The local file is not
 deleted. An interrupted, uncertain upload is not retried automatically. No
 real upload was performed during this development.
+Clips in the original format are uploaded in their recorded container
+(`.aac`, `.ogg`, `.opus`, `.mp3` or `.flac`); Archive.org may not create
+playable derivatives for raw ADTS `.aac` files.
 
 ### Daily archive
 
@@ -639,8 +696,11 @@ conversation until the user has started it. Requests receive a reply after
 persistent acceptance; the recording commands are restricted to admins. The
 current commands: `/help`, `/start`, `/stations`, `/now ID`, `/history ID`,
 `/archives ID`, `/jobs`, `/start_recording ID`, `/stop_recording ID`,
-`/clip ID START END`, and `/share JOB` for a
-completed clip. `/clip` and `/transcribe` take START and END either in station
+`/clip ID START END` (MP3 192k), `/clip_opus`, `/clip_flac` and `/clip_copy`
+with the same arguments (Opus 96k, FLAC, or the original format without
+re-encoding; `/clip_mp3` is the same as `/clip`), and `/share JOB` for a
+completed clip. The bot always uses the default bit rate, channels and
+sample rate; use the web interface for other settings. `/clip` and `/transcribe` take START and END either in station
 time without an offset (`2026-03-01T14:00`, seconds optional) or as RFC3339
 with `Z` or an offset; both times must use the same form. `/history` and
 `/archives` show station time and UTC, `/now` adds since when the current

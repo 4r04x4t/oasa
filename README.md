@@ -43,6 +43,10 @@ systems or architectures has not been verified.
   modifying the original.
 - A timeline built from finalized segments, range requests, gap-aware
   playback and MP3/Opus/FLAC clips of up to 12 hours.
+- Clips in MP3, Opus, FLAC or the original codec, with bit rate, channels
+  and sample rate per clip; original segments downloadable from the
+  timeline. Details:
+  [clip formats and original segments](docs/experimental-go.md#clip-formats-and-original-segments).
 - ICY title changes and a historical playlist; because the separate metadata
   connection is buffered, title timing is approximate. Many stations provide
   no titles.

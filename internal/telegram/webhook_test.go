@@ -104,3 +104,60 @@ func TestCallbackRequiresAuthorizedRealSender(t *testing.T) {
 		}
 	}
 }
+
+func TestParseClipVariants(t *testing.T) {
+	const start, end = "2026-01-01T00:00:01Z", "2026-01-01T00:00:03Z"
+	for text, want := range map[string]string{
+		"/clip 1 " + start + " " + end:                   "1 " + start + " " + end,
+		"/clip_copy 1 " + start + " " + end:              "1 " + start + " " + end + " copy",
+		"/clip_mp3 1 " + start + " " + end:               "1 " + start + " " + end + " mp3",
+		"/clip_flac 2 2026-03-01T14:00 2026-03-01T15:00": "2 2026-03-01T14:00 2026-03-01T15:00 flac",
+		"/clip_opus@bot 1 " + start + " " + end:          "1 " + start + " " + end + " opus",
+	} {
+		command, argument, ok := parseCommand(text, "bot")
+		if !ok || command != "clip" || argument != want {
+			t.Errorf("%q: %q %q %v", text, command, argument, ok)
+		}
+	}
+	for _, text := range []string{
+		"/clip_wav 1 " + start + " " + end,
+		"/clip_copy 1 " + start,
+		"/clip_copy 1 " + start + " " + end + " extra",
+		"/clip_opus@other 1 " + start + " " + end,
+		"/clip_copy 0 " + start + " " + end,
+		"/clip_copy 1 " + end + " " + start,
+	} {
+		if command, _, ok := parseCommand(text, "bot"); ok {
+			t.Errorf("%q accepted as %q", text, command)
+		}
+	}
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "inbox.db")+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	inbox := &Inbox{DB: db, Secret: "test-secret-123456", AllowedUsers: map[int64]bool{10: true, 11: true},
+		AllowedChats: map[int64]bool{20: true}, Admins: map[int64]bool{10: true}}
+	if err := inbox.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	call := func(user string) int {
+		body := `{"update_id":` + user + `0,"message":{"from":{"id":` + user + `},"chat":{"id":20,"type":"private"},"text":"/clip_copy 1 ` + start + ` ` + end + `"}}`
+		req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
+		req.Header.Set("X-Telegram-Bot-Api-Secret-Token", inbox.Secret)
+		w := httptest.NewRecorder()
+		inbox.ServeHTTP(w, req)
+		return w.Code
+	}
+	if code := call("11"); code != http.StatusForbidden {
+		t.Fatalf("non-admin clip_copy=%d", code)
+	}
+	if code := call("10"); code != http.StatusOK {
+		t.Fatalf("admin clip_copy=%d", code)
+	}
+	var command, argument string
+	if err := db.QueryRow("SELECT command,argument FROM go_telegram_inbox WHERE update_id=100").Scan(&command, &argument); err != nil ||
+		command != "clip" || argument != "1 "+start+" "+end+" copy" {
+		t.Fatalf("stored %q %q %v", command, argument, err)
+	}
+}

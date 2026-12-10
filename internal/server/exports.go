@@ -2,10 +2,8 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -16,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,14 +24,90 @@ import (
 
 var safeJobID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 
+// errExportQueueFull is returned by queueExportJob when 100 clips are
+// already pending or running.
+var errExportQueueFull = errors.New("the export queue is full")
+
+// exportExtension is a clip's file extension. It always comes from the
+// immutable on-disk output path, never from the display file name.
+func exportExtension(outputPath string) string {
+	return strings.ToLower(filepath.Ext(outputPath))
+}
+
+// exportOptionMessage is the API error text for an invalid clip option.
+func exportOptionMessage(err error) string {
+	switch {
+	case errors.Is(err, archive.ErrCopyConversion):
+		return "The original format cannot be combined with conversion settings"
+	case errors.Is(err, archive.ErrBitrate):
+		return "This bit rate is not available for the chosen format"
+	case errors.Is(err, archive.ErrSampleRate):
+		return "This sample rate is not available for the chosen format"
+	case errors.Is(err, archive.ErrChannels):
+		return "Invalid channel setting"
+	case errors.Is(err, archive.ErrMixedFormats):
+		return "The selected recordings use more than one format; choose MP3, Opus or FLAC"
+	case errors.Is(err, archive.ErrNotCopyable):
+		return "Recordings in this format cannot be kept unchanged; choose MP3, Opus or FLAC"
+	}
+	return "Invalid time range or format"
+}
+
+// queueExportJob inserts a pending clip and its options in tx, which the
+// caller commits. opts must be normalized and ext must be the extension
+// opts.Extension returned for the resolved spans. It returns
+// errExportQueueFull when 100 clips are pending or running.
+func queueExportJob(ctx context.Context, tx *sql.Tx, exportsDir string, stationID int64, start, end time.Time, title string, opts archive.ExportOptions, ext string) (string, error) {
+	id, err := randomID(18)
+	if err != nil {
+		return "", err
+	}
+	id = "go-" + id
+	dir, err := filepath.Abs(exportsDir)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	filename := id + ext
+	result, err := tx.ExecContext(ctx, `INSERT INTO export_jobs
+		(id,station_id,title,start_time,end_time,format,bitrate,output_path,output_filename,status,created_at)
+		SELECT ?,?,?,?,?,?,?,?,?,'pending',? WHERE
+		(SELECT count(*) FROM export_jobs WHERE id LIKE 'go-%' AND status IN ('pending','running')) < 100`,
+		id, stationID, title, start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano),
+		opts.Format, opts.BitrateText(), filepath.Join(dir, filename), filename, time.Now().UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return "", err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if count != 1 {
+		return "", errExportQueueFull
+	}
+	sourceExtension := ""
+	if opts.Format == "copy" {
+		sourceExtension = ext
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO go_export_options(job_id,channels,sample_rate,source_extension) VALUES(?,?,?,?)`,
+		id, opts.Channels, opts.SampleRate, sourceExtension); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		StationID int64  `json:"station_id"`
-		StartTime string `json:"start_time"`
-		EndTime   string `json:"end_time"`
-		Format    string `json:"format"`
-		Bitrate   string `json:"bitrate"`
-		Title     string `json:"title"`
+		StationID  int64  `json:"station_id"`
+		StartTime  string `json:"start_time"`
+		EndTime    string `json:"end_time"`
+		Format     string `json:"format"`
+		Bitrate    string `json:"bitrate"`
+		Channels   string `json:"channels"`
+		SampleRate int    `json:"sample_rate"`
+		Title      string `json:"title"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil || request.StationID <= 0 || len(request.Title) > 256 {
 		failure(w, http.StatusBadRequest, "Invalid export request")
@@ -39,12 +115,21 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	}
 	start, e1 := time.Parse(time.RFC3339Nano, request.StartTime)
 	end, e2 := time.Parse(time.RFC3339Nano, request.EndTime)
-	if e1 != nil || e2 != nil || !end.After(start) || end.Sub(start) > 12*time.Hour || (request.Format != "mp3" && request.Format != "opus" && request.Format != "flac") {
+	if e1 != nil || e2 != nil || !end.After(start) || end.Sub(start) > 12*time.Hour || !slices.Contains(archive.ExportFormats, request.Format) {
 		failure(w, http.StatusBadRequest, "Invalid time range or format")
 		return
 	}
-	if request.Bitrate != "" && request.Bitrate != "192k" {
-		failure(w, http.StatusBadRequest, "Only the 192k export bit rate is supported")
+	bitrate, err := archive.ParseBitrate(request.Bitrate)
+	if err != nil {
+		if request.Format == "copy" {
+			err = archive.ErrCopyConversion
+		}
+		failure(w, http.StatusBadRequest, exportOptionMessage(err))
+		return
+	}
+	opts, err := archive.ExportOptions{Format: request.Format, BitrateK: bitrate, Channels: request.Channels, SampleRate: request.SampleRate}.Normalize()
+	if err != nil {
+		failure(w, http.StatusBadRequest, exportOptionMessage(err))
 		return
 	}
 	segments, err := archive.Segments(r.Context(), s.DB, request.StationID)
@@ -57,47 +142,57 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "The selected time range is incomplete or has too many segments")
 		return
 	}
-	var queued int
-	if err := s.DB.QueryRowContext(r.Context(), "SELECT count(*) FROM export_jobs WHERE id LIKE 'go-%' AND status IN ('pending','running')").Scan(&queued); err != nil {
-		failure(w, http.StatusInternalServerError, "The export queue cannot be read")
-		return
-	}
-	if queued >= 100 {
-		failure(w, http.StatusServiceUnavailable, "The export queue is full")
-		return
-	}
-	random := make([]byte, 18)
-	if _, err := rand.Read(random); err != nil {
-		failure(w, http.StatusInternalServerError, "The export cannot be started")
-		return
-	}
-	id := "go-" + base64.RawURLEncoding.EncodeToString(random)
-	outputDir, err := filepath.Abs(s.Exports)
+	ext, err := opts.Extension(spans)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "The export directory is not available")
+		failure(w, http.StatusBadRequest, exportOptionMessage(err))
 		return
 	}
-	if err := os.MkdirAll(outputDir, 0700); err != nil {
-		log.Printf("export directory: %v", err)
-		failure(w, http.StatusInternalServerError, "The export directory is not available")
-		return
-	}
-	filename := id + "." + request.Format
-	path := filepath.Join(outputDir, filename)
-	_, err = s.DB.ExecContext(r.Context(), `INSERT INTO export_jobs
-		(id,station_id,title,start_time,end_time,format,bitrate,output_path,output_filename,status,created_at)
-		VALUES (?,?,?,?,?,?,?, ?,?,'pending',?)`, id, request.StationID, request.Title, start.UTC().Format(time.RFC3339Nano),
-		end.UTC().Format(time.RFC3339Nano), request.Format, "192k", path, filename, time.Now().UTC().Format(time.RFC3339Nano))
+	tx, err := s.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The export cannot be saved")
 		return
 	}
-	jsonResponse(w, http.StatusAccepted, map[string]string{"id": id, "status": "pending"})
+	defer tx.Rollback()
+	id, err := queueExportJob(r.Context(), tx, s.Exports, request.StationID, start, end, request.Title, opts, ext)
+	if errors.Is(err, errExportQueueFull) {
+		failure(w, http.StatusServiceUnavailable, "The export queue is full")
+		return
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		log.Printf("export creation failed: %v", err)
+		failure(w, http.StatusInternalServerError, "The export cannot be saved")
+		return
+	}
+	jsonResponse(w, http.StatusAccepted, map[string]string{"id": id, "status": "pending", "format": opts.Format, "extension": ext})
+}
+
+// exportOptions describes the clip format matrix for the web interface.
+func (s *Server) exportOptions(w http.ResponseWriter, _ *http.Request) {
+	formats := make([]map[string]any, 0, len(archive.ExportFormats))
+	for _, format := range archive.ExportFormats {
+		bitrates := make([]string, 0)
+		for _, rate := range archive.ClipBitratesK(format) {
+			bitrates = append(bitrates, strconv.Itoa(rate)+"k")
+		}
+		entry := map[string]any{"id": format, "bitrates": bitrates,
+			"default_bitrate": archive.ExportOptions{BitrateK: archive.DefaultBitrateK(format)}.BitrateText(),
+			"sample_rates":    archive.ClipSampleRates(format), "channels": archive.ClipChannels(format)}
+		if format == "mp3" {
+			entry["max_low_rate_bitrate"] = strconv.Itoa(archive.MP3LowRateMaxBitrateK) + "k"
+		}
+		formats = append(formats, entry)
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"formats": formats})
 }
 
 func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.DB.QueryContext(r.Context(), `SELECT id,station_id,COALESCE(title,''),start_time,end_time,format,
-		COALESCE(output_filename,''),COALESCE(file_size,0),status,COALESCE(error_msg,''),created_at FROM export_jobs ORDER BY created_at DESC LIMIT 100`)
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT e.id,e.station_id,COALESCE(e.title,''),e.start_time,e.end_time,COALESCE(e.format,''),
+		COALESCE(e.bitrate,''),COALESCE(o.channels,'keep'),COALESCE(o.sample_rate,0),COALESCE(e.output_path,''),
+		COALESCE(e.output_filename,''),COALESCE(e.file_size,0),e.status,COALESCE(e.error_msg,''),e.created_at
+		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id ORDER BY e.created_at DESC LIMIT 100`)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
@@ -105,14 +200,21 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	jobs := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, title, start, end, format, filename, status, message, created string
-		var station, size int64
-		if err := rows.Scan(&id, &station, &title, &start, &end, &format, &filename, &size, &status, &message, &created); err != nil {
+		var id, title, start, end, format, bitrate, channels, path, filename, status, message, created string
+		var station, size, sampleRate int64
+		if err := rows.Scan(&id, &station, &title, &start, &end, &format, &bitrate, &channels, &sampleRate, &path, &filename,
+			&size, &status, &message, &created); err != nil {
 			failure(w, http.StatusInternalServerError, "The export list cannot be read")
 			return
 		}
+		ext := exportExtension(path)
+		if ext == "" {
+			ext = exportExtension(filename)
+		}
+		contentType, _ := audioContentType(ext)
 		jobs = append(jobs, map[string]any{"id": id, "station_id": station, "title": title, "start_time": start, "end_time": end,
-			"format": format, "output_filename": filename, "file_size": size, "status": status, "error_msg": message, "created_at": created})
+			"format": format, "output_filename": filename, "file_size": size, "status": status, "error_msg": message, "created_at": created,
+			"bitrate": bitrate, "channels": channels, "sample_rate": sampleRate, "extension": ext, "content_type": contentType})
 	}
 	if err := rows.Err(); err != nil {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
@@ -159,6 +261,9 @@ func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	filename = filepath.Base(filename)
+	if contentType, ok := audioContentType(exportExtension(path)); ok {
+		w.Header().Set("Content-Type", contentType)
+	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, filename, info.ModTime(), file)
@@ -185,10 +290,14 @@ func (s *Server) RunExports(ctx context.Context) error {
 }
 
 func (s *Server) processNextExport(ctx context.Context) error {
-	var id, startText, endText, format, path string
+	var id, startText, endText, format, bitrate, channels, sourceExtension, path string
 	var stationID int64
-	err := s.DB.QueryRowContext(ctx, `SELECT id,station_id,start_time,end_time,format,output_path FROM export_jobs
-		WHERE id LIKE 'go-%' AND status='pending' ORDER BY created_at,id LIMIT 1`).Scan(&id, &stationID, &startText, &endText, &format, &path)
+	var sampleRate int
+	err := s.DB.QueryRowContext(ctx, `SELECT e.id,e.station_id,e.start_time,e.end_time,COALESCE(e.format,''),COALESCE(e.bitrate,''),
+		COALESCE(o.channels,'keep'),COALESCE(o.sample_rate,0),COALESCE(o.source_extension,''),COALESCE(e.output_path,'')
+		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id
+		WHERE e.id LIKE 'go-%' AND e.status='pending' ORDER BY e.created_at,e.id LIMIT 1`).Scan(&id, &stationID, &startText, &endText,
+		&format, &bitrate, &channels, &sampleRate, &sourceExtension, &path)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -208,9 +317,10 @@ func (s *Server) processNextExport(ctx context.Context) error {
 	if e1 != nil || e2 != nil {
 		return s.failExport(id, errors.New("invalid stored export timestamps"))
 	}
+	opts, ext, optsErr := storedExportOptions(format, bitrate, channels, sampleRate, sourceExtension)
 	outputDir, err := filepath.Abs(s.Exports)
-	if err != nil || !safeJobID.MatchString(id) || !strings.HasPrefix(id, "go-") ||
-		(format != "mp3" && format != "opus" && format != "flac") || filepath.Clean(path) != filepath.Join(outputDir, id+"."+format) {
+	if err != nil || optsErr != nil || !safeJobID.MatchString(id) || !strings.HasPrefix(id, "go-") ||
+		filepath.Clean(path) != filepath.Join(outputDir, id+ext) {
 		return s.failExport(id, errors.New("invalid stored export destination"))
 	}
 	info, err := os.Lstat(path)
@@ -247,8 +357,15 @@ func (s *Server) processNextExport(ctx context.Context) error {
 	if err == nil {
 		var spans []archive.Span
 		spans, err = archive.Resolve(segments, start, end)
+		if err == nil && opts.Format == "copy" {
+			// The recordings may have changed since the request.
+			var current string
+			if current, err = archive.CopyExtension(spans); err == nil && current != ext {
+				err = fmt.Errorf("%w: %s instead of %s", archive.ErrMixedFormats, current, ext)
+			}
+		}
 		if err == nil {
-			err = archive.ExportWithToolsPrepared(ctx, s.Recordings, path, format, spans, s.FFmpeg, s.FFprobe, func(tempPath string) error {
+			err = archive.ExportWithOptions(ctx, s.Recordings, path, opts, spans, s.FFmpeg, s.FFprobe, func(tempPath string) error {
 				hash, size, err := exportFingerprint(ctx, tempPath)
 				if err != nil {
 					return err
@@ -305,9 +422,49 @@ func exportFingerprint(ctx context.Context, path string) (string, int64, error) 
 
 func (s *Server) failExport(id string, cause error) error {
 	log.Printf("export %s failed: %v", id, cause)
-	_, err := s.DB.ExecContext(context.Background(), "UPDATE export_jobs SET status='failed',error_msg=? WHERE id=?", "Export failed; details are in the server log", id)
+	_, err := s.DB.ExecContext(context.Background(), "UPDATE export_jobs SET status='failed',error_msg=? WHERE id=?", exportFailure(cause), id)
 	if err != nil {
 		return fmt.Errorf("save export failure: %w", err)
 	}
 	return nil
+}
+
+// exportFailure is the user-visible reason a clip failed. It never contains
+// paths; anything unexpected points to the server log.
+func exportFailure(err error) string {
+	switch {
+	case errors.Is(err, archive.ErrMixedSources):
+		return "The selected recordings use different codecs or audio settings; choose MP3, Opus or FLAC"
+	case errors.Is(err, archive.ErrMixedFormats):
+		return "The selected recordings use more than one format; choose MP3, Opus or FLAC"
+	case errors.Is(err, archive.ErrNotCopyable):
+		return "Recordings in this format cannot be kept unchanged; choose MP3, Opus or FLAC"
+	}
+	return "Export failed; details are in the server log"
+}
+
+// storedExportOptions rebuilds a queued clip's options and its file
+// extension. Jobs from before clip options have no options row (keep, keep)
+// and always store 192k, which FLAC never used.
+func storedExportOptions(format, bitrate, channels string, sampleRate int, sourceExtension string) (archive.ExportOptions, string, error) {
+	opts := archive.ExportOptions{Format: format, Channels: channels, SampleRate: sampleRate}
+	if format == "mp3" || format == "opus" {
+		rate, err := archive.ParseBitrate(bitrate)
+		if err != nil {
+			return opts, "", err
+		}
+		opts.BitrateK = rate
+	}
+	opts, err := opts.Normalize()
+	if err != nil {
+		return opts, "", err
+	}
+	ext := "." + format
+	if format == "copy" {
+		if !archive.IsCopyExtension(sourceExtension) {
+			return opts, "", errors.New("invalid stored source extension")
+		}
+		ext = sourceExtension
+	}
+	return opts, ext, nil
 }

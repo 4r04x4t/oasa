@@ -230,6 +230,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.listExports(w, r)
 	case r.URL.Path == "/api/exports/slice" && r.Method == http.MethodPost:
 		s.createExport(w, r)
+	case r.URL.Path == "/api/exports/options" && r.Method == http.MethodGet:
+		s.exportOptions(w, r)
 	case r.URL.Path == "/api/archiveorg/jobs" && r.Method == http.MethodGet:
 		s.archiveJobs(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/segments/") && strings.HasSuffix(r.URL.Path, "/publish") && r.Method == http.MethodPost:

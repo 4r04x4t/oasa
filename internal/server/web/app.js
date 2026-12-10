@@ -14,6 +14,7 @@ let dailyConfigured = false;
 let timeMode = "station";
 try { if (localStorage.getItem("oasa-time-mode") === "utc") timeMode = "utc"; } catch { /* storage unavailable */ }
 let lastTimeline = null;
+let clipOptions = null;
 let inputZone = "UTC";
 const warnedZones = new Set();
 
@@ -264,6 +265,23 @@ function formatBytes(bytes) {
   return bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1)} GiB` : `${(bytes / 1048576).toFixed(1)} MiB`;
 }
 
+// formatLength shows seconds as m:ss or h:mm:ss (no words, so no t()).
+function formatLength(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), sec = total % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+}
+
+function formatFileSize(bytes) {
+  if (!bytes) return "";
+  return bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KiB` : formatBytes(bytes);
+}
+
+function formatKHz(rate) {
+  return `${(rate / 1000).toLocaleString(language === "hu" ? "hu-HU" : "en-GB")} kHz`;
+}
+
 function formatDay(value) {
   return value ? value.slice(0, 10) : "–";
 }
@@ -432,17 +450,39 @@ function renderTimeline(data) {
   $("timeline-summary").textContent = t("{n} segments; {seconds} seconds.", { n: data.total_segments, seconds: Math.round(data.total_duration_sec) });
   const segmentRows = $("segment-rows");
   segmentRows.replaceChildren();
+  let previousEnd = NaN;
   for (const segment of data.segments) {
     const start = new Date(segment.start_time);
     const end = new Date(segment.end_time);
+    // A clip cannot cross a gap; 50 ms matches the server's join tolerance.
+    if (Number.isFinite(previousEnd) && start.getTime() - previousEnd > 50) {
+      const gap = document.createElement("tr");
+      gap.className = "gap-row";
+      const gapCell = cell(gap, t("No recording for {duration}", { duration: formatLength((start.getTime() - previousEnd) / 1000) }));
+      gapCell.colSpan = 8;
+      segmentRows.appendChild(gap);
+    }
+    if (!Number.isNaN(end.getTime()) && !(end.getTime() <= previousEnd)) previousEnd = end.getTime();
     const row = document.createElement("tr");
     cell(row, formatStamp(segment.start_time, zone)).title = segment.start_time;
     cell(row, formatStamp(segment.end_time, zone)).title = segment.end_time;
+    cell(row, formatLength(segment.duration_sec)).className = "num";
+    cell(row, (segment.format || "").toUpperCase());
+    cell(row, formatFileSize(segment.size_bytes)).className = "num";
+    cell(row, segment.salvaged ? t("Salvaged") : segment.publishable ? t("Verified") : "");
+    cell(row, "");
     const actions = cell(row, "");
     if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
       actions.append(button(t("Play"), () => { setInstantInput($("play-time"), start.getTime()); }),
         button(t("Start"), () => { setInstantInput($("clip-start"), start.getTime()); }),
         button(t("End"), () => { setInstantInput($("clip-end"), end.getTime()); }));
+    }
+    if (segment.download_url) {
+      const link = document.createElement("a");
+      link.href = segment.download_url;
+      link.download = "";
+      link.textContent = t("Download");
+      actions.append(" ", link);
     }
     segmentRows.appendChild(row);
   }
@@ -508,6 +548,60 @@ async function updatePlayingTrack() {
   }
 }
 
+// clipFormatLabel describes a clip's format, e.g. "MP3 128k Mono 22.05 kHz"
+// or "Original (AAC)".
+function clipFormatLabel(job) {
+  if (job.format === "copy") {
+    const ext = (job.extension || "").replace(/^\./, "").toUpperCase();
+    return ext ? `${t("Original")} (${ext})` : t("Original");
+  }
+  const parts = [(job.format || "").toUpperCase()];
+  if (job.bitrate) parts.push(job.bitrate);
+  if (job.channels === "mono") parts.push(t("Mono"));
+  if (job.channels === "stereo") parts.push(t("Stereo"));
+  if (job.sample_rate) parts.push(formatKHz(job.sample_rate));
+  return parts.filter(Boolean).join(" ");
+}
+
+async function loadClipOptions() {
+  if (clipOptions) return;
+  const data = await request("/api/exports/options");
+  clipOptions = {};
+  for (const format of data.formats || []) clipOptions[format.id] = format;
+  updateClipFields();
+}
+
+// updateClipFields shows the settings the chosen clip format offers.
+function updateClipFields() {
+  const format = $("clip-format").value;
+  const info = clipOptions && clipOptions[format];
+  const bitrates = info ? info.bitrates || [] : [];
+  const rates = info ? info.sample_rates || [] : [];
+  const bitrate = $("clip-bitrate");
+  const before = bitrate.dataset.format === format ? bitrate.value : "";
+  updateOptions(bitrate, bitrates.map((value) => [value, value]));
+  if (bitrate.dataset.format !== format) {
+    bitrate.dataset.format = format;
+    if (info && info.default_bitrate) bitrate.value = info.default_bitrate;
+  } else if (before) bitrate.value = before;
+  $("clip-bitrate-field").hidden = bitrates.length === 0;
+  updateOptions($("clip-sample-rate"), [["0", t("Keep")]].concat(rates.map((rate) => [String(rate), formatKHz(rate)])));
+  $("clip-sample-rate-field").hidden = rates.length === 0;
+  if (rates.length === 0) $("clip-sample-rate").value = "0";
+  $("clip-channels-field").hidden = format === "copy";
+  if (format === "copy") $("clip-channels").value = "keep";
+  // MP3 at 24 kHz and below allows at most 160k; the server checks it too.
+  const rate = Number($("clip-sample-rate").value);
+  const limit = info && info.max_low_rate_bitrate ? parseInt(info.max_low_rate_bitrate, 10) : 0;
+  for (const option of bitrate.options) {
+    option.disabled = Boolean(limit && rate > 0 && rate <= 24000 && parseInt(option.value, 10) > limit);
+  }
+  if (bitrate.selectedOptions.length && bitrate.selectedOptions[0].disabled) bitrate.value = info.max_low_rate_bitrate;
+  $("clip-format-hint").textContent = format === "copy"
+    ? t("Cheapest: the recorded audio is cut at frame boundaries without re-encoding, so the clip may start or end a few hundredths of a second off. All selected recordings must have the same format.")
+    : format === "flac" ? t("FLAC of a lossy stream is several times larger than the original and adds no quality.") : "";
+}
+
 async function loadClips() {
   const data = await request("/api/exports");
   const rows = $("clip-rows");
@@ -516,11 +610,13 @@ async function loadClips() {
   if (!preserveRows) rows.replaceChildren();
   for (const job of data.jobs) {
     const row = document.createElement("tr");
+    const label = clipFormatLabel(job);
     cell(row, job.title || job.output_filename || job.id);
+    cell(row, label);
     cell(row, t(job.error_msg || job.status));
     const actions = cell(row, "");
     if (job.status === "completed") {
-      available.push([job.id, job.title || job.output_filename || job.id]);
+      available.push([job.id, `${job.title || job.output_filename || job.id}${label ? ` (${label})` : ""}`]);
       const link = document.createElement("a");
       link.href = `/api/exports/${encodeURIComponent(job.id)}/download`;
       link.textContent = t("Download");
@@ -709,7 +805,7 @@ $("daily-form").addEventListener("submit", async (event) => {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -1195,12 +1291,18 @@ $("clip-form").addEventListener("submit", async (event) => {
     const start = zoneISO($("clip-start").value, inputZone);
     const end = zoneISO($("clip-end").value, inputZone);
     if (Date.parse(end) <= Date.parse(start)) throw new Error(t("The end must be later than the start."));
-    await request("/api/exports/slice", "POST", { station_id: Number($("station-select").value), start_time: start,
-      end_time: end, title: $("clip-title").value, format: $("clip-format").value });
+    const clip = { station_id: Number($("station-select").value), start_time: start,
+      end_time: end, title: $("clip-title").value, format: $("clip-format").value,
+      channels: $("clip-channels").value, sample_rate: Number($("clip-sample-rate").value) || 0 };
+    if (!$("clip-bitrate-field").hidden && $("clip-bitrate").value) clip.bitrate = $("clip-bitrate").value;
+    await request("/api/exports/slice", "POST", clip);
     notice(t("The clip has been queued for processing."));
     await loadClips();
   } catch (err) { notice(err.message); }
 });
+
+$("clip-format").addEventListener("change", updateClipFields);
+$("clip-sample-rate").addEventListener("change", updateClipFields);
 
 $("transcript-engine").addEventListener("change", () => loadTranscripts().catch((err) => notice(err.message)));
 

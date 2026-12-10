@@ -199,6 +199,12 @@ CREATE TABLE IF NOT EXISTS go_export_artifacts (
   job_id TEXT PRIMARY KEY REFERENCES export_jobs(id) ON DELETE CASCADE,
   sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS go_export_options (
+  job_id TEXT PRIMARY KEY REFERENCES export_jobs(id) ON DELETE CASCADE,
+  channels TEXT NOT NULL DEFAULT 'keep' CHECK(channels IN ('keep','mono','stereo')),
+  sample_rate INTEGER NOT NULL DEFAULT 0 CHECK(sample_rate=0 OR sample_rate BETWEEN 8000 AND 192000),
+  source_extension TEXT NOT NULL DEFAULT '' CHECK(source_extension IN ('','.mp3','.aac','.opus','.ogg','.flac'))
+);
 CREATE TABLE IF NOT EXISTS go_archive_jobs (
   id TEXT PRIMARY KEY, export_id TEXT NOT NULL REFERENCES export_jobs(id),
   item_id TEXT NOT NULL, filename TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,

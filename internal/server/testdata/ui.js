@@ -54,6 +54,35 @@ try {
     await page.locator("#share-result a").waitFor();
     const shared = await page.locator("#share-result a").getAttribute("href");
     if (!shared.includes("/share/")) throw new Error("Missing share link");
+    // Clip options and original segment downloads.
+    const formatCell = await page.locator("#clip-rows tr").first().locator("td").nth(1).textContent();
+    if (formatCell !== "MP3 192k") throw new Error(`clip format cell: ${formatCell}`);
+    if (await page.locator("#clip-bitrate").inputValue() !== "192k") throw new Error("MP3 default bit rate not selected");
+    await page.locator("#clip-format").selectOption("opus");
+    if (await page.locator("#clip-bitrate").inputValue() !== "96k" || await page.locator("#clip-sample-rate-field").isVisible()) {
+      throw new Error("Opus fields");
+    }
+    await page.locator("#clip-format").selectOption("mp3");
+    await page.locator("#clip-sample-rate").selectOption("22050");
+    if (!await page.locator('#clip-bitrate option[value="320k"]').isDisabled() || await page.locator("#clip-bitrate").inputValue() !== "160k") {
+      throw new Error("MP3 low-rate bit rates not limited");
+    }
+    await page.locator("#clip-sample-rate").selectOption("0");
+    await page.locator("#clip-format").selectOption({ label: "Original (no re-encoding)" });
+    for (const id of ["#clip-bitrate-field", "#clip-channels-field", "#clip-sample-rate-field"]) {
+      if (await page.locator(id).isVisible()) throw new Error(`${id} visible for the original format`);
+    }
+    if (!(await page.locator("#clip-format-hint").textContent()).includes("without re-encoding")) throw new Error("copy hint missing");
+    await page.getByRole("button", { name: "Create clip" }).click();
+    await page.getByText("Recordings in this format cannot be kept unchanged; choose MP3, Opus or FLAC").first().waitFor();
+    await page.locator("#clip-format").selectOption("mp3");
+    const download = page.locator("#segment-rows a", { hasText: "Download" }).first();
+    const href = await download.getAttribute("href");
+    if (!href.endsWith("?download=1") || await download.getAttribute("download") === null) throw new Error(`segment download link: ${href}`);
+    const disposition = await page.evaluate(async (url) => (await fetch(url)).headers.get("content-disposition"), href);
+    if (!disposition || !disposition.includes("test_20260101T000000Z_1.wav")) throw new Error(`segment download: ${disposition}`);
+    const segmentCells = await page.locator("#segment-rows tr").first().locator("td").allTextContents();
+    if (segmentCells.length !== 8 || segmentCells[2] !== "0:02" || segmentCells[3] !== "WAV") throw new Error(`segment row: ${segmentCells}`);
     // Station time zone: shown and typed in station time, UTC on request.
     const wallOf = async (id) => new Date(await page.locator(id).inputValue() + "Z").toISOString().slice(0, 23);
     await page.getByRole("button", { name: "Edit" }).first().click();

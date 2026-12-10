@@ -196,6 +196,63 @@ részletet exportálni; egy export legfeljebb 12 óra és 256 szegmens lehet.
 A korábban nem indexelt, lezárásukat nem igazoló régi fájlokat a Go
 helyreállítás nem indexeli találgatással; a meglévő régi indexet megőrzi.
 
+### Részletformátumok és eredeti szegmensek
+
+Minden részletnek („Hangrészlet készítése”) saját átalakítási beállítása
+van, amelyet a feladattal együtt tárol. Az e lehetőség előtt létrehozott
+feladatok pontosan úgy készülnek el, mint korábban (MP3 vagy Opus 192
+kbit/s-mal, illetve FLAC).
+
+| Formátum | Bitráták | Mintavételi frekvenciák | Csatornák | Alapérték |
+| --- | --- | --- | --- | --- |
+| MP3 | 64, 96, 128, 160, 192, 256, 320k | változatlan, 16, 22,05, 24, 32, 44,1, 48 kHz | változatlan, monó, sztereó | 192k |
+| Opus | 24, 32, 48, 64, 96, 128, 160, 192, 256k | csak változatlan (az Opus mindig 48 kHz-en szól) | változatlan, monó, sztereó | 96k |
+| FLAC (veszteségmentes) | – | változatlan, 16, 22,05, 24, 32, 44,1, 48 kHz | változatlan, monó, sztereó | – |
+| Eredeti (újrakódolás nélkül) | – | változatlan | változatlan | – |
+
+24 kHz-es vagy kisebb mintavételnél az MP3 legfeljebb 160k lehet, mert a
+kódoló a nagyobb értéket csendben lecsökkentené. „Változatlan” mintavétel és
+22,05 vagy 24 kHz-es forrás esetén a nagyobb MP3-bitrátát a kódoló hiba
+nélkül csökkenti. Kettőnél több csatornás forrást „változatlan” beállításnál
+MP3-hoz és Opushoz az FFmpeg lekever.
+
+Az **Eredeti (újrakódolás nélkül)** a felvett hangot hangkeret- (csomag-)
+határon vágja, és dekódolás nélkül illeszti össze, így ez a legolcsóbb
+CPU-időben és a legkisebb fájl, minőségromlás nélkül. A részlet felvételi
+határonként kb. 20–50 ms-mal eltérhet a választott időponttól; MP3-nál a
+vágás után rövid hiba hallatszhat (bit reservoir). Feltétele, hogy minden
+kiválasztott felvétel azonos fájlformátumú legyen (ezt a kéréskor
+ellenőrzi), és azonos legyen a kodek, a profil, a mintavétel, a
+csatornaszám és a kodekfejléc (ezt a feldolgozó ffprobe-bal ellenőrzi);
+különben a részlet olyan üzenettel hiúsul meg, amely MP3, Opus vagy FLAC
+választását kéri. A változatlanul nem vágható felvételeket (például WAV) a
+kérés elutasítja. FLAC-felvételeket ebben a módban veszteségmentesen
+dekódol és újrakódol, így a minták azonosak maradnak, és a vágás pontos. A
+fájl megtartja a felvett tárolóformátumot: `.mp3`, `.aac`, `.opus`, `.ogg`
+vagy `.flac`. A vágást csak az FFmpeg n9.1-gyel ellenőriztük (minden
+szakaszt kimeneti oldali `-ss/-t` és streammásolás vág, mert a concat
+demuxer Ogg és FLAC másolásakor figyelmen kívül hagyja a be- és kilépési
+pontokat).
+
+Költség: az Eredeti a legolcsóbb és a legkisebb; az Opus 96k jó, átlátszó
+alapérték beszédhez és zenéhez; veszteséges stream FLAC-ja többszörösen
+nagyobb az eredetinél, és nem javít a minőségen.
+
+Az eredeti felvett szegmensek az Archívum rész szegmenstáblázatából
+letölthetők (**Letöltés**), a `GET /api/timeshift/segment/{id}?download=1`
+címen. A fájlnév
+`<állomás-slug>_<UTC kezdet ÉÉÉÉHHNNTÓÓPPMMZ alakban>_<szegmensazonosító>.<kiterjesztés>`.
+Minden bejelentkezett felhasználó letöltheti őket – ugyanők, akik eddig is
+visszajátszhatták –; semmi sem válik nyilvánossá, a `/share` linkek
+továbbra is csak részletekre vonatkoznak. A táblázat a kezdetet, a véget, a
+hosszt, a formátumot, a méretet és az állapotot mutatja (Ellenőrizve: a Go
+rögzítő lezárta; Mentett: megszakítás után helyreállítva), valamint egy
+későbbi tárolási funkcióknak fenntartott Tárolás oszlopot. Az 50 ms-nál
+távolabbi felvételek közé hézagsor kerül („Nincs felvétel: …”); ezen
+részlet nem nyúlhat át. A részlet-, megosztási, szegmens- és
+napiarchívum-letöltések kifejezett hang-`Content-Type`-ot küldenek (például
+`audio/aac`, `audio/ogg`, `audio/flac`).
+
 ### Az állomás időzónája és helye
 
 Minden állomásnak van IANA-időzónája (alapértelmezés: `UTC`), amelyet az
@@ -405,8 +462,10 @@ nem választanak.
 | `speech-mono-24/32` | Opus mono beszéd | van | beszédrádió, podcast |
 | `legacy` | a régi mód/kodek/bitráta beállítás változatlanul | átkódolásnál van | meglévő állomások |
 
-A részletek MP3 (192 kbit/s), Opus (192 kbit/s) vagy FLAC (veszteségmentes,
-8-as tömörítési szint) formátumban exportálhatók. A veszteségmentes felvételből
+A részletek MP3 (alapértelmezés 192 kbit/s), Opus (alapértelmezés 96 kbit/s),
+FLAC (veszteségmentes, 8-as tömörítési szint) vagy újrakódolás nélkül az
+eredeti formátumban exportálhatók; lásd
+[részletformátumok és eredeti szegmensek](#részletformátumok-és-eredeti-szegmensek). A veszteségmentes felvételből
 készült FLAC részlet bitpontos kivágás; veszteséges felvételnél a dekódolt hang
 veszteségmentes másolata, nagyobb, de további generációs veszteség nélkül.
 
@@ -562,6 +621,9 @@ a `staged`/`uncertain` nem kész, a `verified` csak a megfelelő méret és MD5
 megjelenését igazolja a nyilvános metaadatokban. A helyi fájl nem törlődik.
 Félbeszakadt, bizonytalan feltöltést nem ismétel automatikusan. Valódi
 feltöltés ezen fejlesztés során nem történt.
+Az eredeti formátumú részletek a felvett tárolóformátumban kerülnek fel
+(`.aac`, `.ogg`, `.opus`, `.mp3` vagy `.flac`); nyers ADTS `.aac` fájlokból
+az Archive.org nem feltétlenül készít lejátszható származékot.
 
 ### Napi archívum
 
@@ -651,8 +713,12 @@ eltérő `OASA_TELEGRAM_WORKER_SECRET` is szükséges. A webhook regisztrálása
 nem kezdte el. A kérések tartós elfogadás után kapnak választ, a
 felvételi parancsok adminhoz kötöttek. A jelenlegi parancsok: `/help`,
 `/start`, `/stations`, `/now ID`, `/history ID`, `/archives ID`, `/jobs`,
-`/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG`,
-valamint `/share FELADAT` a kész részlethez. A `/clip` és a `/transcribe`
+`/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG` (MP3
+192k), azonos argumentumokkal a `/clip_opus`, `/clip_flac` és `/clip_copy`
+(Opus 96k, FLAC, illetve az eredeti formátum újrakódolás nélkül; a
+`/clip_mp3` ugyanaz, mint a `/clip`), valamint `/share FELADAT` a kész
+részlethez. A bot mindig az alapértelmezett bitrátát, csatornaszámot és
+mintavételt használja; más beállításhoz a webes felületet használja. A `/clip` és a `/transcribe`
 KEZDET és VÉG értéke lehet eltolás nélküli állomásidő (`2026-03-01T14:00`, a
 másodperc elhagyható) vagy `Z`-vel, illetve eltolással megadott RFC3339 idő;
 a két időnek azonos formájúnak kell lennie. A `/history` és az `/archives`

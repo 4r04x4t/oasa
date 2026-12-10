@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +16,16 @@ import (
 
 func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument string) (string, error) {
 	fields := strings.Fields(argument)
-	if len(fields) != 3 || h.Exports == "" {
+	if len(fields) != 3 && len(fields) != 4 || h.Exports == "" {
+		return i18n.T(h.Language, "Clip requests are unavailable or the request is invalid."), nil
+	}
+	// Three fields: /clip and inbox rows from before clip formats (MP3).
+	format := "mp3"
+	if len(fields) == 4 {
+		format = fields[3]
+	}
+	opts, err := archive.ExportOptions{Format: format}.Normalize()
+	if err != nil {
 		return i18n.T(h.Language, "Clip requests are unavailable or the request is invalid."), nil
 	}
 	station, err := strconv.ParseInt(fields[0], 10, 64)
@@ -47,31 +55,19 @@ func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument s
 	if err != nil || len(spans) > 256 {
 		return i18n.T(h.Language, "The selected time range is incomplete or has too many segments."), nil
 	}
-	id, err := randomID(18)
-	if err != nil {
-		return "", err
+	ext, err := opts.Extension(spans)
+	if errors.Is(err, archive.ErrMixedFormats) {
+		return i18n.T(h.Language, "The selected recordings use more than one format; choose MP3, Opus or FLAC"), nil
 	}
-	id = "go-" + id
-	dir, err := filepath.Abs(h.Exports)
 	if err != nil {
-		return "", err
+		return i18n.T(h.Language, "Recordings in this format cannot be kept unchanged; choose MP3, Opus or FLAC"), nil
 	}
-	name := id + ".mp3"
-	result, err := tx.ExecContext(ctx, `INSERT INTO export_jobs
-		(id,station_id,title,start_time,end_time,format,bitrate,output_path,output_filename,status,created_at)
-		SELECT ?,?,?,?,?,?,?,?,?,'pending',? WHERE
-		(SELECT count(*) FROM export_jobs WHERE id LIKE 'go-%' AND status IN ('pending','running')) < 100`,
-		id, station, i18n.T(h.Language, "Telegram clip"), start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano),
-		"mp3", "192k", filepath.Join(dir, name), name, time.Now().UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		return "", err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return "", err
-	}
-	if count != 1 {
+	id, err := queueExportJob(ctx, tx, h.Exports, station, start, end, i18n.T(h.Language, "Telegram clip"), opts, ext)
+	if errors.Is(err, errExportQueueFull) {
 		return i18n.T(h.Language, "The export queue is full."), nil
+	}
+	if err != nil {
+		return "", err
 	}
 	return i18n.Tf(h.Language, "The clip has been queued: %s\nStatus: /jobs", id) + "\n" +
 		i18n.Tf(h.Language, "Time range: %s", stationRange(start, end, loc, true)), nil
