@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/internetarchive"
@@ -54,11 +55,22 @@ type Server struct {
 	Recorders  RecorderManager
 	Archive    ArchivePublisher
 	Secure     bool
+	// MinFree is the free-space threshold for the storage guard.
+	MinFree MinFree
+	// RetentionDelete allows retention to delete recordings; without it,
+	// retention only reports what it would delete.
+	RetentionDelete bool
 	// Now overrides the wall clock in tests.
-	Now           func() time.Time
-	mu            sync.Mutex
-	livenessMu    sync.Mutex
-	watching      map[int64]time.Time
+	Now            func() time.Time
+	mu             sync.Mutex
+	livenessMu     sync.Mutex
+	watching       map[int64]time.Time
+	storageState   string
+	storageAlerted bool
+	retentionMu    sync.Mutex
+	retentionLast  atomic.Pointer[retentionPass]
+	// statfs overrides disk space reporting in tests.
+	statfs        func(string) (uint64, uint64, error)
 	authMu        sync.Mutex
 	loginFailures map[string]loginFailure
 	sessions      map[string]session
@@ -145,6 +157,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.logout(w, r)
 	case r.URL.Path == "/api/auth/credentials" && r.Method == http.MethodPost:
 		s.changeCredentials(w, r, user)
+	case r.URL.Path == "/api/retention" && r.Method == http.MethodGet:
+		s.retentionReport(w, r)
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodGet:
 		s.stations(w, r)
 	case r.URL.Path == "/api/stations" && r.Method == http.MethodPost:

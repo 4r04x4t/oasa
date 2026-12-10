@@ -16,18 +16,14 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	free, total, err := diskSpace(s.Recordings)
-	state := "ok"
-	if err != nil || total == 0 {
-		state = "unknown"
-	} else if free < 1<<30 || float64(free)/float64(total) < 0.05 {
-		state = "low"
-	}
+	storage := s.StorageStatus(r.Context())
 	recording, stations := "unknown", []StationLiveness{}
 	if liveness, err := s.RecordingLiveness(r.Context()); err == nil {
 		recording, stations = summarizeLiveness(liveness), liveness
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"status": "ready", "storage_status": state,
-		"storage_free_bytes": free, "storage_total_bytes": total,
+	jsonResponse(w, http.StatusOK, map[string]any{"status": "ready", "storage_status": storage.State,
+		"storage_free_bytes": storage.FreeBytes, "storage_total_bytes": storage.TotalBytes,
+		"storage_min_free_bytes": storage.MinFreeBytes, "storage_recorded_bytes_per_day": storage.BytesPerDay,
+		"storage_hours_left": storage.HoursLeft, "storage_warning_hours": storage.WarningHours,
 		"recording_status": recording, "stations": stations})
 }
