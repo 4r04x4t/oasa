@@ -1048,6 +1048,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The recorder's encoding decision in the station list ("Source") and the
+  capacity panel is translated in Hungarian. Before, every decision other
+  than an unchanged copy stayed in English, for example "flac (lossless
+  re-encode of flac for continuous timestamps), level 8" for a FLAC stream.
 - Review fixes for data safety and Archive.org limits:
   - Storage cap `delete-oldest` deletes nothing when deleting every
     deletable recording could not bring the usage under the cap (the space

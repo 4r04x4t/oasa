@@ -6,10 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	"onlineaudiostreamarchiver/internal/i18n"
+	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/telegram"
 )
 
@@ -111,5 +114,77 @@ func TestTelegramRepliesFollowConfiguredLanguage(t *testing.T) {
 	}
 	if got := telegramText("hu", "Állomások", nil); !strings.HasSuffix(got, "Nincs megjeleníthető adat.") {
 		t.Errorf("empty list: %q", got)
+	}
+}
+
+// webTranslate mirrors t() in app.js: an exact dictionary entry, otherwise
+// the first "{0}" template (in the served JSON's sorted key order) whose
+// pattern matches, with every captured part translated in turn.
+func webTranslate(dictionary map[string]string, text string) string {
+	if out, ok := dictionary[text]; ok {
+		return out
+	}
+	keys := make([]string, 0, len(dictionary))
+	for key := range dictionary {
+		if regexp.MustCompile(`\{\d+\}`).MatchString(key) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		parts := regexp.MustCompile(`\{\d+\}`).Split(key, -1)
+		for i := range parts {
+			parts[i] = regexp.QuoteMeta(parts[i])
+		}
+		match := regexp.MustCompile(`(?s)^` + strings.Join(parts, "(.*?)") + `$`).FindStringSubmatch(text)
+		if match == nil {
+			continue
+		}
+		return regexp.MustCompile(`\{(\d+)\}`).ReplaceAllStringFunc(dictionary[key], func(ref string) string {
+			index, _ := strconv.Atoi(ref[1 : len(ref)-1])
+			return webTranslate(dictionary, match[index+1])
+		})
+	}
+	return text
+}
+
+// The recorder's encoding decisions are shown in the station list and the
+// capacity panel; in Hungarian none of their English wording may remain.
+func TestRecorderDecisionsAreTranslated(t *testing.T) {
+	hungarian := i18n.Dictionary(i18n.Hungarian)
+	sources := []recorder.SourceInfo{
+		{Codec: "mp3", BitRate: 128000, Channels: 2, SampleRate: 44100},
+		{Codec: "mp3", BitRate: 32000, Channels: 1, SampleRate: 22050},
+		{Codec: "flac", Channels: 2, SampleRate: 44100},
+		{Codec: "aac", BitRate: 64000, Channels: 2, SampleRate: 44100},
+		{Codec: "ac3", BitRate: 448000, Channels: 6, SampleRate: 48000},
+		{Codec: "pcm_s16le", BitRate: 1411200, Channels: 2, SampleRate: 44100},
+		{Codec: "opus", BitRate: 256000, Channels: 2, SampleRate: 48000},
+	}
+	profiles := []recorder.Profile{recorder.Copy, recorder.Efficient, recorder.Lossless, recorder.Auto, recorder.AutoCompact,
+		recorder.Music64, recorder.Music96, recorder.Music128, recorder.Speech24, recorder.Speech32}
+	decisions := map[string]bool{"legacy mp3 128k": true}
+	for _, profile := range profiles {
+		for _, source := range sources {
+			plan, err := profile.PlanWith(source, recorder.DefaultEffort())
+			if err != nil || plan.Decision == "copy" {
+				continue
+			}
+			decisions[plan.Decision] = true
+			decisions[plan.Decision+", level 8"] = true
+		}
+	}
+	if !decisions["flac (lossless re-encode of flac for continuous timestamps), level 8"] {
+		t.Fatalf("FLAC re-encode decision missing: %v", decisions)
+	}
+	english := regexp.MustCompile(`re-encode|lossless|cannot|copied|capped|compacted|source|level|legacy`)
+	for decision := range decisions {
+		got := webTranslate(hungarian, decision)
+		if english.MatchString(got) {
+			t.Errorf("%q is shown in Hungarian as %q", decision, got)
+		}
+	}
+	if got := webTranslate(hungarian, "opus 48k (efficient re-encode of mp3 128k), level 10"); got != "opus 48k (mp3 128k hatékony újrakódolása), 10. szint" {
+		t.Errorf("template translation: %q", got)
 	}
 }

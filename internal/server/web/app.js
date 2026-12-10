@@ -323,12 +323,20 @@ function codecName(codec, profile) {
   return profile && profile !== "LC" ? `${name} (${profile})` : name;
 }
 
+// decisionText shows a recorder's encoding decision. "copy" has its own
+// wording; the other decisions are translated through the dictionary's
+// "{0}" templates (for example "opus {0}k (efficient re-encode of {1})").
+function decisionText(decision) {
+  if (!decision) return "";
+  return decision === "copy" ? t("bit-identical copy") : t(decision);
+}
+
 function describeSource(source) {
   const parts = [codecName(source.codec, source.profile)];
   if (source.bit_rate) parts.push(`${Math.round(source.bit_rate / 1000)} kbit/s`);
   if (source.channels) parts.push(source.channels === 1 ? t("mono") : t("{n} channels", { n: source.channels }));
   if (source.sample_rate) parts.push(`${(source.sample_rate / 1000).toLocaleString(language === "hu" ? "hu-HU" : "en-GB")} kHz`);
-  const decision = source.decision === "copy" ? t("bit-identical copy") : source.decision;
+  const decision = decisionText(source.decision);
   return `${parts.join(", ")} → ${decision}`;
 }
 
@@ -2251,7 +2259,7 @@ async function loadCapacity() {
     const row = document.createElement("tr");
     cell(row, recorder.name);
     cell(row, t(recorder.state));
-    cell(row, recorder.decision === "copy" ? t("bit-identical copy") : recorder.decision || "–");
+    cell(row, decisionText(recorder.decision) || "–");
     cell(row, recorder.cpu_percent >= 0 ? `${recorder.cpu_percent.toFixed(1)}%` : "–");
     cell(row, recorder.input_kbps ? `${recorder.input_kbps} kbit/s` : "–");
     cell(row, recorder.output_kbps ? `${recorder.output_kbps} kbit/s` : "–");
