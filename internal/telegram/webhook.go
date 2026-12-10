@@ -58,6 +58,9 @@ type Inbox struct {
 	// Polling means updates are fetched with getUpdates; no webhook secret
 	// is needed then.
 	Polling bool
+	// Downloads is who may get clip and daily archive files: "off",
+	// "admins" or "users"; empty means "admins".
+	Downloads string
 }
 
 func (i *Inbox) Init(ctx context.Context) error {
@@ -69,7 +72,63 @@ func (i *Inbox) Init(ctx context.Context) error {
 		command TEXT NOT NULL, argument TEXT NOT NULL, callback_id TEXT NOT NULL,
 		status TEXT NOT NULL, reply TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
 	)`)
-	return err
+	if err != nil {
+		return err
+	}
+	return migrateInbox(ctx, i.DB)
+}
+
+// migrateInbox adds the reply buttons column and the document tables. It is
+// idempotent; rows written by older versions are kept unchanged.
+func migrateInbox(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, "PRAGMA table_info(go_telegram_inbox)")
+	if err != nil {
+		return err
+	}
+	hasButtons := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, kind string
+		var def sql.NullString
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &def, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		hasButtons = hasButtons || name == "buttons"
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS go_telegram_documents (
+			update_id INTEGER NOT NULL REFERENCES go_telegram_inbox(update_id) ON DELETE CASCADE,
+			seq INTEGER NOT NULL CHECK(seq BETWEEN 1 AND 3), path TEXT NOT NULL, name TEXT NOT NULL,
+			caption TEXT NOT NULL DEFAULT '', size_bytes INTEGER NOT NULL CHECK(size_bytes > 0),
+			sha256 TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL CHECK(status IN ('ready','sending','sent','delivery_uncertain','failed')),
+			uploaded INTEGER NOT NULL DEFAULT 0 CHECK(uploaded IN (0,1)), attempts INTEGER NOT NULL DEFAULT 0,
+			error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+			PRIMARY KEY(update_id,seq))`,
+		`CREATE INDEX IF NOT EXISTS idx_go_telegram_documents_status ON go_telegram_documents(status,update_id,seq)`,
+		`CREATE INDEX IF NOT EXISTS idx_go_telegram_documents_created ON go_telegram_documents(created_at)`,
+		`CREATE TABLE IF NOT EXISTS go_telegram_files (
+			bot_id INTEGER NOT NULL, sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, file_id TEXT NOT NULL,
+			file_unique_id TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, PRIMARY KEY(bot_id,sha256,size_bytes))`,
+	}
+	if !hasButtons {
+		statements = append([]string{`ALTER TABLE go_telegram_inbox ADD COLUMN buttons TEXT NOT NULL DEFAULT ''`}, statements...)
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (i *Inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -141,7 +200,7 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 	if !ok {
 		return http.StatusBadRequest, "unsupported command"
 	}
-	if adminCommand(command) && !i.Admins[sender.ID] {
+	if i.adminOnly(command) && !i.Admins[sender.ID] {
 		return http.StatusForbidden, "forbidden"
 	}
 	if err := i.accept(ctx, u.ID, sender.ID, source.Chat.ID, command, argument, callbackID); err != nil {
@@ -197,7 +256,26 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return name, strings.Join(fields[1:], " "), true
 	case "transcript":
 		return name, argument, len(fields) == 2 && transcriptIDPattern.MatchString(argument)
-	case "history", "archives":
+	case "clips":
+		// /clips [PAGE]; the argument is the page.
+		switch len(fields) {
+		case 1:
+			return name, "1", true
+		case 2:
+			return name, argument, validPage(argument)
+		}
+		return "", "", false
+	case "get":
+		return name, argument, len(fields) == 2 && safeExportIDPattern.MatchString(argument)
+	case "day":
+		// /day ID YYYY-MM-DD; the argument is "ID:YYYY-MM-DD".
+		if len(fields) != 3 {
+			return "", "", false
+		}
+		argument = fields[1] + ":" + fields[2]
+		_, day, ok := ParseStationDay(argument)
+		return name, argument, ok && day != ""
+	case "history", "archives", "days":
 		if len(fields) != 2 && len(fields) != 3 {
 			return "", "", false
 		}
@@ -285,8 +363,58 @@ var shareIDPattern = regexp.MustCompile(`^go-[A-Za-z0-9_-]{1,97}$`)
 
 var transcriptIDPattern = regexp.MustCompile(`^tr-[A-Za-z0-9_-]{24}$`)
 
-func adminCommand(command string) bool {
-	return command == "start" || command == "stop" || command == "clip" || command == "share" || command == "transcribe"
+// safeExportIDPattern is the clip ID accepted by /get.
+var safeExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
+
+// callbackExportIDPattern is the clip ID that fits in a get: callback
+// (Telegram allows 64 bytes of callback data).
+var callbackExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,56}$`)
+
+// adminCommands are the commands only admins may use.
+var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true}
+
+// adminOnly reports whether command needs an admin. /get is admin-only
+// unless the downloads policy is "users"; /day is open to every allowed
+// user, because its files are attached only when the policy allows it.
+func (i *Inbox) adminOnly(command string) bool {
+	if command == "get" {
+		return i.DownloadPolicy() != "users"
+	}
+	return adminCommands[command]
+}
+
+// DownloadPolicy is the effective downloads policy: "off", "admins" or
+// "users". Anything else counts as "admins".
+func (i *Inbox) DownloadPolicy() string {
+	return NormalizeDownloads(i.Downloads)
+}
+
+// NormalizeDownloads maps a downloads policy to "off", "admins" or "users";
+// an empty or unknown value is "admins".
+func NormalizeDownloads(policy string) string {
+	switch policy {
+	case "off", "users":
+		return policy
+	}
+	return "admins"
+}
+
+// MayDownload reports whether files may be sent to a user in a chat under
+// policy: everywhere for "users", only in an admin's private chat (the
+// chat ID is the user ID) for "admins", and never for "off".
+func MayDownload(policy string, admin bool, userID, chatID int64) bool {
+	switch NormalizeDownloads(policy) {
+	case "users":
+		return true
+	case "admins":
+		return admin && userID == chatID
+	}
+	return false
+}
+
+func validPage(text string) bool {
+	page, err := strconv.Atoi(text)
+	return err == nil && page >= 1 && page <= 1000 && strconv.Itoa(page) == text
 }
 
 // ParseStationPage accepts a canonical station ID and optional bounded page.
@@ -332,9 +460,16 @@ func parseCallback(data string) (string, string, bool) {
 		return "", "", false
 	}
 	switch name {
-	case "history", "archives":
+	case "history", "archives", "days":
 		_, _, ok := ParseStationPage(argument)
 		return name, argument, ok
+	case "clips":
+		return name, argument, validPage(argument)
+	case "get":
+		return name, argument, callbackExportIDPattern.MatchString(argument)
+	case "day":
+		_, day, ok := ParseStationDay(argument)
+		return name, argument, ok && day != ""
 	case "now", "start", "stop":
 		id, err := strconv.ParseInt(argument, 10, 64)
 		return name, argument, err == nil && id > 0 && strconv.FormatInt(id, 10) == argument

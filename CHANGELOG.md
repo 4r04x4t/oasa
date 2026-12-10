@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Telegram downloads: `/clips`, `/get JOB`, `/days ID` and `/day ID DATE`
+  list and fetch finished clips and daily archive days (notes and audio)
+  with navigation buttons. Files up to 50 MB (`OASA_TELEGRAM_FILE_LIMIT_MB`)
+  are sent as documents, durably and at most once; larger ones as the
+  verified Archive.org link or, for admins in a private chat, a 24-hour link
+  (needs `OASA_PUBLIC_URL`). `OASA_TELEGRAM_DOWNLOADS` (off/admins/users,
+  default admins) controls who may get files; under `admins` files go only
+  to an admin's private chat. `/day` shows the day's summary to every
+  allowed user. `OASA_TELEGRAM_DAILY_FILES_MB` caps uploads per 24 hours,
+  and files sent before are re-sent without uploading.
+- Share links for daily archive files (Daily archive → Share (24 hours);
+  `POST /api/daily-archive/files/{id}/share`); a link to a file removed
+  after a verified upload redirects to Archive.org.
 - Visual timeline in the Archive section: a day bar with zoom down to 5
   minutes showing recorded parts, gaps, salvaged parts, the part still being
   recorded, observed titles and the playback position. Click to play from a
@@ -244,6 +257,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The Telegram navigation row of `/now`, `/history` and `/archives` gains a
+  second row with a Daily archive button; inline keyboards may have up to 10
+  rows. Daily archive downloads send `Cache-Control: private, no-store`.
+
 - The Archive segment table is collapsed under "Segment list"; the visual
   timeline replaces it for navigation.
 - Opus clips default to 96 kbit/s (MP3 stays 192 kbit/s) when no bit rate
@@ -269,6 +286,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `bitrate` in `export_jobs`. An older binary ignores the table and renders
   pending MP3/Opus/FLAC clips with its defaults, but fails pending `copy`
   clips ("invalid stored export destination"); no data is lost.
+  The Telegram inbox gains the column `go_telegram_inbox.buttons` (added at
+  startup) and the tables `go_telegram_documents` (queued files) and
+  `go_telegram_files` (a cache of Telegram file IDs); the server schema gains
+  `go_daily_share_tokens` (share links of daily files). Existing rows are not
+  changed. An older binary ignores them; replies it finds still sending files
+  (status `attaching`) stay unfinished, and daily share links stop working
+  there until the newer version runs again.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,

@@ -26,6 +26,15 @@ type TelegramCommands struct {
 	Transcribers map[string]transcribe.Engine
 	// Now overrides the wall clock in tests.
 	Now func() time.Time
+	// FileLimit is the largest file sent as a document, in bytes; 0 means
+	// telegram.MaxFileBytes.
+	FileLimit int64
+	// DailyBudget caps document uploads per 24 hours, in bytes; 0 means no
+	// limit.
+	DailyBudget int64
+	// Downloads is who may get files: "off", "admins" (also when empty) or
+	// "users".
+	Downloads string
 }
 
 // helpLines are the /help lines, each translated on its own so features can
@@ -38,6 +47,10 @@ var helpLines = []string{
 	"/archives ID [PAGE] - archive",
 	"/timeline ID [DAY] - recording coverage of a day (UTC)",
 	"/jobs - jobs",
+	"/clips [PAGE] - finished clips",
+	"/get JOB - get a clip file",
+	"/days ID [PAGE] - daily archive",
+	"/day ID DATE - a day's notes and audio (DATE: 2026-12-31)",
 	"/clip ID START END - MP3 clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset",
 	"/clip_opus, /clip_flac, /clip_copy ID START END - Opus, FLAC or original-format clip (admin)",
 	"/share JOB - 24-hour link (admin)",
@@ -51,10 +64,35 @@ func (h *TelegramCommands) help() string {
 	for i, line := range helpLines {
 		lines[i] = i18n.T(h.Language, line)
 	}
-	return strings.Join(lines, "\n")
+	policy := map[string]string{"off": "File downloads are turned off.", "admins": "File downloads: admins only.",
+		"users": "File downloads: all allowed users."}[telegram.NormalizeDownloads(h.Downloads)]
+	return strings.Join(append(lines, i18n.T(h.Language, policy)), "\n")
 }
 
+// HandleReply answers a command with text, and for downloads with buttons
+// and files.
+func (h *TelegramCommands) HandleReply(ctx context.Context, tx *sql.Tx, update telegram.AcceptedUpdate) (telegram.Reply, error) {
+	switch update.Command {
+	case "clips":
+		return h.listClips(ctx, tx, update)
+	case "get":
+		return h.getClip(ctx, tx, update)
+	case "days":
+		return h.listDays(ctx, tx, update)
+	case "day":
+		return h.getDay(ctx, tx, update)
+	}
+	text, err := h.handleText(ctx, tx, update)
+	return telegram.Reply{Text: text}, err
+}
+
+// Handle returns only the text of HandleReply.
 func (h *TelegramCommands) Handle(ctx context.Context, tx *sql.Tx, update telegram.AcceptedUpdate) (string, error) {
+	reply, err := h.HandleReply(ctx, tx, update)
+	return reply.Text, err
+}
+
+func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update telegram.AcceptedUpdate) (string, error) {
 	switch update.Command {
 	case "help":
 		return h.help(), nil

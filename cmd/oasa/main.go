@@ -46,6 +46,8 @@ type config struct {
 	dailyGrace                                                                               time.Duration
 	limits                                                                                   recorder.Limits
 	telegramMode, telegramWebhookURL                                                         string
+	telegramDownloads                                                                        string
+	telegramFileLimit, telegramDailyFiles                                                    int64
 	stations                                                                                 []server.StationSpec
 }
 
@@ -199,6 +201,29 @@ func settingsFrom(get func(string) string) (config, error) {
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 			return c, errors.New("OASA_TELEGRAM_WEBHOOK_URL must be an HTTPS URL")
 		}
+	}
+	c.telegramDownloads = strings.ToLower(strings.TrimSpace(get("OASA_TELEGRAM_DOWNLOADS")))
+	if c.telegramDownloads == "" {
+		c.telegramDownloads = "admins"
+	}
+	if c.telegramDownloads != "off" && c.telegramDownloads != "admins" && c.telegramDownloads != "users" {
+		return c, errors.New("OASA_TELEGRAM_DOWNLOADS must be off, admins or users")
+	}
+	c.telegramFileLimit = telegram.MaxFileBytes
+	if value := strings.TrimSpace(get("OASA_TELEGRAM_FILE_LIMIT_MB")); value != "" {
+		number, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || number < 1 || number > 50 {
+			return c, errors.New("OASA_TELEGRAM_FILE_LIMIT_MB must be a whole number from 1 to 50")
+		}
+		c.telegramFileLimit = number * 1_000_000
+	}
+	c.telegramDailyFiles = 1000 * 1_000_000
+	if value := strings.TrimSpace(get("OASA_TELEGRAM_DAILY_FILES_MB")); value != "" {
+		number, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || number < 0 || number > 1_000_000 {
+			return c, errors.New("OASA_TELEGRAM_DAILY_FILES_MB must be a whole number from 0 (no limit) to 1000000")
+		}
+		c.telegramDailyFiles = number * 1_000_000
 	}
 	if c.telegramToken == "" && (c.telegramSecret != "" || c.telegramUsers != "" || c.telegramChats != "" ||
 		c.telegramAdmins != "" || c.telegramBot != "" || c.telegramWorkerSecret != "" || c.telegramAlertChats != "") {
@@ -530,7 +555,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			}
 		}
 		inbox = &telegram.Inbox{DB: db, Secret: cfg.telegramSecret, BotName: cfg.telegramBot,
-			AllowedUsers: users, AllowedChats: chats, Admins: admins, Polling: cfg.telegramMode == "polling"}
+			AllowedUsers: users, AllowedChats: chats, Admins: admins, Polling: cfg.telegramMode == "polling", Downloads: cfg.telegramDownloads}
 		if err := inbox.Init(ctx); err != nil {
 			return err
 		}
@@ -559,8 +584,10 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			poller = &telegram.Poller{Inbox: inbox, Client: client}
 			log.Printf("Telegram: polling for updates (no webhook is used)")
 		}
-		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
-			Transcribers: app.Transcribers}, Sender: client}
+		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, FileLimit: cfg.telegramFileLimit,
+			Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
+				Transcribers: app.Transcribers, FileLimit: cfg.telegramFileLimit, DailyBudget: cfg.telegramDailyFiles,
+				Downloads: cfg.telegramDownloads}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {

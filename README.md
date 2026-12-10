@@ -67,6 +67,9 @@ systems or architectures has not been verified.
 - Optional bot restricted to specific Telegram users and chats, with a
   persistent webhook queue; the bot does not currently support every web
   action.
+- Telegram bot: list and download finished clips and daily archive days
+  (files up to 50 MB in the chat, larger ones as an Archive.org or 24-hour
+  link).
 - Stream URL finder on the station form: searches the station's web page or,
   by name, the radio-browser.info and rcast.net directories, and checks the
   candidates with a short read (codec, bitrate, whether it is live). It does

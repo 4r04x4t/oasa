@@ -1,6 +1,8 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
+// currentUser is the logged-in user (from login or /api/auth/me).
+let currentUser = null;
 let authenticated = false;
 let playback = null;
 let playGeneration = 0;
@@ -821,6 +823,19 @@ async function loadDaily() {
       link.href = `/api/daily-archive/files/${encodeURIComponent(file.id)}/download`;
       link.textContent = file.kind === "audio" ? t("Audio") : t("Notes");
       actions.append(link, " ");
+      if (currentUser && currentUser.role === "admin") {
+        actions.append(button(t("Share (24 hours)"), async () => {
+          try {
+            const share = await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/share`, "POST", { ttl_seconds: 86400 });
+            const shared = document.createElement("a");
+            shared.href = new URL(share.path, location.origin).href;
+            shared.textContent = shared.href;
+            $("daily-share-result").replaceChildren(t("Shareable link:") + " ", shared);
+          } catch (err) {
+            $("daily-share-result").textContent = err.message;
+          }
+        }), " ");
+      }
     }
     if (day.item_id && day.status === "verified") {
       const link = document.createElement("a");
@@ -917,6 +932,7 @@ $("login-form").addEventListener("submit", async (event) => {
     const data = await request("/api/auth/login", "POST", { identifier: $("identifier").value, password: $("password").value });
     $("password").value = "";
     $("identity").textContent = t("Logged in: {identifier}", { identifier: data.user.identifier });
+    currentUser = data.user;
   showSettingsFor(data.user);
     $("login-section").hidden = true;
     $("app").hidden = false;
@@ -1471,6 +1487,7 @@ loadLanguage().then(() => { initTimeline(); return request("/api/auth/me"); }).t
   $("login-section").hidden = true;
   $("app").hidden = false;
   $("identity").textContent = t("Logged in: {identifier}", { identifier: data.user.identifier });
+  currentUser = data.user;
   showSettingsFor(data.user);
   return refresh().then(applyStationLink);
 }).catch((err) => { if (err.message !== t("Login required")) notice(err.message); });

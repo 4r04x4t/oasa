@@ -137,6 +137,74 @@ Vercel, Netlify, AWS Lambda, DigitalOcean Functions, Google Cloud and
 Telegram Serverless). Settings → Telegram shows the bot and webhook status,
 registers the webhook and sends a test alert.
 
+### Downloads through the bot
+
+The bot can list and send finished clips and daily archive days:
+
+- `/clips [PAGE]` lists finished clips, 8 per page, newest first, with
+  numbered buttons (`/clips 2` is the second page).
+- `/get JOB` sends one clip, for example `/get go-AbC123`.
+- `/days ID [PAGE]` lists a station's archived days with their status,
+  recorded time and gaps; a day's button opens it.
+- `/day ID YYYY-MM-DD` shows a day's summary (UTC day), then sends the notes
+  file and the audio, for example `/day 1 2026-12-09`.
+
+Listing is open to every allowed user. `OASA_TELEGRAM_DOWNLOADS` decides who
+gets files: `admins` (default) sends files only to admins and only in their
+private chat with the bot; `users` sends them to every allowed user, also in
+allowed groups; `off` sends none. `/get` is admin-only unless the setting is
+`users`; `/day` always answers with the summary, and attaches files only when
+the setting allows it. The setting needs the current password to change in
+the settings page.
+
+How a file is delivered:
+
+1. As a Telegram document, if it is at most `OASA_TELEGRAM_FILE_LIMIT_MB`
+   (default and maximum 50, counted as 50,000,000 bytes; Telegram does not
+   accept larger files from bots) and the daily budget allows it.
+2. Otherwise, the public Archive.org download link, if Archive.org has a
+   verified copy (the link is also added to a document's message).
+3. Otherwise, for an admin in a private chat and only when
+   `OASA_PUBLIC_URL` is set, a 24-hour share link. Share links are never
+   posted in groups, because anyone who sees one can use it.
+4. Otherwise, a short explanation.
+
+Telegram stores every file the bot sends on its own servers, and in an
+allowed group every member sees it, including members who are not allowed
+users. Full-day audio is usually far above 50 MB (32 kbit/s Opus is about
+345 MB a day), so expect links for day audio; the notes file is always small.
+
+Cost: `OASA_TELEGRAM_DAILY_FILES_MB` (default 1000, 0 = no limit) caps the
+bytes uploaded to Telegram per 24 hours; when it is used up, links are sent
+instead. Telegram's file ID of every sent file is remembered, so sending the
+same file again (to another chat, for example) needs no upload and does not
+count. At most 20 files wait to be sent at a time.
+
+Durability: the reply text is sent first, then each file in turn, one per
+dispatcher tick; each is sent at most once. If the outcome of a send is
+unknown (for example the connection broke), the file is marked
+`delivery_uncertain` and never sent again automatically; ask again. If
+Telegram refuses a file, or the file changed or disappeared before it was
+sent, a short message says so. Before sending, the file must still be a
+regular file of the recorded size (not a symlink); a same-size rewrite at the
+same path is not detected. A file is sent while other bot replies wait, for at
+most 10 minutes per file. The serverless relays and polling need no change.
+
+Share links can now also be made for daily archive files: in the web
+interface, Daily archive → Share (24 hours) (admins), or
+`POST /api/daily-archive/files/{fileID}/share` with `{"ttl_seconds": 86400}`
+(60 seconds to 7 days). A link to a file that was removed after a verified
+Archive.org upload redirects to Archive.org. Links are revoked with
+`DELETE /api/shares/{shareID}` like clip shares; re-rendering a day removes
+its links, and expired daily links are deleted a day after they expire.
+
+Not tested against the real Bot API in the automatic tests (they use a fake
+server): check by hand in polling mode that a 10 MB clip arrives as a
+document, that a second `/get` of it re-uses the file ID, and that `/day` on
+a full day sends the notes as a document and the audio as a link. Older
+versions started again on the same database ignore the new tables; replies
+that were still sending files stay unfinished there.
+
 ### Cloud containers
 
 [deploy/cloud](../deploy/cloud/README.md) describes running OASA on Google
@@ -786,7 +854,9 @@ required. Registering the webhook is an operator task; the bot cannot start a
 conversation until the user has started it. Requests receive a reply after
 persistent acceptance; the recording commands are restricted to admins. The
 current commands: `/help`, `/start`, `/stations`, `/now ID`, `/history ID`,
-`/archives ID`, `/timeline ID [YYYY-MM-DD]`, `/jobs`, `/start_recording ID`, `/stop_recording ID`,
+`/archives ID`, `/timeline ID [YYYY-MM-DD]`, `/jobs`, `/clips [PAGE]`, `/get JOB`,
+`/days ID [PAGE]`, `/day ID YYYY-MM-DD` (see "Downloads through the bot"),
+`/start_recording ID`, `/stop_recording ID`,
 `/clip ID START END` (MP3 192k), `/clip_opus`, `/clip_flac` and `/clip_copy`
 with the same arguments (Opus 96k, FLAC, or the original format without
 re-encoding; `/clip_mp3` is the same as `/clip`), and `/share JOB` for a
@@ -802,10 +872,9 @@ cells (█ recorded, ▒ partly, ░ little, · nothing), the recorded total, th
 number of salvaged parts and up to 10 gaps (UTC), plus a link to the day in
 the web interface when `OASA_PUBLIC_URL` is set; without a day it shows today
 up to now. It only reads and is open to every allowed user.
-Direct audio sending, notifications other than recording monitoring, and
-Archive.org publishing are not yet available in the bot; `/share` gives a
-24-hour download link. Creating and sharing are not the same as public
-Archive.org publishing.
+Notifications other than recording monitoring, and Archive.org publishing,
+are not available in the bot; `/share` gives a 24-hour download link.
+Creating and sharing are not the same as public Archive.org publishing.
 When message delivery is uncertain, there is no blind automatic retry.
 
 ## Operational limits

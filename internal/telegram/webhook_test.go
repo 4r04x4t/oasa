@@ -181,7 +181,7 @@ func TestParseTimelineCommand(t *testing.T) {
 			t.Errorf("%q accepted as %q %q", text, command, argument)
 		}
 	}
-	if adminCommand("timeline") {
+	if (&Inbox{}).adminOnly("timeline") {
 		t.Fatal("/timeline is read-only and open to every allowed user")
 	}
 	if id, day, ok := ParseStationDay("7:2026-01-02"); !ok || id != 7 || day != "2026-01-02" {

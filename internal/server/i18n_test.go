@@ -105,6 +105,10 @@ func TestTelegramRepliesFollowConfiguredLanguage(t *testing.T) {
 			t.Errorf("language %q: %v %q", language, err, reply)
 		}
 	}
+	if reply, err := (&TelegramCommands{Language: "hu"}).Handle(t.Context(), nil, telegram.AcceptedUpdate{Command: "help"}); err != nil ||
+		!strings.Contains(reply, "/days ID [OLDAL] - napi archívum") || !strings.Contains(reply, "Fájlletöltés: csak adminoknak.") {
+		t.Errorf("Hungarian download help: %v %q", err, reply)
+	}
 	if got := telegramText("hu", "Állomások", nil); !strings.HasSuffix(got, "Nincs megjeleníthető adat.") {
 		t.Errorf("empty list: %q", got)
 	}

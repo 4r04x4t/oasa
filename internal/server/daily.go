@@ -91,6 +91,11 @@ func (s *Server) RunDailyArchive(ctx context.Context, interval time.Duration) er
 }
 
 func (s *Server) dailyPass(ctx context.Context) error {
+	// Share links of daily files are kept a day after they expire.
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM go_daily_share_tokens WHERE expires_at<?`,
+		s.clock().Add(-24*time.Hour).Format(time.RFC3339Nano)); err != nil {
+		log.Printf("daily archive: pruning expired share links: %v", err)
+	}
 	if err := s.scheduleDays(ctx); err != nil {
 		return err
 	}
@@ -915,7 +920,11 @@ func (s *Server) dailyDayAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) downloadDayFile(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/daily-archive/files/"), "/download")
+	s.serveDayFile(w, r, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/daily-archive/files/"), "/download"))
+}
+
+// serveDayFile sends a daily archive file that is still on this server.
+func (s *Server) serveDayFile(w http.ResponseWriter, r *http.Request, id string) {
 	var path, filename string
 	err := s.DB.QueryRowContext(r.Context(), `SELECT path,filename FROM go_daily_archive_files WHERE id=? AND status!='removed'`, id).
 		Scan(&path, &filename)
@@ -935,7 +944,7 @@ func (s *Server) downloadDayFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil {
+	if err != nil || !info.Mode().IsRegular() {
 		failure(w, http.StatusInternalServerError, "The file cannot be read")
 		return
 	}
@@ -943,6 +952,7 @@ func (s *Server) downloadDayFile(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeContent(w, r, filename, info.ModTime(), file)
 }
 

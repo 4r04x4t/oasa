@@ -147,6 +147,81 @@ Cloudflare Workers, Vercel, Netlify, AWS Lambda, DigitalOcean Functions,
 Google Cloud és Telegram Serverless). A Beállítások → Telegram rész mutatja a
 bot és a webhook állapotát, regisztrálja a webhookot és tesztriasztást küld.
 
+### Letöltés a boton keresztül
+
+A bot listázni és küldeni tudja a kész részleteket és a napi archívum napjait:
+
+- `/clips [OLDAL]` a kész részleteket listázza, oldalanként 8-at, a
+  legújabbal kezdve, számozott gombokkal (`/clips 2` a második oldal).
+- `/get FELADAT` egy részletet küld, például `/get go-AbC123`.
+- `/days ID [OLDAL]` egy állomás archivált napjait listázza állapottal,
+  rögzített idővel és kimaradásokkal; a nap gombja megnyitja a napot.
+- `/day ID ÉÉÉÉ-HH-NN` a nap összefoglalóját mutatja (UTC-nap), majd elküldi
+  a jegyzetfájlt és a hangot, például `/day 1 2026-12-09`.
+
+A listázást minden engedélyezett felhasználó használhatja. Az
+`OASA_TELEGRAM_DOWNLOADS` dönti el, ki kap fájlt: `admins` (alapértelmezés)
+esetén csak az adminok, és csak a bottal folytatott privát csevegésben;
+`users` esetén minden engedélyezett felhasználó, az engedélyezett
+csoportokban is; `off` esetén senki. A `/get` csak adminoknak szól, hacsak a
+beállítás nem `users`; a `/day` mindig válaszol az összefoglalóval, fájlt
+pedig csak akkor csatol, ha a beállítás megengedi. A beállítás módosításához
+a beállítások oldalon meg kell adni a jelenlegi jelszót.
+
+Egy fájl így érkezik:
+
+1. Telegram-dokumentumként, ha legfeljebb `OASA_TELEGRAM_FILE_LIMIT_MB`
+   méretű (alapértelmezés és egyben maximum 50, 50 000 000 bájtként számolva;
+   a Telegram botoktól nagyobbat nem fogad), és a napi keret engedi.
+2. Különben az Archive.org nyilvános letöltési linkje, ha az Archive.org-on
+   ellenőrzött másolat van (a link a dokumentum üzenetébe is bekerül).
+3. Különben egy adminnak privát csevegésben, és csak ha az `OASA_PUBLIC_URL`
+   be van állítva, 24 órás megosztási link. Megosztási link sosem kerül
+   csoportba, mert aki látja, használhatja.
+4. Különben rövid magyarázat.
+
+A Telegram minden, a bot által küldött fájlt a saját szerverein tárol, és egy
+engedélyezett csoportban minden tag látja, azok is, akik nem engedélyezett
+felhasználók. Egy egész nap hangja általában jóval 50 MB fölött van (32
+kbit/s-os Opus naponta kb. 345 MB), ezért a nap hangjához linkre számítson; a
+jegyzetfájl mindig kicsi.
+
+Költség: az `OASA_TELEGRAM_DAILY_FILES_MB` (alapértelmezés 1000, 0 = nincs
+korlát) korlátozza a Telegramra 24 óra alatt feltöltött bájtokat; ha elfogy,
+helyette linkek érkeznek. Minden elküldött fájl Telegram-fájlazonosítóját
+megjegyzi, így ugyanannak a fájlnak az újraküldése (például másik
+csevegésbe) nem igényel feltöltést, és nem számít bele a keretbe. Egyszerre
+legfeljebb 20 fájl várhat küldésre.
+
+Tartósság: először a válasz szövege megy el, utána egyenként a fájlok,
+diszpécserütemenként egy; mindegyik legfeljebb egyszer. Ha egy küldés
+kimenetele ismeretlen (például megszakadt a kapcsolat), a fájl
+`delivery_uncertain` állapotba kerül, és automatikusan sosem megy el újra;
+kérje újra. Ha a Telegram elutasít egy fájlt, vagy a fájl küldés előtt
+megváltozott vagy eltűnt, rövid üzenet jelzi. Küldés előtt a fájlnak még
+szabályos, a feljegyzett méretű fájlnak kell lennie (nem szimbolikus
+linknek); az azonos méretű felülírást ugyanazon az útvonalon nem észleli. Egy
+fájl küldése alatt a többi botválasz vár, fájlonként legfeljebb 10 percig. A
+serverless továbbítók és a polling változatlanok.
+
+Megosztási link most napi archívumfájlhoz is készülhet: a webes felületen a
+Napi archívum → Megosztás (24 óra) gombbal (adminoknak), vagy a
+`POST /api/daily-archive/files/{fileID}/share` hívással
+(`{"ttl_seconds": 86400}`, 60 másodperctől 7 napig). Az ellenőrzött
+Archive.org-feltöltés után helyben törölt fájl linkje az Archive.org-ra
+irányít át. A link a részletmegosztásokhoz hasonlóan a
+`DELETE /api/shares/{shareID}` hívással vonható vissza; a nap újrakészítése
+törli a linkjeit, a lejárt napi linkek pedig egy nappal a lejárat után
+törlődnek.
+
+Az automatikus tesztek nem a valódi Bot API-val futnak (hamis szervert
+használnak): polling módban kézzel ellenőrizze, hogy egy 10 MB-os részlet
+dokumentumként érkezik, hogy egy második `/get` újra a fájlazonosítót
+használja, és hogy egy teljes napra a `/day` a jegyzetet dokumentumként, a
+hangot linkként küldi. Ugyanazon az adatbázison újra elindított régebbi
+verzió nem használja az új táblákat; a még fájlt küldő válaszok ott
+befejezetlenek maradnak.
+
 ### Felhős konténerek
 
 A [deploy/cloud](../deploy/cloud/README.md) leírja az OASA futtatását Google
@@ -806,7 +881,9 @@ eltérő `OASA_TELEGRAM_WORKER_SECRET` is szükséges. A webhook regisztrálása
 nem kezdte el. A kérések tartós elfogadás után kapnak választ, a
 felvételi parancsok adminhoz kötöttek. A jelenlegi parancsok: `/help`,
 `/start`, `/stations`, `/now ID`, `/history ID`, `/archives ID`,
-`/timeline ID [ÉÉÉÉ-HH-NN]`, `/jobs`,
+`/timeline ID [ÉÉÉÉ-HH-NN]`, `/jobs`, `/clips [OLDAL]`, `/get FELADAT`,
+`/days ID [OLDAL]`, `/day ID ÉÉÉÉ-HH-NN` (lásd „Letöltés a boton
+keresztül”),
 `/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG` (MP3
 192k), azonos argumentumokkal a `/clip_opus`, `/clip_flac` és `/clip_copy`
 (Opus 96k, FLAC, illetve az eredeti formátum újrakódolás nélkül; a
@@ -825,9 +902,9 @@ cellasorban (█ rögzítve, ▒ részben, ░ kevés, · semmi), a rögzített
 összidőt, a mentett részek számát és legfeljebb 10 kimaradást (UTC), valamint
 az `OASA_PUBLIC_URL` beállításakor egy linket a nap webes nézetére; nap
 nélkül a mai napot mutatja mostanáig. Csak olvas, és minden engedélyezett
-felhasználó használhatja. Közvetlen
-hangküldés, a rögzítésfigyelésen kívüli értesítések és Archive.org-közzététel
-a botban még nincs; a `/share` 24 órás letöltési linket ad. A létrehozás és megosztás nem azonos a nyilvános
+felhasználó használhatja. A rögzítésfigyelésen kívüli értesítések és az
+Archive.org-közzététel a botban nem érhető el; a `/share` 24 órás letöltési
+linket ad. A létrehozás és megosztás nem azonos a nyilvános
 Archive.org-közzététellel.
 Üzenetküldési bizonytalanságnál nincs vak automatikus ismétlés.
 

@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -19,6 +21,9 @@ type Client struct {
 	token   string
 	baseURL string
 	http    *http.Client
+	// upload sends documents; it allows slow uplinks more time.
+	upload *http.Client
+	botID  int64
 }
 
 type InlineButton struct {
@@ -30,14 +35,21 @@ func NewClient(token string) (*Client, error) {
 	if !tokenPattern.MatchString(token) || len(token) > 256 {
 		return nil, errors.New("invalid Telegram bot token")
 	}
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return errors.New("Telegram redirects are not accepted")
+	}
+	botID, _ := strconv.ParseInt(token[:strings.IndexByte(token, ':')], 10, 64)
 	return &Client{
 		token:   token,
 		baseURL: "https://api.telegram.org",
-		http: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("Telegram redirects are not accepted")
-		}},
+		http:    &http.Client{Timeout: 15 * time.Second, CheckRedirect: noRedirect},
+		upload:  &http.Client{Timeout: 10 * time.Minute, CheckRedirect: noRedirect},
+		botID:   botID,
 	}, nil
 }
+
+// BotID is the bot's numeric ID, the part of the token before the colon.
+func (c *Client) BotID() int64 { return c.botID }
 
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
 	if chatID == 0 || text == "" || len(text) > 4096 {
@@ -47,21 +59,11 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 }
 
 func (c *Client) SendMessageWithButtons(ctx context.Context, chatID int64, text string, buttons [][]InlineButton) error {
-	if chatID == 0 || text == "" || len(text) > 4096 || len(buttons) == 0 || len(buttons) > 4 {
+	if chatID == 0 || text == "" || len(text) > 4096 {
 		return errors.New("invalid Telegram message")
 	}
-	for _, row := range buttons {
-		if len(row) == 0 || len(row) > 4 {
-			return errors.New("invalid Telegram buttons")
-		}
-		for _, button := range row {
-			if button.Text == "" || len(button.Text) > 128 {
-				return errors.New("invalid Telegram button label")
-			}
-			if _, _, ok := parseCallback(button.Data); !ok {
-				return errors.New("invalid Telegram callback data")
-			}
-		}
+	if err := validateButtons(buttons); err != nil {
+		return err
 	}
 	return c.call(ctx, "sendMessage", map[string]any{"chat_id": chatID, "text": text,
 		"reply_markup": map[string]any{"inline_keyboard": buttons}})

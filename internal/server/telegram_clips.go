@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"strconv"
 	"strings"
@@ -103,19 +101,7 @@ func (h *TelegramCommands) shareClip(ctx context.Context, tx *sql.Tx, id string)
 	if err != nil {
 		return "", err
 	}
-	token, err := randomID(32)
-	if err != nil {
-		return "", err
-	}
-	shareID, err := randomID(18)
-	if err != nil {
-		return "", err
-	}
-	now := time.Now().UTC()
-	hash := sha256.Sum256([]byte(token))
-	_, err = tx.ExecContext(ctx, `INSERT INTO share_tokens(id,token_hash,export_id,expires_at,created_at)
-		VALUES(?,?,?,?,?)`, shareID, hex.EncodeToString(hash[:]), id,
-		now.Add(24*time.Hour).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	_, token, _, err := insertShare(ctx, tx, "share_tokens", id, 24*time.Hour, time.Now())
 	if err != nil {
 		return "", err
 	}

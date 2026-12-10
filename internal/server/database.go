@@ -294,6 +294,12 @@ CREATE TABLE IF NOT EXISTS share_tokens (
   export_id TEXT NOT NULL REFERENCES export_jobs(id) ON DELETE CASCADE,
   expires_at TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS go_daily_share_tokens (
+  id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL,
+  daily_file_id TEXT NOT NULL REFERENCES go_daily_archive_files(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_daily_share_expires ON go_daily_share_tokens(expires_at);
 CREATE TABLE IF NOT EXISTS go_station_options (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   user_agent TEXT NOT NULL DEFAULT '' CHECK(length(user_agent)<=256),

@@ -292,3 +292,30 @@ func TestSettingsRetentionAndDiskGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestTelegramDownloadSettings(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	c, err := settings()
+	if err != nil || c.telegramDownloads != "admins" || c.telegramFileLimit != 50_000_000 || c.telegramDailyFiles != 1_000_000_000 {
+		t.Fatalf("defaults: %q %d %d %v", c.telegramDownloads, c.telegramFileLimit, c.telegramDailyFiles, err)
+	}
+	t.Setenv("OASA_TELEGRAM_DOWNLOADS", " USERS ")
+	t.Setenv("OASA_TELEGRAM_FILE_LIMIT_MB", "20")
+	t.Setenv("OASA_TELEGRAM_DAILY_FILES_MB", "0")
+	if c, err = settings(); err != nil || c.telegramDownloads != "users" || c.telegramFileLimit != 20_000_000 || c.telegramDailyFiles != 0 {
+		t.Fatalf("explicit: %q %d %d %v", c.telegramDownloads, c.telegramFileLimit, c.telegramDailyFiles, err)
+	}
+	for key, values := range map[string][]string{
+		"OASA_TELEGRAM_DOWNLOADS":      {"all", "yes"},
+		"OASA_TELEGRAM_FILE_LIMIT_MB":  {"0", "51", "x", "1.5"},
+		"OASA_TELEGRAM_DAILY_FILES_MB": {"-1", "1000001", "lots"},
+	} {
+		for _, value := range values {
+			lookup := map[string]string{"OASA_STORAGE": t.TempDir(), key: value}
+			// The settings page saves through the same validation.
+			if _, err := settingsFrom(func(k string) string { return lookup[k] }); err == nil {
+				t.Errorf("%s=%q accepted", key, value)
+			}
+		}
+	}
+}
