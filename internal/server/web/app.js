@@ -461,6 +461,10 @@ async function loadStations() {
   stationList = data.stations;
   updateOptions($("extra-profile"), profileOptions());
   updateOptions($("station-select"), data.stations.map((station) => [String(station.id), station.name]));
+  // The search section (transcription.js) lists the stations too; its poll
+  // runs alongside this one, so after a page load (for example a language
+  // switch) it would show "All stations" alone until the next poll.
+  if (typeof fillSearchStations === "function") fillSearchStations();
   syncInputZone();
   if (rows.contains(document.activeElement)) return;
   rows.replaceChildren();

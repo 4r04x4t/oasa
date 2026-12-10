@@ -244,6 +244,8 @@ $("search-form").addEventListener("submit", async (event) => {
 });
 
 // loadTranscriptionPlus refreshes the parts of this file on each poll.
+// loadStations() refills the search stations as soon as they arrive; this
+// call covers a poll in which the station list did not change.
 async function loadTranscriptionPlus() {
   fillSearchStations();
   await Promise.all([loadTranscriptionStatus(), loadAutoRule()]);
