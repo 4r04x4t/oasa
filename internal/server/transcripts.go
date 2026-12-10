@@ -97,24 +97,24 @@ func (s *Server) createTranscript(w http.ResponseWriter, r *http.Request) {
 		Engine    string `json:"engine"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil {
-		failure(w, http.StatusBadRequest, "Érvénytelen átiratkérés")
+		failure(w, http.StatusBadRequest, "Invalid transcript request")
 		return
 	}
 	start, err1 := time.Parse(time.RFC3339Nano, request.StartTime)
 	end, err2 := time.Parse(time.RFC3339Nano, request.EndTime)
 	if err1 != nil || err2 != nil {
-		failure(w, http.StatusBadRequest, "Érvénytelen időtartomány")
+		failure(w, http.StatusBadRequest, "Invalid time range")
 		return
 	}
 	id, err := queueTranscript(r.Context(), s.DB, s.Transcribers, request.StationID, start, end, request.Language, request.Engine, s.transcriptChunk)
 	switch {
 	case errors.Is(err, errTranscriptRequest):
-		failure(w, http.StatusBadRequest, "Érvénytelen kérés: legfeljebb 4 órás, hézagmentes tartomány, beállított motor és nyelvkód szükséges")
+		failure(w, http.StatusBadRequest, "Invalid request: a gap-free range of at most 4 hours, a configured engine and a language code are required")
 	case err != nil && strings.Contains(err.Error(), "queue is full"):
-		failure(w, http.StatusServiceUnavailable, "Az átirati sor megtelt")
+		failure(w, http.StatusServiceUnavailable, "The transcript queue is full")
 	case err != nil:
 		log.Printf("transcript request: %v", err)
-		failure(w, http.StatusInternalServerError, "Az átirat nem kérhető")
+		failure(w, http.StatusInternalServerError, "The transcript cannot be requested")
 	default:
 		jsonResponse(w, http.StatusAccepted, map[string]string{"id": id, "status": "pending"})
 	}
@@ -146,7 +146,7 @@ func scanTranscript(row interface{ Scan(...any) error }) (transcriptJob, error) 
 func (s *Server) listTranscripts(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT `+transcriptColumns+` FROM go_transcript_jobs ORDER BY created_at DESC LIMIT 100`)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az átiratok nem olvashatók")
+		failure(w, http.StatusInternalServerError, "The transcripts cannot be read")
 		return
 	}
 	defer rows.Close()
@@ -154,13 +154,13 @@ func (s *Server) listTranscripts(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		job, err := scanTranscript(rows)
 		if err != nil {
-			failure(w, http.StatusInternalServerError, "Az átiratok nem olvashatók")
+			failure(w, http.StatusInternalServerError, "The transcripts cannot be read")
 			return
 		}
 		jobs = append(jobs, job)
 	}
 	if err := rows.Err(); err != nil {
-		failure(w, http.StatusInternalServerError, "Az átiratok nem olvashatók")
+		failure(w, http.StatusInternalServerError, "The transcripts cannot be read")
 		return
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"engines": s.engineList(), "jobs": jobs})
@@ -196,23 +196,23 @@ func epochSeconds(t time.Time) float64 {
 func (s *Server) transcriptAction(w http.ResponseWriter, r *http.Request) {
 	id, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/transcripts/"), "/")
 	if !transcriptID.MatchString(id) {
-		failure(w, http.StatusBadRequest, "Érvénytelen átirat-azonosító")
+		failure(w, http.StatusBadRequest, "Invalid transcript ID")
 		return
 	}
 	job, err := scanTranscript(s.DB.QueryRowContext(r.Context(), `SELECT `+transcriptColumns+` FROM go_transcript_jobs WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		failure(w, http.StatusNotFound, "Az átirat nem található")
+		failure(w, http.StatusNotFound, "Transcript not found")
 		return
 	}
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "Az átirat nem olvasható")
+		failure(w, http.StatusInternalServerError, "The transcript cannot be read")
 		return
 	}
 	switch {
 	case action == "" && r.Method == http.MethodGet:
 		lines, err := transcriptLines(r.Context(), s.DB, id, 20000)
 		if err != nil {
-			failure(w, http.StatusInternalServerError, "Az átirat nem olvasható")
+			failure(w, http.StatusInternalServerError, "The transcript cannot be read")
 			return
 		}
 		out := make([]map[string]string, 0, len(lines))
@@ -223,12 +223,12 @@ func (s *Server) transcriptAction(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, http.StatusOK, map[string]any{"job": job, "lines": out})
 	case action == "download" && r.Method == http.MethodGet:
 		if job.Status != "completed" {
-			failure(w, http.StatusConflict, "Az átirat még nem készült el")
+			failure(w, http.StatusConflict, "The transcript is not finished yet")
 			return
 		}
 		lines, err := transcriptLines(r.Context(), s.DB, id, 20000)
 		if err != nil {
-			failure(w, http.StatusInternalServerError, "Az átirat nem olvasható")
+			failure(w, http.StatusInternalServerError, "The transcript cannot be read")
 			return
 		}
 		origin, _ := time.Parse(time.RFC3339Nano, job.StartTime)
@@ -242,7 +242,7 @@ func (s *Server) transcriptAction(w http.ResponseWriter, r *http.Request) {
 		case "vtt":
 			body, contentType = transcribe.VTT(lines, origin), "text/vtt; charset=utf-8"
 		default:
-			failure(w, http.StatusBadRequest, "Érvénytelen formátum")
+			failure(w, http.StatusBadRequest, "Invalid format")
 			return
 		}
 		w.Header().Set("Content-Type", contentType)
@@ -251,20 +251,20 @@ func (s *Server) transcriptAction(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(body))
 	case action == "resume" && r.Method == http.MethodPost:
 		if s.Transcribers[job.Engine] == nil {
-			failure(w, http.StatusConflict, "Az átirat motorja nincs beállítva")
+			failure(w, http.StatusConflict, "The transcript's engine is not configured")
 			return
 		}
 		result, err := s.DB.ExecContext(r.Context(), `UPDATE go_transcript_jobs SET status='pending',error='',updated_at=?
 			WHERE id=? AND status IN ('interrupted','failed')`, time.Now().UTC().Format(time.RFC3339Nano), id)
 		if !oneRow(result, err) {
-			failure(w, http.StatusConflict, "Csak megszakadt vagy sikertelen átirat folytatható")
+			failure(w, http.StatusConflict, "Only an interrupted or failed transcript can be resumed")
 			return
 		}
 		jsonResponse(w, http.StatusAccepted, map[string]string{"status": "pending"})
 	case action == "" && r.Method == http.MethodDelete:
 		result, err := s.DB.ExecContext(r.Context(), `DELETE FROM go_transcript_jobs WHERE id=? AND status!='running'`, id)
 		if !oneRow(result, err) {
-			failure(w, http.StatusConflict, "Futó átirat nem törölhető")
+			failure(w, http.StatusConflict, "A running transcript cannot be deleted")
 			return
 		}
 		jsonResponse(w, http.StatusOK, map[string]string{"status": "deleted"})
@@ -307,7 +307,7 @@ func (s *Server) RunTranscripts(ctx context.Context) error {
 func (s *Server) resetInterruptedTranscripts(ctx context.Context) error {
 	_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET
 		status=CASE engine WHEN 'local' THEN 'pending' ELSE 'interrupted' END,
-		error=CASE engine WHEN 'local' THEN '' ELSE 'A worker újraindult; a folytatás ismét elküldi a hangot a szolgáltatónak' END,
+		error=CASE engine WHEN 'local' THEN '' ELSE 'The worker restarted; resuming sends the audio to the provider again' END,
 		updated_at=? WHERE status='running'`, time.Now().UTC().Format(time.RFC3339Nano))
 	return err
 }
@@ -324,7 +324,7 @@ func (s *Server) processTranscript(ctx context.Context) error {
 	engine := s.Transcribers[job.Engine]
 	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 	if engine == nil {
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='failed',error='A motor nincs beállítva',updated_at=?
+		_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='failed',error='The engine is not configured',updated_at=?
 			WHERE id=? AND status='pending'`, now(), job.ID)
 		return err
 	}
@@ -343,7 +343,7 @@ func (s *Server) processTranscript(ctx context.Context) error {
 		// Shutdown: the chunk in progress was not committed.
 		status, message := "pending", ""
 		if engine.External() {
-			status, message = "interrupted", "Leállítás miatt megszakadt; a folytatás ismét elküldi a hangot a szolgáltatónak"
+			status, message = "interrupted", "Interrupted by shutdown; resuming sends the audio to the provider again"
 		}
 		_, err = s.DB.ExecContext(context.Background(), `UPDATE go_transcript_jobs SET status=?,error=?,updated_at=? WHERE id=?`,
 			status, message, now(), job.ID)

@@ -376,8 +376,8 @@ func TestStorageProjectionAndAlerts(t *testing.T) {
 	f.s.checkStorage(context.Background(), notifier)
 	free = 100 << 30
 	f.s.checkStorage(context.Background(), notifier)
-	if len(notifier.messages) != 3 || !strings.HasPrefix(notifier.messages[0], "Tárhely-figyelmeztetés") ||
-		!strings.HasPrefix(notifier.messages[1], "Kevés tárhely") || !strings.HasPrefix(notifier.messages[2], "Tárhely rendben") {
+	if len(notifier.messages) != 3 || !strings.HasPrefix(notifier.messages[0], "Storage warning") ||
+		!strings.HasPrefix(notifier.messages[1], "Low storage") || !strings.HasPrefix(notifier.messages[2], "Storage OK") {
 		t.Fatalf("messages=%q", notifier.messages)
 	}
 	for _, message := range notifier.messages {

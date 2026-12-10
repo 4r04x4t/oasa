@@ -23,7 +23,7 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 	id, err := stationID(r)
 	format := r.URL.Query().Get("format")
 	if err != nil || (format != "txt" && format != "csv") {
-		failure(w, http.StatusBadRequest, "Érvénytelen állomás vagy formátum")
+		failure(w, http.StatusBadRequest, "Invalid station or format")
 		return
 	}
 	query := `SELECT timestamp,COALESCE(artist,''),COALESCE(title,''),raw_text FROM metadata_logs WHERE station_id=?`
@@ -31,7 +31,7 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 	if date := r.URL.Query().Get("date"); date != "" {
 		start, err := time.Parse("2006-01-02", date)
 		if err != nil {
-			failure(w, http.StatusBadRequest, "Érvénytelen dátum")
+			failure(w, http.StatusBadRequest, "Invalid date")
 			return
 		}
 		query += " AND timestamp_epoch>=? AND timestamp_epoch<?"
@@ -40,15 +40,15 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 	query += " ORDER BY timestamp_epoch,id LIMIT 10001"
 	var exists int
 	if err := s.DB.QueryRowContext(r.Context(), "SELECT 1 FROM stations WHERE id=?", id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
-		failure(w, http.StatusNotFound, "Az állomás nem található")
+		failure(w, http.StatusNotFound, "Station not found")
 		return
 	} else if err != nil {
-		failure(w, http.StatusInternalServerError, "Az állomás nem olvasható")
+		failure(w, http.StatusInternalServerError, "The station cannot be read")
 		return
 	}
 	rows, err := s.DB.QueryContext(r.Context(), query, args...)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		failure(w, http.StatusInternalServerError, "The track list cannot be read")
 		return
 	}
 	defer rows.Close()
@@ -56,7 +56,7 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 	writer := csv.NewWriter(&content)
 	if format == "csv" {
 		if err := writer.Write([]string{"timestamp", "artist", "title", "raw_text"}); err != nil {
-			failure(w, http.StatusInternalServerError, "A műsorlista nem állítható elő")
+			failure(w, http.StatusInternalServerError, "The track list cannot be generated")
 			return
 		}
 	}
@@ -64,22 +64,22 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		count++
 		if count > 10000 || content.Len() > 16*1024*1024 {
-			failure(w, http.StatusRequestEntityTooLarge, "Túl nagy műsorlista; válasszon egy napot")
+			failure(w, http.StatusRequestEntityTooLarge, "The track list is too large; choose a single day")
 			return
 		}
 		var stamp, artist, title, raw string
 		if err := rows.Scan(&stamp, &artist, &title, &raw); err != nil {
-			failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+			failure(w, http.StatusInternalServerError, "The track list cannot be read")
 			return
 		}
 		if format == "csv" {
 			if err := writer.Write([]string{safeCSV(stamp), safeCSV(artist), safeCSV(title), safeCSV(raw)}); err != nil {
-				failure(w, http.StatusInternalServerError, "A műsorlista nem állítható elő")
+				failure(w, http.StatusInternalServerError, "The track list cannot be generated")
 				return
 			}
 			writer.Flush()
 			if writer.Error() != nil {
-				failure(w, http.StatusInternalServerError, "A műsorlista nem állítható elő")
+				failure(w, http.StatusInternalServerError, "The track list cannot be generated")
 				return
 			}
 		} else {
@@ -88,11 +88,11 @@ func (s *Server) exportTracks(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		failure(w, http.StatusInternalServerError, "A műsorlista nem olvasható")
+		failure(w, http.StatusInternalServerError, "The track list cannot be read")
 		return
 	}
 	if content.Len() > 16*1024*1024 {
-		failure(w, http.StatusRequestEntityTooLarge, "Túl nagy műsorlista; válasszon egy napot")
+		failure(w, http.StatusRequestEntityTooLarge, "The track list is too large; choose a single day")
 		return
 	}
 	if format == "csv" {

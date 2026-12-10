@@ -203,7 +203,7 @@ func TestLivenessAlertsOncePerTransition(t *testing.T) {
 	addSegment(t, s, 1, now.Format(time.RFC3339Nano))
 	s.checkLiveness(ctx, notifier, alerted)
 	s.checkLiveness(ctx, notifier, alerted)
-	if len(notifier.messages) != 2 || !strings.Contains(notifier.messages[1], "helyreállt") {
+	if len(notifier.messages) != 2 || !strings.Contains(notifier.messages[1], "recovered") {
 		t.Fatalf("recovery alerts: %q", notifier.messages)
 	}
 
@@ -232,9 +232,13 @@ func TestLivenessAlertsOncePerTransition(t *testing.T) {
 }
 
 func TestLivenessMessageTruncatesLongNames(t *testing.T) {
-	message := livenessMessage(StationLiveness{ID: 7, Name: strings.Repeat("é", 500), StaleAfterSeconds: 720}, false)
-	if len([]rune(message)) > 300 || !strings.Contains(message, "…") || !strings.Contains(message, "12 perce") {
+	message := livenessMessage("en", StationLiveness{ID: 7, Name: strings.Repeat("é", 500), StaleAfterSeconds: 720}, false)
+	if len([]rune(message)) > 300 || !strings.Contains(message, "…") || !strings.Contains(message, "12 minutes") {
 		t.Fatalf("message: %q", message)
+	}
+	hungarian := livenessMessage("hu", StationLiveness{ID: 7, Name: "Rádió", StaleAfterSeconds: 720}, false)
+	if !strings.HasPrefix(hungarian, "Rögzítési figyelmeztetés – 7: Rádió: 12 perce") || !strings.Contains(hungarian, "nincs ismert lezárt szegmens") {
+		t.Fatalf("Hungarian message: %q", hungarian)
 	}
 }
 

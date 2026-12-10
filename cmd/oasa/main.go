@@ -18,9 +18,11 @@ import (
 	"syscall"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
+	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
@@ -34,6 +36,12 @@ type config struct {
 	whisperCLI, whisperModel, transcribeURL, transcribeKey, transcribeModel                  string
 	whisperThreads                                                                           int
 	minFree                                                                                  server.MinFree
+	streamFinder, streamFinderPrivate                                                        bool
+	streamDirectories                                                                        []string
+	language                                                                                 string
+	encoderEffort                                                                            string
+	dailyGrace                                                                               time.Duration
+	limits                                                                                   recorder.Limits
 }
 
 func settings() (config, error) {
@@ -96,6 +104,60 @@ func settings() (config, error) {
 	if c.minFree, err = server.ParseMinFree(os.Getenv("OASA_DISK_MIN_FREE")); err != nil {
 		return c, err
 	}
+	if c.language, err = i18n.Parse(os.Getenv("OASA_LANGUAGE")); err != nil {
+		return c, errors.New("OASA_LANGUAGE must be en or hu")
+	}
+	c.encoderEffort = strings.ToLower(strings.TrimSpace(os.Getenv("OASA_ENCODER_EFFORT")))
+	if c.encoderEffort == "" {
+		c.encoderEffort = "auto"
+	}
+	if c.encoderEffort != "auto" {
+		level, err := strconv.Atoi(c.encoderEffort)
+		if err == nil {
+			_, err = recorder.FixedEffort(level)
+		}
+		if err != nil {
+			return c, errors.New("OASA_ENCODER_EFFORT must be auto or a number from 0 to 10")
+		}
+	}
+	c.limits.MaxCPUPercent = 80
+	for key, target := range map[string]*int64{"OASA_MAX_RECORDERS": nil, "OASA_MAX_INPUT_KBPS": &c.limits.MaxInputKbps} {
+		value := os.Getenv(key)
+		if value == "" {
+			continue
+		}
+		number, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || number < 0 || number > 1_000_000 {
+			return c, fmt.Errorf("%s must be a whole number from 0 (no limit) to 1000000", key)
+		}
+		if target == nil {
+			c.limits.MaxRecorders = int(number)
+		} else {
+			*target = number
+		}
+	}
+	if value := os.Getenv("OASA_MAX_RECORDER_CPU"); value != "" {
+		percent, err := strconv.ParseFloat(value, 64)
+		if err != nil || percent < 0 || percent > 100 {
+			return c, errors.New("OASA_MAX_RECORDER_CPU must be a percentage from 0 (no limit) to 100")
+		}
+		c.limits.MaxCPUPercent = percent
+	}
+	c.dailyGrace = 2 * time.Hour
+	if value := os.Getenv("OASA_ARCHIVE_DAILY_GRACE"); value != "" {
+		if c.dailyGrace, err = time.ParseDuration(value); err != nil || c.dailyGrace < 0 || c.dailyGrace > 48*time.Hour {
+			return c, errors.New("OASA_ARCHIVE_DAILY_GRACE must be a duration between 0s and 48h, e.g. 2h")
+		}
+	}
+	if c.streamFinder, err = envBool("OASA_STREAM_FINDER", true); err != nil {
+		return c, err
+	}
+	if c.streamFinderPrivate, err = envBool("OASA_STREAM_FINDER_ALLOW_PRIVATE", false); err != nil {
+		return c, err
+	}
+	if c.streamDirectories, err = directories(os.Getenv("OASA_STREAM_DIRECTORIES")); err != nil {
+		return c, err
+	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
 		return c, errors.New("both Archive.org keys must be configured together")
 	}
@@ -130,6 +192,49 @@ func parseIDs(value string, positive bool) (map[int64]bool, error) {
 		result[id] = true
 	}
 	return result, nil
+}
+
+// directories parses OASA_STREAM_DIRECTORIES: unset means every supported
+// directory, "none" disables directory search.
+func directories(value string) ([]string, error) {
+	value = strings.TrimSpace(strings.ToLower(value))
+	switch value {
+	case "":
+		return []string{"radio-browser", "rcast"}, nil
+	case "none":
+		return nil, nil
+	}
+	var result []string
+	seen := map[string]bool{}
+	for _, field := range strings.Split(value, ",") {
+		field = strings.TrimSpace(field)
+		if field != "radio-browser" && field != "rcast" {
+			return nil, errors.New("OASA_STREAM_DIRECTORIES accepts radio-browser, rcast or none")
+		}
+		if !seen[field] {
+			seen[field] = true
+			result = append(result, field)
+		}
+	}
+	return result, nil
+}
+
+// encoderEffort returns the effort chooser for the recorders. "auto" measures
+// this machine's Opus speed once at startup.
+func encoderEffort(ctx context.Context, cfg config) (func(int) recorder.Effort, float64) {
+	if cfg.encoderEffort != "auto" {
+		level, _ := strconv.Atoi(cfg.encoderEffort)
+		fixed, _ := recorder.FixedEffort(level)
+		log.Printf("encoder effort: %s", fixed.Reason)
+		return func(int) recorder.Effort { return fixed }, 0
+	}
+	adaptive, err := recorder.NewAdaptiveEffort(ctx, cfg.ffmpeg)
+	if err != nil {
+		log.Printf("encoder benchmark failed, assuming a slow machine: %v", err)
+	} else {
+		log.Printf("encoder benchmark: %d cores, Opus level 10 runs %.0fx real time on one core", adaptive.Cores, adaptive.Speed)
+	}
+	return adaptive.For, adaptive.Speed
 }
 
 func envBool(key string, fallback bool) (bool, error) {
@@ -218,9 +323,18 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	manager := recorder.NewManager(workerCtx, db, recordings, cfg.ffmpeg, cfg.ffprobe)
+	var opusSpeed float64
+	manager.Effort, opusSpeed = encoderEffort(workerCtx, cfg)
+	manager.Limits = cfg.limits
 	app := server.New(db, recordings, exports, cfg.secureCookies)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
+	app.Language = cfg.language
+	app.OpusSpeed = opusSpeed
+	app.DailyGrace = cfg.dailyGrace
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
+	if cfg.streamFinder {
+		app.StreamFinder = streamfind.NewFinder(streamfind.NewFetcher(cfg.streamFinderPrivate), cfg.ffprobe, cfg.streamDirectories)
+	}
 	if cfg.archiveAccess != "" {
 		app.Archive, err = internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
 		if err != nil {
@@ -282,7 +396,7 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 				return err
 			}
 		}
-		dispatcher = &telegram.Dispatcher{Inbox: inbox, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports,
+		dispatcher = &telegram.Dispatcher{Inbox: inbox, Language: cfg.language, Handler: &server.TelegramCommands{Recorders: manager, PublicURL: cfg.publicURL, Exports: exports, Language: cfg.language,
 			Transcribers: app.Transcribers}, Sender: client}
 	}
 	var appHandler http.Handler = app
@@ -332,8 +446,9 @@ func run(ctx context.Context, cfg config, listener net.Listener) (result error) 
 			}
 		}
 	}
-	queueErrors := make(chan error, 6)
-	workers := 4
+	queueErrors := make(chan error, 8)
+	workers := 5
+	go func() { queueErrors <- app.RunDailyArchive(workerCtx, 30*time.Second) }()
 	go func() { queueErrors <- app.RunExports(workerCtx) }()
 	go func() { queueErrors <- app.RunRecorderIntents(workerCtx) }()
 	go func() { queueErrors <- app.RunLiveness(workerCtx, 30*time.Second, alerts) }()

@@ -6,6 +6,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Extra streams per station: a station can record several of its streams in
+  parallel (e.g. MP3 and AAC, or a backup server), each stored as a linked
+  station with its own recorder, timeline, profile and daily archive.
+  Starting or stopping the main station also starts or stops its streams.
+  The station form and the stream finder can add them.
+- Capacity overview and limits: per recorder and in total, the measured CPU
+  of the FFmpeg processes (Linux), incoming bandwidth and written rate. New
+  recorder starts are refused at `OASA_MAX_RECORDERS`, `OASA_MAX_RECORDER_CPU`
+  (default 80% of all cores) or `OASA_MAX_INPUT_KBPS`; the station shows why
+  and retries every 30 seconds. Running recordings are never stopped by a
+  limit.
+- Experimental daily archive. Each finished UTC day of a station (after a
+  grace period, `OASA_ARCHIVE_DAILY_GRACE`, default 2 hours) is joined into
+  one FLAC or unchanged file plus a notes file that lists coverage, every gap
+  with its position in the file, and every observed title. Gaps are listed,
+  never filled. Days are kept locally and downloadable; per station they can
+  also be uploaded to a public Archive.org item per day (`PREFIX-YYYYMMDD`)
+  with an HTML description, date and subjects, through the existing upload
+  queue and verification. Uploading requires Archive.org keys and a stored
+  rights confirmation. Recordings are never changed by it; retention keeps a
+  day's recordings until the day is rendered, and rendered files can be
+  removed automatically after a verified upload. No real day upload was
+  performed during development.
+- Recording profiles `efficient` and `lossless`. `efficient` encodes MP3
+  streams to Opus in real time at about half the MP3 bit rate (stereo 48–128,
+  mono 24–64 kbit/s), copies AAC, Opus and Vorbis, and encodes FLAC to Opus.
+  `lossless` copies copyable codecs and encodes other sources (e.g. PCM,
+  AC-3) to FLAC instead of Opus.
+- Machine-adapted encoder effort: Opus and FLAC compression levels are chosen
+  from a startup benchmark and the number of running recorders, so that
+  encoders plan to use at most a quarter of the CPU cores
+  (`OASA_ENCODER_EFFORT=auto`, default), or fixed with `OASA_ENCODER_EFFORT=0`
+  to `10`. The chosen level is shown with the station's encoding decision.
+- Clips can be exported as FLAC (lossless) besides MP3 and Opus, and FLAC
+  clips can be published to Archive.org.
 - Experimental Go archive components can resolve indexed intervals, probe and
   index finalized segments, and export contiguous clips as MP3 or Opus.
 - Experimental Go recorder and recording-profile definitions cover source copy
@@ -107,12 +142,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   clip or transcript jobs are kept, as are index rows whose files are missing
   or outside the recordings directory. Every deletion is recorded before the
   file is removed, so an interrupted deletion is completed by the next pass.
+- A stream address finder in the station form. It scans a station web page
+  (audio and source tags, links, inline player settings, up to three embedded
+  players and four player scripts), expands PLS/M3U playlists, recognizes HLS,
+  and reads a few seconds of each candidate to report codec, bit rate,
+  channels, sample rate and whether it is a live stream; streams named like
+  the page title rank first. A name search queries radio-browser.info (public
+  API) and rcast.net, and offers FMSTREAM and the Streaming Radio Directories
+  list as links that open in the operator's own browser. The finder is
+  admin-only, runs one search at a time, refuses loopback, private and other
+  non-public addresses (also after redirects and DNS resolution), probes
+  downloaded bytes with network access disabled in ffprobe, and stores
+  nothing; a chosen address is only copied into the form. Configuration:
+  `OASA_STREAM_FINDER`, `OASA_STREAM_DIRECTORIES`,
+  `OASA_STREAM_FINDER_ALLOW_PRIVATE`.
 - A project-local skill describes safe Go/audio development and validation.
 - Experimental systemd and container examples and Hungarian operator notes
   describe migration, backup, access boundaries and current limitations.
 
 ### Changed
 
+- Copying the stream unchanged is presented as the default: it is the first
+  profile in the web interface, labelled bit-identical, and the station form's
+  "Copy original" mode says so. New stations already copied by default.
+- Opus encodes use `-application audio` and an explicit compression level
+  (10 unless the encoder effort lowers it).
+- English is now the default language of the web interface, API messages,
+  Telegram bot and operator alerts. Hungarian remains available:
+  `OASA_LANGUAGE=hu` makes it the default, and the web interface has a
+  per-browser language switch. The README and operator guide are in English,
+  with the Hungarian versions kept as `README.hu.md` and
+  `docs/experimental-go.hu.md`. API error messages are always English; stored
+  messages written by earlier versions keep their original language.
 - Recovery skips run-manifest entries whose files retention deleted instead
   of reporting them as missing.
 - Fixed Opus profiles no longer exceed a known source bit rate.
@@ -126,6 +187,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Recording no longer fails on servers that send a burst of buffered audio
+  when a listener connects (most Icecast servers, e.g. SomaFM). The first
+  progress reports arrived mid-burst, so the media clock ran ahead of the
+  anchor and every capture attempt was rejected as diverged. Each run now
+  settles first: while the media runs ahead, the anchor moves to the live
+  edge, and segments are indexed only once progress is stable (three calm
+  reports or 30 seconds). Media falling behind real time is still rejected.
+- The ICY title connection sends its own User-Agent; some servers (e.g.
+  SomaFM) close connections that identify as Go's default HTTP client, so no
+  titles were recorded from them.
+- FLAC segments are indexed with their measured duration. FFmpeg's segment
+  muxer writes no duration into FLAC segments, or the whole run's length into
+  the last one, so recordings of FLAC streams were rejected by the indexer or
+  would have been indexed with a wrong length.
 - The last segment of every stopped or ended recording run was not indexed
   because it closed after the last media checkpoint.
 

@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+// UserAgent identifies the metadata connection to stream servers.
+const UserAgent = "oasa-archiver/1.0"
+
 type deadlineConn struct{ net.Conn }
 
 func (c deadlineConn) Read(p []byte) (int, error) {
@@ -109,6 +112,8 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 		return errors.New("invalid metadata request")
 	}
 	req.Header.Set("Icy-MetaData", "1")
+	// Some servers (e.g. SomaFM) refuse Go's default client name.
+	req.Header.Set("User-Agent", UserAgent)
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := t.client.Do(req)
 	if err != nil {

@@ -1,0 +1,93 @@
+# OASA – Online Audio Stream Archiver
+
+English: [README.md](README.md)
+
+Kísérleti Go-alkalmazás internetes hangfolyamok rögzítésére, visszahallgatására
+és kiválasztott részletek megosztására. A folyamatosságot, az időpontokat és
+a hozzáféréseket körültekintően kell kezelni: a helyi tesztek nem igazolják
+a 24/7 működést vagy az adásidő pontos egyezését.
+
+Az alkalmazás egy mindig futó Linux VPS-en vagy számítógépen FFmpeg és
+ffprobe segítségével rögzít. A webes kezelőfelület és az opcionális Telegram
+webhook külön, állapot nélküli előtéren is futhat; a felvétel, SQLite,
+fájlok és háttérfeladatok továbbra is a tartós workeren maradnak. A rövid
+életű serverless függvények önmagukban nem biztosítanak folyamatos rögzítést.
+Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
+
+## Fő funkciók
+
+- Angol felület, bot és riasztások alapértelmezésben; magyarul az
+  `OASA_LANGUAGE=hu` beállítással vagy böngészőnként a fejlécben. Részletek:
+  [nyelv](docs/experimental-go.hu.md#nyelv).
+- Hitelesített állomáskezelés, indítás/leállítás; automatikus formátumválasztás
+  forrásvizsgálattal (változatlan másolat, ha lehet), helytakarékos mód,
+  `efficient` profil (MP3-ból Opus kb. fele bitrátán), `lossless` profil
+  (másolat vagy FLAC), a géphez igazított kódolási erőfeszítésű Opus profilok
+  és MP3/AAC/Opus átkódolás. Részletek és veszteségmentesség:
+  [formátumválasztás](docs/experimental-go.hu.md#formátumválasztás).
+- Állomásonként több stream párhuzamos rögzítése (pl. MP3 és AAC, vagy
+  tartalék szerver), mindegyik külön sávként; kapacitásáttekintés (CPU,
+  sávszélesség rögzítőnként) és korlátok, amelyek betelésekor új rögzítő nem
+  indul. Részletek:
+  [kiegészítő streamek](docs/experimental-go.hu.md#kiegészítő-streamek-állomásonként),
+  [kapacitás](docs/experimental-go.hu.md#kapacitás-és-korlátok).
+- Megszakításálló rögzítés: önálló szegmensek, azonnali kiírás, `fsync`, és a
+  leállított vagy megszakadt felvétel végének mentése az eredeti módosítása
+  nélkül.
+- Lezárt szegmensekből álló idővonal, tartománykérések, hézagokat tiszteletben
+  tartó visszajátszás és legfeljebb 12 órás MP3/Opus/FLAC részletek.
+- ICY címváltozások és történeti műsorlista; a külön metadata-kapcsolat
+  pufferelése miatt a címek időzítése hozzávetőleges. Sok adó nem ad címet.
+- Kísérleti, kérésre készülő átirat (legfeljebb 4 órás tartomány) helyi
+  whisper.cpp-vel, vagy kifejezett beállítással külső OpenAI-kompatibilis
+  szolgáltatóval; TXT/SRT/VTT letöltés. Részletek:
+  [átirat](docs/experimental-go.hu.md#átirat-beszédfelismerés).
+- Napi archívum: az állomás minden lezárult UTC-napja egy FLAC (vagy
+  változatlan) fájlban és egy minden hézagot és címet felsoroló jegyzetfájlban,
+  helyben megőrizve, és kérésre naponként nyilvános Archive.org elembe
+  feltöltve, részletes leírással. Részletek:
+  [napi archívum](docs/experimental-go.hu.md#napi-archívum).
+- Lejáró, visszavonható helyi megosztások és külön jóváhagyott, **nyilvános**
+  Archive.org feltöltés, az átvételtől elkülönített feldolgozási állapottal.
+- Opcionális, korlátozott Telegram felhasználókhoz és chatekhez kötött bot
+  és tartós webhook-sor; a bot jelenleg nem támogat minden webes műveletet.
+- Stream-cím kereső az állomásűrlapon: az állomás weboldalából vagy név
+  alapján a radio-browser.info és rcast.net címtárakból keres, a jelölteket
+  rövid beolvasással ellenőrzi (kodek, bitráta, élő-e). Privát hálózatot nem
+  ér el, semmit nem ment; részletek:
+  [stream-cím keresése](docs/experimental-go.hu.md#stream-cím-keresése).
+- Kísérleti rögzítésfigyelés: a hitelesített állapotjelzés és opcionális
+  Telegram-riasztás jelzi, ha egy rögzítendő állomás nem készít új lezárt
+  szegmenst. A worker saját kiesését nem tudja jelezni.
+- Kísérleti tárhelyfigyelés becsült megtelési idővel és riasztással, valamint
+  alapból kikapcsolt, állomásonként és üzemeltetői szinten is külön
+  engedélyezendő megőrzési törlés előnézettel:
+  [megőrzés és tárhely](docs/experimental-go.hu.md#megőrzés-és-tárhelyfigyelés).
+
+## Fordítás
+
+Go 1.24, C fordító és CGO, valamint futtatáskor FFmpeg és ffprobe szükséges.
+Az FFmpeg `libopus` és `libmp3lame` kódolók a megfelelő formátumokhoz
+szükségesek. Python nem futásidejű függőség.
+
+```sh
+CGO_ENABLED=1 go build -o oasa ./cmd/oasa
+go build -o oasa-frontend ./cmd/oasa-frontend
+```
+
+Új telepítésnél külön, tartós, védett `OASA_STORAGE` könyvtárat, egy
+16 karakteres `OASA_ADMIN_ID` azonosítót és legalább 12 bájtos, egyedi
+`OASA_ADMIN_PASSWORD` jelszót kell beállítani. Nincs alapértelmezett
+jelszó. A kiszolgáló alapból csak `127.0.0.1:8000` címen figyel.
+
+A részletes beállítások, Telegram, Archive.org, TLS, biztonsági mentés,
+régi adatbázis migrációja és korlátok: [üzemeltetési útmutató](docs/experimental-go.hu.md).
+Példák: [systemd](deploy/oasa.service), [Docker](Dockerfile) és
+[Compose](deploy/compose.yaml). A nyilvános eléréshez megfelelő HTTPS
+reverse proxy és hozzáférés-korlátozás szükséges.
+
+Az elődprojektek ötletei közül a rádiófelvétel és formátumválasztás
+[radioarchiver](https://github.com/4r04x4t/radioarchiver) alapján is újra
+lett tervezve; a megvalósítás önálló Go-kód.
+A webes felület a [Modern Web Guidance](https://github.com/GoogleChrome/modern-web-guidance)
+hozzáférhetőségi, űrlap- és médiavezérlési útmutatásait is figyelembe veszi.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/recorder"
 )
 
 // RunRecorderIntents reconciles durable commands without doing capture work
@@ -87,8 +89,12 @@ func (s *Server) reconcileRecorderIntents(ctx context.Context) error {
 		}
 		if err != nil {
 			log.Printf("station %d recording control: %v", item.id, err)
+			message := "The recorder action failed; retrying"
+			if errors.Is(err, recorder.ErrCapacity) {
+				message = "Not started: the recorder capacity limit is reached; retrying"
+			}
 			if _, dbErr := s.DB.ExecContext(ctx, `UPDATE go_station_intents SET last_attempt=?,error=?
-				WHERE station_id=? AND desired=?`, time.Now().Unix(), "A rögzítő művelete sikertelen; újrapróbálás", item.id, item.desired); dbErr != nil {
+				WHERE station_id=? AND desired=?`, time.Now().Unix(), message, item.id, item.desired); dbErr != nil {
 				return dbErr
 			}
 		}

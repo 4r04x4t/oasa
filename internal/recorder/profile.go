@@ -16,6 +16,8 @@ type Profile string
 
 const (
 	Copy        Profile = "copy"
+	Efficient   Profile = "efficient"
+	Lossless    Profile = "lossless"
 	Auto        Profile = "auto"
 	AutoCompact Profile = "auto-compact"
 	Music64     Profile = "music-64"
@@ -71,8 +73,9 @@ func opusLimits(channels int) (int64, int64, int64) {
 	return 32000, 128000, 96000
 }
 
-func opusArgs(rate int64, channels int, forceMono bool) []string {
-	args := []string{"-c:a", "libopus", "-b:a", strconv.FormatInt(rate/1000, 10) + "k", "-vbr", "on"}
+func opusArgs(rate int64, channels int, forceMono bool, effort Effort) []string {
+	args := []string{"-c:a", "libopus", "-b:a", strconv.FormatInt(rate/1000, 10) + "k", "-vbr", "on",
+		"-application", "audio", "-compression_level", strconv.Itoa(effort.opus())}
 	switch {
 	case forceMono || channels == 1:
 		args = append(args, "-ac", "1")
@@ -99,12 +102,71 @@ func autoOpusRate(info SourceInfo) int64 {
 	return rate
 }
 
-// Plan chooses the encoding for a probed source. Copy and the automatic
-// profiles need the source codec; fixed Opus profiles never exceed a known
-// source bit rate, because a higher rate only adds size, not quality.
+// efficientRate is the Opus rate used for an MP3 source: about half the MP3
+// rate, because Opus reaches comparable quality at roughly half the bit rate
+// of MP3. It is limited to a range where Opus stays transparent-sounding for
+// music (stereo) or speech (mono). An unknown MP3 rate uses the fallback.
+func efficientRate(info SourceInfo) int64 {
+	low, high, fallback := int64(48000), int64(128000), int64(96000)
+	if info.Channels == 1 {
+		low, high, fallback = 24000, 64000, 48000
+	}
+	if info.BitRate <= 0 {
+		return fallback
+	}
+	rate := info.BitRate / 2 / 8000 * 8000
+	return min(max(rate, low), high)
+}
+
+func flacArgs(effort Effort) []string {
+	return []string{"-c:a", "flac", "-compression_level", strconv.Itoa(effort.flac())}
+}
+
+// Plan chooses the encoding for a probed source with the default encoder
+// effort.
 func (p Profile) Plan(info SourceInfo) (Plan, error) {
+	return p.PlanWith(info, DefaultEffort())
+}
+
+// PlanWith chooses the encoding for a probed source. Copy and the automatic
+// profiles need the source codec; fixed Opus profiles never exceed a known
+// source bit rate, because a higher rate only adds size, not quality. The
+// effort sets the encoders' compression level; it changes CPU use and size,
+// never the selected bit rate.
+func (p Profile) PlanWith(info SourceInfo, effort Effort) (Plan, error) {
 	ext, copyable := copyExtensions[info.Codec]
 	switch p {
+	case Efficient:
+		switch {
+		case info.Codec == "":
+			return Plan{}, errors.New("efficient profile requires a probed source codec")
+		case info.Codec == "mp3":
+			rate := efficientRate(info)
+			source := "mp3"
+			if info.BitRate > 0 {
+				source = fmt.Sprintf("mp3 %dk", info.BitRate/1000)
+			}
+			return Plan{Args: opusArgs(rate, info.Channels, false, effort), Ext: ".opus",
+				Decision: fmt.Sprintf("opus %dk (efficient re-encode of %s)", rate/1000, source)}, nil
+		case info.Codec == "flac":
+			rate := compactRate(info.Channels)
+			return Plan{Args: opusArgs(rate, info.Channels, false, effort), Ext: ".opus",
+				Decision: fmt.Sprintf("opus %dk (efficient re-encode of flac)", rate/1000)}, nil
+		case copyable:
+			return Plan{Args: []string{"-c:a", "copy"}, Ext: ext, Decision: "copy"}, nil
+		}
+		rate := autoOpusRate(info)
+		return Plan{Args: opusArgs(rate, info.Channels, false, effort), Ext: ".opus",
+			Decision: fmt.Sprintf("opus %dk (source codec %s cannot be copied)", rate/1000, info.Codec)}, nil
+	case Lossless:
+		if info.Codec == "" {
+			return Plan{}, errors.New("lossless profile requires a probed source codec")
+		}
+		if copyable {
+			return Plan{Args: []string{"-c:a", "copy"}, Ext: ext, Decision: "copy"}, nil
+		}
+		return Plan{Args: flacArgs(effort), Ext: ".flac",
+			Decision: fmt.Sprintf("flac (lossless; source codec %s cannot be copied)", info.Codec)}, nil
 	case Copy:
 		if !copyable {
 			return Plan{}, fmt.Errorf("unsupported source codec for copy: %q", info.Codec)
@@ -123,11 +185,11 @@ func (p Profile) Plan(info SourceInfo) (Plan, error) {
 				return Plan{Args: []string{"-c:a", "copy"}, Ext: ext, Decision: "copy"}, nil
 			}
 			rate := compactRate(info.Channels)
-			return Plan{Args: opusArgs(rate, info.Channels, false), Ext: ".opus",
+			return Plan{Args: opusArgs(rate, info.Channels, false, effort), Ext: ".opus",
 				Decision: fmt.Sprintf("opus %dk (compacted high-rate source)", rate/1000)}, nil
 		}
 		rate := autoOpusRate(info)
-		return Plan{Args: opusArgs(rate, info.Channels, false), Ext: ".opus",
+		return Plan{Args: opusArgs(rate, info.Channels, false, effort), Ext: ".opus",
 			Decision: fmt.Sprintf("opus %dk (source codec %s cannot be copied)", rate/1000, info.Codec)}, nil
 	}
 	var rate int64
@@ -163,9 +225,9 @@ func (p Profile) Plan(info SourceInfo) (Plan, error) {
 			}
 		}
 	}
-	args := opusArgs(rate, 2, mono)
+	args := opusArgs(rate, 2, mono, effort)
 	if !mono && info.Channels > 2 {
-		args = opusArgs(rate, info.Channels, false)
+		args = opusArgs(rate, info.Channels, false, effort)
 	}
 	return Plan{Args: args, Ext: ".opus", Decision: decision}, nil
 }
@@ -174,7 +236,7 @@ func (p Profile) Plan(info SourceInfo) (Plan, error) {
 // source whose only known property is its codec. Copy requires a probed codec;
 // unknown codecs fail explicitly rather than being mislabeled as MP3.
 func (p Profile) Encoding(sourceCodec string) ([]string, string, error) {
-	plan, err := p.Plan(SourceInfo{Codec: sourceCodec})
+	plan, err := p.PlanWith(SourceInfo{Codec: sourceCodec}, DefaultEffort())
 	if err != nil {
 		return nil, "", err
 	}

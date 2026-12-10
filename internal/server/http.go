@@ -18,6 +18,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	"onlineaudiostreamarchiver/internal/metadata"
+	"onlineaudiostreamarchiver/internal/streamfind"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
@@ -66,6 +67,19 @@ type Server struct {
 	// RetentionDelete allows retention to delete recordings; without it,
 	// retention only reports what it would delete.
 	RetentionDelete bool
+	// StreamFinder looks up stream addresses for the station form; nil
+	// disables the feature.
+	StreamFinder *streamfind.Finder
+	finderBusy   atomic.Bool
+	// OpusSpeed is the measured Opus encoding speed (times real time on one
+	// core) shown in the capacity overview; 0 if not measured.
+	OpusSpeed float64
+	// DailyGrace is how long after a UTC day ends its daily archive is made
+	// (default 2 hours).
+	DailyGrace time.Duration
+	// Language is the default interface language and the language of
+	// operator alerts ("en" or "hu").
+	Language string
 	// Now overrides the wall clock in tests.
 	Now            func() time.Time
 	mu             sync.Mutex
@@ -126,12 +140,12 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	if serveWeb(w, r) {
+	if serveWeb(w, r, s.Language) {
 		return
 	}
 	if r.URL.Path == "/api/auth/login" && r.Method == http.MethodPost {
 		if !s.sameOrigin(r) {
-			failure(w, http.StatusForbidden, "Érvénytelen kérés eredete")
+			failure(w, http.StatusForbidden, "Invalid request origin")
 			return
 		}
 		s.login(w, r)
@@ -143,15 +157,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	user, ok := s.currentUser(r)
 	if !ok {
-		failure(w, http.StatusUnauthorized, "Bejelentkezés szükséges")
+		failure(w, http.StatusUnauthorized, "Login required")
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && !s.sameOrigin(r) {
-		failure(w, http.StatusForbidden, "Érvénytelen kérés eredete")
+		failure(w, http.StatusForbidden, "Invalid request origin")
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && user.Role != "admin" {
-		failure(w, http.StatusForbidden, "Adminisztrátori jogosultság szükséges")
+		failure(w, http.StatusForbidden, "Administrator rights required")
 		return
 	}
 	switch {
@@ -171,6 +185,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.createStation(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/stations/") && r.Method == http.MethodPost:
 		s.stationAction(w, r)
+	case r.URL.Path == "/api/stream-finder" && r.Method == http.MethodPost:
+		s.findStream(w, r)
+	case r.URL.Path == "/api/capacity" && r.Method == http.MethodGet:
+		s.capacity(w, r)
+	case r.URL.Path == "/api/daily-archive" && r.Method == http.MethodGet:
+		s.dailyArchiveState(w, r)
+	case r.URL.Path == "/api/daily-archive/rules" && r.Method == http.MethodPost:
+		s.saveDailyRule(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/days/") && r.Method == http.MethodPost:
+		s.dailyDayAction(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/download") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.downloadDayFile(w, r)
 	case r.URL.Path == "/api/timeshift/timeline" && r.Method == http.MethodGet:
 		s.timeline(w, r)
 	case r.URL.Path == "/api/timeshift/resolve" && r.Method == http.MethodGet:
@@ -212,7 +238,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		Password   string `json:"password"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil || len(request.Identifier) > 256 || len(request.Password) > 1024 {
-		failure(w, http.StatusBadRequest, "Érvénytelen belépési adatok")
+		failure(w, http.StatusBadRequest, "Invalid login details")
 		return
 	}
 	s.authMu.Lock()
@@ -229,12 +255,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(s.loginFailures) >= 2048 {
 		if _, ok := s.loginFailures[host]; !ok {
-			failure(w, http.StatusTooManyRequests, "Túl sok sikertelen belépés")
+			failure(w, http.StatusTooManyRequests, "Too many failed logins")
 			return
 		}
 	}
 	if s.loginFailures[host].count >= 5 {
-		failure(w, http.StatusTooManyRequests, "Túl sok sikertelen belépés; próbálja később")
+		failure(w, http.StatusTooManyRequests, "Too many failed logins; try again later")
 		return
 	}
 	user, err := authenticate(r.Context(), s.DB, request.Identifier, request.Password)
@@ -245,17 +271,17 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		}
 		failures.count++
 		s.loginFailures[host] = failures
-		failure(w, http.StatusUnauthorized, "Hibás azonosító vagy jelszó")
+		failure(w, http.StatusUnauthorized, "Wrong identifier or password")
 		return
 	}
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "A hitelesítés nem sikerült")
+		failure(w, http.StatusInternalServerError, "Authentication failed")
 		return
 	}
 	delete(s.loginFailures, host)
 	random := make([]byte, 32)
 	if _, err := rand.Read(random); err != nil {
-		failure(w, http.StatusInternalServerError, "A munkamenet nem hozható létre")
+		failure(w, http.StatusInternalServerError, "The session cannot be created")
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(random)
@@ -268,7 +294,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(s.sessions) >= 1000 {
 		s.mu.Unlock()
-		failure(w, http.StatusServiceUnavailable, "Túl sok munkamenet")
+		failure(w, http.StatusServiceUnavailable, "Too many sessions")
 		return
 	}
 	s.sessions[token] = session{user: user, expires: expires}
