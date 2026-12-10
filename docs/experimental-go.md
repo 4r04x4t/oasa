@@ -2727,7 +2727,9 @@ recorded programme of at most 12 hours, titled after it),
 `/clip ID START END` (MP3 192k), `/clip_opus`, `/clip_flac` and `/clip_copy`
 with the same arguments (Opus 96k, FLAC, or the original format without
 re-encoding; `/clip_mp3` is the same as `/clip`), and `/share JOB` for a
-completed clip. The bot always uses the default bit rate, channels and
+completed clip (a 24-hour bearer link; like the links of `/get` and `/day`
+it is only given to an admin in a private chat and only while the downloads
+policy is not `off`). The bot always uses the default bit rate, channels and
 sample rate; use the web interface for other settings. `/clip` and `/transcribe` take START and END either in station
 time without an offset (`2026-03-01T14:00`, seconds optional) or as RFC3339
 with `Z` or an offset; both times must use the same form. `/history` and

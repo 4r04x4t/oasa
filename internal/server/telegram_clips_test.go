@@ -32,7 +32,7 @@ func TestTelegramClipAndShareAreDurableAndAdminOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	inbox := &telegram.Inbox{DB: db, Secret: "test-webhook-secret", AllowedUsers: map[int64]bool{10: true, 11: true},
-		AllowedChats: map[int64]bool{20: true}, Admins: map[int64]bool{10: true}}
+		AllowedChats: map[int64]bool{10: true, 20: true}, Admins: map[int64]bool{10: true}}
 	if err := inbox.Init(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,8 @@ func TestTelegramClipAndShareAreDurableAndAdminOnly(t *testing.T) {
 	if _, err := db.Exec("UPDATE export_jobs SET status='completed' WHERE id=?", id); err != nil {
 		t.Fatal(err)
 	}
-	share := `{"update_id":88,"message":{"from":{"id":10},"chat":{"id":20,"type":"private"},"text":"/share ` + id + `"}}`
+	// Share links are bearer URLs: the chat must be the admin's private chat.
+	share := `{"update_id":88,"message":{"from":{"id":10},"chat":{"id":10,"type":"private"},"text":"/share ` + id + `"}}`
 	if code := send(share); code != http.StatusOK {
 		t.Fatalf("share=%d", code)
 	}
@@ -179,5 +180,47 @@ func TestTelegramClipFormats(t *testing.T) {
 	var after int
 	if err := db.QueryRow("SELECT count(*) FROM export_jobs").Scan(&after); err != nil || after != before {
 		t.Fatalf("rejected clips were queued: %d -> %d", before, after)
+	}
+}
+
+// /share follows the rule of /get and /day: a bearer link is only posted
+// for an admin in a private chat, and never when downloads are off.
+func TestTelegramShareNeedsPrivateAdminChatAndDownloads(t *testing.T) {
+	db, err := OpenDatabase(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,auto_start,created_at) VALUES(1,'R','r','https://x.example',0,'x');
+		INSERT INTO export_jobs(id,station_id,start_time,end_time,status,created_at) VALUES('go-1',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:01Z','completed','2026-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	shares := func() int {
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM share_tokens").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	group := telegram.AcceptedUpdate{UserID: 10, ChatID: -20, Admin: true}
+	for name, tc := range map[string]struct {
+		h    *TelegramCommands
+		u    telegram.AcceptedUpdate
+		want string
+	}{
+		"group chat":      {&TelegramCommands{PublicURL: "https://example.test", Downloads: "admins"}, group, "Download links are only sent in a private chat with the bot."},
+		"group, users":    {&TelegramCommands{PublicURL: "https://example.test", Downloads: "users"}, group, "Download links are only sent in a private chat with the bot."},
+		"downloads off":   {&TelegramCommands{PublicURL: "https://example.test", Downloads: "off"}, admin, "Downloading through the bot is turned off."},
+		"not an admin":    {&TelegramCommands{PublicURL: "https://example.test", Downloads: "users"}, viewer, "Ask an admin in a private chat for a download link."},
+		"Hungarian group": {&TelegramCommands{PublicURL: "https://example.test", Language: "hu"}, group, "Letöltési linket a bot csak privát csevegésben küld."},
+	} {
+		if reply := handleReply(t, db, tc.h, as(tc.u, "share", "go-1"), nil); reply.Text != tc.want || shares() != 0 {
+			t.Errorf("%s: %q, %d share tokens", name, reply.Text, shares())
+		}
+	}
+	h := &TelegramCommands{PublicURL: "https://example.test", Downloads: "admins"}
+	reply := handleReply(t, db, h, as(admin, "share", "go-1"), nil)
+	if !strings.Contains(reply.Text, "\nhttps://example.test/share/") || shares() != 1 {
+		t.Fatalf("private admin: %q, %d share tokens", reply.Text, shares())
 	}
 }

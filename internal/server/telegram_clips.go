@@ -10,6 +10,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/i18n"
+	"onlineaudiostreamarchiver/internal/telegram"
 )
 
 func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument string) (string, error) {
@@ -89,7 +90,19 @@ func (h *TelegramCommands) timeError(value, zone string, loc *time.Location, err
 	return i18n.T(h.Language, generic)
 }
 
-func (h *TelegramCommands) shareClip(ctx context.Context, tx *sql.Tx, id string) (string, error) {
+// shareClip answers /share JOB with a 24-hour bearer link. Like the links
+// of /get and /day it follows the downloads policy and is only given to an
+// admin in a private chat: anyone who sees a link can use it.
+func (h *TelegramCommands) shareClip(ctx context.Context, tx *sql.Tx, u telegram.AcceptedUpdate) (string, error) {
+	id := u.Argument
+	switch {
+	case telegram.NormalizeDownloads(h.Downloads) == "off":
+		return i18n.T(h.Language, "Downloading through the bot is turned off."), nil
+	case !u.Admin:
+		return i18n.T(h.Language, "Ask an admin in a private chat for a download link."), nil
+	case u.ChatID != u.UserID:
+		return i18n.T(h.Language, "Download links are only sent in a private chat with the bot."), nil
+	}
 	if h.PublicURL == "" {
 		return i18n.T(h.Language, "The public HTTPS address is not configured."), nil
 	}

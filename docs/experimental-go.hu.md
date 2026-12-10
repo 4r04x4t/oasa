@@ -2877,7 +2877,9 @@ teljesen rögzített, legfeljebb 12 órás adásból, az adás címével),
 192k), azonos argumentumokkal a `/clip_opus`, `/clip_flac` és `/clip_copy`
 (Opus 96k, FLAC, illetve az eredeti formátum újrakódolás nélkül; a
 `/clip_mp3` ugyanaz, mint a `/clip`), valamint `/share FELADAT` a kész
-részlethez. A bot mindig az alapértelmezett bitrátát, csatornaszámot és
+részlethez (24 órás, bárki által használható link; a `/get` és a `/day`
+linkjeihez hasonlóan csak admin kapja, csak privát csevegésben, és csak ha a
+letöltési szabály nem `off`). A bot mindig az alapértelmezett bitrátát, csatornaszámot és
 mintavételt használja; más beállításhoz a webes felületet használja. A `/clip` és a `/transcribe`
 KEZDET és VÉG értéke lehet eltolás nélküli állomásidő (`2026-03-01T14:00`, a
 másodperc elhagyható) vagy `Z`-vel, illetve eltolással megadott RFC3339 idő;

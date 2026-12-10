@@ -78,7 +78,7 @@ var helpLines = []string{
 	"/metalog ID DATE [tracklist|timestamps] - a day's titles as a TXT file (DATE: 2026-12-31)",
 	"/clip ID START END - MP3 clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset",
 	"/clip_opus, /clip_flac, /clip_copy ID START END - Opus, FLAC or original-format clip (admin)",
-	"/share JOB - 24-hour link (admin)",
+	"/share JOB - 24-hour link (admin, private chat)",
 	"/start_recording ID and /stop_recording ID - recording (admin)",
 	"/transcribe ID START END - local transcript, at most 4 hours (admin)",
 	"/transcript JOB - transcript",
@@ -157,7 +157,7 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 	case "clip":
 		return h.queueClip(ctx, tx, update.Argument)
 	case "share":
-		return h.shareClip(ctx, tx, update.Argument)
+		return h.shareClip(ctx, tx, update)
 	case "transcribe":
 		return h.queueTranscript(ctx, tx, update.Argument)
 	case "transcript":

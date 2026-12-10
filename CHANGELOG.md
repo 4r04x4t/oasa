@@ -1077,6 +1077,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     YYYY-MM-DD." instead of "Invalid station ID.".
   - `/help` lists `/confirm` and `/cancel_op`, which the management flow
     already accepted.
+  - `/share JOB` follows the rule of `/get` and `/day`: the 24-hour bearer
+    link is only posted for an admin in a private chat with the bot and never
+    while the downloads policy is `off`. Before, it was posted into any
+    allowed group and ignored the policy.
 - The recorder's encoding decision in the station list ("Source") and the
   capacity panel is translated in Hungarian. Before, every decision other
   than an unchanged copy stayed in English, for example "flac (lossless

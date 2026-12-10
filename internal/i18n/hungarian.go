@@ -607,7 +607,7 @@ var hungarian = map[string]string{
 	"/timeline ID [DAY] - recording coverage of a day (UTC)": "/timeline ID [NAP] - egy nap felvételi lefedettsége (UTC)",
 	"/jobs - jobs":                                           "/jobs - feladatok",
 	"/clip ID START END - MP3 clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset": "/clip ID KEZDET VÉG - MP3 részlet, legfeljebb 12 óra (admin); az idők az állomás idejében, pl. 2026-03-01T14:00, vagy RFC3339 szerint eltolással",
-	"/share JOB - 24-hour link (admin)":                                                       "/share FELADAT - 24 órás link (admin)",
+	"/share JOB - 24-hour link (admin, private chat)":                                         "/share FELADAT - 24 órás link (admin, privát csevegés)",
 	"/start_recording ID and /stop_recording ID - recording (admin)":                          "/start_recording ID és /stop_recording ID - rögzítés (admin)",
 	"/transcribe ID START END - local transcript, at most 4 hours (admin)":                    "/transcribe ID KEZDET VÉG - helyi átirat, legfeljebb 4 óra (admin)",
 	"/transcript JOB - transcript":                                                            "/transcript FELADAT - átirat",
