@@ -66,6 +66,23 @@ systems or architectures has not been verified.
   separately both per station and at the operator level, and has a preview:
   [retention and storage](docs/experimental-go.md#retention-and-storage-monitoring).
 
+## Installing (Linux with systemd)
+
+```sh
+./install.sh --dry-run    # show every step without changing anything
+sudo ./install.sh         # build, install and start the service
+```
+
+The installer checks FFmpeg (with the Opus and MP3 encoders), Go and a C
+compiler (`--install-deps` installs missing packages with apt, dnf or
+pacman), builds `oasa`, creates the `oasa` system user, `/var/lib/oasa` and
+`/etc/oasa/oasa.env`, installs a hardened systemd service listening on
+`127.0.0.1:8000`, starts it and shows a generated first administrator once.
+Running it again upgrades the program and keeps the data and configuration;
+`sudo ./install.sh --uninstall` removes the service and program but never the
+recordings, database or configuration. Details:
+[installation](docs/experimental-go.md#installation).
+
 ## Building
 
 Go 1.24, a C compiler and CGO are required, and FFmpeg and ffprobe at

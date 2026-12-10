@@ -7,6 +7,60 @@ boundaries are experimental; short local tests do not prove continuous
 operation. The old Python server is not safe for public use.
 Do not run the two versions on the same data store at the same time.
 
+## Installation
+
+`install.sh` installs OASA on Linux as a systemd service. Run it from the
+source directory; `./install.sh --help` lists the options.
+
+```sh
+./install.sh --dry-run          # print every step, change nothing, no root needed
+sudo ./install.sh               # install or upgrade
+sudo ./install.sh --uninstall   # remove service and program, keep data
+```
+
+What it does:
+
+1. Checks for FFmpeg and ffprobe with the `libopus` and `libmp3lame`
+   encoders, Go 1.24+ and a C compiler. Missing packages are only installed
+   with `--install-deps` (apt, dnf or pacman); otherwise it stops and says
+   what is missing. `--binary FILE` installs a prebuilt binary instead of
+   building.
+2. Builds `oasa` with CGO (as the invoking user when run with `sudo`).
+3. Creates the `oasa` system user (no login shell), `/var/lib/oasa` (mode
+   0750, owned by `oasa`) and `/etc/oasa` (0750, `root:oasa`).
+4. Installs the binary to `/usr/local/bin/oasa`, replacing it atomically.
+5. Creates `/etc/oasa/oasa.env` (0640, `root:oasa`) **only if it does not
+   exist**, with the data store, the listen address, the FFmpeg paths, the
+   language (`--language en|hu`) and `OASA_SECURE_COOKIES=false`. For a new,
+   empty data store it generates a 16-character administrator identifier and
+   a 24-character password, writes them to the file and shows them once.
+   With an existing database (for example a migrated one) no administrator
+   is generated.
+6. Writes `/etc/systemd/system/oasa.service` from
+   [deploy/oasa.service](../deploy/oasa.service) with the chosen paths and
+   user (hardened: `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
+   write access only to the data store), enables and starts it (not with
+   `--no-start`), and waits until it answers on the listen address.
+
+Running it again upgrades: the binary and unit are replaced and the service
+restarted; the data store and configuration are kept unchanged. Uninstalling
+never deletes recordings, the database or the configuration; it prints their
+paths. Options: `--prefix`, `--data-dir`, `--config-dir`, `--user`,
+`--listen` (loopback only), `--language`, `--binary`, `--install-deps`,
+`--no-start`, `--dry-run`, `--root DIR` (stage into a directory without user,
+ownership or systemd changes, for packaging and tests) and `-y`.
+
+After the first login, change the password in the interface and delete the
+`OASA_ADMIN_ID` and `OASA_ADMIN_PASSWORD` lines from the configuration. The
+interface is only reachable on the server itself; use an SSH tunnel
+(`ssh -L 8000:127.0.0.1:8000 server`) or a HTTPS reverse proxy (and then
+`OASA_SECURE_COOKIES=true`). Further settings go into `/etc/oasa/oasa.env`,
+followed by `sudo systemctl restart oasa`.
+
+Limitations: only Linux with systemd; tested by staging into a directory and
+by starting the staged binary, not by a real system installation during
+development.
+
 ## Building and running locally
 
 Building requires Go 1.24, a C compiler and CGO (`go-sqlite3`).

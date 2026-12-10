@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `install.sh` installs OASA on Linux as a hardened systemd service: it
+  checks FFmpeg, Go and a C compiler (optionally installing them with
+  `--install-deps`), builds the binary, creates the `oasa` user, data and
+  configuration directories, writes the configuration only if it does not
+  exist (with a generated first administrator for a new data store, shown
+  once), and starts the service on a loopback address. Running it again
+  upgrades; `--uninstall` never deletes recordings, the database or the
+  configuration. `--dry-run` previews and `--root` stages into a directory.
 - Extra streams per station: a station can record several of its streams in
   parallel (e.g. MP3 and AAC, or a backup server), each stored as a linked
   station with its own recorder, timeline, profile and daily archive.

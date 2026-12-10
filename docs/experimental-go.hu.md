@@ -7,6 +7,65 @@ határfelületek kísérletiek; rövid helyi tesztek nem igazolják a folyamatos
 üzemet. A régi Python-kiszolgáló nem biztonságos nyilvános használatra.
 Ne futtassa a két változatot ugyanazon az adattáron egyszerre.
 
+## Telepítés
+
+Az `install.sh` Linuxon systemd szolgáltatásként telepíti az OASA-t. A
+forráskönyvtárból kell futtatni; a `./install.sh --help` sorolja fel a
+kapcsolókat.
+
+```sh
+./install.sh --dry-run          # minden lépés kiírása, semmi nem változik, root nem kell
+sudo ./install.sh               # telepítés vagy frissítés
+sudo ./install.sh --uninstall   # szolgáltatás és program eltávolítása, az adatok maradnak
+```
+
+Mit csinál:
+
+1. Ellenőrzi az FFmpeg-et és az ffprobe-ot a `libopus` és `libmp3lame`
+   kódolóval, a Go 1.24+ verziót és a C fordítót. A hiányzó csomagokat csak
+   `--install-deps` mellett telepíti (apt, dnf vagy pacman); egyébként
+   megáll és megírja, mi hiányzik. A `--binary FÁJL` fordítás helyett kész
+   programot telepít.
+2. CGO-val lefordítja az `oasa` programot (`sudo` esetén a hívó
+   felhasználóként).
+3. Létrehozza az `oasa` rendszerfelhasználót (bejelentkezés nélkül), a
+   `/var/lib/oasa` (0750, `oasa` tulajdonában) és az `/etc/oasa` (0750,
+   `root:oasa`) könyvtárat.
+4. A programot atomi cserével a `/usr/local/bin/oasa` helyre telepíti.
+5. Az `/etc/oasa/oasa.env` fájlt (0640, `root:oasa`) **csak akkor hozza
+   létre, ha még nincs**, az adattárral, a figyelési címmel, az FFmpeg
+   útvonalakkal, a nyelvvel (`--language en|hu`) és
+   `OASA_SECURE_COOKIES=false` értékkel. Új, üres adattárhoz 16 karakteres
+   adminisztrátor-azonosítót és 24 karakteres jelszót generál, beírja a
+   fájlba és egyszer megmutatja. Meglévő adatbázisnál (például
+   átköltöztetettnél) nem generál adminisztrátort.
+6. A [deploy/oasa.service](../deploy/oasa.service) alapján a választott
+   útvonalakkal és felhasználóval megírja az
+   `/etc/systemd/system/oasa.service` egységet (megerősítve:
+   `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, írás csak az
+   adattárba), engedélyezi és elindítja (`--no-start` esetén nem), és
+   megvárja, hogy válaszoljon a figyelési címen.
+
+Újrafuttatva frissít: a programot és az egységet lecseréli és újraindítja a
+szolgáltatást; az adattár és a beállítások változatlanok maradnak. Az
+eltávolítás a felvételeket, az adatbázist és a beállításokat sosem törli,
+csak kiírja az útvonalukat. Kapcsolók: `--prefix`, `--data-dir`,
+`--config-dir`, `--user`, `--listen` (csak loopback), `--language`,
+`--binary`, `--install-deps`, `--no-start`, `--dry-run`, `--root KÖNYVTÁR`
+(telepítés egy könyvtárba felhasználó, tulajdonos és systemd változtatása
+nélkül, csomagoláshoz és tesztekhez) és `-y`.
+
+Az első bejelentkezés után változtassa meg a jelszót a felületen, és törölje
+az `OASA_ADMIN_ID` és `OASA_ADMIN_PASSWORD` sorokat a beállításokból. A
+felület csak a szerveren érhető el; használjon SSH-alagutat
+(`ssh -L 8000:127.0.0.1:8000 szerver`) vagy HTTPS reverse proxyt (ekkor
+`OASA_SECURE_COOKIES=true`). További beállítások az `/etc/oasa/oasa.env`
+fájlba kerülnek, utána `sudo systemctl restart oasa`.
+
+Korlátok: csak Linux systemd-vel; fejlesztés közben könyvtárba telepítéssel
+és a telepített program elindításával teszteltük, valódi rendszertelepítéssel
+nem.
+
 ## Fordítás és helyi indítás
 
 A fordításhoz Go 1.24, C fordító és CGO szükséges (`go-sqlite3`).
