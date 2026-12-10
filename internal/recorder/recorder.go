@@ -371,13 +371,34 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	var lastSize int64 = -1
 	indexed := make(map[string]bool)
 	anchorReady := false
+	settled, calm := false, 0
+	var firstReport time.Time
 	var checkpoint runAnchor
 	saveResult := func(result anchorResult) error {
 		if result.err != nil {
 			return result.err
 		}
 		first := !anchorReady
-		next, err := advanceCheckpoint(checkpoint, result.at, result.micros)
+		var next runAnchor
+		var err error
+		switch {
+		case first:
+			next, err = advanceCheckpoint(checkpoint, result.at, result.micros)
+			firstReport = result.at
+		case !settled:
+			var drift time.Duration
+			next, drift, err = absorbBurst(checkpoint, result.at, result.micros)
+			if drift <= settleCalm {
+				calm++
+			} else {
+				calm = 0
+			}
+			if calm >= settleReports || result.at.Sub(firstReport) >= settleDeadline {
+				settled = true
+			}
+		default:
+			next, err = advanceCheckpoint(checkpoint, result.at, result.micros)
+		}
 		if err != nil {
 			return err
 		}
@@ -445,7 +466,11 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			}
 			return fmt.Errorf("ffmpeg exited: %w", err)
 		case <-ticker.C:
-			index()
+			// Segments are indexed only with a settled anchor; at the end
+			// of the run the best anchor so far is used.
+			if settled {
+				index()
+			}
 			size, err := totalAudioBytes(dir, ext)
 			if err != nil {
 				cause = err

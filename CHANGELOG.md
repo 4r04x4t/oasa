@@ -164,6 +164,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Recording no longer fails on servers that send a burst of buffered audio
+  when a listener connects (most Icecast servers, e.g. SomaFM). The first
+  progress reports arrived mid-burst, so the media clock ran ahead of the
+  anchor and every capture attempt was rejected as diverged. Each run now
+  settles first: while the media runs ahead, the anchor moves to the live
+  edge, and segments are indexed only once progress is stable (three calm
+  reports or 30 seconds). Media falling behind real time is still rejected.
+- The ICY title connection sends its own User-Agent; some servers (e.g.
+  SomaFM) close connections that identify as Go's default HTTP client, so no
+  titles were recorded from them.
 - FLAC segments are indexed with their measured duration. FFmpeg's segment
   muxer writes no duration into FLAC segments, or the whole run's length into
   the last one, so recordings of FLAC streams were rejected by the indexer or

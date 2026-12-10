@@ -45,6 +45,38 @@ func advanceCheckpoint(previous runAnchor, observed time.Time, micros int64) (ru
 	return previous, nil
 }
 
+// Settling: many Icecast/SHOUTcast servers send a burst of buffered audio
+// when a listener connects. While that burst is read, the media clock runs
+// ahead of real time, so an anchor taken from an early progress report would
+// be too late. Until the run has settled, media running ahead moves the
+// anchor earlier: the end of the burst is the live edge. Media running behind
+// real time is still an error, as is going backwards.
+const (
+	settleCalm     = 300 * time.Millisecond
+	settleReports  = 3
+	settleDeadline = 30 * time.Second
+)
+
+func absorbBurst(previous runAnchor, observed time.Time, micros int64) (runAnchor, time.Duration, error) {
+	if observed.IsZero() || micros < 0 || micros > (30*24*time.Hour).Microseconds() {
+		return previous, 0, errors.New("invalid progress timestamp")
+	}
+	if micros < previous.TrustedUS {
+		return previous, 0, errors.New("media clock moved backwards")
+	}
+	media := time.Duration(micros) * time.Microsecond
+	drift := observed.Sub(previous.UTC.Add(media))
+	if drift < 0 {
+		previous.UTC = observed.UTC().Add(-media)
+		drift = 0
+	}
+	if drift > 1500*time.Millisecond {
+		return previous, drift, errors.New("media clock diverged from observed UTC; later segments are unindexed")
+	}
+	previous.TrustedUS = micros
+	return previous, drift, nil
+}
+
 func saveCheckpoint(dir string, anchor runAnchor, first bool) error {
 	f, err := os.CreateTemp(dir, ".anchor-")
 	if err != nil {
