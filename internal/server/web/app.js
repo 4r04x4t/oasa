@@ -1350,6 +1350,11 @@ function openDailyRule(stationId) {
   $("daily-station").focus();
 }
 
+// uploadKindLabels name the kinds of files counted per station in the
+// uploads overview.
+const uploadKindLabels = { audio: "Audio", notes: "Notes", transcript: "Transcript", subtitles: "Subtitles", summary: "Summary",
+  translation: "Translation", meta: "Metadata files", index: "Archive index", titlelog: "Title logs", clip: "Clips", segment: "Segments" };
+
 async function loadUploads() {
   const data = await request("/api/uploads/overview");
   const queue = data.queue || {};
@@ -1398,7 +1403,15 @@ async function loadUploads() {
       if (u.clips) frequency.push(t("clips uploaded automatically"));
       cell(row, frequency.join("; ") || "—");
       cell(row, u.has_rule ? [t(u.format === "flac" ? "FLAC" : u.format === "original" ? "recorded codec" : "automatic"), u.item_prefix].filter(Boolean).join(" · ") : "—");
-      cell(row, u.has_rule ? [u.update_metadata ? t("description updates") : "", u.upload_indexes ? t("metadata and index files") : ""].filter(Boolean).join(", ") || t("none") : "—");
+      const extras = cell(row, u.has_rule ? [u.update_metadata ? t("description updates") : "", u.upload_indexes ? t("metadata and index files") : "",
+        u.late_transcripts ? t("transcripts, summaries and translations") : ""].filter(Boolean).join(", ") || t("none") : "—");
+      const files = (u.files || []).filter((f) => f.uploaded > 0 || f.waiting > 0);
+      if (files.length) {
+        const detail = document.createElement("div");
+        detail.className = "muted";
+        detail.textContent = files.map((f) => t("{kind}: {uploaded} uploaded, {waiting} waiting", { kind: t(uploadKindLabels[f.kind] || f.kind), uploaded: f.uploaded, waiting: f.waiting })).join("; ");
+        extras.appendChild(detail);
+      }
       cell(row, u.delete_recordings ? t("recordings deleted after verification") : u.delete_day_files ? t("day files deleted after verification") : t("everything kept"));
       cell(row, uploadTime(u.last_upload));
       const next = cell(row, uploadTime(u.next_upload));
@@ -2375,6 +2388,11 @@ function showConfigDiff(diff) {
     else add(t("Station {slug} changes: {fields}", { slug: change.key, fields: (change.fields || []).join(", ") }));
   }
   for (const change of diff.rules) add(t("Daily archive rule of {slug} changes", { slug: change.key }));
+  for (const change of diff.servers || []) {
+    if (change.action === "create") add(t("New observed server: {url}", { url: change.key }));
+    else add(t("Observed server {url} changes", { url: change.key }));
+  }
+  for (const change of diff.options || []) add(t("Options of {slug} change: {fields}", { slug: change.key, fields: (change.fields || []).join(", ") }));
   if (!list.children.length) add(t("Nothing to change."));
 }
 

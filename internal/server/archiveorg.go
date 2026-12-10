@@ -251,6 +251,12 @@ func (s *Server) resolveUploadSource(ctx context.Context, kind, sourceID string)
 		if err == nil && status != "removed" {
 			status = "completed"
 		}
+	case "titlelog":
+		var ok bool
+		root, status = s.Recordings, "completed"
+		if path, ok, err = s.titleLogSource(ctx, sourceID); err == nil && !ok {
+			err = sql.ErrNoRows
+		}
 	default:
 		return src, "", fmt.Errorf("unknown upload source %q", kind)
 	}

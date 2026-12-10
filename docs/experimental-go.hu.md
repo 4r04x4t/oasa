@@ -462,12 +462,29 @@ változtatás nélkül használható `OASA_STATIONS`-ként. A titkos adatok csak
 jelenlegi jelszóval kérve kerülnek bele; az ilyen fájl jelölése
 `"contains_secrets": true`, és a felület figyelmeztet.
 
-Az importálás előbb előnézetet mutat (a változó beállítások, állomások és
-szabályok), majd a jelenlegi jelszóval alkalmazható. Létrehoz és frissít;
+A dokumentum azt is tartalmazza, amit az `OASA_STATIONS` nem, a `stations`
+tömbön kívül, hogy az változatlanul használható maradjon: `observed_servers`
+(a figyelt Icecast- és SHOUTcast-szerverek `OASA_SERVERS` formában) és
+`station_options` állomás-azonosító (slug) szerint, ezekkel: `track_stats`
+(bekapcsolás, `strip_qualifiers`, `min_seconds`, `ignore`), `transcription`
+(az automatikus leiratkészítés szabálya; a napi időablak UTC-ben,
+`window_start_utc` és `window_end_utc`) és `llm` (automatikus napi
+összefoglaló, fordítási célnyelvek, az összefoglaló nyelve, és hogy az
+összefoglaló bekerül-e a jegyzetbe). Csak az alapértéktől eltérő
+beállítások, illetve a mentett szabályok kerülnek bele. Az állomás
+User-Agentje, időzónája, helye, rögzítési módja, címfájl-formátuma,
+címsorrendje és cím-kizárólistája az állomás része.
+
+Az importálás előbb előnézetet mutat (a változó beállítások, állomások,
+szabályok, figyelt szerverek és állomásbeállítások), majd a jelenlegi jelszóval alkalmazható. Létrehoz és frissít;
 állomást, felvételt vagy fájlt sosem töröl, és az importált műsorforrások
 nem lesznek deklaráltak. A beállítások ugyanazon az ellenőrzésen mennek át,
 mint a beállítások oldalon, és alkalmazásuk után lépnek érvénybe; az
-ismeretlen kulcsokat elutasítja.
+ismeretlen kulcsokat elutasítja. Az importált figyelt szerverek nem lesznek
+deklaráltak. Az állomásbeállításoknak létező vagy ugyanazzal az importtal
+létrejövő állomásra kell vonatkozniuk; ugyanúgy ellenőrizzük őket, mint az
+állomásűrlapokon, kivéve, hogy a fordítási célnyelveket nem vetjük össze az
+importáló szerver `OASA_LLM_TARGETS` beállításával.
 
 ## Idővonal, rögzítés és megosztás
 
@@ -1991,9 +2008,9 @@ akkor is, ha már nincs nyelvi modell beállítva.
   fordításra váltja, SRT, WebVTT és TXT letöltéssel.
 - A napi jegyzet SUMMARY részt kap, ha az állomás ezt bekapcsolta. Az
   Archive.org-ra (nyilvánosan) feltöltött jegyzetbe csak ugyanazzal a
-  `late_transcripts` engedéllyel és jogmegerősítéssel kerül, mint az átirat;
-  az Archive.org automatikus frissítési funkciója nélkül ebben a buildben a
-  feltöltött jegyzet sosem tartalmaz összefoglalót.
+  `late_transcripts` engedéllyel és jogmegerősítéssel kerül, mint az átirat.
+  Ugyanez a szabály vonatkozik az archívumindexre, amely felsorolja a napok
+  összefoglalóit (JSON, CSV és HTML).
 - Az összefoglalók és a lefordított átiratsorok a keresésben is megjelennek
   („MI-összefoglaló vagy -fordítás” típussal). Egy tartomány és nyelv
   eredményei közül csak a legújabb kereshető. Az összefoglaló találatához
@@ -2175,6 +2192,14 @@ pontos egyezés esetén állítjuk helyre; különben „nem frissül automatiku
   időkkel. A hézagokba eső sorok kimaradnak, számukat jelezzük. Ezek a fájlok
   a hanghoz hasonlóan **nyilvánosak**, és a leirat bármit tartalmazhat, ami
   adásban elhangzott.
+  Ugyanezzel az engedéllyel a nap legutóbbi, gépi úton készült összefoglalója
+  `ELEM-summary.txt` néven (az állomás összefoglaló-nyelvén, ha van ilyen),
+  a nap leiratának gépi fordításai pedig `ELEM-transcript.NYELV.txt` néven
+  (UTC idő és szöveg; az egész nap fordítása elsőbbséget élvez az egyes
+  leiratok fordításaival szemben) kerülnek az elembe. A leirathoz hasonlóan
+  csak tartalmi változáskor készül új változatuk, az ütemezett soron át
+  töltődnek fel, és a szabály saját célhelyeire is átmásolódnak; a jegyzet
+  felsorolja őket. Ezek is nyilvánosak.
 - **Előkerült hang** (`late_audio`): a feltöltés után indexelt (mentett vagy
   importált) felvételek, amelyek a nap hézagait töltik ki, `ELEM-late01.kit`
   … `late20` fájlként kerülnek az elembe, ha legalább 10 másodpercet adnak,
@@ -2378,7 +2403,12 @@ fiók részleteit is látják, és műveleteket is végezhetnek.
   óránként, az órás késleltetéssel minden óra után; részletek automatikus
   feltöltése), a formátum és az elem-előtag, a leírás-, metaadat- és
   indexfeltöltés, a törlési szabály, az utolsó ellenőrzött feltöltés, a
-  következő ütemezett feltöltés és a hibák száma. A következő feltöltés a
+  következő ütemezett feltöltés, a hibák száma, az, hogy a nap leiratai,
+  összefoglalói és fordításai is feltöltésre kerülnek-e (`late_transcripts`),
+  valamint fajtánként (hang, jegyzet, leirat, felirat, összefoglaló, fordítás,
+  metaadatfájl, archívumindex, címnapló, részlet, szegmens) a feltöltött
+  (Archive.org vagy saját célhely; a mindkét helyre feltöltött fájl kétszer
+  számít) és a várakozó fájlok száma. A következő feltöltés a
   periódusból, a késleltetésből és a sor ütemezéséből adódik: ha a sor csak
   később tölthet fel, az az időpont látszik „ütemezés” jelöléssel; szüneteltetett
   sornál „szünetel”. A Szerkesztés gomb az állomás napi archív szabályát
@@ -2708,6 +2738,15 @@ kiszervezési célra másolja, megvárja minden másolat ellenőrzését, és �
 helyi példány törlése ellenőrzés után” bejelölésével a kiszervezés
 motorján át törli a helyi fájlokat. A szegmensek az idővonalon maradnak, és
 igény szerint letöltődnek. Az Archive.org nem kiszervezési cél.
+
+Az időszak lezárult napjainak címnaplói
+(`<recordings>/<slug>/metadata/ÉÉÉÉ-HH-NN.txt`) is átmásolódnak
+`metadata/<slug>/<ÉÉÉÉ>/<nap>.txt` néven, a célhelyi másolási soron át. A
+változatlan naplót nem másoljuk kétszer; a megváltozott naplót (például egy
+időszak törlése vagy áthelyezése után) ugyanazon a néven újra átmásoljuk. A
+helyi címnaplókat a kiszervezés sosem törli; ezt a megőrzés kezeli. A napi
+archiválási szabállyal rendelkező, csak címeket gyűjtő állomások a nap
+`-titles.txt` fájlját és metaadatfájljait is elküldik a szabály célhelyeire.
 
 ### Az adatkönyvtár áthelyezése
 

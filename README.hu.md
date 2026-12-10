@@ -122,7 +122,9 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
   [privát másolatok](docs/experimental-go.hu.md#privát-másolatok-s3-és-ftp).
 - Titkosított, ütemezett adatbázis-mentés S3-ra vagy FTP-re, induláskori
   automatikus visszaállítással, a szegmensek folyamatos távoli tárolása
-  választható helyi törléssel, valamint a beállítások exportja és importja.
+  választható helyi törléssel, valamint a beállítások exportja és importja
+  (a figyelt szerverekkel és az állomásonkénti statisztikai, leirat- és
+  összefoglaló-szabályokkal együtt).
   Részletek: [biztonsági mentés és távoli tárolás](docs/experimental-go.hu.md#biztonsági-mentés-és-távoli-tárolás).
 - Archívumkezelés: részletek, napi archívumok, időszakok és állomások
   átnevezése, törlése (jelszóval megerősítve, összeomlásbiztosan) és

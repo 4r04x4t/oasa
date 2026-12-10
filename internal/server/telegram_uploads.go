@@ -113,6 +113,9 @@ func (h *TelegramCommands) whereText(u stationUploads) string {
 	if u.Clips {
 		text += " · " + i18n.T(h.Language, "clips")
 	}
+	if u.LateTranscripts {
+		text += " · " + i18n.T(h.Language, "transcripts")
+	}
 	return text
 }
 

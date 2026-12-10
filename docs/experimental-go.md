@@ -432,12 +432,27 @@ retention (`{"days":30,"enabled":true}`) and recording intent. The
 out unless they are requested with the current password; such a file is
 marked `"contains_secrets": true` and the interface warns.
 
-An import is previewed first (settings, stations and rules that would
-change), then applied with the current password. It creates and updates;
+The document also carries what `OASA_STATIONS` does not, outside the
+`stations` array so that array stays usable as it is: `observed_servers`
+(the observed Icecast and SHOUTcast servers, in `OASA_SERVERS` form) and
+`station_options`, keyed by station slug, with `track_stats` (enabled,
+`strip_qualifiers`, `min_seconds`, `ignore`), `transcription` (the automatic
+transcription rule; its daily window is in UTC, `window_start_utc` and
+`window_end_utc`) and `llm` (automatic day summaries, translation targets,
+summary language and whether summaries go into the notes). Only options
+that differ from the defaults, or rules that were saved, are exported. The
+station User-Agent, time zone, location, capture mode, title log format,
+title order and title ignore list are part of each station.
+
+An import is previewed first (settings, stations, rules, observed servers
+and station options that would change), then applied with the current password. It creates and updates;
 it never deletes stations, recordings or files, and imported programme
 sources are not marked as declared. Settings go through the same validation
 as the settings page and take effect after applying them; unknown keys are
-refused.
+refused. Imported observed servers are not marked as declared. Station
+options must name a station that exists or is created by the same import;
+they are checked like the station forms, except that translation targets
+are not checked against `OASA_LLM_TARGETS` of the importing server.
 
 ## Timeline, recording and sharing
 
@@ -1889,8 +1904,8 @@ entries, even when no language model is configured any more.
   to a translation, with SRT, WebVTT and TXT downloads.
 - Daily notes get a SUMMARY section when the station opted in. Notes uploaded
   to Archive.org (public) contain it only under the same `late_transcripts`
-  opt-in and rights confirmation as the transcript; without the Archive.org
-  auto-update feature in this build, uploaded notes never contain summaries.
+  opt-in and rights confirmation as the transcript. The same rule applies to
+  the archive index, which lists each day's summary (JSON, CSV and HTML).
 - Summaries and translated transcript lines are part of the search (kind "AI
   summary or translation"). Only the newest result of a range and language
   is searchable. A summary hit has no clip (it covers a whole day or
@@ -2067,6 +2082,14 @@ exactly; otherwise they are "not updated automatically".
   file. Lines that fall into gaps are left out and counted. These files are
   **public** like the audio, and transcripts can contain anything said on
   air.
+  With the same opt-in, the day's latest machine-generated summary is added
+  as `ITEM-summary.txt` (in the station's summary language when there is
+  one) and each machine translation of the day's transcript as
+  `ITEM-transcript.LANG.txt` (UTC time and text; a translation of the whole
+  day wins over the translations of single transcripts). Like the transcript
+  they are written again only when their content changed, go through the
+  paced queue and are copied to the rule's private destinations; the notes
+  list them. They are public too.
 - **Recovered audio** (`late_audio`): recordings indexed after the upload
   (salvaged or imported) that fill gaps of the day are added as
   `ITEM-late01.ext` … `late20`, when they add at least 10 s and the same
@@ -2256,7 +2279,12 @@ the read-only overview; admins also see the account details and can act.
   the hourly delay after each hour; clips uploaded automatically), the
   format and item prefix, description, metadata and index uploads, the
   deletion policy, the last verified upload, the next scheduled upload and
-  the number of failures. The next upload is computed from the period, the
+  the number of failures, whether the day's transcripts, summaries and
+  translations are added (`late_transcripts`), and how many files of each
+  kind (audio, notes, transcripts, subtitles, summaries, translations,
+  metadata files, archive index, title logs, clips, segments) were uploaded
+  (Archive.org or a private destination; a file at both counts twice) or are
+  waiting. The next upload is computed from the period, the
   delay and the queue's pacing: when the queue may not upload before a later
   time, that time is shown with "pacing"; while the queue is paused,
   "paused". Edit opens the daily archive rule form for the station.
@@ -2571,6 +2599,15 @@ waits until every copy is verified and, with "Free the local copy after
 verification", removes the local files through the offload engine. The
 segments stay on the timeline and are downloaded on demand. Archive.org is
 not an offload target.
+
+The title logs of the range's finished days
+(`<recordings>/<slug>/metadata/YYYY-MM-DD.txt`) are copied too, as
+`metadata/<slug>/<YYYY>/<day>.txt`, through the destination copy queue. An
+unchanged log is not copied twice; a log that changed (for example after a
+range was deleted or moved) is copied again over the same name. Local title
+logs are never removed by offload; retention handles them. Titles-only
+stations with a daily archive rule also send their day's `-titles.txt` and
+metadata files to the rule's destinations.
 
 ### Moving the data directory
 

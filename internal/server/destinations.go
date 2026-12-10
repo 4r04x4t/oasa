@@ -72,7 +72,7 @@ type destinationCopy struct {
 // live copy already uses the remote name.
 func queueDestinationCopy(ctx context.Context, tx *sql.Tx, c destinationCopy, now time.Time) (string, error) {
 	if !validDestinationName(c.Destination) || !destination.ValidKey(c.RemoteKey) ||
-		c.SourceKind != "export" && c.SourceKind != "segment" && c.SourceKind != "daily" && c.SourceKind != "index" {
+		c.SourceKind != "export" && c.SourceKind != "segment" && c.SourceKind != "daily" && c.SourceKind != "index" && c.SourceKind != "titlelog" {
 		return "", fmt.Errorf("invalid destination copy %s %s", c.Destination, c.SourceKind)
 	}
 	random, err := randomID(18)

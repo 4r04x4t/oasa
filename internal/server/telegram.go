@@ -459,7 +459,8 @@ func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station in
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles"}
+	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles", "summary": "Summary",
+		"translation": "Translation"}
 	for rows.Next() {
 		var kind, part, fileStatus string
 		if err := rows.Scan(&kind, &part, &fileStatus); err != nil {

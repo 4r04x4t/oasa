@@ -52,6 +52,12 @@ type stationUploads struct {
 	NextUpload    string `json:"next_upload"`
 	NextReason    string `json:"next_reason,omitempty"`
 	Failures      int    `json:"failures"`
+	// LateTranscripts is true when the day's transcript, subtitles,
+	// summary and translations are added beside the day file.
+	LateTranscripts bool `json:"late_transcripts"`
+	// Files counts the station's uploaded and waiting files by kind
+	// (stationFileCounts).
+	Files []uploadKindCount `json:"files"`
 }
 
 // uploadSummary is the short badge text of a station's uploads, e.g.
@@ -196,6 +202,7 @@ func (s *Server) stationUploadList(ctx context.Context, q rowQuerier, queueNext 
 		if ok {
 			u.Enabled, u.Format, u.ItemPrefix = rule.Enabled, rule.Format, rule.ItemPrefix
 			u.Metadata, u.Indexes = rule.UpdateMetadata, rule.UploadIndexes
+			u.LateTranscripts = rule.Enabled && rule.LateTranscripts && (len(rule.Destinations) > 0 || rule.Upload && rule.RightsConfirmedAt != "")
 			u.DeleteFiles, u.DeleteRecords = rule.DeleteAfterVerify, rule.DeleteRecordings
 			u.Rights = rule.RightsConfirmedAt != ""
 			if rule.Enabled {
@@ -231,6 +238,9 @@ func (s *Server) stationUploadList(ctx context.Context, q rowQuerier, queueNext 
 			return nil, err
 		}
 		u.LastUpload = latestStamp(daily.String, clips.String, segments.String, copies.String)
+		if u.Files, err = stationFileCounts(ctx, q, u.StationID); err != nil {
+			return nil, err
+		}
 		if err := q.QueryRowContext(ctx, `SELECT
 			(SELECT count(*) FROM go_daily_archive_files f WHERE station_id=? AND status='failed' AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n
 				WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision)) +
@@ -721,4 +731,58 @@ func (s *Server) autoUploadClip(ctx context.Context, exportID string) {
 	if n, _ := result.RowsAffected(); n == 1 {
 		log.Printf("clip %s: queued for Archive.org item %s", exportID, item)
 	}
+}
+
+// uploadKindCount is how many files of one kind a station has uploaded
+// (verified on Archive.org or at a private destination; a file in both
+// counts twice) and how many wait in the queues.
+type uploadKindCount struct {
+	Kind     string `json:"kind"`
+	Uploaded int    `json:"uploaded"`
+	Waiting  int    `json:"waiting"`
+}
+
+// uploadKinds is the display order of the kinds.
+var uploadKinds = []string{"audio", "notes", "transcript", "subtitles", "summary", "translation", "meta", "index", "titlelog", "clip", "segment"}
+
+// stationFileCounts counts a station's uploads by kind: the day files
+// (audio, notes, transcripts, subtitles, summaries, translations and
+// metadata files), its archive index, title log copies, clips and segments.
+func stationFileCounts(ctx context.Context, q rowQuerier, station int64) ([]uploadKindCount, error) {
+	rows, err := q.QueryContext(ctx, `SELECT kind,sum(uploaded),sum(waiting) FROM (
+		SELECT kind,status IN ('verified','removed') AND item_id!='' AS uploaded,
+			status IN ('pending','uploading','staged','uncertain') AS waiting FROM go_daily_archive_files WHERE station_id=?1
+		UNION ALL SELECT 'index',status='verified' AND item_id!='',status IN ('pending','uploading','staged','uncertain')
+			FROM go_archive_index_files WHERE station_id=?1
+		UNION ALL SELECT CASE u.source_kind WHEN 'daily' THEN COALESCE(f.kind,'audio') WHEN 'export' THEN 'clip' ELSE u.source_kind END,
+			u.status='verified',u.status IN ('pending','uploading','uncertain')
+			FROM go_destination_uploads u LEFT JOIN go_daily_archive_files f ON u.source_kind='daily' AND f.id=u.source_id
+			WHERE u.station_id=?1 AND u.status NOT IN ('superseded','deleted')
+		UNION ALL SELECT 'clip',j.status='verified',j.status IN ('pending','uploading','staged','uncertain')
+			FROM go_archive_jobs j JOIN export_jobs e ON e.id=j.export_id WHERE e.station_id=?1
+		UNION ALL SELECT 'segment',j.status='verified',j.status IN ('pending','uploading','staged','uncertain')
+			FROM go_archive_segment_jobs j JOIN segments g ON g.id=j.segment_id WHERE g.station_id=?1
+		) GROUP BY kind`, station)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]uploadKindCount{}
+	for rows.Next() {
+		var c uploadKindCount
+		if err := rows.Scan(&c.Kind, &c.Uploaded, &c.Waiting); err != nil {
+			return nil, err
+		}
+		counts[c.Kind] = c
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := []uploadKindCount{}
+	for _, kind := range uploadKinds {
+		if c, ok := counts[kind]; ok && c.Uploaded+c.Waiting > 0 {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }

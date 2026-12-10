@@ -65,6 +65,10 @@ type indexEntry struct {
 	File            string        `json:"file"`
 	SizeBytes       int64         `json:"size_bytes"`
 	MD5             string        `json:"md5"`
+	// Summary is the day's machine-generated summary, only when the
+	// station puts summaries in its notes and its transcripts may be
+	// published (indexSummaries).
+	Summary string `json:"summary,omitempty"`
 }
 
 type stationIndex struct {
@@ -341,7 +345,7 @@ func (idx stationIndex) render(format string) ([]byte, error) {
 		var b bytes.Buffer
 		w := csv.NewWriter(&b)
 		_ = w.Write([]string{"type", "id", "date", "start", "end", "title", "status", "local", "archive_org", "remote", "duration_seconds",
-			"coverage_percent", "gaps", "gap_seconds", "format", "file", "size_bytes", "md5"})
+			"coverage_percent", "gaps", "gap_seconds", "format", "file", "size_bytes", "md5", "summary"})
 		for _, e := range idx.Entries {
 			gaps := ""
 			if e.Gaps != nil {
@@ -349,7 +353,7 @@ func (idx stationIndex) render(format string) ([]byte, error) {
 			}
 			_ = w.Write([]string{e.Type, safeCSV(e.ID), e.Date, e.Start, e.End, safeCSV(e.Title), e.Status, e.Local, e.ArchiveOrg,
 				safeCSV(remoteText(e.Remote)), strconv.FormatFloat(e.DurationSeconds, 'f', -1, 64), optionalNumber(e.CoveragePercent), gaps,
-				optionalNumber(e.GapSeconds), e.Format, safeCSV(e.File), strconv.FormatInt(e.SizeBytes, 10), e.MD5})
+				optionalNumber(e.GapSeconds), e.Format, safeCSV(e.File), strconv.FormatInt(e.SizeBytes, 10), e.MD5, safeCSV(e.Summary)})
 		}
 		w.Flush()
 		return b.Bytes(), w.Error()
@@ -409,13 +413,17 @@ th{font-weight:600}td.num{text-align:right;font-variant-numeric:tabular-nums}cod
 				gaps += " (" + clock(time.Duration(*entry.GapSeconds*float64(time.Second))) + ")"
 			}
 		}
+		titleCell := e(name)
+		if entry.Summary != "" {
+			titleCell += "<br><small>Summary (machine-generated, may contain errors): " + e(entry.Summary) + "</small>"
+		}
 		duration := ""
 		if entry.DurationSeconds > 0 {
 			duration = clock(time.Duration(entry.DurationSeconds * float64(time.Second)))
 		}
 		fmt.Fprintf(&b, "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td class=\"num\">%s</td><td class=\"num\">%s</td>"+
 			"<td class=\"num\">%s</td><td>%s</td><td class=\"num\">%d</td><td><code>%s</code></td></tr>\n",
-			e(entry.Type), e(entry.Date), e(name), e(entry.Status), e(entry.Local), strings.Join(remote, "<br>"), duration, coverage, gaps,
+			e(entry.Type), e(entry.Date), titleCell, e(entry.Status), e(entry.Local), strings.Join(remote, "<br>"), duration, coverage, gaps,
 			e(entry.Format), entry.SizeBytes, e(entry.MD5))
 	}
 	if len(idx.Entries) == 0 {
@@ -432,7 +440,7 @@ th{font-weight:600}td.num{text-align:right;font-variant-numeric:tabular-nums}cod
 // currentStationIndex builds the station's index with the time its content
 // last changed.
 func (s *Server) currentStationIndex(ctx context.Context, station int64) (stationIndex, error) {
-	idx, err := buildStationIndex(ctx, s.DB, station)
+	idx, err := s.buildIndexWithSummaries(ctx, station)
 	if err != nil {
 		return idx, err
 	}

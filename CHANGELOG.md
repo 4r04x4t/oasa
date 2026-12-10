@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Integration of the side features: the configuration export and import
+  now carry the observed Icecast and SHOUTcast servers (`observed_servers`,
+  in `OASA_SERVERS` form, imported as not declared) and, per station slug
+  (`station_options`), the track statistics options, the automatic
+  transcription rule (window in UTC) and the automatic summary and
+  translation rule; the preview lists them. With the `late_transcripts`
+  opt-in (and, for Archive.org, the stored rights confirmation) the day's
+  latest summary (`ITEM-summary.txt`) and its translated transcripts
+  (`ITEM-transcript.LANG.txt`) are added beside the day file through the
+  paced queue, only when their content changed, and copied to the rule's
+  private destinations. The archive index lists each day's summary when the
+  station puts summaries in its notes and the same opt-in allows it. Moving a
+  range to other storage also copies the title logs of its finished days
+  (`metadata/<slug>/<YYYY>/<day>.txt`). The uploads overview shows per
+  station whether transcripts, summaries and translations are added, and
+  how many files of each kind were uploaded or are waiting; Telegram
+  `/uploads` adds "transcripts".
+
 - Summaries and translations with language models (experimental): a small
   `internal/llm` package with three providers tried in the order of
   `OASA_LLM_PROVIDERS` (default `workers-ai,local`): Cloudflare Workers AI on
@@ -915,6 +933,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   changed. An older binary ignores them: it does not upload clips
   automatically, and it treats a manual Archive.org pause like a pause after
   rejected keys, which ends when the keys change.
+  The integration of the side features adds no table or column. Copies of
+  title logs to the offload destination are rows of `go_destination_uploads`
+  with the new source kind `titlelog`, and the day files gain the kinds
+  `summary` and `translation`. An older binary cannot copy pending `titlelog`
+  rows (it reports "unknown upload source" and retries them) and lists the
+  new day files without a label; nothing is lost, and the newer binary
+  resumes them.
 - The frontend and its Telegram relay accept plain HTTP to the worker only
   on a loopback address (same host or container); otherwise HTTPS as before.
 - Telegram bot ID lists and secrets are validated with the other settings,

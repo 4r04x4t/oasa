@@ -805,9 +805,8 @@ func SyncServers(ctx context.Context, db *sql.DB, specs []ServerSpec, now time.T
 	return upsertServers(ctx, db, specs, now, true)
 }
 
-// ExportServers returns every observed server in OASA_SERVERS form.
-// TODO(merge): the config export (backups-offload) includes this list under
-// "observed_servers".
+// ExportServers returns every observed server in OASA_SERVERS form. The
+// configuration export includes this list under "observed_servers".
 func ExportServers(ctx context.Context, q execer) ([]ServerSpec, error) {
 	servers, err := ListServers(ctx, q)
 	if err != nil {
@@ -822,8 +821,8 @@ func ExportServers(ctx context.Context, q execer) ([]ServerSpec, error) {
 }
 
 // ImportServers creates or updates servers from a config export; they are
-// not marked declared. TODO(merge): the config import calls this with the
-// "observed_servers" list after ParseServerSpecs-style validation.
+// not marked declared. The configuration import calls this with its
+// "observed_servers" list after ParseServerSpecs validation.
 func ImportServers(ctx context.Context, db *sql.DB, specs []ServerSpec, now time.Time) error {
 	return upsertServers(ctx, db, specs, now, false)
 }

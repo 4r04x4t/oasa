@@ -116,7 +116,8 @@ systems or architectures has not been verified.
   [private copies](docs/experimental-go.md#private-copies-s3-and-ftp).
 - Encrypted, scheduled database backups to S3 or FTP with automatic restore
   at startup, live segment offload with optional local deletion, and a
-  configuration export and import. Details:
+  configuration export and import (including observed servers and the
+  per-station statistics, transcription and summary rules). Details:
   [backups and offload](docs/experimental-go.md#backups-and-offload).
 - Archive management: rename, delete (password-confirmed, crash-safe) and
   move clips, daily archives, time ranges and stations; offline

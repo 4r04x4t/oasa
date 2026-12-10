@@ -504,10 +504,3 @@ func (s *Server) llmDownload(w http.ResponseWriter, r *http.Request, admin bool)
 	w.Header().Set("Cache-Control", "private, no-store")
 	_, _ = w.Write([]byte(res.Text))
 }
-
-// LLMIndexText is a day's latest summary for the archive index, or "" when
-// the station has not opted in to summaries in its notes.
-// TODO(merge): archive-indexes calls this to add summaries to the index.
-func (s *Server) LLMIndexText(ctx context.Context, station int64, day string) (string, error) {
-	return s.notesSummary(ctx, station, day, true)
-}

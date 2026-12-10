@@ -89,10 +89,10 @@ func trackStatsGlobal(ctx context.Context, q rowQuerier, env func(string) string
 // that list. TitleIgnore (title_ignore) and Order (title_order) are read
 // only here; titles matching TitleIgnore are left out too.
 //
-// TODO(merge): backups-offload exports and imports station options with the
-// configuration; include track_stats, track_stats_strip,
-// track_stats_min_seconds and track_stats_ignore there (title_ignore and
-// title_order belong to the title options). The day cache is derived data and needs no backup.
+// The configuration export and import carry track_stats, track_stats_strip,
+// track_stats_min_seconds and track_stats_ignore under station_options
+// (title_ignore and title_order belong to the title options in the stations
+// array). The day cache is derived data and needs no backup.
 type trackStatsOptions struct {
 	Enabled         bool     `json:"enabled"`
 	StripQualifiers bool     `json:"strip_qualifiers"`

@@ -644,6 +644,9 @@ func (s *Server) opRangeOffload(ctx context.Context, op *manageOp) error {
 	op.Progress.Protected, op.Progress.Partial, op.Progress.Missing = plan.Protected, plan.Partial, plan.Missing
 	if op.Phase == "queue" {
 		queued := 0
+		if _, err := s.queueTitleLogOffload(ctx, op.StationID, start, end); err != nil {
+			return err
+		}
 		for _, cand := range plan.Candidates {
 			if queued >= 50 || ctx.Err() != nil {
 				break

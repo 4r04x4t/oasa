@@ -135,7 +135,7 @@ func (s *Server) dayInfoFor(ctx context.Context, station int64, day string, expl
 	info := dayInfo{station: name, about: about, day: day, start: start, tracks: tracks, notesName: item + "-notes.txt",
 		zone: zone, loc: loc, location: location, programmes: programmes, transcript: transcript, summary: summary}.withParts(parts)
 	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT filename FROM go_daily_archive_files WHERE station_id=? AND day=?
-		AND kind IN ('transcript','subtitles') AND status NOT IN ('superseded') ORDER BY filename`, station, day)
+		AND kind IN ('transcript','subtitles','summary','translation') AND status NOT IN ('superseded') ORDER BY filename`, station, day)
 	if err != nil {
 		return dayInfo{}, err
 	}
@@ -786,6 +786,9 @@ func (s *Server) scanLateTranscripts(ctx context.Context, rule dailyRule, day st
 		if _, err := s.writeTextRevision(ctx, rule.StationID, day, "subtitles", "day", name, []byte(strings.Join(cues[l.File], "\n"))); err != nil {
 			return err
 		}
+	}
+	if err := s.writeDayLLMFiles(ctx, rule.StationID, info.station, day, item, start); err != nil {
+		return err
 	}
 	_, err = s.reviseNotes(ctx, rule.StationID, day)
 	return err

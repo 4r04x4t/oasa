@@ -127,7 +127,7 @@ func (s *Server) runIndexes(ctx context.Context, now time.Time) error {
 			return nil
 		}
 		rule, hasRule := byStation[id]
-		idx, err := buildStationIndex(ctx, s.DB, id)
+		idx, err := s.buildIndexWithSummaries(ctx, id)
 		if err != nil {
 			return err
 		}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/observer"
 	"onlineaudiostreamarchiver/internal/settings"
 )
 
@@ -32,6 +33,11 @@ type ConfigDocument struct {
 	ContainsSecrets bool              `json:"contains_secrets"`
 	Settings        map[string]string `json:"settings"`
 	Stations        []StationSpec     `json:"stations"`
+	// ObservedServers are the observed Icecast and SHOUTcast servers in
+	// OASA_SERVERS form; StationOptions are, per station slug, the options
+	// OASA_STATIONS does not carry (see config_options.go).
+	ObservedServers []observer.ServerSpec         `json:"observed_servers,omitempty"`
+	StationOptions  map[string]StationOptionsSpec `json:"station_options,omitempty"`
 }
 
 // ExportConfig builds the configuration document of db.
@@ -82,8 +88,10 @@ func ExportConfig(ctx context.Context, db rowQuerier, includeSecrets bool, now t
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return doc, err
 	}
+	ids := map[string]int64{}
 	for _, r := range list {
 		spec := r.spec
+		ids[spec.Slug] = r.id
 		if spec.Parent == "" {
 			spec.StreamLabel = ""
 		}
@@ -106,6 +114,9 @@ func ExportConfig(ctx context.Context, db rowQuerier, includeSecrets bool, now t
 			return doc, err
 		}
 		doc.Stations = append(doc.Stations, spec)
+	}
+	if err := exportConfigExtras(ctx, db, &doc, ids); err != nil {
+		return doc, err
 	}
 	return doc, nil
 }
@@ -177,6 +188,8 @@ type ConfigDiff struct {
 	Settings []ConfigChange `json:"settings"`
 	Stations []ConfigChange `json:"stations"`
 	Rules    []ConfigChange `json:"rules"`
+	Servers  []ConfigChange `json:"servers"`
+	Options  []ConfigChange `json:"options"`
 	Applied  bool           `json:"applied"`
 }
 
@@ -213,6 +226,9 @@ func ParseConfig(raw []byte) (ConfigDocument, error) {
 		return doc, err
 	}
 	doc.Stations = specs
+	if err := validateConfigExtras(&doc); err != nil {
+		return doc, err
+	}
 	return doc, nil
 }
 
@@ -249,7 +265,8 @@ func specFields(a, b StationSpec) []string {
 // changed. Nothing is deleted.
 func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bool, env func(string) string,
 	validate func(get func(string) string) error, now time.Time) (ConfigDiff, error) {
-	diff := ConfigDiff{Settings: []ConfigChange{}, Stations: []ConfigChange{}, Rules: []ConfigChange{}}
+	diff := ConfigDiff{Settings: []ConfigChange{}, Stations: []ConfigChange{}, Rules: []ConfigChange{},
+		Servers: []ConfigChange{}, Options: []ConfigChange{}}
 	saved, err := storedSettings(ctx, db)
 	if err != nil {
 		return diff, err
@@ -315,6 +332,16 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 			}
 		}
 	}
+	known := map[string]bool{}
+	for slug := range existing {
+		known[slug] = true
+	}
+	for _, spec := range doc.Stations {
+		known[spec.Slug] = true
+	}
+	if err := diffConfigExtras(ctx, db, doc, current, known, &diff); err != nil {
+		return diff, err
+	}
 	if dryRun {
 		return diff, nil
 	}
@@ -336,6 +363,9 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 		}
 	}
 	if err := syncStations(ctx, db, doc.Stations, now, false); err != nil {
+		return diff, err
+	}
+	if err := applyConfigExtras(ctx, db, doc, now); err != nil {
 		return diff, err
 	}
 	diff.Applied = true
@@ -419,8 +449,8 @@ func (s *Server) importConfig(w http.ResponseWriter, r *http.Request, user User)
 		if len(diff.Settings) > 0 {
 			s.settingsChanged.Store(true)
 		}
-		log.Printf("configuration imported by user %d: %d settings, %d stations, %d rules", user.ID,
-			len(diff.Settings), len(diff.Stations), len(diff.Rules))
+		log.Printf("configuration imported by user %d: %d settings, %d stations, %d rules, %d servers, %d options", user.ID,
+			len(diff.Settings), len(diff.Stations), len(diff.Rules), len(diff.Servers), len(diff.Options))
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"diff": diff, "restart_required": diff.Applied && len(diff.Settings) > 0,
 		"contains_secrets": doc.ContainsSecrets})

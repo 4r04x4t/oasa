@@ -183,22 +183,10 @@ func (s *Server) saveAutoRule(w http.ResponseWriter, r *http.Request) {
 		}
 		start, end = localMinute(start, loc, now, true), localMinute(end, loc, now, true)
 	}
-	titleJSON, _ := json.Marshal(titles)
-	categoryJSON, _ := json.Marshal(categories)
-	enabled := 0
-	if request.Enabled {
-		enabled = 1
-	}
 	// Turning automatic transcription on starts at the current time:
 	// earlier recordings are not transcribed automatically.
-	_, err := s.DB.ExecContext(r.Context(), `INSERT INTO go_transcribe_auto(station_id,enabled,mode,titles,categories,window_start,
-		window_end,language,planned_until,last_error,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'',?)
-		ON CONFLICT(station_id) DO UPDATE SET enabled=excluded.enabled,mode=excluded.mode,titles=excluded.titles,
-		categories=excluded.categories,window_start=excluded.window_start,window_end=excluded.window_end,language=excluded.language,
-		planned_until=CASE WHEN go_transcribe_auto.enabled=1 AND excluded.enabled=1 THEN go_transcribe_auto.planned_until
-			ELSE excluded.planned_until END,
-		last_error='',updated_at=excluded.updated_at`, request.StationID, enabled, request.Mode, string(titleJSON), string(categoryJSON),
-		start, end, request.Language, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	err := upsertAutoRule(r.Context(), s.DB, request.StationID, request.Enabled, request.Mode, titles, categories, start, end,
+		request.Language, now)
 	if err != nil {
 		log.Printf("automatic transcription settings: %v", err)
 		failure(w, http.StatusInternalServerError, "The settings cannot be saved")
