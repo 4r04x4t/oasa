@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -46,11 +48,14 @@ type config struct {
 	language                                                                                 string
 	encoderEffort                                                                            string
 	dailyGrace                                                                               time.Duration
-	limits                                                                                   recorder.Limits
-	telegramMode, telegramWebhookURL                                                         string
-	telegramDownloads                                                                        string
-	telegramFileLimit, telegramDailyFiles                                                    int64
-	stations                                                                                 []server.StationSpec
+	// Archive.org updates of uploaded days and upload pacing.
+	archiveUpdateDays, archiveMetadataLimit, archiveDailyFileCap int
+	hourGrace, archiveMinInterval, archiveItemSpacing            time.Duration
+	limits                                                       recorder.Limits
+	telegramMode, telegramWebhookURL                             string
+	telegramDownloads                                            string
+	telegramFileLimit, telegramDailyFiles                        int64
+	stations                                                     []server.StationSpec
 	// scraperUserAgent is OASA_SCRAPER_USER_AGENT; "" means the built-in
 	// names.
 	scraperUserAgent string
@@ -171,6 +176,42 @@ func settingsFrom(get func(string) string) (config, error) {
 	if value := get("OASA_ARCHIVE_DAILY_GRACE"); value != "" {
 		if c.dailyGrace, err = time.ParseDuration(value); err != nil || c.dailyGrace < 0 || c.dailyGrace > 48*time.Hour {
 			return c, errors.New("OASA_ARCHIVE_DAILY_GRACE must be a duration between 0s and 48h, e.g. 2h")
+		}
+	}
+	c.archiveUpdateDays, c.archiveMetadataLimit, c.archiveDailyFileCap = 14, 50, 1000
+	for _, n := range []struct {
+		key     string
+		target  *int
+		maximum int
+	}{{"OASA_ARCHIVE_UPDATE_DAYS", &c.archiveUpdateDays, 365}, {"OASA_ARCHIVE_METADATA_LIMIT", &c.archiveMetadataLimit, 1000},
+		{"OASA_ARCHIVE_DAILY_FILE_CAP", &c.archiveDailyFileCap, 4500}} {
+		if value := get(n.key); value != "" {
+			number, err := strconv.Atoi(value)
+			if err != nil || number < 0 || number > n.maximum || n.key == "OASA_ARCHIVE_DAILY_FILE_CAP" && number < 1 {
+				minimum := 0
+				if n.key == "OASA_ARCHIVE_DAILY_FILE_CAP" {
+					minimum = 1
+				}
+				return c, fmt.Errorf("%s must be a whole number from %d to %d", n.key, minimum, n.maximum)
+			}
+			*n.target = number
+		}
+	}
+	c.hourGrace, c.archiveMinInterval, c.archiveItemSpacing = 15*time.Minute, 30*time.Second, 2*time.Minute
+	for _, d := range []struct {
+		key, example string
+		target       *time.Duration
+		maximum      time.Duration
+		limit        string
+	}{{"OASA_ARCHIVE_HOUR_GRACE", "15m", &c.hourGrace, 6 * time.Hour, "6h"},
+		{"OASA_ARCHIVE_MIN_INTERVAL", "30s", &c.archiveMinInterval, time.Hour, "1h"},
+		{"OASA_ARCHIVE_ITEM_SPACING", "2m", &c.archiveItemSpacing, 6 * time.Hour, "6h"}} {
+		if value := get(d.key); value != "" {
+			parsed, err := time.ParseDuration(value)
+			if err != nil || parsed < 0 || parsed > d.maximum {
+				return c, fmt.Errorf("%s must be a duration between 0s and %s, e.g. %s", d.key, d.limit, d.example)
+			}
+			*d.target = parsed
 		}
 	}
 	if c.streamFinder, err = envBool(get, "OASA_STREAM_FINDER", true); err != nil {
@@ -566,6 +607,8 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		app.DeclaredSlugs[spec.Slug] = true
 	}
 	app.DailyGrace = cfg.dailyGrace
+	app.ArchiveUpdates = server.ArchiveUpdatePolicy{Days: cfg.archiveUpdateDays, MetadataPerDay: cfg.archiveMetadataLimit, HourGrace: cfg.hourGrace}
+	app.ArchivePacing = server.ArchivePacing{MinInterval: cfg.archiveMinInterval, ItemSpacing: cfg.archiveItemSpacing, DailyFileCap: cfg.archiveDailyFileCap}
 	app.MinFree, app.RetentionDelete = cfg.minFree, cfg.retentionDelete
 	if cfg.streamFinder {
 		fetcher := streamfind.NewFetcher(cfg.streamFinderPrivate)
@@ -593,6 +636,10 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		if err != nil {
 			return err
 		}
+		// Only a fingerprint of the access key is kept, to end an
+		// authentication pause when the keys change.
+		sum := sha256.Sum256([]byte(cfg.archiveAccess))
+		app.ArchiveKeyFingerprint = hex.EncodeToString(sum[:8])
 	}
 	app.Destinations = make(map[string]server.Destination, len(cfg.destinations))
 	destinationNames := make(map[string]bool, len(cfg.destinations))

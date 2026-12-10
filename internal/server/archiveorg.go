@@ -64,6 +64,12 @@ func (s *Server) publishExport(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "The export format is not supported")
 		return
 	}
+	var station int64
+	var startText, endText string
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT COALESCE(station_id,0),start_time,end_time FROM export_jobs WHERE id=?`, exportID).
+		Scan(&station, &startText, &endText); err == nil && s.refuseArchivedRange(w, r, station, startText, endText) {
+		return
+	}
 	id, err := randomID(18)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The upload cannot be started")
@@ -121,6 +127,12 @@ func (s *Server) publishSegment(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "The segment format is not supported")
 		return
 	}
+	var station int64
+	var startText, endText string
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT station_id,start_time,COALESCE(end_time,'') FROM segments WHERE id=?`, id).
+		Scan(&station, &startText, &endText); err == nil && s.refuseArchivedRange(w, r, station, startText, endText) {
+		return
+	}
 	jobID, err := randomID(18)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The upload cannot be started")
@@ -174,130 +186,7 @@ func (s *Server) archiveJobs(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The upload queue cannot be read")
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"configured": s.Archive != nil, "jobs": jobs})
-}
-
-// RunArchiveUploads must run once on the durable worker, independently of capture.
-// Interrupted uploads are uncertain and are never blindly replayed.
-func (s *Server) RunArchiveUploads(ctx context.Context) error {
-	if s.Archive == nil {
-		return errors.New("Archive.org is not configured")
-	}
-	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files"} {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',
-			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-			return err
-		}
-	}
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		if err := s.processArchiveUpload(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("Archive.org queue: %v", err)
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-	}
-}
-
-func (s *Server) processArchiveUpload(ctx context.Context) error {
-	if s.Archive == nil {
-		return errors.New("Archive.org is not configured")
-	}
-	var id, sourceID, item, name, title, description, path, sourceStatus, kind string
-	var attestedSize, attestedModified int64
-	// path and the attested values are read here to keep the query; the
-	// checks themselves are in resolveUploadSource.
-	err := s.DB.QueryRowContext(ctx, `SELECT kind,id,source_id,item_id,filename,title,description,path,source_status,attested_size,attested_modified FROM (
-		SELECT 'export' AS kind,j.id,j.export_id AS source_id,j.item_id,j.filename,j.title,j.description,
-			COALESCE(e.output_path,'') AS path,e.status AS source_status,0 AS attested_size,0 AS attested_modified,j.created_at
-			FROM go_archive_jobs j JOIN export_jobs e ON e.id=j.export_id WHERE j.status='pending'
-		UNION ALL
-		SELECT 'segment',j.id,CAST(j.segment_id AS TEXT),j.item_id,j.filename,j.title,j.description,
-			s.filepath,s.status,f.size_bytes,f.mtime_ns,j.created_at FROM go_archive_segment_jobs j
-			JOIN segments s ON s.id=j.segment_id JOIN go_finalized_segments f ON f.segment_id=s.id WHERE j.status='pending'
-		UNION ALL
-		SELECT 'daily',f.id,f.id,f.item_id,f.filename,f.title,f.description,f.path,'completed',f.size_bytes,0,f.created_at
-			FROM go_daily_archive_files f WHERE f.status='pending'
-		) ORDER BY created_at,id LIMIT 1`).
-		Scan(&kind, &id, &sourceID, &item, &name, &title, &description, &path, &sourceStatus, &attestedSize, &attestedModified)
-	if errors.Is(err, sql.ErrNoRows) {
-		if err := s.verifyArchiveUpload(ctx, "go_archive_jobs"); err != nil {
-			return err
-		}
-		if err := s.verifyArchiveUpload(ctx, "go_archive_segment_jobs"); err != nil {
-			return err
-		}
-		return s.verifyArchiveUpload(ctx, "go_daily_archive_files")
-	}
-	if err != nil {
-		return err
-	}
-	table := map[string]string{"export": "go_archive_jobs", "segment": "go_archive_segment_jobs", "daily": "go_daily_archive_files"}[kind]
-	if sourceStatus != "completed" {
-		return s.archiveJobStatus(ctx, table, id, "failed", "The local audio is no longer complete")
-	}
-	src, message, err := s.resolveUploadSource(ctx, kind, sourceID)
-	if err != nil {
-		return err
-	}
-	if message != "" {
-		return s.archiveJobStatus(ctx, table, id, "failed", message)
-	}
-	path, before, checksum, size := src.Path, src.Before, src.MD5, src.Size
-	metadata := internetarchive.Metadata{Title: title, Description: description}
-	if kind == "daily" {
-		var day, station string
-		if err := s.DB.QueryRowContext(ctx, `SELECT f.day,s.name FROM go_daily_archive_files f
-			JOIN stations s ON s.id=f.station_id WHERE f.id=?`, id).Scan(&day, &station); err != nil {
-			return err
-		}
-		metadata = dailyUploadMetadata(title, description, day, station)
-	}
-	// Where the station broadcasts from (coverage and station-* fields);
-	// nothing is added when no location is set.
-	stationQuery := map[string]string{
-		"daily":   `SELECT station_id FROM go_daily_archive_files WHERE id=?`,
-		"export":  `SELECT COALESCE(station_id,0) FROM export_jobs WHERE id=?`,
-		"segment": `SELECT station_id FROM segments WHERE id=?`,
-	}[kind]
-	stationKey := sourceID
-	if kind == "daily" {
-		stationKey = id
-	}
-	var stationID int64
-	if err := s.DB.QueryRowContext(ctx, stationQuery, stationKey).Scan(&stationID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if stationID > 0 {
-		location, err := loadStationLocation(ctx, s.DB, stationID)
-		if err != nil {
-			return err
-		}
-		metadata.Extra = location.archiveMetadata()
-	}
-	result, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uploading',md5=?,size_bytes=?,error='',updated_at=?
-		WHERE id=? AND status='pending'`, checksum, size, time.Now().UTC().Format(time.RFC3339Nano), id)
-	if err != nil {
-		return err
-	}
-	if n, err := result.RowsAffected(); err != nil || n != 1 {
-		return err
-	}
-	uploadCtx, cancel := context.WithTimeout(ctx, 6*time.Hour)
-	defer cancel()
-	err = s.Archive.Upload(uploadCtx, item, name, path, metadata)
-	after, statErr := os.Stat(path)
-	if err != nil || statErr != nil || !os.SameFile(before, after) || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
-		if err != nil {
-			log.Printf("Archive.org job %s upload: %v", id, err)
-		}
-		return s.archiveJobStatus(context.Background(), table, id, "uncertain", "The upload state is uncertain; waiting for verification")
-	}
-	return s.archiveJobStatus(context.Background(), table, id, "staged", "Processing and verification are in progress")
+	jsonResponse(w, http.StatusOK, map[string]any{"configured": s.Archive != nil, "jobs": jobs, "queue": s.archiveQueueState(r.Context())})
 }
 
 // uploadSource is a checked local file to upload, with its fingerprint.
@@ -400,38 +289,56 @@ func uploadFingerprint(ctx context.Context, path string) (string, string, int64,
 	return hex.EncodeToString(digest.Sum(nil)), hex.EncodeToString(strong.Sum(nil)), size, nil
 }
 
-func (s *Server) verifyArchiveUpload(ctx context.Context, table string) error {
-	var id, item, name, checksum string
-	var size int64
-	cutoff := time.Now().UTC().Add(-30 * time.Second).Format(time.RFC3339Nano)
-	err := s.DB.QueryRowContext(ctx, `SELECT id,item_id,filename,md5,size_bytes FROM `+table+`
-		WHERE status IN ('staged','uncertain') AND md5!='' AND updated_at<=?
-		ORDER BY updated_at,id LIMIT 1`, cutoff).Scan(&id, &item, &name, &checksum, &size)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	verified, err := s.Archive.Verify(ctx, item, name, checksum, size)
-	if err != nil {
-		log.Printf("Archive.org job %s verification: %v", id, err)
-		_, updateErr := s.DB.ExecContext(ctx, "UPDATE "+table+" SET error=?,updated_at=? WHERE id=?",
-			"Archive.org verification failed; retrying", time.Now().UTC().Format(time.RFC3339Nano), id)
-		return updateErr
-	}
-	if verified {
-		return s.archiveJobStatus(ctx, table, id, "verified", "")
-	}
-	_, err = s.DB.ExecContext(ctx, "UPDATE "+table+" SET updated_at=? WHERE id=?", time.Now().UTC().Format(time.RFC3339Nano), id)
-	return err
-}
-
 func (s *Server) archiveJobStatus(ctx context.Context, table, id, status, message string) error {
 	_, err := s.DB.ExecContext(ctx, "UPDATE "+table+" SET status=?,error=?,updated_at=? WHERE id=?",
-		status, message, time.Now().UTC().Format(time.RFC3339Nano), id)
+		status, message, s.clock().Format(time.RFC3339Nano), id)
 	if err != nil {
 		return fmt.Errorf("save Archive.org job status: %w", err)
 	}
 	return nil
+}
+
+// refuseArchivedRange answers 409 when the range is already inside a day
+// part this database verified on Archive.org: such audio is never queued
+// again (local check, no network).
+func (s *Server) refuseArchivedRange(w http.ResponseWriter, r *http.Request, station int64, startText, endText string) bool {
+	start, okStart := parseStoredTime(startText)
+	end, okEnd := parseStoredTime(endText)
+	if station <= 0 || !okStart || !okEnd || !end.After(start) {
+		return false
+	}
+	item, where, ok := s.localArchiveCover(r.Context(), station, start, end)
+	if !ok {
+		return false
+	}
+	jsonResponse(w, http.StatusConflict, map[string]string{"detail": "This audio is already on Archive.org", "item_id": item, "position": where,
+		"url": "https://archive.org/details/" + item})
+	return true
+}
+
+// localArchiveCover finds a verified uploaded part that recorded the whole
+// range without a gap, and returns its item and the file position.
+func (s *Server) localArchiveCover(ctx context.Context, station int64, start, end time.Time) (string, string, bool) {
+	for day := utcMidnight(start); day.Before(end); day = day.AddDate(0, 0, 1) {
+		var item string
+		if err := s.DB.QueryRowContext(ctx, `SELECT item_id FROM go_daily_archive_days WHERE station_id=? AND day=? AND item_id!=''
+			AND status IN ('verified','updating','hourly','uploading')`, station, day.Format(dayLayout)).Scan(&item); err != nil {
+			continue
+		}
+		parts, err := loadParts(ctx, s.DB, station, day.Format(dayLayout))
+		if err != nil {
+			continue
+		}
+		last := end.Add(-time.Millisecond)
+		for _, p := range parts {
+			if p.Status != "verified" {
+				continue
+			}
+			from, to := p.Layout.offset(start), p.Layout.offset(last)
+			if from >= 0 && to >= 0 && (to-from)-last.Sub(start) < 100*time.Millisecond && last.Sub(start)-(to-from) < 100*time.Millisecond {
+				return item, p.Layout.File + " " + clock(from), true
+			}
+		}
+	}
+	return "", "", false
 }

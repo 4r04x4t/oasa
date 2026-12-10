@@ -859,6 +859,14 @@ async function loadDaily() {
     ? "A day is archived {hours} hours after it ends (UTC). Archive.org uploads are available."
     : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured, so days are kept locally only.", { hours: data.grace_hours });
   $("daily-upload").disabled = !data.archive_configured;
+  const extras = [];
+  if (data.metadata_limit > 0) extras.push(t("Archive.org description updates in the last 24 hours: {count} of {limit}.", { count: data.metadata_writes_24h, limit: data.metadata_limit }));
+  if (data.archive_configured && !data.update_days) extras.push(t("Automatic updates of uploaded days are off (settings)."));
+  const queue = data.archive_queue || {};
+  if (queue.reason === "paused_auth") extras.push(t("The Archive.org queue is paused because the keys were rejected."));
+  else if (queue.reason && queue.reason !== "idle" && queue.next_allowed_at) extras.push(t("Next Archive.org upload: {time} ({reason}).", { time: new Date(queue.next_allowed_at).toLocaleString(), reason: t(queueReasons[queue.reason] || queue.reason) }));
+  if (queue.skipped_duplicates) extras.push(t("Skipped because already on Archive.org: {count} files ({size}).", { count: queue.skipped_duplicates, size: formatBytes(queue.bytes_saved) }));
+  if (extras.length) $("daily-state").textContent += " " + extras.join(" ");
   renderDailyDestinations(data.destinations || []);
   updateOptions($("daily-station"), Array.from($("station-select").options).map((option) => [option.value, option.textContent]));
   if (!$("daily-form").contains(document.activeElement)) fillDailyForm();
@@ -870,22 +878,61 @@ async function loadDaily() {
     cell(row, day.day);
     cell(row, day.station);
     const recorded = new Date(day.recorded_seconds * 1000).toISOString().slice(11, 19);
-    cell(row, day.gap_count ? t("{recorded}, {gaps} gaps", { recorded, gaps: day.gap_count }) : recorded);
-    cell(row, day.error ? `${t(day.status)}: ${t(day.error)}` : t(day.status));
+    if (day.status === "hourly") {
+      const done = (day.parts || []).filter((part) => part.part.startsWith("h") && ["verified", "empty"].includes(part.status)).length;
+      cell(row, t("{done} of 24 hours uploaded", { done }));
+    } else {
+      cell(row, day.gap_count ? t("{recorded}, {gaps} gaps", { recorded, gaps: day.gap_count }) : recorded);
+    }
+    let status = day.error ? `${t(day.status)}: ${t(day.error)}` : t(day.status);
+    if (day.update_error) status += ` – ${t(day.update_error)}`;
+    cell(row, status);
+    const metadata = day.metadata;
+    let described = "—";
+    if (metadata) {
+      described = t(metadataLabels[metadata.status] || metadata.status);
+      if (metadata.error) described += `: ${t(metadata.error)}`;
+    }
+    cell(row, described).className = "muted";
     const actions = cell(row, "");
     for (const file of day.files) {
+      if (file.status === "superseded") continue;
+      if (file.status === "skipped_duplicate" && file.duplicate_of) {
+        const line = document.createElement("small");
+        const existing = document.createElement("a");
+        existing.href = `https://archive.org/details/${encodeURIComponent(file.duplicate_of)}`;
+        existing.target = "_blank";
+        existing.rel = "noopener noreferrer";
+        existing.textContent = file.duplicate_of;
+        line.append(`${dailyFileLabel(file)}: ${t("already on Archive.org:")} `, existing);
+        actions.append(line, " ");
+        continue;
+      }
+      if (file.status === "conflict" && currentUser && currentUser.role === "admin") {
+        const line = document.createElement("small");
+        line.textContent = `${dailyFileLabel(file)}: ${t(file.error)} `;
+        line.append(button(t("Upload as revision"), async () => {
+          await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/resolve`, "POST", { action: "revision" });
+          await loadDaily();
+        }), " ", button(t("Skip"), async () => {
+          await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/resolve`, "POST", { action: "skip" });
+          await loadDaily();
+        }));
+        actions.append(line, " ");
+        continue;
+      }
       if (file.status === "removed") {
         for (const copy of file.copies || []) {
           const line = document.createElement("small");
           line.className = "copy-line";
-          line.textContent = `${file.kind === "audio" ? t("Audio") : t("Notes")} – ${copy.destination === "ftp" ? "FTP" : "S3"}: ${t(copy.status)}`;
+          line.textContent = `${dailyFileLabel(file)} – ${copy.destination === "ftp" ? "FTP" : "S3"}: ${t(copy.status)}`;
           actions.append(line, " ");
         }
         continue;
       }
       const link = document.createElement("a");
       link.href = `/api/daily-archive/files/${encodeURIComponent(file.id)}/download`;
-      link.textContent = file.kind === "audio" ? t("Audio") : t("Notes");
+      link.textContent = dailyFileLabel(file);
       actions.append(link, " ");
       for (const copy of file.copies || []) {
         const line = document.createElement("small");
@@ -908,7 +955,7 @@ async function loadDaily() {
         }), " ");
       }
     }
-    if (day.item_id && day.status === "verified") {
+    if (day.item_id && ["verified", "updating"].includes(day.status)) {
       const link = document.createElement("a");
       link.href = `https://archive.org/details/${encodeURIComponent(day.item_id)}`;
       link.target = "_blank";
@@ -916,13 +963,25 @@ async function loadDaily() {
       link.textContent = "Archive.org";
       actions.append(link, " ");
     }
-    if (["failed", "empty", "skipped"].includes(day.status)) {
+    const retryable = ["failed", "empty", "skipped"].includes(day.status) ||
+      (["verified", "updating", "hourly"].includes(day.status) && (day.files.some((file) => file.status === "failed") ||
+        (day.parts || []).some((part) => part.status === "failed") || (metadata && metadata.status === "failed")));
+    if (currentUser && currentUser.role === "admin" && day.item_id && ["verified", "updating"].includes(day.status)) {
+      actions.append(button(t("Refresh"), async () => {
+        try {
+          await request(`/api/daily-archive/days/${day.station_id}/${day.day}/refresh`, "POST", {});
+          notice(t("Update queued."));
+          await loadDaily();
+        } catch (err) { notice(err.message); }
+      }), " ");
+    }
+    if (retryable) {
       actions.append(button(t("Retry"), async () => {
         await request(`/api/daily-archive/days/${day.station_id}/${day.day}/retry`, "POST", {});
         await loadDaily();
       }));
     }
-    if (["pending", "failed"].includes(day.status)) {
+    if (["pending", "failed", "hourly"].includes(day.status)) {
       actions.append(button(t("Skip"), async () => {
         await request(`/api/daily-archive/days/${day.station_id}/${day.day}/skip`, "POST", {});
         await loadDaily();
@@ -942,6 +1001,11 @@ function fillDailyForm() {
   $("daily-prefix").value = rule ? rule.item_prefix : "";
   $("daily-delete").checked = rule ? rule.delete_after_verify : false;
   $("daily-delete-recordings").checked = rule ? rule.delete_recordings : false;
+  $("daily-period").value = rule && rule.period ? rule.period : "day";
+  $("daily-update-metadata").checked = rule ? rule.update_metadata : true;
+  $("daily-late-transcripts").checked = rule ? rule.late_transcripts : false;
+  $("daily-late-audio").checked = rule ? rule.late_audio : false;
+  $("daily-skip-partial").checked = rule ? rule.skip_partial : false;
   $("daily-rights").checked = false;
   $("daily-password").value = "";
   for (const box of $("daily-destinations").querySelectorAll("input[type=checkbox]")) {
@@ -963,7 +1027,8 @@ function updateDailyFields() {
   $("daily-after-fields").hidden = !copies;
   const rule = dailyRules.find((item) => item.station_id === Number($("daily-station").value));
   const newly = copies && (($("daily-delete").checked && !(rule && rule.delete_after_verify)) ||
-    ($("daily-delete-recordings").checked && !(rule && rule.delete_recordings)));
+    ($("daily-delete-recordings").checked && !(rule && rule.delete_recordings)) ||
+    ($("daily-delete-recordings").checked && $("daily-upload").checked && $("daily-period").value === "hour" && rule && rule.period !== "hour"));
   $("daily-password-field").hidden = !newly;
 }
 
@@ -997,7 +1062,21 @@ function renderDailyDestinations(destinations) {
 }
 
 $("daily-station").addEventListener("change", fillDailyForm);
-for (const id of ["daily-upload", "daily-delete", "daily-delete-recordings"]) $(id).addEventListener("change", updateDailyFields);
+for (const id of ["daily-upload", "daily-delete", "daily-delete-recordings", "daily-period"]) $(id).addEventListener("change", updateDailyFields);
+
+// The shown states of a day's Archive.org description and of the upload
+// queue.
+const metadataLabels = { init: "checking", current: "up to date", pending: "update waiting", writing: "updating",
+  failed: "update failed", held: "not updated automatically" };
+const queueReasons = { min_interval: "minimum interval", item_spacing: "spacing per item", slowdown_backoff: "Archive.org asked to slow down",
+  over_limit: "Archive.org is busy", daily_cap: "daily file limit reached", paused_auth: "keys rejected", rate_limited: "waiting to retry", idle: "idle" };
+
+// dailyFileLabel names a day file by kind and part.
+function dailyFileLabel(file) {
+  if (file.kind === "audio" && /^h\d\d$/.test(file.part || "")) return t("Hour {hour}", { hour: file.part.slice(1) });
+  if (file.kind === "audio" && /^late\d\d$/.test(file.part || "")) return t("Later addition {n}", { n: Number(file.part.slice(4)) });
+  return t({ audio: "Audio", notes: "Notes", transcript: "Transcript", subtitles: "Subtitles" }[file.kind] || "Notes");
+}
 $("daily-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
@@ -1005,11 +1084,22 @@ $("daily-form").addEventListener("submit", async (event) => {
     const destinations = selectedDailyDestinations();
     const copies = upload || destinations.length > 0;
     if (upload && !confirm(t("Every archived day of this station will be uploaded to Archive.org and become public. Continue?"))) return;
+    const rule = dailyRules.find((item) => item.station_id === Number($("daily-station").value));
+    const period = upload ? $("daily-period").value : "day";
+    if (period === "hour" && !(rule && rule.period === "hour") &&
+      !confirm(t("Every finished hour of this station will be uploaded to Archive.org and become public. Continue?"))) return;
+    const lateTranscripts = upload && $("daily-late-transcripts").checked;
+    const lateAudio = upload && $("daily-late-audio").checked;
+    if ((lateTranscripts && !(rule && rule.late_transcripts) || lateAudio && !(rule && rule.late_audio)) &&
+      !confirm(t("Transcripts and recovered audio will be added to this station's public Archive.org items. Continue?"))) return;
     await request("/api/daily-archive/rules", "POST", {
       station_id: Number($("daily-station").value), enabled: $("daily-enabled").checked, upload,
       item_prefix: $("daily-prefix").value, format: $("daily-format").value, first_day: $("daily-first").value,
       delete_after_verify: copies && $("daily-delete").checked, delete_recordings: copies && $("daily-delete-recordings").checked,
-      rights_confirmed: upload && $("daily-rights").checked, destinations, password: $("daily-password").value
+      rights_confirmed: upload && $("daily-rights").checked, destinations,
+      password: $("daily-password-field").hidden ? "" : $("daily-password").value,
+      period, update_metadata: upload && $("daily-update-metadata").checked, late_transcripts: lateTranscripts, late_audio: lateAudio,
+      skip_partial: upload && $("daily-skip-partial").checked
     });
     $("daily-password").value = "";
     notice(t("Daily archive settings saved."));

@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Daily archive: uploaded days can keep their Archive.org title and
+  description up to date (new titles, transcripts, station name), detected
+  by hash and rate limited (`OASA_ARCHIVE_METADATA_LIMIT`,
+  `OASA_ARCHIVE_UPDATE_DAYS`), with a Refresh action and the `/refresh` bot
+  command.
+- Daily archive: later additions to the day item: transcripts finished later
+  (text and subtitles) and audio recovered after the upload as extra files,
+  through the same upload verification.
+- Daily archive: optional hourly uploads (`period: hour`,
+  `OASA_ARCHIVE_HOUR_GRACE`); each finished hour goes into the day item, notes
+  and the final description at day end; per-part delete-after-verify.
+- Archive.org pacing: one queue for every upload with `check_limit` before
+  each PUT, backoff on 503 SlowDown and 429, a pause on rejected keys, a
+  minimum interval, spacing per item and a daily file cap
+  (`OASA_ARCHIVE_MIN_INTERVAL`, `OASA_ARCHIVE_ITEM_SPACING`,
+  `OASA_ARCHIVE_DAILY_FILE_CAP`), one derive per item, a size hint and a
+  User-Agent; the queue state shows the next allowed time and the reason.
+- Archive.org duplicates: files already on Archive.org with the same MD5 are
+  adopted without uploading, a different file under the same name is never
+  overwritten (conflict, upload as revision or skip), foreign items are not
+  written to, days already uploaded elsewhere from the same stream are
+  skipped (`oasa-*` metadata and a best-effort search; `skip_partial`), and
+  clips inside a verified day are refused locally.
+- Telegram: `/day ID DATE` also shows hourly progress, files by their latest
+  revision and the Archive.org description state.
+
 - Programme guide (EPG): per-station sources from station web pages
   (schema.org JSON-LD, simple regular-expression extraction rules with a
   `{date}` address template), iCalendar feeds (with DAILY/WEEKLY recurrence
@@ -356,6 +382,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Turning on deletion options of a daily archive rule, or switching it to
+  hourly uploads while recordings are deleted, needs the current password.
+- Retrying a day no longer uploads already verified files again.
+- Archive.org: a 503 or 429 answer no longer makes an upload "uncertain"; it
+  waits and is tried again with a growing interval. Verification of staged
+  files backs off from 1 minute to hourly and gives up after 24 hours.
+  Uploads to an existing item no longer resend the item metadata headers.
+
 - Daily archive deletion options (day files, recordings) also work with
   private destinations and wait until every selected destination has
   verified its copy; turning a deletion option on now needs the current
@@ -447,6 +481,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   existing rules keep working with no destinations). An older binary ignores
   both: it neither uploads nor deletes copies, and a day waiting for a copy
   is not finished there; the newer version continues the queue.
+  Archive.org updates add the tables `go_daily_archive_parts`,
+  `go_daily_archive_metadata`, `go_archive_metadata_writes`,
+  `go_archive_puts` and `go_archive_queue_state`, the rule columns `period`,
+  `update_metadata`, `late_transcripts`, `late_audio` and `skip_partial`,
+  the day columns `late_until`, `update_error` and `overlaps`, the daily
+  file columns `part`, `revision`, `metadata_sha256`, `duplicate_of`,
+  `duplicate_md5`, `derive`, `attempts`, `next_attempt_at`, `next_check_at`
+  and `staged_at`, and `attempts`, `next_attempt_at`, `next_check_at`,
+  `staged_at` and `duplicate_of` on `go_archive_jobs` and
+  `go_archive_segment_jobs` (all added at startup with defaults that keep
+  existing rules publishing nothing new). Daily file rows that share a name
+  are numbered as revisions 1, 2, … once, and a unique index on
+  (station, day, filename, revision) is created; no row is deleted. An older
+  binary ignores the new tables and columns, but it re-uploads every
+  revision row it finds pending, sees hourly and updating days as unknown
+  states, and may delete recordings of a verified day with its older rule.
 
 - Database changes in this release: new databases and existing ones (on
   their next start) get the `go_station_options` table (per-station options,
@@ -483,6 +533,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Deleting a day's recordings after verification no longer deletes
+  recordings recovered after the day was rendered, which were not part of
+  the upload.
 - Recording no longer fails on servers that send a burst of buffered audio
   when a listener connects (most Icecast servers, e.g. SomaFM). The first
   progress reports arrived mid-burst, so the media clock ran ahead of the

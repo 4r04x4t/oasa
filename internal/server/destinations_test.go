@@ -353,7 +353,7 @@ func TestChangedSourceFails(t *testing.T) {
 	}
 	id := out["id"].(string)
 	// A pending copy protects the segment from retention.
-	protections, err := loadProtections(context.Background(), f.s.DB, 1)
+	protections, err := loadProtections(context.Background(), f.s.DB, 1, time.Now())
 	if err != nil || !protections.published[7] {
 		t.Fatalf("protection: %v", err)
 	}
@@ -365,7 +365,7 @@ func TestChangedSourceFails(t *testing.T) {
 	if status, _, _, message := copyState(t, f.s.DB, id); status != "failed" || message != "The finalized segment has changed" {
 		t.Fatalf("changed segment: %s %s", status, message)
 	}
-	if protections, _ := loadProtections(context.Background(), f.s.DB, 1); protections.published[7] {
+	if protections, _ := loadProtections(context.Background(), f.s.DB, 1, time.Now()); protections.published[7] {
 		t.Fatal("a failed copy still protects the segment")
 	}
 }
@@ -387,7 +387,7 @@ func TestSegmentCopyProtectsFromRetention(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("send: %d %v", code, out)
 	}
-	if p, _ := loadProtections(context.Background(), f.s.DB, 1); !p.published[7] {
+	if p, _ := loadProtections(context.Background(), f.s.DB, 1, time.Now()); !p.published[7] {
 		t.Fatal("a pending copy does not protect the segment")
 	}
 	f.pass(t)
@@ -397,7 +397,7 @@ func TestSegmentCopyProtectsFromRetention(t *testing.T) {
 	if !bytes.Equal(f.ftp.Files()["oasa/segment-copies/radio/2026-03-01/seg.mp3"], []byte("segment audio")) {
 		t.Fatalf("FTP files: %v", f.ftp.Files())
 	}
-	if p, _ := loadProtections(context.Background(), f.s.DB, 1); p.published[7] {
+	if p, _ := loadProtections(context.Background(), f.s.DB, 1, time.Now()); p.published[7] {
 		t.Fatal("a verified copy still protects the segment")
 	}
 }

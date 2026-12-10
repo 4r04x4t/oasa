@@ -1084,8 +1084,9 @@ uploading is an extra, per-station choice.
   (private)"), next to Archive.org or instead of it. A day stays `uploading`
   until Archive.org (if chosen) and every selected destination have verified
   their copies.
-- **Local copies:** recordings are never changed or deleted by the daily
-  archive unless the rule asks for it; normal retention still applies.
+- **Local copies:** recordings are never changed, and deleted by the daily
+  archive only when the rule asks for it (see below); normal retention still
+  applies.
   Retention keeps a day's recordings until the day has been rendered. The
   rendered day files stay in `exports/daily/<station>/` and can be downloaded
   from the web interface. "Delete the day files after every selected
@@ -1096,12 +1097,139 @@ uploading is an extra, per-station choice.
   everything (the day shows "Not deleted: a copy was verified by size only").
   Turning either option on needs the current password.
 - **States:** `pending`, `rendering`, `local` (rendered, not uploaded),
-  `uploading`, `verified`, `empty`, `failed` and `skipped`. Failed, empty or
-  skipped days can be retried; pending or failed days can be skipped. A
-  retry renders the day again; unfinished and failed private copies are
+  `hourly` (hour parts in progress), `uploading`, `updating` (verified, with
+  later files in flight), `verified`, `empty`, `failed` and `skipped`. Parts
+  are `detected`, `pending`, `rendering`, `rendered`, `verified`, `empty` or
+  `failed`; files can also be `superseded` (an older revision),
+  `skipped_duplicate` or `conflict`. Failed, empty or skipped days can be
+  retried, and verified days with failed files, parts or descriptions too;
+  pending, failed or hourly days can be skipped. A retry never uploads a
+  verified file again: it queues failed files whose local copy is unchanged
+  and renders failed parts again; only a day without any file on Archive.org
+  is rendered again completely. Unfinished and failed private copies are
   replaced, while a verified private copy is never overwritten: identical
   content keeps it, different content is copied as `<name>.r2<ext>` (r3, …).
   A retry is refused while a copy of the day is uploading or being deleted.
+
+#### Keeping uploaded days up to date
+
+With "Keep the Archive.org title and description up to date" (rule option
+`update_metadata`, off for existing rules, pre-ticked for new ones), OASA
+rebuilds the title and description of recently uploaded days from what was
+stored at render time (the per-part layout) plus what changed since: new or
+corrected titles, programmes, transcripts and recovered audio added later,
+the station name and description. A change is detected by comparing the
+SHA-256 of the desired title, description, date and subjects with what was
+last published; the published state is read once per day from Archive.org.
+A day whose description is unchanged is never written. Writes go through the
+Archive.org Metadata Write API with the same S3 keys, at reduced priority
+(`X-Accept-Reduced-Priority`), and are paced: at most one write per minute,
+`OASA_ARCHIVE_METADATA_LIMIT` writes per rolling 24 hours (default 50, `0`
+turns writes off and such days show "not updated automatically"), one per
+item per hour, and only 15 minutes after the last change. Refusals with
+`429` honour `Retry-After`; other failures back off exponentially (up to
+6 hours) and give up after 8 attempts. Days are kept up to date for
+`OASA_ARCHIVE_UPDATE_DAYS` (default 14, `0` turns automatic updates off).
+"Refresh" on a day, or the bot's `/refresh ID DATE` (admins), checks the item
+again and writes at once, regardless of the rule option, but still within the
+one-minute gap and the 24-hour cap. A change of the station location rewrites
+an uploaded day only on an explicit refresh. Days uploaded before this
+version are rebuilt from the current recordings only when the totals match
+exactly; otherwise they are "not updated automatically".
+
+#### Later additions
+
+- **Transcripts** (`late_transcripts`): finished transcripts of the day are
+  added to the item as `ITEM-transcript.txt` (UTC time, file, position, text)
+  and one SRT subtitle file per audio file, with cue times relative to that
+  file. Lines that fall into gaps are left out and counted. These files are
+  **public** like the audio, and transcripts can contain anything said on
+  air.
+- **Recovered audio** (`late_audio`): recordings indexed after the upload
+  (salvaged or imported) that fill gaps of the day are added as
+  `ITEM-late01.ext` … `late20`, when they add at least 10 s and the same
+  layout is seen again 30 minutes later. The uploaded day file is never
+  replaced. While additions are possible (`OASA_ARCHIVE_UPDATE_DAYS` after
+  verification), retention keeps recordings that fall into the gaps of those
+  days.
+- **Revisions:** the notes get a LATE ADDITIONS or FURTHER FILES section; a
+  changed notes or transcript file is uploaded again under the same name with
+  `x-archive-keep-old-version`, so Archive.org keeps the previous version in
+  the item history. Locally, revisions are `…-notes.r2.txt` and so on. A day
+  with additions in flight is `updating`; if an addition fails, the day
+  returns to `verified` with a note, so retention is not blocked.
+
+#### Hourly uploads
+
+With "Upload: Every hour into the day's item" (`period: hour`, needs
+uploading), each finished UTC hour is rendered and uploaded as
+`ITEM-hHH.ext` into the day's item `PREFIX-YYYYMMDD`,
+`OASA_ARCHIVE_HOUR_GRACE` (default `15m`) after the hour ends, without
+derive. No full-day file is made. The description shows "Recording in
+progress: N of 24 hours uploaded" in the meantime. When all 24 hours are done
+and `OASA_ARCHIVE_DAILY_GRACE` has passed, the notes (with derive) and one
+final description write follow, even when `update_metadata` is off. Hours
+without recordings are listed as gaps; "Skip" on an hourly day gives up the
+remaining hours and finishes it.
+
+#### Deletion with hourly uploads and later additions
+
+"Delete the day files…" removes each hour file once that hour is verified.
+"Also delete the day's recordings…" deletes only segments contained in
+verified uploaded parts: a segment crossing an hour waits until both hours
+are verified, a recovered segment waits for its supplement, and recordings
+indexed after rendering (never uploaded) are kept. Days uploaded before this
+version keep the previous rule. Deletion still needs
+`OASA_RETENTION_DELETE`, and turning either deletion option on, or switching
+to hourly uploads while recordings are deleted, needs the current password.
+
+#### Archive.org pacing and duplicates
+
+All Archive.org calls run on one worker, one at a time, in one queue for day
+files, clips, segments, revisions and later additions:
+
+- `check_limit` is asked before every upload; when Archive.org reports it is
+  over the limit, or the check fails, the upload waits (at most about an
+  hour, then it is tried).
+- `503 SlowDown` and `429` put the file back to pending with a backoff of
+  30 s doubling up to 30 min (plus jitter, at least `Retry-After`); nothing
+  is marked uncertain. A `503 … spam` answer fails the file and is never
+  retried automatically (contact info@archive.org). `401`/`403` pause the
+  whole queue until the keys change or an admin resumes it
+  (`POST /api/archiveorg/resume`). Other `4xx` answers fail the file.
+- `OASA_ARCHIVE_MIN_INTERVAL` (default `30s`) between uploads,
+  `OASA_ARCHIVE_ITEM_SPACING` (default `2m`) between writes to one item, and
+  `OASA_ARCHIVE_DAILY_FILE_CAP` (default 1000, at most 4500, below
+  Archive.org's 5,000 files per uploader and day) files per UTC day.
+- Only the last file of an item in a batch queues derive
+  (`x-archive-queue-derive: 0` on the others); the first upload of an item
+  carries `x-archive-size-hint` and the item metadata, later uploads to an
+  existing item send no metadata headers. Every request has the User-Agent
+  `oasa-archiver/1.0`.
+- Verification checks each staged file after 30 s, then after 1, 2, 5, 15
+  and 30 minutes and hourly; after 24 hours it fails as unverified and can
+  be retried by hand. The upload queue state (`next_allowed_at`, reason) is
+  part of `GET /api/archiveorg/jobs` and `GET /api/daily-archive`.
+- **No duplicates:** before an item's first upload OASA reads it. A file
+  with the same name and MD5 is adopted as verified without uploading; the
+  same name with different content is never overwritten but marked
+  `conflict` (an admin can upload it as `<name>.r2<ext>` or skip it); an
+  existing item not created by OASA for this station is not written to.
+  Every upload carries `oasa-source` (SHA-256 of the stream URL without
+  credentials, query or fragment), `oasa-station`, `oasa-start`, `oasa-end`,
+  `oasa-coverage` and `oasa-audio-md5`. Before a day's first upload, items of
+  the same source are searched (scrape API, then advancedsearch; cached 6 h):
+  a day already there completely is skipped and shown as "already on
+  Archive.org" (recordings and day files are deleted after such a skip only
+  when the MD5 matched); a partly present day is still uploaded with the
+  other items in its description and `oasa-overlaps`, unless "Skip a day when
+  Archive.org already holds all but less than 10% of it" (`skip_partial`) is
+  on. Clips and segments inside a day this database verified on Archive.org
+  are refused locally ("This audio is already on Archive.org"). Whether
+  custom fields are searchable is **not verified**; the search layer is best
+  effort, the identifier and local checks are the guaranteed ones, and a
+  search error is logged once. Copies uploaded by other tools without these
+  fields are not detected.
 
 Limitations: a day of a 128 kbit/s MP3 station is about 1.4 GB unchanged, but
 roughly 8–10 GB as FLAC, because FLAC stores the decoded 44.1 kHz stereo audio
@@ -1109,7 +1237,11 @@ losslessly; for a lossy source that is several times larger and adds no
 quality. "Recorded codec, unchanged" is the economical choice for lossy
 stations; FLAC suits lossless or uncompressed sources. Plan storage and upload
 volume accordingly. Rendering decodes the whole day once. No real Archive.org
-upload of a day was made during development.
+upload of a day, no real metadata write, check_limit or search was made
+during development: the Metadata Write API details (form keys, the "no
+changes" answer), the searchability of `oasa-*` fields and Archive.org's
+handling of metadata headers on later uploads are implemented from the
+public documentation and tested only against fakes.
 
 ## Private copies: S3 and FTP
 
@@ -1236,6 +1368,10 @@ copies.
 [{"slug":"vapor","name":"Vaporwaves","url":"https://ice.example/v-128-mp3",
   "archive":{"destinations":["s3"],"delete_recordings":true}}]
 ```
+
+The archive object also takes `period` (`day` or `hour`), `update_metadata`,
+`late_transcripts`, `late_audio` and `skip_partial`; all need `upload` and
+are off by default.
 
 `keep_day_files` keeps the day files; otherwise they are deleted after
 verification. Every listed destination must be configured, and with FTP

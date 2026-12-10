@@ -72,7 +72,10 @@ systems or architectures has not been verified.
 - Daily archive: each finished UTC day of a station as one FLAC (or
   unchanged) file plus a notes file with every gap and title, kept locally and
   optionally uploaded to a public Archive.org item per day with a rich
-  description. Details: [daily archive](docs/experimental-go.md#daily-archive).
+  description; optionally hourly uploads, later additions (transcripts,
+  recovered audio) and automatic description updates of uploaded days, paced
+  for Archive.org and without uploading what is already there. Details:
+  [daily archive](docs/experimental-go.md#daily-archive).
 - Private copies to S3-compatible storage (AWS S3, Cloudflare R2,
   DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) or
   FTP/FTPS, verified before any local deletion. Details:

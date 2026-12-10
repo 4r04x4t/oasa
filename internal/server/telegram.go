@@ -63,6 +63,7 @@ var helpLines = []string{
 	"/programmes ID [DATE] [PAGE] - programme guide (UTC)",
 	"/programme_clip PROGRAMME - MP3 clip of a programme (admin)",
 	"/send JOB s3|ftp - private copy of a clip (admin)",
+	"/refresh ID DATE - update the day on Archive.org (admin)",
 }
 
 func (h *TelegramCommands) help() string {
@@ -120,6 +121,8 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 		return h.queueProgrammeClip(ctx, tx, update.Argument)
 	case "send":
 		return h.queueSend(ctx, tx, update.Argument)
+	case "refresh":
+		return h.refreshDay(ctx, tx, update.Argument)
 	case "stations":
 		rows, err := tx.QueryContext(ctx, `SELECT s.id,s.name,COALESCE(o.location,''),COALESCE(o.country,'') FROM stations s
 			LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.name,s.id LIMIT 50`)
@@ -356,3 +359,72 @@ func formatPlayLength(seconds float64) string {
 	}
 	return fmt.Sprintf("%d:%02d", total/60, total%60)
 }
+
+// refreshDay queues an update of an uploaded day on Archive.org (a durable
+// request inside the dispatcher transaction; no network here).
+func (h *TelegramCommands) refreshDay(ctx context.Context, tx *sql.Tx, argument string) (string, error) {
+	id, day, ok := telegram.ParseStationDay(argument)
+	if !ok || day == "" {
+		return i18n.T(h.Language, "Invalid station or day."), nil
+	}
+	queued, err := requestDayRefresh(ctx, tx, id, day, time.Now().UTC())
+	if err != nil {
+		return "", err
+	}
+	if !queued {
+		return i18n.T(h.Language, "This day has not been uploaded to Archive.org."), nil
+	}
+	return i18n.T(h.Language, "The update of this day on Archive.org has been queued."), nil
+}
+
+// dayUpdateLines are the /day lines about hourly progress, files by their
+// latest revision and the Archive.org description.
+func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station int64, day, status string) ([]string, error) {
+	var lines []string
+	if status == "hourly" {
+		var verified, failed, waiting int
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(sum(status IN ('verified','empty')),0),COALESCE(sum(status='failed'),0),
+			COALESCE(sum(status NOT IN ('verified','empty','failed')),0) FROM go_daily_archive_parts WHERE station_id=? AND day=? AND part LIKE 'h%'`,
+			station, day).Scan(&verified, &failed, &waiting); err != nil {
+			return nil, err
+		}
+		lines = append(lines, i18n.Tf(language, "Hours: %d done, %d failed, %d waiting", verified, failed, waiting))
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT kind,part,status FROM go_daily_archive_files f WHERE station_id=? AND day=? AND status!='superseded'
+		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename
+		AND n.revision>f.revision) AND (kind!='audio' OR part NOT LIKE 'h%') ORDER BY kind,part LIMIT 20`, station, day)
+	if err != nil {
+		return nil, err
+	}
+	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles"}
+	for rows.Next() {
+		var kind, part, fileStatus string
+		if err := rows.Scan(&kind, &part, &fileStatus); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		label := i18n.T(language, labels[kind])
+		if labels[kind] == "" {
+			label = kind
+		}
+		if strings.HasPrefix(part, "late") {
+			label = i18n.Tf(language, "Later addition %s", strings.TrimLeft(strings.TrimPrefix(part, "late"), "0"))
+		}
+		lines = append(lines, label+": "+i18n.T(language, fileStatus))
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	var metadata string
+	err = tx.QueryRowContext(ctx, `SELECT status FROM go_daily_archive_metadata WHERE station_id=? AND day=?`, station, day).Scan(&metadata)
+	if err == nil {
+		lines = append(lines, i18n.T(language, "Archive.org description")+": "+i18n.T(language, metadataStatusLabels[metadata]))
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return lines, nil
+}
+
+// metadataStatusLabels are the shown states of a day's description.
+var metadataStatusLabels = map[string]string{"init": "checking", "current": "up to date", "pending": "update waiting",
+	"writing": "updating", "failed": "update failed", "held": "not updated automatically"}

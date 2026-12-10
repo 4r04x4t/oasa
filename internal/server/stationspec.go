@@ -108,6 +108,14 @@ type ArchiveSpec struct {
 	DeleteRecordings bool   `json:"delete_recordings,omitempty"`
 	// Destinations are private copies of every day: "s3" and/or "ftp".
 	Destinations []string `json:"destinations,omitempty"`
+	// Period is "day" (default) or "hour"; UpdateMetadata, LateTranscripts,
+	// LateAudio and SkipPartial are the Archive.org update options. All
+	// need upload.
+	Period          string `json:"period,omitempty"`
+	UpdateMetadata  bool   `json:"update_metadata,omitempty"`
+	LateTranscripts bool   `json:"late_transcripts,omitempty"`
+	LateAudio       bool   `json:"late_audio,omitempty"`
+	SkipPartial     bool   `json:"skip_partial,omitempty"`
 }
 
 // titleOptions are the declared title options.
@@ -196,6 +204,12 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 					return nil, fmt.Errorf("%s: archive destinations must be distinct values of s3 and ftp", where)
 				}
 				seen[name] = true
+			}
+			if a.Period != "" && a.Period != "day" && a.Period != "hour" {
+				return nil, fmt.Errorf("%s: archive period must be day or hour", where)
+			}
+			if !a.Upload && (a.Period == "hour" || a.UpdateMetadata || a.LateTranscripts || a.LateAudio || a.SkipPartial) {
+				return nil, fmt.Errorf("%s: period hour, update_metadata and late_* need upload", where)
 			}
 			if a.DeleteRecordings && !a.Upload && len(a.Destinations) == 0 {
 				return nil, fmt.Errorf("%s: delete_recordings needs upload or destinations, so recordings are deleted only after a copy is verified", where)
@@ -297,7 +311,8 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		}
 		rule := dailyRule{StationID: id, Enabled: true, Upload: a.Upload, ItemPrefix: a.ItemPrefix, Format: a.Format, FirstDay: first,
 			DeleteAfterVerify: (a.Upload || len(a.Destinations) > 0) && !a.KeepDayFiles, DeleteRecordings: a.DeleteRecordings,
-			RightsConfirmedAt: confirmed, Destinations: append([]string{}, a.Destinations...)}
+			RightsConfirmedAt: confirmed, Destinations: append([]string{}, a.Destinations...), Period: a.Period, UpdateMetadata: a.UpdateMetadata,
+			LateTranscripts: a.LateTranscripts, LateAudio: a.LateAudio, SkipPartial: a.SkipPartial}
 		if _, err := saveRule(ctx, tx, rule, now); err != nil {
 			return err
 		}

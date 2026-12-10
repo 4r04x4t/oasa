@@ -281,6 +281,14 @@ func parseCommand(text, botName string) (string, string, bool) {
 		argument = fields[1] + ":" + fields[2]
 		_, day, ok := ParseStationDay(argument)
 		return name, argument, ok && day != ""
+	case "refresh":
+		// /refresh ID YYYY-MM-DD; the argument is "ID:YYYY-MM-DD".
+		if len(fields) != 3 {
+			return "", "", false
+		}
+		argument = fields[1] + ":" + fields[2]
+		_, day, ok := ParseStationDay(argument)
+		return name, argument, ok && day != ""
 	case "metalog":
 		// /metalog ID YYYY-MM-DD [tracklist|timestamps]; the argument is
 		// "ID:YYYY-MM-DD[:FORMAT]".
@@ -402,7 +410,7 @@ var callbackExportIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,56}$`)
 
 // adminCommands are the commands only admins may use.
 var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "share": true, "transcribe": true,
-	"programme_clip": true, "send": true}
+	"programme_clip": true, "send": true, "refresh": true}
 
 // adminOnly reports whether command needs an admin. /get is admin-only
 // unless the downloads policy is "users"; /day is open to every allowed

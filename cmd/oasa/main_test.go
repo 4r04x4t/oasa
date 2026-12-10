@@ -373,3 +373,33 @@ func TestDestinationSettings(t *testing.T) {
 		t.Fatalf("FTP download verification with deletion: %v", err)
 	}
 }
+
+func TestArchiveUpdateSettings(t *testing.T) {
+	t.Setenv("OASA_STORAGE", t.TempDir())
+	c, err := settings()
+	if err != nil || c.archiveUpdateDays != 14 || c.archiveMetadataLimit != 50 || c.hourGrace != 15*time.Minute ||
+		c.archiveMinInterval != 30*time.Second || c.archiveItemSpacing != 2*time.Minute || c.archiveDailyFileCap != 1000 {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	for key, values := range map[string][]string{
+		"OASA_ARCHIVE_UPDATE_DAYS":    {"-1", "400", "x"},
+		"OASA_ARCHIVE_METADATA_LIMIT": {"abc", "1001"},
+		"OASA_ARCHIVE_HOUR_GRACE":     {"7h", "-1m"},
+		"OASA_ARCHIVE_MIN_INTERVAL":   {"2h"},
+		"OASA_ARCHIVE_ITEM_SPACING":   {"x"},
+		"OASA_ARCHIVE_DAILY_FILE_CAP": {"0", "4501"},
+	} {
+		for _, value := range values {
+			t.Setenv(key, value)
+			if _, err := settings(); err == nil {
+				t.Errorf("%s=%q accepted", key, value)
+			}
+		}
+		t.Setenv(key, "")
+	}
+	t.Setenv("OASA_ARCHIVE_UPDATE_DAYS", "0")
+	t.Setenv("OASA_ARCHIVE_DAILY_FILE_CAP", "4500")
+	if c, err = settings(); err != nil || c.archiveUpdateDays != 0 || c.archiveDailyFileCap != 4500 {
+		t.Fatalf("explicit: %v", err)
+	}
+}

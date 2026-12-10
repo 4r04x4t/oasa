@@ -1,5 +1,9 @@
-// Package internetarchive implements the transport for explicit public uploads.
-// It is not connected to the application or a persistent job queue yet.
+// Package internetarchive is the Archive.org client of OASA: IA-S3 uploads
+// (PUT), the Metadata Read and Write APIs, check_limit and the search layer
+// used to avoid duplicates. The server's single upload worker
+// (Server.RunArchiveUploads) is its only caller for network writes; the
+// client itself never sleeps or retries a rejected upload, it reports typed
+// errors so the queue can back off durably.
 package internetarchive
 
 import (
@@ -53,9 +57,15 @@ type Client struct {
 	http             *http.Client
 	endpoint         string
 	metadataEndpoint string
+	searchEndpoint   string
+	advancedEndpoint string
 	trusted          func(*url.URL) bool
-	delay            time.Duration
 }
+
+// UserAgent is sent on every Archive.org request (archive.org/developers/
+// bots.html asks automated clients for a descriptive one). It never contains
+// a key.
+const UserAgent = "oasa-archiver/1.0 (online audio stream archiver)"
 
 func New(access, secret string) (*Client, error) {
 	if access == "" || secret == "" || strings.ContainsAny(access+secret, "\r\n") || strings.Contains(access, ":") {
@@ -63,9 +73,9 @@ func New(access, secret string) (*Client, error) {
 	}
 	return &Client{
 		access: access, secret: secret, endpoint: "https://s3.us.archive.org", metadataEndpoint: "https://archive.org/metadata",
-		http:    &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		http:           &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		searchEndpoint: "https://archive.org/services/search/v1/scrape", advancedEndpoint: "https://archive.org/advancedsearch.php",
 		trusted: trustedArchiveURL,
-		delay:   time.Second,
 	}, nil
 }
 
@@ -75,12 +85,8 @@ func trustedArchiveURL(u *url.URL) bool {
 		(host == "archive.org" || strings.HasSuffix(host, ".archive.org"))
 }
 
-// Upload sends one local finalized file. The caller must enforce publishing
-// rights, access controls and duplicate avoidance before calling it.
-func (c *Client) Upload(ctx context.Context, item, name, path string, metadata Metadata) error {
-	if !safeName.MatchString(item) || !safeName.MatchString(name) || name == "." || name == ".." {
-		return errors.New("invalid Archive.org item or filename")
-	}
+// validMetadata checks item metadata before it is sent anywhere.
+func validMetadata(metadata Metadata) error {
 	if strings.TrimSpace(metadata.Title) == "" || len(metadata.Title) > 1024 || len(metadata.Description) > 8192 ||
 		metadata.Date != "" && !metadataDate.MatchString(metadata.Date) || len(metadata.Subjects) > 10 {
 		return errors.New("invalid Archive.org metadata")
@@ -90,13 +96,105 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 			return errors.New("invalid Archive.org metadata")
 		}
 	}
-	if len(metadata.Extra) > 10 {
+	if len(metadata.Extra) > 16 {
 		return errors.New("invalid Archive.org metadata")
 	}
 	for name, value := range metadata.Extra {
 		if len(name) > 64 || !extraName.MatchString(name) || reservedNames[name] || strings.TrimSpace(value) == "" || len(value) > 1024 {
 			return errors.New("invalid Archive.org metadata")
 		}
+	}
+	return nil
+}
+
+// UploadOptions are the optional IA-S3 headers of one PUT.
+type UploadOptions struct {
+	// KeepOldVersion keeps the replaced file in the item history
+	// (x-archive-keep-old-version: 1); used for revisions.
+	KeepOldVersion bool
+	// SkipDerive sends x-archive-queue-derive: 0, so only the last file of
+	// an item queues the heavyweight derive task.
+	SkipDerive bool
+	// SizeHint is the expected total size of the item in bytes, sent on the
+	// PUT that creates the item (x-archive-size-hint).
+	SizeHint int64
+	// NoMeta leaves out the x-archive-meta-* headers: they apply only when
+	// the item is made, later changes go through the Metadata Write API.
+	NoMeta bool
+}
+
+// RetryError means Archive.org did not accept the request and asks to try
+// again later (503 SlowDown, 429). After is the server's Retry-After, or 0
+// when it gave none; nothing was stored.
+type RetryError struct {
+	After  time.Duration
+	Reason string
+}
+
+func (e *RetryError) Error() string {
+	if e.After > 0 {
+		return fmt.Sprintf("Archive.org asked to slow down (%s); retry after %s", e.Reason, e.After)
+	}
+	return fmt.Sprintf("Archive.org asked to slow down (%s)", e.Reason)
+}
+
+// RejectedError is a definite refusal (a 4xx other than 401, 403 and 429);
+// repeating the request would not help.
+type RejectedError struct{ Status int }
+
+func (e *RejectedError) Error() string {
+	return fmt.Sprintf("Archive.org rejected the request (HTTP %d)", e.Status)
+}
+
+var (
+	// ErrSpam is a "503 ... spam" rejection. It is never retried
+	// automatically; the operator has to contact info@archive.org.
+	ErrSpam = errors.New("Archive.org rejected the upload as spam; it is not retried automatically (contact info@archive.org)")
+	// ErrAuth means the keys were refused (401/403).
+	ErrAuth = errors.New("Archive.org rejected the keys")
+)
+
+// retryAfter reads a Retry-After header in seconds or as an HTTP date,
+// clamped to 6 hours; 0 when it is absent or invalid.
+func retryAfter(h http.Header, now time.Time) time.Duration {
+	value := strings.TrimSpace(h.Get("Retry-After"))
+	if value == "" {
+		return 0
+	}
+	var d time.Duration
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds < 0 {
+			return 0
+		}
+		d = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(value); err == nil {
+		d = at.Sub(now)
+	}
+	if d < 0 {
+		return 0
+	}
+	if d > 6*time.Hour {
+		return 6 * time.Hour
+	}
+	return d
+}
+
+// Upload sends one local finalized file with the default options.
+func (c *Client) Upload(ctx context.Context, item, name, path string, metadata Metadata) error {
+	return c.UploadWith(ctx, item, name, path, metadata, UploadOptions{})
+}
+
+// UploadWith sends one local finalized file once. The caller must enforce
+// publishing rights, access controls, pacing and duplicate avoidance. A
+// rejected upload is reported as *RetryError, ErrSpam, ErrAuth or
+// *RejectedError and is never retried here; x-archive-ignore-preexisting-
+// bucket is never sent, because it would replace the item's metadata.
+func (c *Client) UploadWith(ctx context.Context, item, name, path string, metadata Metadata, opts UploadOptions) error {
+	if !safeName.MatchString(item) || !safeName.MatchString(name) || name == "." || name == ".." {
+		return errors.New("invalid Archive.org item or filename")
+	}
+	if err := validMetadata(metadata); err != nil {
+		return err
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -110,8 +208,7 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 		return errors.New("untrusted Archive.org endpoint")
 	}
 	target := endpoint
-	redirects := 0
-	for attempt := 0; attempt < 3; {
+	for redirects := 0; ; {
 		current, err := os.Stat(path)
 		if err != nil || !os.SameFile(info, current) || current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
 			return errors.New("upload file changed during upload")
@@ -131,20 +228,32 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 			return errors.New("invalid upload request")
 		}
 		req.ContentLength = info.Size()
+		req.Header.Set("User-Agent", UserAgent)
 		req.Header.Set("Authorization", "LOW "+c.access+":"+c.secret)
 		req.Header.Set("Expect", "100-continue")
 		req.Header.Set("x-archive-auto-make-bucket", "1")
-		req.Header.Set("x-archive-meta-mediatype", "audio")
-		req.Header.Set("x-archive-meta-title", "uri("+strings.ReplaceAll(url.QueryEscape(metadata.Title), "+", "%20")+")")
-		req.Header.Set("x-archive-meta-description", metaValue(metadata.Description))
-		if metadata.Date != "" {
-			req.Header.Set("x-archive-meta-date", metadata.Date)
+		if opts.KeepOldVersion {
+			req.Header.Set("x-archive-keep-old-version", "1")
 		}
-		for i, subject := range metadata.Subjects {
-			req.Header.Set(fmt.Sprintf("x-archive-meta%02d-subject", i+1), metaValue(subject))
+		if opts.SkipDerive {
+			req.Header.Set("x-archive-queue-derive", "0")
 		}
-		for name, value := range metadata.Extra {
-			req.Header.Set("x-archive-meta-"+name, metaValue(value))
+		if opts.SizeHint > 0 {
+			req.Header.Set("x-archive-size-hint", strconv.FormatInt(opts.SizeHint, 10))
+		}
+		if !opts.NoMeta {
+			req.Header.Set("x-archive-meta-mediatype", "audio")
+			req.Header.Set("x-archive-meta-title", metaValue(metadata.Title))
+			req.Header.Set("x-archive-meta-description", metaValue(metadata.Description))
+			if metadata.Date != "" {
+				req.Header.Set("x-archive-meta-date", metadata.Date)
+			}
+			for i, subject := range metadata.Subjects {
+				req.Header.Set(fmt.Sprintf("x-archive-meta%02d-subject", i+1), metaValue(subject))
+			}
+			for name, value := range metadata.Extra {
+				req.Header.Set("x-archive-meta-"+strings.ReplaceAll(name, "_", "--"), metaValue(value))
+			}
 		}
 		resp, err := c.http.Do(req)
 		after, statErr := os.Stat(path)
@@ -155,46 +264,38 @@ func (c *Client) Upload(ctx context.Context, item, name, path string, metadata M
 			}
 			return errors.New("Archive.org upload transport failed")
 		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if statErr != nil || !os.SameFile(info, after) || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
 			return errors.New("upload file changed; remote staging state is uncertain")
 		}
-		switch {
-		case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		switch code := resp.StatusCode; {
+		case code >= 200 && code < 300:
 			return nil
-		case resp.StatusCode == http.StatusTemporaryRedirect:
+		case code == http.StatusTemporaryRedirect:
 			next, err := target.Parse(resp.Header.Get("Location"))
 			if err != nil || !c.trusted(next) || next.EscapedPath() != endpoint.EscapedPath() || redirects >= 5 {
 				return errors.New("untrusted Archive.org upload redirect")
 			}
 			redirects++
 			target = next
-		case resp.StatusCode == http.StatusServiceUnavailable:
-			attempt++
-			if attempt == 3 {
-				return errors.New("Archive.org remained unavailable after retries")
+		case code == http.StatusServiceUnavailable:
+			if strings.Contains(strings.ToLower(string(body)), "spam") {
+				return ErrSpam
 			}
-			delay := c.delay * time.Duration(1<<(attempt-1))
-			if value := resp.Header.Get("Retry-After"); value != "" {
-				seconds, err := strconv.Atoi(value)
-				if err != nil || seconds < 0 || seconds > 30 {
-					return errors.New("Archive.org retry delay is unsupported or exceeds 30 seconds")
-				}
-				if d := time.Duration(seconds) * time.Second; d > delay {
-					delay = d
-				}
+			reason := "unavailable"
+			if strings.Contains(string(body), "<Code>SlowDown</Code>") || strings.Contains(strings.ToLower(string(body)), "slow down") {
+				reason = "slowdown"
 			}
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
+			return &RetryError{After: retryAfter(resp.Header, time.Now()), Reason: reason}
+		case code == http.StatusTooManyRequests:
+			return &RetryError{After: retryAfter(resp.Header, time.Now()), Reason: "rate_limited"}
+		case code == http.StatusUnauthorized || code == http.StatusForbidden:
+			return ErrAuth
+		case code >= 400 && code < 500:
+			return &RejectedError{Status: code}
 		default:
-			return fmt.Errorf("Archive.org upload returned HTTP %d", resp.StatusCode)
+			return fmt.Errorf("Archive.org upload returned HTTP %d", code)
 		}
 	}
-	return errors.New("Archive.org upload failed")
 }

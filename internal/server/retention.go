@@ -108,9 +108,12 @@ func scanRanges(rows *sql.Rows, ranges []timeRange) ([]timeRange, error) {
 
 // loadProtections returns segments retention must keep: segments that have
 // any Archive.org segment job or a private copy that is not verified yet, and time ranges still needed by unfinished
-// export or transcript jobs. The transcript table is optional so this works
-// with and without the transcription feature.
-func loadProtections(ctx context.Context, q rowQuerier, stationID int64) (retentionProtections, error) {
+// export or transcript jobs, the days the daily archive still needs (whole
+// days, or from the first unrendered hour of an hourly day) and the gaps of
+// recently uploaded days that later recovered audio may still fill. The
+// transcript table is optional so this works with and without the
+// transcription feature.
+func loadProtections(ctx context.Context, q rowQuerier, stationID int64, now time.Time) (retentionProtections, error) {
 	p := retentionProtections{published: make(map[int64]bool)}
 	rows, err := q.QueryContext(ctx, `SELECT segment_id FROM go_archive_segment_jobs`)
 	if err != nil {
@@ -163,6 +166,11 @@ func loadProtections(ctx context.Context, q rowQuerier, stationID int64) (retent
 	} else if ok {
 		p.ranges = append(p.ranges, timeRange{from, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)})
 	}
+	late, err := lateAudioRanges(ctx, q, stationID, now)
+	if err != nil {
+		return p, err
+	}
+	p.ranges = append(p.ranges, late...)
 	transcripts, err := tableExists(ctx, q, "go_transcript_jobs")
 	if err != nil || !transcripts {
 		return p, err
@@ -218,7 +226,7 @@ func (s *Server) planStation(ctx context.Context, now time.Time, station *Statio
 	}
 	cutoff := now.Add(-time.Duration(station.KeepDays) * 24 * time.Hour)
 	station.Cutoff = &cutoff
-	protections, err := loadProtections(ctx, s.DB, station.StationID)
+	protections, err := loadProtections(ctx, s.DB, station.StationID, now)
 	if err != nil {
 		return err
 	}
@@ -366,7 +374,7 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 	defer tx.Rollback()
 	// Protections are read again inside the transaction; a job committed
 	// after this snapshot makes the transaction's first write fail instead.
-	protections, err := loadProtections(ctx, tx, stationID)
+	protections, err := loadProtections(ctx, tx, stationID, s.clock())
 	if err != nil {
 		return 0, 0, err
 	}

@@ -118,4 +118,5 @@ tr.gap-row td { font-style: italic; color: #4a5568; color: light-dark(#4a5568, #
 .tl-programme.partial { stroke: var(--tl-pending); stroke-width: 1.5; }
 #confirm-dialog { max-width: min(36em, calc(100vw - 2em)); }
 .copy-line { display: block; }
+.muted { opacity: 0.8; }
 #destinations-panel .warning { display: inline-block; }

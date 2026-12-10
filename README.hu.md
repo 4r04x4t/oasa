@@ -75,7 +75,10 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
 - Napi archívum: az állomás minden lezárult UTC-napja egy FLAC (vagy
   változatlan) fájlban és egy minden hézagot és címet felsoroló jegyzetfájlban,
   helyben megőrizve, és kérésre naponként nyilvános Archive.org elembe
-  feltöltve, részletes leírással. Részletek:
+  feltöltve, részletes leírással; kérésre óránkénti feltöltéssel, utólagos
+  kiegészítésekkel (leiratok, előkerült hang) és a feltöltött napok leírásának
+  automatikus frissítésével, az Archive.org-hoz igazított ütemezéssel és a már
+  ott lévő tartalom feltöltése nélkül. Részletek:
   [napi archívum](docs/experimental-go.hu.md#napi-archívum).
 - Privát másolatok S3-kompatibilis tárolóba (AWS S3, Cloudflare R2,
   DigitalOcean Spaces, Backblaze B2, MinIO, Google Cloud Storage) vagy

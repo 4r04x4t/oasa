@@ -45,7 +45,12 @@ type RecorderManager interface {
 
 type ArchivePublisher interface {
 	Upload(context.Context, string, string, string, internetarchive.Metadata) error
+	UploadWith(context.Context, string, string, string, internetarchive.Metadata, internetarchive.UploadOptions) error
 	Verify(context.Context, string, string, string, int64) (bool, error)
+	ItemMetadata(context.Context, string) (internetarchive.Item, error)
+	UpdateMetadata(context.Context, string, internetarchive.Metadata) (string, error)
+	CheckLimit(context.Context, string) (bool, error)
+	SearchSource(context.Context, string) ([]internetarchive.SearchHit, error)
 }
 
 // Destination is a private copy destination (S3 or FTP); an alias, so
@@ -61,6 +66,16 @@ type Server struct {
 	FFprobe    string
 	Recorders  RecorderManager
 	Archive    ArchivePublisher
+	// ArchiveUpdates keeps uploaded days up to date; its zero value turns
+	// automatic updates off.
+	ArchiveUpdates ArchiveUpdatePolicy
+	// ArchivePacing spaces Archive.org uploads; its zero value means no
+	// pacing (tests and embedders).
+	ArchivePacing ArchivePacing
+	// ArchiveKeyFingerprint identifies the configured keys, so an
+	// authentication pause ends when the keys change.
+	ArchiveKeyFingerprint string
+	archiveState          archiveQueueMemory
 	// Destinations are the configured private destinations by name ("s3",
 	// "ftp").
 	Destinations map[string]Destination
@@ -234,6 +249,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.saveDailyRule(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/days/") && r.Method == http.MethodPost:
 		s.dailyDayAction(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/resolve") && r.Method == http.MethodPost:
+		s.resolveDayFile(w, r)
+	case r.URL.Path == "/api/archiveorg/resume" && r.Method == http.MethodPost:
+		s.resumeArchiveQueue(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/archiveorg/jobs/") && r.Method == http.MethodPost:
+		s.archiveJobAction(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/share") && r.Method == http.MethodPost:
 		s.createDayFileShare(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/files/") && strings.HasSuffix(r.URL.Path, "/download") && (r.Method == http.MethodGet || r.Method == http.MethodHead):

@@ -17,8 +17,15 @@ import (
 )
 
 type recordingArchive struct {
+	archiveExtras
 	uploads  []string
 	metadata []internetarchive.Metadata
+	options  []internetarchive.UploadOptions
+}
+
+func (a *recordingArchive) UploadWith(ctx context.Context, item, name, path string, m internetarchive.Metadata, opts internetarchive.UploadOptions) error {
+	a.options = append(a.options, opts)
+	return a.Upload(ctx, item, name, path, m)
 }
 
 func (a *recordingArchive) Upload(_ context.Context, item, name, _ string, metadata internetarchive.Metadata) error {

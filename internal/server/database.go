@@ -51,6 +51,10 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
+	if err := migrateDailyArchiveUpdates(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
 	return db, nil
 }
 
@@ -82,6 +86,36 @@ var addedColumns = []struct{ table, column, ddl string }{
 	// storage-destinations: private copies (S3, FTP) chosen per daily rule,
 	// comma-separated.
 	{"go_daily_archive_rules", "destinations", "TEXT NOT NULL DEFAULT ''"},
+	// archiveorg-autoupdate: hourly uploads, later additions, description
+	// updates, revisions and the Archive.org pacing state of every job.
+	{"go_daily_archive_rules", "period", "TEXT NOT NULL DEFAULT 'day' CHECK(period IN ('day','hour'))"},
+	{"go_daily_archive_rules", "update_metadata", "INTEGER NOT NULL DEFAULT 0 CHECK(update_metadata IN (0,1))"},
+	{"go_daily_archive_rules", "late_transcripts", "INTEGER NOT NULL DEFAULT 0 CHECK(late_transcripts IN (0,1))"},
+	{"go_daily_archive_rules", "late_audio", "INTEGER NOT NULL DEFAULT 0 CHECK(late_audio IN (0,1))"},
+	{"go_daily_archive_rules", "skip_partial", "INTEGER NOT NULL DEFAULT 0 CHECK(skip_partial IN (0,1))"},
+	{"go_daily_archive_days", "late_until", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_days", "update_error", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_days", "overlaps", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "part", "TEXT NOT NULL DEFAULT 'day'"},
+	{"go_daily_archive_files", "revision", "INTEGER NOT NULL DEFAULT 1"},
+	{"go_daily_archive_files", "metadata_sha256", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "duplicate_of", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "duplicate_md5", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_daily_archive_files", "derive", "INTEGER NOT NULL DEFAULT 1"},
+	{"go_daily_archive_files", "attempts", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_daily_archive_files", "next_attempt_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "next_check_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_daily_archive_files", "staged_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_jobs", "attempts", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_archive_jobs", "next_attempt_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_jobs", "next_check_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_jobs", "staged_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_jobs", "duplicate_of", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_segment_jobs", "attempts", "INTEGER NOT NULL DEFAULT 0"},
+	{"go_archive_segment_jobs", "next_attempt_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_segment_jobs", "next_check_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_segment_jobs", "staged_at", "TEXT NOT NULL DEFAULT ''"},
+	{"go_archive_segment_jobs", "duplicate_of", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
@@ -94,6 +128,37 @@ func migrateAddedColumns(ctx context.Context, db *sql.DB) error {
 	for _, c := range addedColumns {
 		if err := addColumnIfMissing(ctx, tx, c.table, c.column, c.ddl); err != nil {
 			return fmt.Errorf("add %s.%s: %w", c.table, c.column, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// migrateDailyArchiveUpdates numbers duplicate daily file names as
+// revisions (only once, before the unique index exists) and creates the
+// indexes that use the added columns. No row is deleted.
+func migrateDailyArchiveUpdates(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var indexed int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_go_daily_files_revision'`).Scan(&indexed); err != nil {
+		return err
+	}
+	if indexed == 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_files SET revision=(SELECT count(*) FROM go_daily_archive_files f2
+			WHERE f2.station_id=go_daily_archive_files.station_id AND f2.day=go_daily_archive_files.day AND f2.filename=go_daily_archive_files.filename
+			AND (f2.created_at<go_daily_archive_files.created_at OR (f2.created_at=go_daily_archive_files.created_at AND f2.id<=go_daily_archive_files.id)))`); err != nil {
+			return err
+		}
+	}
+	for _, statement := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_go_daily_files_revision ON go_daily_archive_files(station_id,day,filename,revision)`,
+		`CREATE INDEX IF NOT EXISTS idx_go_daily_files_day ON go_daily_archive_files(station_id,day,status)`,
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
@@ -291,6 +356,38 @@ CREATE TABLE IF NOT EXISTS go_daily_archive_files (
   status TEXT NOT NULL, md5 TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   FOREIGN KEY(station_id,day) REFERENCES go_daily_archive_days(station_id,day) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS go_daily_archive_parts (
+  station_id INTEGER NOT NULL, day TEXT NOT NULL, part TEXT NOT NULL,
+  window_start TEXT NOT NULL, window_end TEXT NOT NULL, status TEXT NOT NULL,
+  layout TEXT NOT NULL DEFAULT '', recorded_seconds REAL NOT NULL DEFAULT 0, gap_count INTEGER NOT NULL DEFAULT 0,
+  gap_seconds REAL NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', detected_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(station_id,day,part),
+  FOREIGN KEY(station_id,day) REFERENCES go_daily_archive_days(station_id,day) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_go_daily_parts_status ON go_daily_archive_parts(status,station_id,day);
+CREATE TABLE IF NOT EXISTS go_daily_archive_metadata (
+  station_id INTEGER NOT NULL, day TEXT NOT NULL, item_id TEXT NOT NULL,
+  desired_json TEXT NOT NULL DEFAULT '', desired_sha256 TEXT NOT NULL DEFAULT '', desired_at TEXT NOT NULL DEFAULT '',
+  published_sha256 TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK(status IN ('init','current','pending','writing','failed','held')),
+  forced INTEGER NOT NULL DEFAULT 0 CHECK(forced IN (0,1)), refresh_requested_at TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '', task_id TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, PRIMARY KEY(station_id,day),
+  FOREIGN KEY(station_id,day) REFERENCES go_daily_archive_days(station_id,day) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_go_daily_metadata_status ON go_daily_archive_metadata(status,next_attempt_at);
+CREATE TABLE IF NOT EXISTS go_archive_metadata_writes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, sha256 TEXT NOT NULL, written_at TEXT NOT NULL, outcome TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_archive_metadata_writes_at ON go_archive_metadata_writes(written_at);
+CREATE TABLE IF NOT EXISTS go_archive_puts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, item_id TEXT NOT NULL, filename TEXT NOT NULL, sent_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_go_archive_puts_at ON go_archive_puts(sent_at);
+CREATE TABLE IF NOT EXISTS go_archive_queue_state (
+  id INTEGER PRIMARY KEY CHECK(id=1), paused_reason TEXT NOT NULL DEFAULT '', paused_at TEXT NOT NULL DEFAULT '',
+  key_fingerprint TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS go_station_streams (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,

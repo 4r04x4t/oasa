@@ -2,6 +2,7 @@ package internetarchive
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestUploadReplayAndRetry(t *testing.T) {
@@ -46,9 +46,14 @@ func TestUploadReplayAndRetry(t *testing.T) {
 	c.endpoint = sender.URL
 	c.http = sender.Client()
 	c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	c.delay = time.Millisecond
 	c.trusted = func(u *url.URL) bool {
 		return u.Scheme == "https" && (u.Host == strings.TrimPrefix(sender.URL, "https://") || u.Host == strings.TrimPrefix(receiver.URL, "https://"))
+	}
+	// A 503 is reported to the queue at once; the client never re-sends the
+	// body within seconds.
+	var retry *RetryError
+	if err := c.Upload(context.Background(), "item", "clip.mp3", path, Metadata{Title: "Títle"}); !errors.As(err, &retry) {
+		t.Fatalf("503: %v", err)
 	}
 	if err := c.Upload(context.Background(), "item", "clip.mp3", path, Metadata{Title: "Títle"}); err != nil {
 		t.Fatal(err)

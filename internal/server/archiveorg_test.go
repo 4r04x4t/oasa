@@ -15,8 +15,33 @@ import (
 )
 
 type fakeArchive struct {
+	archiveExtras
 	uploads  int
 	verified bool
+	options  []internetarchive.UploadOptions
+}
+
+// archiveExtras gives test fakes the Archive.org calls they do not care
+// about: no item exists, nothing is over the limit, searches find nothing.
+type archiveExtras struct{}
+
+func (archiveExtras) ItemMetadata(context.Context, string) (internetarchive.Item, error) {
+	return internetarchive.Item{}, nil
+}
+
+func (archiveExtras) UpdateMetadata(context.Context, string, internetarchive.Metadata) (string, error) {
+	return "", nil
+}
+
+func (archiveExtras) CheckLimit(context.Context, string) (bool, error) { return false, nil }
+
+func (archiveExtras) SearchSource(context.Context, string) ([]internetarchive.SearchHit, error) {
+	return nil, nil
+}
+
+func (f *fakeArchive) UploadWith(ctx context.Context, item, name, path string, m internetarchive.Metadata, opts internetarchive.UploadOptions) error {
+	f.options = append(f.options, opts)
+	return f.Upload(ctx, item, name, path, m)
 }
 
 func (f *fakeArchive) Upload(context.Context, string, string, string, internetarchive.Metadata) error {
@@ -86,7 +111,8 @@ func TestArchivePublishingRequiresRightsAndVerifiesIngestion(t *testing.T) {
 	}
 	for _, verified := range []bool{false, true} {
 		fake.verified = verified
-		if _, err := db.Exec("UPDATE go_archive_jobs SET updated_at='2000-01-01T00:00:00Z'"); err != nil {
+		// Verification backs off per job (next_check_at); the test skips the wait.
+		if _, err := db.Exec("UPDATE go_archive_jobs SET updated_at='2000-01-01T00:00:00Z',next_check_at=''"); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.processArchiveUpload(ctx); err != nil {
