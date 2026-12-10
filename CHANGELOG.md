@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Extra streams per station: a station can record several of its streams in
+  parallel (e.g. MP3 and AAC, or a backup server), each stored as a linked
+  station with its own recorder, timeline, profile and daily archive.
+  Starting or stopping the main station also starts or stops its streams.
+  The station form and the stream finder can add them.
+- Capacity overview and limits: per recorder and in total, the measured CPU
+  of the FFmpeg processes (Linux), incoming bandwidth and written rate. New
+  recorder starts are refused at `OASA_MAX_RECORDERS`, `OASA_MAX_RECORDER_CPU`
+  (default 80% of all cores) or `OASA_MAX_INPUT_KBPS`; the station shows why
+  and retries every 30 seconds. Running recordings are never stopped by a
+  limit.
 - Experimental daily archive. Each finished UTC day of a station (after a
   grace period, `OASA_ARCHIVE_DAILY_GRACE`, default 2 hours) is joined into
   one FLAC or unchanged file plus a notes file that lists coverage, every gap

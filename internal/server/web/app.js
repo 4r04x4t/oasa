@@ -7,6 +7,7 @@ let playGeneration = 0;
 let lastTrackSecond = -1;
 let polling = false;
 let dailyRules = [];
+let stationList = [];
 let dailyConfigured = false;
 
 // Translations: English is the source text. Other languages are loaded as a
@@ -188,15 +189,40 @@ async function loadRetention() {
   }
 }
 
+function profileOptions() {
+  return [["copy", t("Copy unchanged (bit-identical)")], ["efficient", t("Efficient: MP3 to Opus, others copied")], ["lossless", t("Lossless: copy, or FLAC if not copyable")], ["auto", t("Automatic (original if possible)")], ["auto-compact", t("Automatic, space-saving")], ["music-64", t("Music 64k")], ["music-96", t("Music 96k")], ["music-128", t("Music 128k")], ["speech-mono-24", t("Speech 24k")], ["speech-mono-32", t("Speech 32k")], ["legacy", t("Station form settings")]];
+}
+
+// Main stations first, each followed by its extra streams.
+function groupStreams(stations) {
+  const children = new Map();
+  for (const station of stations) {
+    if (station.parent_id) children.set(station.parent_id, [...(children.get(station.parent_id) || []), station]);
+  }
+  const ordered = [];
+  for (const station of stations) {
+    if (station.parent_id && stations.some((other) => other.id === station.parent_id)) continue;
+    ordered.push(station, ...(children.get(station.id) || []));
+  }
+  return ordered;
+}
+
 async function loadStations() {
   const data = await request("/api/stations");
   const rows = $("station-rows");
+  stationList = data.stations;
+  updateOptions($("extra-profile"), profileOptions());
   updateOptions($("station-select"), data.stations.map((station) => [String(station.id), station.name]));
   if (rows.contains(document.activeElement)) return;
   rows.replaceChildren();
-  for (const station of data.stations) {
+  for (const station of groupStreams(data.stations)) {
     const row = document.createElement("tr");
-    cell(row, station.name);
+    if (station.parent_id) {
+      row.className = "extra-stream";
+      cell(row, "↳ " + t("Extra stream: {label}", { label: station.stream_label }));
+    } else {
+      cell(row, station.name);
+    }
     const status = cell(row, t(station.recorder_error || station.recorder_state || "unknown"));
     if (station.source) {
       const source = document.createElement("small");
@@ -214,7 +240,7 @@ async function loadStations() {
     }));
     const profile = document.createElement("select");
     profile.setAttribute("aria-label", t("{name} recording profile", { name: station.name }));
-    for (const [value, label] of [["copy", t("Copy unchanged (bit-identical)")], ["efficient", t("Efficient: MP3 to Opus, others copied")], ["lossless", t("Lossless: copy, or FLAC if not copyable")], ["auto", t("Automatic (original if possible)")], ["auto-compact", t("Automatic, space-saving")], ["music-64", t("Music 64k")], ["music-96", t("Music 96k")], ["music-128", t("Music 128k")], ["speech-mono-24", t("Speech 24k")], ["speech-mono-32", t("Speech 32k")], ["legacy", t("Station form settings")]]) {
+    for (const [value, label] of profileOptions()) {
       const option = document.createElement("option");
       option.value = value;
       option.textContent = label;
@@ -236,6 +262,7 @@ async function loadStations() {
       form.elements.retention_enabled.checked = station.retention_enabled;
       form.dataset.retentionWas = station.retention_enabled ? "1" : "";
       form.elements.slug.readOnly = true;
+      $("extra-stream").hidden = Boolean(station.parent_id);
       $("station-details").open = true;
       form.elements.name.focus();
     }));
@@ -530,7 +557,7 @@ $("daily-form").addEventListener("submit", async (event) => {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); }
+  try { await Promise.all([loadStations(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts()]); await loadDaily(); if ($("capacity-details").open) await loadCapacity(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -621,6 +648,13 @@ function showFinderResult(data) {
         notice(t("Stream address filled in; save the station."));
         form.elements.stream_url.focus();
       }));
+      if (!$("extra-stream").hidden) {
+        item.appendChild(button(t("Add as extra stream"), () => {
+          $("extra-url").value = c.url;
+          $("extra-label").value = [c.codec ? c.codec.toUpperCase() : "", c.bit_rate ? `${Math.round(c.bit_rate / 1000)}k` : ""].filter(Boolean).join(" ") || "extra";
+          $("extra-label").focus();
+        }));
+      }
     }
     if (c.homepage) {
       const link = document.createElement("a");
@@ -702,7 +736,52 @@ function resetStationForm() {
   delete form.dataset.edit;
   delete form.dataset.retentionWas;
   form.elements.slug.readOnly = false;
+  $("extra-stream").hidden = true;
 }
+
+async function addExtraStream() {
+  const parent = $("station-form").dataset.edit;
+  if (!parent) throw new Error(t("Save the station first, then add extra streams while editing it."));
+  const label = $("extra-label").value.trim();
+  const url = $("extra-url").value.trim();
+  if (!label || !/^https?:\/\//i.test(url)) throw new Error(t("Enter a label and an http:// or https:// stream address."));
+  await request(`/api/stations/${parent}/streams`, "POST", { label, stream_url: url, profile: $("extra-profile").value });
+  $("extra-label").value = "";
+  $("extra-url").value = "";
+  notice(t("Extra stream added; it records in parallel and starts and stops with the station."));
+  await loadStations();
+}
+
+async function loadCapacity() {
+  const data = await request("/api/capacity");
+  const limits = data.limits;
+  const parts = [t("{running} recorders running", { running: data.running }) +
+    (limits.max_recorders ? " " + t("(limit {limit})", { limit: limits.max_recorders }) : "") + "."];
+  if (data.cpu_percent_of_all_cores >= 0) {
+    parts.push(t("Recorders use {cpu}% of all {cores} CPU cores", { cpu: data.cpu_percent_of_all_cores.toFixed(1), cores: data.cores }) +
+      (limits.max_cpu_percent ? " " + t("(no new recorder starts above {limit}%)", { limit: limits.max_cpu_percent }) : "") + ".");
+  }
+  parts.push(t("Incoming {input} kbit/s, written {output} kbit/s", { input: data.input_kbps, output: data.output_kbps }) +
+    (limits.max_input_kbps ? " " + t("(incoming limit {limit} kbit/s)", { limit: limits.max_input_kbps }) : "") + ".");
+  if (data.opus_speed) parts.push(t("This machine encodes Opus at the best level {speed}x faster than real time per core.", { speed: Math.round(data.opus_speed) }));
+  $("capacity-summary").textContent = parts.join(" ");
+  const rows = $("capacity-rows");
+  rows.replaceChildren();
+  for (const recorder of data.recorders) {
+    const row = document.createElement("tr");
+    cell(row, recorder.name);
+    cell(row, t(recorder.state));
+    cell(row, recorder.decision === "copy" ? t("bit-identical copy") : recorder.decision || "–");
+    cell(row, recorder.cpu_percent >= 0 ? `${recorder.cpu_percent.toFixed(1)}%` : "–");
+    cell(row, recorder.input_kbps ? `${recorder.input_kbps} kbit/s` : "–");
+    cell(row, recorder.output_kbps ? `${recorder.output_kbps} kbit/s` : "–");
+    rows.appendChild(row);
+  }
+}
+$("capacity-details").addEventListener("toggle", () => {
+  if ($("capacity-details").open) loadCapacity().catch((err) => notice(err.message));
+});
+$("extra-add").addEventListener("click", () => addExtraStream().catch((err) => notice(err.message)));
 $("station-cancel").addEventListener("click", resetStationForm);
 $("load-retention").addEventListener("click", () => loadRetention().catch((err) => notice(err.message)));
 $("retention-details").addEventListener("toggle", () => {

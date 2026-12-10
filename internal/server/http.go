@@ -71,6 +71,9 @@ type Server struct {
 	// disables the feature.
 	StreamFinder *streamfind.Finder
 	finderBusy   atomic.Bool
+	// OpusSpeed is the measured Opus encoding speed (times real time on one
+	// core) shown in the capacity overview; 0 if not measured.
+	OpusSpeed float64
 	// DailyGrace is how long after a UTC day ends its daily archive is made
 	// (default 2 hours).
 	DailyGrace time.Duration
@@ -184,6 +187,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.stationAction(w, r)
 	case r.URL.Path == "/api/stream-finder" && r.Method == http.MethodPost:
 		s.findStream(w, r)
+	case r.URL.Path == "/api/capacity" && r.Method == http.MethodGet:
+		s.capacity(w, r)
 	case r.URL.Path == "/api/daily-archive" && r.Method == http.MethodGet:
 		s.dailyArchiveState(w, r)
 	case r.URL.Path == "/api/daily-archive/rules" && r.Method == http.MethodPost:

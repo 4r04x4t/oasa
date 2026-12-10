@@ -25,6 +25,11 @@ systems or architectures has not been verified.
   profile (copy, or FLAC), Opus profiles with machine-adapted encoder effort,
   and MP3/AAC/Opus transcoding. Details and losslessness:
   [format selection](docs/experimental-go.md#format-selection).
+- Several streams per station recorded in parallel (e.g. MP3 and AAC, or a
+  backup server), each as its own track; a capacity overview (CPU, bandwidth
+  per recorder) and limits that refuse new recorders when reached. Details:
+  [extra streams](docs/experimental-go.md#extra-streams-per-station),
+  [capacity](docs/experimental-go.md#capacity-and-limits).
 - Interruption-resistant recording: independent segments, immediate writes,
   `fsync`, and salvaging the end of a stopped or interrupted recording without
   modifying the original.

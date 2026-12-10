@@ -30,6 +30,7 @@ type runningStation struct {
 	metaCancel     context.CancelFunc
 	metaGeneration uint64
 	metaWG         sync.WaitGroup
+	proc           processSample
 }
 
 // Manager ensures only one worker is started for each station in this process.
@@ -42,6 +43,9 @@ type Manager struct {
 	// Effort chooses the encoder effort for the number of stations currently
 	// recording; nil means DefaultEffort.
 	Effort func(recording int) Effort
+	// Limits refuse new recorder starts when reached; zero values disable
+	// a limit.
+	Limits Limits
 	mu     sync.Mutex
 	runs   map[int64]*runningStation
 }
@@ -85,6 +89,11 @@ func (m *Manager) Start(id int64) error {
 	if _, _, err := station.encoding(source); err != nil {
 		return err
 	}
+	var candidateRate int64
+	_ = m.DB.QueryRowContext(m.Context, `SELECT bit_rate FROM go_station_sources WHERE station_id=?`, id).Scan(&candidateRate)
+	if err := checkCapacity(m.Limits, m.usageLocked(time.Now()), candidateRate/1000, Cores()); err != nil {
+		return err
+	}
 	worker := &Worker{DB: m.DB, Root: m.Root, FFmpeg: m.FFmpeg, FFprobe: m.FFprobe}
 	if m.Effort != nil {
 		worker.Effort = func() Effort {
@@ -104,6 +113,24 @@ func (m *Manager) Start(id int64) error {
 	runCtx, cancel := context.WithCancel(m.Context)
 	run := &runningStation{cancel: cancel, done: make(chan struct{}), status: Status{State: "recovering"}}
 	m.runs[id] = run
+	worker.OnProcess = func(pid int) {
+		m.mu.Lock()
+		if m.runs[id] == run {
+			run.proc = processSample{pid: pid, started: time.Now()}
+		}
+		m.mu.Unlock()
+	}
+	worker.OnProgress = func(bytes int64) {
+		now := time.Now()
+		m.mu.Lock()
+		if m.runs[id] == run {
+			if run.proc.outFirstT.IsZero() || bytes < run.proc.outLast {
+				run.proc.outFirst, run.proc.outFirstT = bytes, now
+			}
+			run.proc.outLast, run.proc.outLastT = bytes, now
+		}
+		m.mu.Unlock()
+	}
 	worker.OnSource = func(info SourceInfo, decision string) {
 		m.mu.Lock()
 		if m.runs[id] == run {
@@ -240,6 +267,34 @@ func (m *Manager) Stop(ctx context.Context, id int64) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Usage measures every running recorder.
+func (m *Manager) Usage() []Usage {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.usageLocked(time.Now())
+}
+
+// RecorderLimits returns the configured limits.
+func (m *Manager) RecorderLimits() Limits { return m.Limits }
+
+func (m *Manager) usageLocked(now time.Time) []Usage {
+	usage := []Usage{}
+	for id, run := range m.runs {
+		select {
+		case <-run.done:
+			continue
+		default:
+		}
+		u := Usage{StationID: id, State: run.status.State, Decision: run.status.Decision,
+			CPUPercent: run.proc.sample(now), OutputKbps: run.proc.outputKbps()}
+		if run.status.Source != nil && run.status.Source.BitRate > 0 {
+			u.InputKbps = run.status.Source.BitRate / 1000
+		}
+		usage = append(usage, u)
+	}
+	return usage
 }
 
 func (m *Manager) Status(id int64) Status {

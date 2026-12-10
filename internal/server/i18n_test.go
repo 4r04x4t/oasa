@@ -50,7 +50,7 @@ func TestWebInterfaceIsFullyTranslated(t *testing.T) {
 	for _, text := range texts {
 		text = strings.TrimSpace(text)
 		if text == "" || !regexp.MustCompile(`[A-Za-z]{2}`).MatchString(text) || text == "OASA" || text == "Language / Nyelv" ||
-			regexp.MustCompile(`^(MP3|Opus|AAC|Stream URL|Archive\.org|HLS|mono)$`).MatchString(text) {
+			regexp.MustCompile(`^(MP3|Opus|AAC|AAC 128k|Stream URL|Archive\.org|HLS|mono)$`).MatchString(text) {
 			continue
 		}
 		checked++

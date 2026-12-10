@@ -28,7 +28,9 @@ func TestTranslationsKeepPlaceholders(t *testing.T) {
 		if a, b := names(placeholder, key), names(placeholder, value); strings.Join(a, ",") != strings.Join(b, ",") {
 			t.Errorf("%q: placeholders %v vs %v", key, a, b)
 		}
-		if a, b := len(verb.FindAllString(strings.ReplaceAll(key, "%%", ""), -1)), len(verb.FindAllString(strings.ReplaceAll(value, "%%", ""), -1)); a != b {
+		// "{cpu}%" in interface templates is a percent sign, not a verb.
+		plain := strings.NewReplacer("%%", "", "}%", "}")
+		if a, b := len(verb.FindAllString(plain.Replace(key), -1)), len(verb.FindAllString(plain.Replace(value), -1)); a != b {
 			t.Errorf("%q: %d fmt verbs vs %d", key, a, b)
 		}
 	}

@@ -165,6 +165,11 @@ CREATE TABLE IF NOT EXISTS go_daily_archive_files (
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   FOREIGN KEY(station_id,day) REFERENCES go_daily_archive_days(station_id,day) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS go_station_streams (
+  station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
+  parent_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  label TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS go_station_intents (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   desired INTEGER NOT NULL CHECK(desired IN (0,1)),
