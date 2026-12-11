@@ -1044,12 +1044,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The station's "Source" row shows `flac (lossless re-encode of flac for
   continuous timestamps), level N`. See the operator guide for the
   measurements.
-- For FLAC and ADTS AAC segments, whose length is measured from their packets,
-  the measured length now takes precedence over the segment manifest: a file
-  holding less audio than its manifest span is no longer stretched over it,
-  and the first segment of a run is aligned to the end of its span (the
-  manifest starts it at 0 even when the first packet is later). Packet
-  lengths are summed instead of taking the span of packet timestamps.
+- For FLAC and ADTS AAC segments, whose length is measured from decoded samples
+  and packets respectively, the measured length now takes precedence over the
+  segment manifest: a file holding less audio than its manifest span is no
+  longer stretched over it, and the first segment is aligned to the end of
+  its span (the
+  manifest starts it at 0 even when the first packet is later). Timing does
+  not rely on the span of packet timestamps.
 - Recorded segments carry no tags from the source any more: the recorder's
   connection asks for no inline ICY titles (`-icy 0`) and source metadata is
   not copied (`-map_metadata -1`), so a title from connect time no longer
@@ -1066,6 +1067,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- FLAC segment durations are measured from decoded sample counts, including
+  chained recordings and ffprobe versions with missing or inaccurate packet
+  timings. Decode errors leave the original file untouched.
 - ICY title connections now settle a media-time anchor during the initial
   burst and place queued titles at their audio offsets. Once the stream is
   paced, titles use their observation time instead of remaining a burst

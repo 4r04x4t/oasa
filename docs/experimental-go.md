@@ -1279,12 +1279,13 @@ other load are not included.
 
 **FLAC segments.** FFmpeg writes no reliable duration into FLAC segments
 (none, or for the last segment the length of the whole run), so the indexer
-measures FLAC (and ADTS AAC) segments by adding up their audio packets'
-lengths. For these formats the measured length wins over the segment list: a
-file holding less audio than its span is not stretched over it, and the first
-segment of a run, which FFmpeg lists from 0 even when its first packet is
-later (an Ogg stream joined in the middle of a chain), is placed at the end
-of its span.
+measures FLAC from decoded sample counts and ADTS AAC from packet lengths.
+This also handles older ffprobe versions with missing or inaccurate FLAC
+packet timing. For these formats the measured length wins over the segment
+list: a file holding less audio than its span is not stretched over it, and
+the first segment of a run, which FFmpeg lists from 0 even when its first
+packet is later (an Ogg stream joined in the middle of a chain), is placed at
+the end of its span.
 
 **FLAC segments are rewritten as standalone files.** One FFmpeg encoder
 runs for the whole run, so the segments it closes are not independent files:
@@ -1303,7 +1304,7 @@ upload fingerprint and the tags are computed afterwards. If the rewrite
 fails, the original stays and is indexed as before, with a log line. A file
 the index already knows is never rewritten, so uploaded and verified files
 keep their checksums; segments recorded before this version keep FFmpeg's
-headers (their lengths are still measured from the packets).
+headers (their lengths are still measured from the decoded samples).
 
 **FLAC sources are re-encoded losslessly, not copied.** FLAC radio is
 broadcast as chained Ogg FLAC: a new chain, with its own headers and frame

@@ -1356,10 +1356,12 @@ tartalmazza.
 
 **FLAC szegmensek.** Az FFmpeg nem ír megbízható hosszt a FLAC szegmensekbe
 (semmit, illetve az utolsó szegmensnél a teljes futás hosszát), ezért az
-indexelő a FLAC (és az ADTS AAC) szegmensek hosszát a hangcsomagok hosszának
-összegeként méri. Ezeknél a formátumoknál a mért hossz elsőbbséget élvez a
-szegmenslistával szemben: a fesztávjánál kevesebb hangot tartalmazó fájl nem
-nyúlik rá a teljes fesztávra, a futás első szegmensét pedig – amelyet az
+indexelő a FLAC szegmensek hosszát a dekódolt minták számából, az ADTS AAC
+hosszát a hangcsomagok hosszából méri. Így a régebbi ffprobe hiányzó vagy
+pontatlan FLAC-csomagidőzítése is kezelhető. Ezeknél a formátumoknál a mért
+hossz elsőbbséget élvez a szegmenslistával szemben: a fesztávjánál kevesebb
+hangot tartalmazó fájl nem nyúlik rá a teljes fesztávra, a futás első
+szegmensét pedig – amelyet az
 FFmpeg akkor is 0-tól listáz, ha az első csomagja később kezdődik (láncolt
 Ogg-folyam közepére csatlakozva) – a fesztávja végéhez igazítja.
 
@@ -1381,7 +1383,7 @@ számolódnak. Ha az újraírás nem sikerül, az eredeti marad, és a korábbi 
 indexelődik, naplósorral. Az index által már ismert fájl sosem íródik újra,
 így a feltöltött és ellenőrzött fájlok ellenőrzőösszege változatlan; az e
 verzió előtt rögzített szegmensek megtartják az FFmpeg fejléceit (hosszukat
-továbbra is a csomagokból méri).
+továbbra is a dekódolt mintákból méri).
 
 **A FLAC forrásokat veszteségmentesen újrakódolja, nem másolja.** A FLAC
 rádiók láncolt Ogg FLAC-ként sugároznak: minden számváltáskor új lánc indul,
