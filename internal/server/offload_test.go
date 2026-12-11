@@ -1026,6 +1026,113 @@ func TestOffloadHydrationExistingDestination(t *testing.T) {
 	}
 }
 
+func TestOffloadHydrationRejectsSymlinkParentOutsideRecordings(t *testing.T) {
+	for _, ancestor := range []bool{false, true} {
+		t.Run(fmt.Sprintf("ancestor=%t", ancestor), func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			f.s.Offload.DeleteLocal = true
+			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+			passOffload(t, f.s)
+			parent := filepath.Dir(path)
+			if err := os.Remove(parent); err != nil {
+				t.Fatal(err)
+			}
+			if ancestor {
+				parent = filepath.Dir(parent)
+				if err := os.Remove(parent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			outside := t.TempDir()
+			if err := os.Symlink(outside, parent); err != nil {
+				t.Fatal(err)
+			}
+			release, err := f.s.materialize(context.Background(), []archive.Segment{{ID: id, Path: path}})
+			if err == nil {
+				release()
+				t.Fatal("hydration followed an outside symlink")
+			}
+			entries, err := os.ReadDir(outside)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("hydration wrote outside the archive: %v, %v", entries, err)
+			}
+			if _, state, _, _ := offloadRowState(t, f.s.DB, id); state != "removed" {
+				t.Fatalf("state %q", state)
+			}
+		})
+	}
+}
+
+func TestOffloadHydrationCreatesMissingDirectories(t *testing.T) {
+	for _, rootFile := range []bool{false, true} {
+		t.Run(fmt.Sprintf("root=%t", rootFile), func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			f.s.Offload.DeleteLocal = true
+			data := []byte("audio")
+			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), data, false)
+			passOffload(t, f.s)
+			if rootFile {
+				path = filepath.Join(f.s.Recordings, filepath.Base(path))
+				if _, err := f.s.DB.Exec(`UPDATE segments SET filepath=? WHERE id=?`, path, id); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Remove(filepath.Dir(path)); err != nil {
+				t.Fatal(err)
+			}
+			release, err := f.s.materialize(context.Background(), []archive.Segment{{ID: id, Path: path}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			got, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("hydrated data %q: %v", got, err)
+			}
+		})
+	}
+}
+
+func TestOffloadHydrationRejectsParentSwappedDuringDownload(t *testing.T) {
+	f := offloadServer(t, "s3")
+	f.s.Offload.DeleteLocal = true
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	blocked := &blockingOffloadStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
+	f.s.Offload.Store = blocked
+	result := make(chan error, 1)
+	go func() {
+		release, err := f.s.materialize(context.Background(), []archive.Segment{{ID: id, Path: path}})
+		if err == nil {
+			release()
+		}
+		result <- err
+	}()
+	<-blocked.started
+	parent := filepath.Dir(path)
+	if err := os.Rename(parent, parent+"-moved"); err != nil {
+		close(blocked.resume)
+		<-result
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, parent); err != nil {
+		close(blocked.resume)
+		<-result
+		t.Fatal(err)
+	}
+	close(blocked.resume)
+	if err := <-result; err == nil {
+		t.Fatal("hydration accepted a changed destination directory")
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("hydration wrote outside the archive: %v, %v", entries, err)
+	}
+	if _, state, _, _ := offloadRowState(t, f.s.DB, id); state != "removed" {
+		t.Fatalf("state %q", state)
+	}
+}
+
 func TestOffloadRetentionKeepsRemoteIndex(t *testing.T) {
 	for _, deleteRemote := range []bool{false, true} {
 		f := offloadServer(t, "s3")

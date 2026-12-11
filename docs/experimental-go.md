@@ -506,6 +506,11 @@ when they exceed `OASA_OFFLOAD_CACHE`. Playback and exports of old audio
 therefore cost egress and requests at the provider; prefer a provider with
 free egress if you play old audio a lot. An object deleted outside OASA
 makes its remote-only segment unplayable until the object is restored.
+On Linux, hydration confines directory access to the recording root and
+requires `/proc/self/fd` to publish a verified copy without overwriting.
+If it is unavailable, hydration fails rather than falling back to unsafe
+paths. Do not place untrusted bind mounts within the recording tree; processes
+that modify its files outside OASA's coordination can still disrupt it.
 
 Retention and storage-cap removal retain the remote object and its segment
 index even with `OASA_OFFLOAD_DELETE_REMOTE=true`. Daily source deletion is

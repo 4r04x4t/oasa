@@ -545,6 +545,12 @@ túllépésekor törlődnek. A régi hang lejátszása és exportálása ezért
 adatforgalmi és kérésköltséggel jár a szolgáltatónál; sok lejátszáshoz
 ingyenes kimenő forgalmú szolgáltató ajánlott. Az OASA-n kívül törölt
 objektum csak távoli szegmense a visszaállításig lejátszhatatlan.
+Linuxon a visszatöltés a felvételi gyökérre korlátozza a könyvtárhozzáférést;
+az ellenőrzött példány felülírás nélküli közzétételéhez `/proc/self/fd`
+szükséges. Ennek hiányában a visszatöltés hibával leáll, nem használ
+nem biztonságos útvonalat. Ne helyezzen nem megbízható bind mountot a
+felvételi fába; az OASA-val nem egyeztetett külső fájlmódosítások továbbra
+is zavart okozhatnak.
 
 A megőrzés és tárhelykorlát miatti eltávolítás az
 `OASA_OFFLOAD_DELETE_REMOTE=true` mellett is megtartja a távoli objektumot

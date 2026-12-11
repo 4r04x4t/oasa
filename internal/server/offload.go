@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"crypto/sha256"
@@ -1214,6 +1215,43 @@ type hydrateRow struct {
 	size, mtime                           int64
 }
 
+// hydrationDirectory creates and opens the destination directory beneath the
+// recordings root without following a symlink outside it.
+func hydrationDirectory(recordings, path string) (*os.Root, *os.Root, *os.File, string, string, error) {
+	root, err := os.OpenRoot(recordings)
+	if err != nil {
+		return nil, nil, nil, "", "", err
+	}
+	fail := func(err error) (*os.Root, *os.Root, *os.File, string, string, error) {
+		root.Close()
+		return nil, nil, nil, "", "", err
+	}
+	rel, err := filepath.Rel(recordings, path)
+	if err != nil || !fs.ValidPath(filepath.ToSlash(rel)) {
+		return fail(errors.New("invalid segment path"))
+	}
+	dir := filepath.Dir(rel)
+	if dir != "." {
+		current := ""
+		for _, part := range strings.Split(dir, string(filepath.Separator)) {
+			current = filepath.Join(current, part)
+			if err := root.Mkdir(current, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return fail(err)
+			}
+		}
+	}
+	parent, err := root.OpenRoot(dir)
+	if err != nil {
+		return fail(err)
+	}
+	dirFile, err := parent.Open(".")
+	if err != nil {
+		parent.Close()
+		return fail(err)
+	}
+	return root, parent, dirFile, dir, filepath.Base(rel), nil
+}
+
 func (s *Server) hydrateState(ctx context.Context, id int64) (hydrateRow, bool, error) {
 	var h hydrateRow
 	err := s.DB.QueryRowContext(ctx, `SELECT o.destination,o.object_key,o.sha256,o.local_state,o.status,g.filepath,o.size_bytes,
@@ -1305,22 +1343,61 @@ func (s *Server) download(ctx context.Context, id int64, h hydrateRow) error {
 	if !filepath.IsAbs(path) || !withinRoot(s.Recordings, path) {
 		return fmt.Errorf("%w: the segment path is outside the recordings directory", errHydrate)
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	root, parent, dirFile, dir, base, err := hydrationDirectory(s.Recordings, path)
+	if err != nil {
+		return fmt.Errorf("%w: opening the local destination: %v", errHydrate, err)
+	}
+	defer root.Close()
+	defer parent.Close()
+	defer dirFile.Close()
+	dirInfo, err := dirFile.Stat()
+	if err != nil {
 		return err
+	}
+	descriptorDir := fmt.Sprintf("/proc/self/fd/%d", dirFile.Fd())
+	procInfo, err := os.Stat(descriptorDir)
+	if err != nil {
+		return fmt.Errorf("%w: /proc/self/fd is required for safe hydration: %v", errHydrate, err)
+	}
+	if !os.SameFile(dirInfo, procInfo) {
+		return fmt.Errorf("%w: /proc/self/fd is required for safe hydration", errHydrate)
 	}
 	name, err := randomID(8)
 	if err != nil {
 		return err
 	}
-	temp := filepath.Join(dir, ".hydrate-"+name)
-	file, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	temp := ".hydrate-" + name
+	file, err := parent.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temp)
+	tempInfo, err := file.Stat()
+	if err != nil {
+		return errors.Join(err, file.Close(), parent.Remove(temp))
+	}
+	defer func() {
+		current, err := parent.Lstat(temp)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			log.Printf("offload: checking temporary copy for segment %d: %v", id, err)
+		case !os.SameFile(tempInfo, current):
+			log.Printf("offload: temporary copy for segment %d changed; leaving it for inspection", id)
+		default:
+			if err := parent.Remove(temp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				log.Printf("offload: removing temporary copy for segment %d: %v", id, err)
+			}
+		}
+	}()
 	digest := sha256.New()
 	n, err := store.Get(ctx, h.key, io.MultiWriter(file, digest))
+	if err == nil && (n != h.size || h.sha != "" && hex.EncodeToString(digest.Sum(nil)) != h.sha) {
+		err = errors.New("the downloaded copy differs")
+	}
+	if err == nil && h.mtime > 0 {
+		t := time.Unix(0, h.mtime)
+		err = os.Chtimes(fmt.Sprintf("/proc/self/fd/%d", file.Fd()), t, t)
+	}
 	if err == nil {
 		err = file.Sync()
 	}
@@ -1330,40 +1407,56 @@ func (s *Server) download(ctx context.Context, id int64, h hydrateRow) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", errHydrate, err)
 	}
-	if n != h.size || h.sha != "" && hex.EncodeToString(digest.Sum(nil)) != h.sha {
-		return fmt.Errorf("%w: the downloaded copy differs", errHydrate)
+	if current, err := parent.Lstat(temp); err != nil || !os.SameFile(tempInfo, current) {
+		return errors.Join(fmt.Errorf("%w: the temporary copy changed before publication", errHydrate), err)
 	}
-	if h.mtime > 0 {
-		t := time.Unix(0, h.mtime)
-		if err := os.Chtimes(temp, t, t); err != nil {
-			return err
-		}
-	}
-	if err := os.Link(temp, path); err != nil {
+	if err := os.Link(filepath.Join(descriptorDir, temp), filepath.Join(descriptorDir, base)); err != nil {
 		if !errors.Is(err, fs.ErrExist) {
 			return err
 		}
-		before, statErr := os.Lstat(path)
-		if statErr != nil || !before.Mode().IsRegular() || before.Size() != n {
+		before, statErr := parent.Lstat(base)
+		if statErr != nil {
+			return fmt.Errorf("%w: checking the existing local destination: %v", errHydrate, statErr)
+		}
+		if !before.Mode().IsRegular() || before.Size() != n {
 			return fmt.Errorf("%w: the local destination already exists with different or unsafe content", errHydrate)
 		}
-		safePath, safeErr := archive.SafePath(s.Recordings, path)
-		if safeErr != nil {
-			return fmt.Errorf("%w: the existing local destination is unsafe: %v", errHydrate, safeErr)
+		existing, openErr := parent.Open(base)
+		if openErr != nil {
+			return fmt.Errorf("%w: checking the existing local destination: %v", errHydrate, openErr)
 		}
-		_, existingSHA, existingSize, digestErr := fileDigests(ctx, safePath)
+		opened, statErr := existing.Stat()
+		if statErr != nil || !os.SameFile(before, opened) {
+			return errors.Join(fmt.Errorf("%w: the local destination changed during verification", errHydrate), statErr, existing.Close())
+		}
+		existingDigest := sha256.New()
+		existingSize, digestErr := io.Copy(existingDigest, contextReader{ctx: ctx, r: existing})
+		closeErr := existing.Close()
 		if digestErr != nil {
 			return fmt.Errorf("%w: checking the existing local destination: %v", errHydrate, digestErr)
 		}
-		after, statErr := os.Lstat(path)
-		currentPath, safeErr := archive.SafePath(s.Recordings, path)
-		if statErr != nil || safeErr != nil || currentPath != safePath || !os.SameFile(before, after) ||
+		if closeErr != nil {
+			return closeErr
+		}
+		after, statErr := parent.Lstat(base)
+		if statErr != nil || !os.SameFile(before, after) ||
 			before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) ||
-			existingSize != n || existingSHA != hex.EncodeToString(digest.Sum(nil)) {
+			existingSize != n || !bytes.Equal(existingDigest.Sum(nil), digest.Sum(nil)) {
 			return fmt.Errorf("%w: the local destination already exists with different or unsafe content", errHydrate)
 		}
+	} else if linked, err := parent.Lstat(base); err != nil || !os.SameFile(tempInfo, linked) {
+		return errors.Join(fmt.Errorf("%w: the published copy changed during verification", errHydrate), err)
 	}
-	if err := syncDirectory(dir); err != nil {
+	currentDir, err := root.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("%w: the local destination directory changed: %v", errHydrate, err)
+	}
+	currentInfo, statErr := currentDir.Stat(".")
+	closeErr := currentDir.Close()
+	if statErr != nil || closeErr != nil || !os.SameFile(dirInfo, currentInfo) {
+		return errors.Join(fmt.Errorf("%w: the local destination directory changed", errHydrate), statErr, closeErr)
+	}
+	if err := dirFile.Sync(); err != nil {
 		return err
 	}
 	_, err = s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='hydrated',local_changed_at=?

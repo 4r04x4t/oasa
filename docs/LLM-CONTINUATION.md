@@ -35,8 +35,12 @@ English/Hungarian operator guides. The daily rendered-file lifecycle remains
 separate. Concurrent hydration now rechecks state after acquiring its
 single-flight slot. Full Go and FTS server tests, builds, vet, targeted race
 tests and English/Hungarian browser smoke passed with synthetic fixtures.
-Hydration now verifies an existing destination before accepting it. Next
-inspect symlinked parent directories in hydration; do not assume production
+Hydration now verifies an existing destination and confines parent directory
+access beneath the recording root; safe publication requires Linux
+`/proc/self/fd`. Parent-swap, collision and missing-directory regressions,
+the server/FTS suites, race tests and Go 1.24 compatibility checks passed.
+Next investigate restoring daily source cleanup through the verified-offload
+path with transactional rule and coverage rechecks; do not assume production
 readiness.
 
 Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,

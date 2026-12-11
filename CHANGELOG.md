@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Offload hydration confines directory access to the recording root and
+  refuses a parent directory swapped during download; Linux `/proc/self/fd`
+  is required for safe, no-overwrite publication.
 - Hydration refuses a different or symlinked destination instead of treating
   it as the downloaded segment; an identical interrupted copy is accepted.
 - Concurrent offload hydration rechecks the segment after claiming its
