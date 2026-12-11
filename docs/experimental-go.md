@@ -483,7 +483,10 @@ uploads the whole archive and can take long and cost requests.
 With `OASA_OFFLOAD_DELETE_LOCAL=true` (for servers without lasting storage)
 a verified local copy is deleted `OASA_OFFLOAD_LOCAL_KEEP` after the end of
 the segment, through a crash-safe sequence that checks the remote copy
-again. A copy is kept while it is needed by an unfinished clip or
+again. Before removing a local copy, OASA compares its SHA-256 with the
+verified fingerprint and downloads the remote object to verify its SHA-256;
+this incurs provider egress and request costs. A changed local copy is kept
+and marked failed. A copy is kept while it is needed by an unfinished clip or
 transcript, an Archive.org segment upload, an unfinished private copy, a
 day the daily archive has not rendered yet, or while it is being played or
 exported.

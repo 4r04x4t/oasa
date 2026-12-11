@@ -279,6 +279,96 @@ func TestOffloadInterruptedRemovalChecksTheRemoteCopy(t *testing.T) {
 	}
 }
 
+func TestOffloadRemovalPreservesChangedCopies(t *testing.T) {
+	for _, changed := range []string{"local", "remote"} {
+		t.Run(changed, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx := context.Background()
+			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+			passOffload(t, f.s)
+			_, _, key, _ := offloadRowState(t, f.s.DB, id)
+			if changed == "local" {
+				if err := os.WriteFile(path, []byte("other"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				sum := sha256.Sum256([]byte("other"))
+				f.s3.Put("oasa/"+key, []byte("other"), hex.EncodeToString(sum[:]))
+			}
+			err := f.s.removeLocal(ctx, id)
+			if changed == "local" && err == nil {
+				t.Fatal("local change was not reported")
+			}
+			if changed == "remote" && err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("local copy was removed after %s changed: %v", changed, err)
+			}
+			status, local, _, _ := offloadRowState(t, f.s.DB, id)
+			if local != "present" || status == "verified" {
+				t.Fatalf("changed %s copy: status=%s local=%s", changed, status, local)
+			}
+		})
+	}
+}
+
+func TestOffloadRemovalRequiresStrongVerification(t *testing.T) {
+	f := offloadServer(t, "s3")
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET verify_grade='size' WHERE segment_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.removeLocal(context.Background(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("weakly verified local copy was removed: %v", err)
+	}
+}
+
+func TestOffloadRemovalRecoversAfterFileUnlinked(t *testing.T) {
+	f := offloadServer(t, "s3")
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing' WHERE segment_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.finishOffloadRemovals(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if status, local, _, _ := offloadRowState(t, f.s.DB, id); status != "verified" || local != "removed" {
+		t.Fatalf("status=%s local=%s", status, local)
+	}
+}
+
+func TestOffloadRemovalReportsBothCopiesMissing(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	_, _, key, _ := offloadRowState(t, f.s.DB, id)
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing' WHERE segment_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Destinations["s3"].Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.finishOffloadRemovals(ctx); err == nil {
+		t.Fatal("missing copies were not reported")
+	}
+	if status, _, _, _ := offloadRowState(t, f.s.DB, id); status != "failed" {
+		t.Fatalf("status=%s, want failed", status)
+	}
+}
+
 func TestOffloadHydratesAndEvicts(t *testing.T) {
 	f := offloadServer(t, "s3")
 	f.s.Offload.DeleteLocal = true

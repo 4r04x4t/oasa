@@ -109,7 +109,13 @@ Observed **2026-12-11**, during local reconciliation:
   these behaviors with the requirement for verified eligible copies before
   claiming the retention acceptance target is met; account for copy identity,
   concurrent changes, upgrade compatibility, disk exhaustion and verification
-  grades.
+  grades. In particular, remote-copy deletion currently checks for another
+  copy before separately changing its status; a retention eligibility check
+  must coordinate with that transition, not merely read a verified row.
+- Offload local removal checks the current local fingerprint and downloads
+  the remote object to verify its SHA-256 before unlinking, including crash
+  recovery. This adds provider egress and does not by itself change the
+  separate age-retention or storage-cap deletion policies above.
 - FLAC repair inspection has a per-segment timeout. Database restore uses
   no-overwrite publication, refuses ambiguous empty database files, and needs
   hard-link support in the storage directory. A process using neither OASA's

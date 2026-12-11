@@ -642,7 +642,8 @@ func (s *Server) removeLocal(ctx context.Context, id int64) error {
 		return nil
 	}
 	result, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='removing',local_changed_at=?
-		WHERE segment_id=? AND status='verified' AND local_state IN ('present','hydrated')`, stamp(s.clock()), id)
+		WHERE segment_id=? AND status='verified' AND verify_grade IN ('checksum','download')
+		AND local_state IN ('present','hydrated')`, stamp(s.clock()), id)
 	m.mu.Unlock()
 	if err != nil {
 		return err
@@ -654,25 +655,71 @@ func (s *Server) removeLocal(ctx context.Context, id int64) error {
 }
 
 func (s *Server) completeRemoval(ctx context.Context, id int64) error {
-	var dest, key, stored string
+	var dest, key, stored, sha, status, grade string
 	var size int64
-	err := s.DB.QueryRowContext(ctx, `SELECT o.destination,o.object_key,o.size_bytes,g.filepath FROM go_segment_offloads o
-		JOIN segments g ON g.id=o.segment_id WHERE o.segment_id=? AND o.local_state='removing'`, id).Scan(&dest, &key, &size, &stored)
+	err := s.DB.QueryRowContext(ctx, `SELECT o.destination,o.object_key,o.size_bytes,g.filepath,o.sha256,o.status,o.verify_grade FROM go_segment_offloads o
+		JOIN segments g ON g.id=o.segment_id WHERE o.segment_id=? AND o.local_state='removing'`, id).Scan(&dest, &key, &size, &stored, &sha, &status, &grade)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	store := s.offloadStore(dest)
-	var object destination.Object
-	err = errors.New("the offload destination is not configured")
-	if store != nil {
-		object, err = store.Stat(ctx, key)
+	path := filepath.Clean(stored)
+	if !filepath.IsAbs(path) || !withinRoot(s.Recordings, path) {
+		return fmt.Errorf("segment %d is outside the recordings directory", id)
 	}
-	if err != nil || object.Size != size {
-		// The remote copy is not confirmed: keep the local one, and
-		// upload again when the copy is gone.
+	failLocal := func(cause error) error {
+		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='present',status='failed',error=? WHERE segment_id=?`, msgLocalChanged, id)
+		return errors.Join(cause, dbErr)
+	}
+	if status != "verified" || (grade != destination.GradeChecksum && grade != destination.GradeDownload) || len(sha) != 64 || size <= 0 {
+		return failLocal(fmt.Errorf("segment %d has no strongly verified offload", id))
+	}
+	var before os.FileInfo
+	safePath, pathErr := archive.SafePath(s.Recordings, stored)
+	if pathErr == nil {
+		path = safePath
+		before, pathErr = os.Stat(path)
+		if pathErr == nil && !before.Mode().IsRegular() {
+			pathErr = errors.New("local audio is not a regular file")
+		}
+		if pathErr == nil {
+			_, localSHA, localSize, digestErr := fileDigests(ctx, path)
+			if digestErr != nil {
+				pathErr = digestErr
+			} else if localSHA != sha || localSize != size {
+				pathErr = errors.New(msgLocalChanged)
+			}
+		}
+	}
+	if pathErr != nil && !errors.Is(pathErr, fs.ErrNotExist) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return failLocal(fmt.Errorf("segment %d: %w", id, pathErr))
+	}
+	if errors.Is(pathErr, fs.ErrNotExist) {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
+		if err != nil || !withinRoot(s.Recordings, filepath.Join(parent, filepath.Base(path))) {
+			return fmt.Errorf("segment %d: local parent directory is unavailable", id)
+		}
+		path = filepath.Join(parent, filepath.Base(path))
+	}
+	store := s.offloadStore(dest)
+	if store == nil {
+		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='present' WHERE segment_id=?`, id)
+		return errors.Join(errors.New("the offload destination is not configured"), dbErr)
+	}
+	digest := sha256.New()
+	n, err := store.Get(ctx, key, digest)
+	if err != nil || n != size || hex.EncodeToString(digest.Sum(nil)) != sha {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if before == nil && (errors.Is(err, destination.ErrNotFound) || err == nil) {
+			return failLocal(fmt.Errorf("segment %d has no confirmed local or remote copy", id))
+		}
 		set := `local_state='present'`
 		if errors.Is(err, destination.ErrNotFound) || err == nil {
 			set += `,status='pending',attempts=0,next_attempt_at='',error='The remote copy is missing; uploading again'`
@@ -683,12 +730,22 @@ func (s *Server) completeRemoval(ctx context.Context, id int64) error {
 		}
 		return errors.Join(err, dbErr)
 	}
-	path := filepath.Clean(stored)
-	if !filepath.IsAbs(path) || !withinRoot(s.Recordings, path) {
-		return fmt.Errorf("segment %d is outside the recordings directory", id)
+	if before != nil {
+		after, statErr := os.Stat(path)
+		if statErr != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+			return failLocal(fmt.Errorf("segment %d: %s", id, msgLocalChanged))
+		}
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	if before == nil {
+		if _, err := os.Lstat(path); err == nil {
+			return failLocal(fmt.Errorf("segment %d: %s", id, msgLocalChanged))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	} else {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	if err := syncDirectory(filepath.Dir(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

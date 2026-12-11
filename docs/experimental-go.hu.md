@@ -520,7 +520,11 @@ jár.
 `OASA_OFFLOAD_DELETE_LOCAL=true` esetén (tartós tárhely nélküli
 szerverekhez) az ellenőrzött helyi példány a szegmens vége után
 `OASA_OFFLOAD_LOCAL_KEEP` idővel törlődik, összeomlásbiztos lépésekben, a
-távoli példány újbóli ellenőrzésével. A példány megmarad, amíg befejezetlen
+távoli példány újbóli ellenőrzésével. Törlés előtt az OASA összeveti a helyi
+fájl SHA-256 értékét az ellenőrzött ujjlenyomattal, és a távoli objektumot
+letöltve is ellenőrzi; ez adatforgalmi és kérésköltséggel járhat. A
+megváltozott helyi példány megmarad, és sikertelen állapotot kap. A példány
+megmarad, amíg befejezetlen
 részlet vagy átirat, Archive.org-szegmensfeltöltés, befejezetlen privát
 másolat vagy a napi archívum által még el nem készített nap igényli, vagy
 amíg lejátsszák vagy exportálják.
