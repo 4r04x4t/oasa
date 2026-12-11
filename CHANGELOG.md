@@ -8,8 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Daily source cleanup remains disabled pending safe eligibility checks and
   retries; `docs/LLM-CONTINUATION.md` records the remaining design work.
-- Storage-cap daily protection checks day statuses, not coverage of each
-  segment or copies at current daily destinations.
+- Daily destination checks use recorded verification, not fresh remote
+  readbacks; old or reconstructed layouts lack coverage evidence.
+
+### Development continuation
+
+- Coverage milestone: `internal/server/dailycoverage.go`,
+  `internal/server/dailycoverage_test.go`, `internal/server/offload.go`,
+  `internal/server/offload_test.go`, `internal/server/usage_local.go`,
+  `internal/server/usage_test.go`, `docs/experimental-go.md`,
+  `docs/experimental-go.hu.md`, `docs/LLM-CONTINUATION.md` and this file.
+  Next: safe, bounded retry and crash recovery for daily source cleanup.
 
 ### Added
 
@@ -19,6 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- With an enabled daily rule, storage-cap removal requires proven layout
+  coverage and strong recorded verification for all latest day files at the
+  currently selected destinations, rechecked after offload readback. Older
+  unproven layouts remain local, potentially blocking the cap.
 - Storage-cap removal rechecks the current daily rule and all touched UTC day
   statuses after offload readback, retaining local files if they changed.
 - Offload hydration confines directory access to the recording root and

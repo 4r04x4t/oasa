@@ -729,33 +729,6 @@ func verifiedDays(ctx context.Context, q rowQuerier, station int64) (map[string]
 	return days, true, errors.Join(rows.Err(), rows.Close())
 }
 
-// capDailyDaysVerified rechecks the days touched by a candidate inside the
-// removal transaction. An enabled daily rule protects unverified days.
-func capDailyDaysVerified(ctx context.Context, q rowQuerier, station int64, start, end time.Time) (bool, error) {
-	var enabled int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_rules WHERE station_id=? AND enabled=1`, station).Scan(&enabled); err != nil {
-		return false, err
-	}
-	if enabled == 0 {
-		return true, nil
-	}
-	if !end.After(start) {
-		return false, nil
-	}
-	day := time.Date(start.UTC().Year(), start.UTC().Month(), start.UTC().Day(), 0, 0, 0, 0, time.UTC)
-	for ; day.Before(end); day = day.AddDate(0, 0, 1) {
-		var verified int
-		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_days
-			WHERE station_id=? AND day=? AND status IN ('verified','updating')`, station, day.Format(dayLayout)).Scan(&verified); err != nil {
-			return false, err
-		}
-		if verified == 0 {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 // daysVerified reports whether every UTC day [start, end) touches is in
 // days.
 func daysVerified(days map[string]bool, start, end time.Time) bool {
@@ -830,6 +803,7 @@ func (s *Server) capDeleteOldest(ctx context.Context, station, need int64) (int6
 		return 0, err
 	}
 	byStation := make(map[int64]map[int64]int64)
+	daily := make(map[int64]*dailyCoverageChecker)
 	var eligible []capCandidate
 	var freeable int64
 	for _, c := range candidates {
@@ -842,6 +816,21 @@ func (s *Server) capDeleteOldest(ctx context.Context, station, need int64) (int6
 			byStation[c.station] = copies
 		}
 		if size, ok := copies[c.cand.id]; !ok || size != c.cand.size {
+			continue
+		}
+		checker := daily[c.station]
+		if checker == nil {
+			checker, err = newDailyCoverageChecker(ctx, s.DB, c.station)
+			if err != nil {
+				return 0, err
+			}
+			daily[c.station] = checker
+		}
+		covered, err := checker.covers(ctx, c.cand)
+		if err != nil {
+			return 0, err
+		}
+		if !covered {
 			continue
 		}
 		eligible = append(eligible, c)

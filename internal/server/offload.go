@@ -920,7 +920,11 @@ func (s *Server) completeRemoval(ctx context.Context, id int64, previous string,
 			if capChanged || policy != automatic.capPolicy {
 				return reset(nil, previous)
 			}
-			verified, err := capDailyDaysVerified(ctx, tx, automatic.station, automatic.candidate.start, automatic.candidate.end)
+			checker, err := newDailyCoverageChecker(ctx, tx, automatic.station)
+			if err != nil {
+				return err
+			}
+			verified, err := checker.covers(ctx, automatic.candidate)
 			if err != nil {
 				return err
 			}

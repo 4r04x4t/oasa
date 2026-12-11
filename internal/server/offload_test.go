@@ -497,15 +497,12 @@ func TestCapRemovalRechecksDailyDaysDuringReadback(t *testing.T) {
 			passOffload(t, f.s)
 			f.s.RetentionDelete = true
 			f.s.Usage = usageMeterAt(f.s.DB, usage.Config{StorageCap: 1000, StorageAction: usage.ActionDeleteOldest, ResetDay: 1}, f.now)
-			if changed != "new rule" {
-				if _, err := f.s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,format,first_day,updated_at)
-					VALUES(1,1,0,'original','2026-03-01','x');
-					INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES
-					(1,'2026-03-01','verified','x','x'),(1,'2026-03-02','verified','x','x')`); err != nil {
-					t.Fatal(err)
-				}
-			}
 			candidate := retentionCandidate{id: id, stored: path, path: path, start: start, end: start.Add(5 * time.Minute), size: 5}
+			if changed != "new rule" {
+				coverageRule(t, f.s)
+				addCoverageDay(t, f.s, start.Truncate(24*time.Hour), candidate)
+				addCoverageDay(t, f.s, start.Truncate(24*time.Hour).AddDate(0, 0, 1), candidate)
+			}
 			automatic := &automaticRemoval{station: 1, candidate: candidate, reason: "cap"}
 			blocked := &blockingOffloadStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
 			f.s.Offload.Store = blocked
@@ -533,6 +530,63 @@ func TestCapRemovalRechecksDailyDaysDuringReadback(t *testing.T) {
 			case "next day status":
 				_, err = f.s.DB.Exec(`UPDATE go_daily_archive_days SET status='uploading' WHERE station_id=1 AND day='2026-03-02'`)
 			}
+			close(blocked.resume)
+			got := <-result
+			if err != nil || got.err != nil || got.removed || !exists(path) {
+				t.Fatalf("mutation=%v removed=%t exists=%t err=%v", err, got.removed, exists(path), got.err)
+			}
+			if _, state, _, _ := offloadRowState(t, f.s.DB, id); state != "present" {
+				t.Fatalf("local state %q", state)
+			}
+		})
+	}
+}
+
+func TestCapRemovalRechecksDailyCoverageDuringReadback(t *testing.T) {
+	for _, changed := range []struct{ name, query string }{
+		{"layout", `UPDATE go_daily_archive_parts SET layout=layout||' ' WHERE day='2026-03-01'`},
+		{"copy", `UPDATE go_destination_uploads SET verify_grade='size' WHERE day='2026-03-02'`},
+		{"destination", `UPDATE go_daily_archive_rules SET destinations='s3,ftp' WHERE station_id=1`},
+		{"new revision", `INSERT INTO go_daily_archive_files(id,station_id,day,kind,filename,path,sha256,size_bytes,status,created_at,updated_at,part,revision)
+			SELECT 'new',station_id,day,kind,filename,path,sha256,size_bytes,'pending','x','x',part,revision+1 FROM go_daily_archive_files WHERE day='2026-03-01'`},
+	} {
+		t.Run(changed.name, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			start := time.Date(2026, 3, 1, 23, 58, 0, 0, time.UTC)
+			id, path := addOffloadSegment(t, f.s, start, []byte("audio"), false)
+			passOffload(t, f.s)
+			f.s.RetentionDelete = true
+			f.s.Usage = usageMeterAt(f.s.DB, usage.Config{StorageCap: 1000, StorageAction: usage.ActionDeleteOldest, ResetDay: 1}, f.now)
+			candidate := retentionCandidate{id: id, stored: path, path: path, start: start, end: start.Add(5 * time.Minute), size: 5}
+			coverageRule(t, f.s)
+			addCoverageDay(t, f.s, start.Truncate(24*time.Hour), candidate)
+			addCoverageDay(t, f.s, start.Truncate(24*time.Hour).AddDate(0, 0, 1), candidate)
+			checker, err := newDailyCoverageChecker(ctx, f.s.DB, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if covered, err := checker.covers(ctx, candidate); err != nil || !covered {
+				t.Fatalf("initial coverage=%t: %v", covered, err)
+			}
+			blocked := &blockingOffloadStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
+			f.s.Offload.Store = blocked
+			type outcome struct {
+				removed bool
+				err     error
+			}
+			result := make(chan outcome, 1)
+			go func() {
+				removed, err := f.s.startLocalRemoval(ctx, id, &automaticRemoval{station: 1, candidate: candidate, reason: "cap"})
+				result <- outcome{removed, err}
+			}()
+			select {
+			case <-blocked.started:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			_, err = f.s.DB.Exec(changed.query)
 			close(blocked.resume)
 			got := <-result
 			if err != nil || got.err != nil || got.removed || !exists(path) {

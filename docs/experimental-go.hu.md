@@ -3432,10 +3432,16 @@ lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállít�
   `OASA_RETENTION_DELETE=true` beállítás szükséges hozzá.
   Amit a megőrzés megtart, azt ez is megtartja, és napi archiválási szabállyal
   rendelkező állomásnál a szegmens által érintett minden UTC-nap állapota
-  az eltávolításkor `verified` vagy `updating` kell legyen. Ez az állapot
-  önmagában nem igazolja, hogy a későbbi szegmensek szerepelnek a napi
-  archívumban, vagy hogy a jelenlegi célhelyeken megvannak a példányok.
-  A külön, bájtazonos távoli másolat visszaellenőrzése továbbra is szükséges. Ha a
+  állapota `verified` vagy `updating` kell legyen, az igazolt elrendezéseknek
+  le kell fedniük a teljes szegmenst, és minden legújabb napi fájlhoz erős
+  másolat-ellenőrzést kell nyilvántartani az aktuálisan kiválasztott
+  célhelyeken. Ezt a rendszer eltávolítás előtt újra ellenőrzi. A származás
+  rögzítése előtti vagy utólag rekonstruált elrendezések, valamint a helyi
+  törlés után már nem megkülönböztethető nyilvános ellenőrzésű fájlok
+  megmaradnak; ezért a korlát nem mindig szabadít fel elég helyet. A napi
+  másolatokat ilyenkor nem olvassa vissza újra, így meglétüket ez nem
+  bizonyítja; a külön, bájtazonos távoli másolat visszaellenőrzése továbbra
+  is szükséges. Ha a
   megfelelő példányok becsült mérete nem elég a célhoz, semmit sem távolít
   el, és `stop`-ként viselkedik. Futás közbeni ellenőrzési hiba vagy
   szabályváltozás részleges eltávolítást is okozhat; ha ez nem szabadít fel

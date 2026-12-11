@@ -227,44 +227,13 @@ func usageSegment(t *testing.T, f *retentionFixture, name string, start time.Tim
 	return id, path
 }
 
-func TestCapDailyDaysVerified(t *testing.T) {
-	f := newRetentionFixture(t)
-	ctx := context.Background()
-	start := time.Date(2026, 11, 1, 23, 55, 0, 0, time.UTC)
-	check := func(end time.Time, want bool) {
-		t.Helper()
-		got, err := capDailyDaysVerified(ctx, f.s.DB, 1, start, end)
-		if err != nil || got != want {
-			t.Fatalf("end %s: got %t, want %t, err %v", end, got, want, err)
-		}
-	}
-	check(start.Add(10*time.Minute), true)
-	if _, err := f.s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,format,first_day,updated_at)
-		VALUES(1,1,0,'original','2026-11-01','x');
-		INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at)
-		VALUES(1,'2026-11-01','verified','x','x')`); err != nil {
-		t.Fatal(err)
-	}
-	check(start, false)
-	check(start.Add(5*time.Minute), true)
-	check(start.Add(10*time.Minute), false)
-	if _, err := f.s.DB.Exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at)
-		VALUES(1,'2026-11-02','updating','x','x')`); err != nil {
-		t.Fatal(err)
-	}
-	check(start.Add(10*time.Minute), true)
-}
-
 // delete-oldest removes verified local offloads, but not a day the daily
 // archive has not verified; when insufficient, new recordings are refused.
 func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 	f := newRetentionFixture(t)
 	ctx := context.Background()
 	f.s.RetentionDelete = true
-	if _, err := f.s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,updated_at)
-		VALUES(1,1,0,'','original','2026-11-01','x')`); err != nil {
-		t.Fatal(err)
-	}
+	coverageRule(t, f.s)
 	for _, d := range []struct{ day, status string }{{"2026-11-01", "verified"}, {"2026-11-02", "uploading"}} {
 		if _, err := f.s.DB.Exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,?,?,'x','x')`, d.day, d.status); err != nil {
 			t.Fatal(err)
@@ -272,6 +241,8 @@ func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 	}
 	verifiedID, verified := usageSegment(t, f, "verified.mp3", time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC))
 	f.verifiedOffload(t, verifiedID, verified)
+	start := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	addCoverageDay(t, f.s, start.Truncate(24*time.Hour), retentionCandidate{id: verifiedID, start: start, end: start.Add(5 * time.Minute)})
 	_, unverified := usageSegment(t, f, "unverified.mp3", time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC))
 	_, recent := usageSegment(t, f, "recent.mp3", time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC))
 	now := f.now
@@ -334,6 +305,41 @@ func TestStorageCapBlocksWhenVerifiedCopiesCannotFreeEnough(t *testing.T) {
 	}
 	if exists(first) || !exists(second) || !f.s.Usage.Blocked("storage", 1) {
 		t.Fatalf("first=%t second=%t blocked=%t", exists(first), exists(second), f.s.Usage.Blocked("storage", 1))
+	}
+}
+
+func TestStorageCapKeepsUnprovenDailyCoverage(t *testing.T) {
+	f := newRetentionFixture(t)
+	ctx := context.Background()
+	f.s.RetentionDelete = true
+	coverageRule(t, f.s)
+	start := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	id, path := usageSegment(t, f, "old.mp3", start)
+	f.verifiedOffload(t, id, path)
+	addCoverageDay(t, f.s, start.Truncate(24*time.Hour), retentionCandidate{id: id, start: start, end: start.Add(5 * time.Minute)})
+	var proof string
+	if err := f.s.DB.QueryRow(`SELECT layout_proof_v1 FROM go_daily_archive_parts`).Scan(&proof); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.DB.Exec(`UPDATE go_daily_archive_parts SET layout_proof_v1=''`); err != nil {
+		t.Fatal(err)
+	}
+	now := f.now
+	f.s.Usage = usageMeterAt(f.s.DB, usage.Config{StorageCap: 500, StorageAction: usage.ActionDeleteOldest, ResetDay: 1}, &now)
+	if err := f.s.UsagePass(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(path) || !f.s.Usage.Blocked("storage", 1) {
+		t.Fatalf("unproven: exists=%t blocked=%t", exists(path), f.s.Usage.Blocked("storage", 1))
+	}
+	if _, err := f.s.DB.Exec(`UPDATE go_daily_archive_parts SET layout_proof_v1=?`, proof); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.UsagePass(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if exists(path) || f.s.Usage.Blocked("storage", 1) {
+		t.Fatalf("proven: exists=%t blocked=%t", exists(path), f.s.Usage.Blocked("storage", 1))
 	}
 }
 

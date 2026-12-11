@@ -49,15 +49,16 @@ and segment coverage across all touched parts and days, as well as the
 verified-offload readback and crash recovery. Keep existing sources until
 that design and its race, restart and synthetic-fixture tests are complete;
 do not assume production readiness.
-Storage-cap removal now rechecks enabled daily rules and all touched day
-statuses transactionally after offload readback. Its day-status check still
-does not prove segment coverage or copies at the current daily destinations;
-the separate byte-identical offload readback remains mandatory.
 Newly rendered parts record `layout_proof_v1`, binding the stored layout to
 the freshly rendered audio row's ID, SHA-256 and size in the same transaction.
-Migrated and reconstructed layouts have no evidence. Next build and test a
-fail-closed coverage and destination predicate using this evidence; it does
-not itself prove the source bytes or the continued existence of copies.
+Migrated and reconstructed layouts have no evidence. Storage-cap removal now
+requires contiguous coverage of the candidate by proven layouts and recorded
+strong copies of every latest day file at current destination names; it
+rechecks transactionally after offload readback. Old unproven layouts are held.
+The predicate does not prove source bytes or the continued existence of daily
+copies; byte-identical offload readback remains mandatory. Next integrate an
+appropriately bounded retry design for daily source cleanup only after its
+different rule, destination and recovery requirements are met.
 
 Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,
 worktree inventory, local and remote refs, PRs and diffs before changing

@@ -3247,10 +3247,15 @@ programme guide, database and other files. At 100% the action
   offload readback until use is below 99% of the cap. Remote copies and
   indexes remain. It needs `OASA_RETENTION_DELETE=true`. Everything
   retention keeps is kept. For a station with an enabled daily archive rule,
-  every UTC day touched by a segment must have status `verified` or `updating`
-  at removal time. This status alone does not establish that later segments
-  appear in the daily archive or that the current destinations have copies.
-  The separate byte-identical offload readback remains required.
+  every UTC day touched by a segment must have status `verified` or `updating`,
+  proven layouts must cover the entire segment, and every latest day file must
+  have strong recorded verification at the currently selected destinations.
+  These checks are repeated before removal. Layouts from before provenance was
+  recorded or reconstructed later are held, as are public files whose prior
+  verification cannot be distinguished after local day-file deletion. This
+  may prevent the cap from freeing enough space. Daily-copy verification is
+  not freshly repeated and does not prove the remote objects still exist; the
+  separate byte-identical offload readback remains required.
   If the estimated eligible bytes cannot reach
   the target, nothing is removed and it behaves like `stop`. Verification
   or policy changes during a pass can instead leave a partial removal; if
