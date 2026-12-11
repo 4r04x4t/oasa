@@ -3243,9 +3243,12 @@ programme guide, database and other files. At 100% the action
 - `delete-oldest`: oldest eligible local segment copies are removed after
   offload readback until use is below 99% of the cap. Remote copies and
   indexes remain. It needs `OASA_RETENTION_DELETE=true`. Everything
-  retention keeps is kept, and for a station with a daily archive rule only
-  segments of days whose archive is verified at its destinations
-  (`verified`) are eligible. If the estimated eligible bytes cannot reach
+  retention keeps is kept. For a station with an enabled daily archive rule,
+  every UTC day touched by a segment must have status `verified` or `updating`
+  at removal time. This status alone does not establish that later segments
+  appear in the daily archive or that the current destinations have copies.
+  The separate byte-identical offload readback remains required.
+  If the estimated eligible bytes cannot reach
   the target, nothing is removed and it behaves like `stop`. Verification
   or policy changes during a pass can instead leave a partial removal; if
   not enough was freed, it also behaves like `stop`.

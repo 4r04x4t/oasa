@@ -705,9 +705,9 @@ func (s *Server) applyCapActions(ctx context.Context, meters []capMeter) error {
 	return errors.Join(append(failures, tx.Commit())...)
 }
 
-// verifiedDays returns, for a station with an enabled daily archive rule,
-// the UTC days whose archive was verified at its destinations; ok is false
-// when the station has no such rule.
+// verifiedDays returns days marked verified or updating for a station with an
+// enabled daily archive rule; ok is false when it has no such rule. The day
+// status alone does not establish coverage of every segment.
 func verifiedDays(ctx context.Context, q rowQuerier, station int64) (map[string]bool, bool, error) {
 	var enabled int
 	err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_rules WHERE station_id=? AND enabled=1`, station).Scan(&enabled)
@@ -721,11 +721,39 @@ func verifiedDays(ctx context.Context, q rowQuerier, station int64) (map[string]
 	days := map[string]bool{}
 	for rows.Next() {
 		var day string
-		if rows.Scan(&day) == nil {
-			days[day] = true
+		if err := rows.Scan(&day); err != nil {
+			return nil, true, errors.Join(err, rows.Close())
 		}
+		days[day] = true
 	}
 	return days, true, errors.Join(rows.Err(), rows.Close())
+}
+
+// capDailyDaysVerified rechecks the days touched by a candidate inside the
+// removal transaction. An enabled daily rule protects unverified days.
+func capDailyDaysVerified(ctx context.Context, q rowQuerier, station int64, start, end time.Time) (bool, error) {
+	var enabled int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_rules WHERE station_id=? AND enabled=1`, station).Scan(&enabled); err != nil {
+		return false, err
+	}
+	if enabled == 0 {
+		return true, nil
+	}
+	if !end.After(start) {
+		return false, nil
+	}
+	day := time.Date(start.UTC().Year(), start.UTC().Month(), start.UTC().Day(), 0, 0, 0, 0, time.UTC)
+	for ; day.Before(end); day = day.AddDate(0, 0, 1) {
+		var verified int
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_days
+			WHERE station_id=? AND day=? AND status IN ('verified','updating')`, station, day.Format(dayLayout)).Scan(&verified); err != nil {
+			return false, err
+		}
+		if verified == 0 {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // daysVerified reports whether every UTC day [start, end) touches is in

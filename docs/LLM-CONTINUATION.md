@@ -49,6 +49,10 @@ and segment coverage across all touched parts and days, as well as the
 verified-offload readback and crash recovery. Keep existing sources until
 that design and its race, restart and synthetic-fixture tests are complete;
 do not assume production readiness.
+Storage-cap removal now rechecks enabled daily rules and all touched day
+statuses transactionally after offload readback. Its day-status check still
+does not prove segment coverage or copies at the current daily destinations;
+the separate byte-identical offload readback remains mandatory.
 
 Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,
 worktree inventory, local and remote refs, PRs and diffs before changing

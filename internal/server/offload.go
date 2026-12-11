@@ -920,6 +920,13 @@ func (s *Server) completeRemoval(ctx context.Context, id int64, previous string,
 			if capChanged || policy != automatic.capPolicy {
 				return reset(nil, previous)
 			}
+			verified, err := capDailyDaysVerified(ctx, tx, automatic.station, automatic.candidate.start, automatic.candidate.end)
+			if err != nil {
+				return err
+			}
+			if !verified {
+				return reset(nil, previous)
+			}
 		}
 		if automatic.reason == "retention" {
 			var days int

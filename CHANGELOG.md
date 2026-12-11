@@ -8,9 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Daily source cleanup remains disabled pending safe eligibility checks and
   retries; `docs/LLM-CONTINUATION.md` records the remaining design work.
+- Storage-cap daily protection checks day statuses, not coverage of each
+  segment or copies at current daily destinations.
 
 ### Fixed
 
+- Storage-cap removal rechecks the current daily rule and all touched UTC day
+  statuses after offload readback, retaining local files if they changed.
 - Offload hydration confines directory access to the recording root and
   refuses a parent directory swapped during download; Linux `/proc/self/fd`
   is required for safe, no-overwrite publication.

@@ -227,6 +227,34 @@ func usageSegment(t *testing.T, f *retentionFixture, name string, start time.Tim
 	return id, path
 }
 
+func TestCapDailyDaysVerified(t *testing.T) {
+	f := newRetentionFixture(t)
+	ctx := context.Background()
+	start := time.Date(2026, 11, 1, 23, 55, 0, 0, time.UTC)
+	check := func(end time.Time, want bool) {
+		t.Helper()
+		got, err := capDailyDaysVerified(ctx, f.s.DB, 1, start, end)
+		if err != nil || got != want {
+			t.Fatalf("end %s: got %t, want %t, err %v", end, got, want, err)
+		}
+	}
+	check(start.Add(10*time.Minute), true)
+	if _, err := f.s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,format,first_day,updated_at)
+		VALUES(1,1,0,'original','2026-11-01','x');
+		INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at)
+		VALUES(1,'2026-11-01','verified','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	check(start, false)
+	check(start.Add(5*time.Minute), true)
+	check(start.Add(10*time.Minute), false)
+	if _, err := f.s.DB.Exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at)
+		VALUES(1,'2026-11-02','updating','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	check(start.Add(10*time.Minute), true)
+}
+
 // delete-oldest removes verified local offloads, but not a day the daily
 // archive has not verified; when insufficient, new recordings are refused.
 func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {

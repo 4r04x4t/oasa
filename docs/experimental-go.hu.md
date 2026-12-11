@@ -3427,8 +3427,11 @@ lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállít�
   nem csökken. A távoli példány és az index megmarad. Az
   `OASA_RETENTION_DELETE=true` beállítás szükséges hozzá.
   Amit a megőrzés megtart, azt ez is megtartja, és napi archiválási szabállyal
-  rendelkező állomásnál csak azoknak a napoknak a szegmensei törlődnek,
-  amelyek archívumát a célhelyeken már ellenőrizték (`verified`). Ha a
+  rendelkező állomásnál a szegmens által érintett minden UTC-nap állapota
+  az eltávolításkor `verified` vagy `updating` kell legyen. Ez az állapot
+  önmagában nem igazolja, hogy a későbbi szegmensek szerepelnek a napi
+  archívumban, vagy hogy a jelenlegi célhelyeken megvannak a példányok.
+  A külön, bájtazonos távoli másolat visszaellenőrzése továbbra is szükséges. Ha a
   megfelelő példányok becsült mérete nem elég a célhoz, semmit sem távolít
   el, és `stop`-ként viselkedik. Futás közbeni ellenőrzési hiba vagy
   szabályváltozás részleges eltávolítást is okozhat; ha ez nem szabadít fel
