@@ -412,6 +412,156 @@ func TestOffloadInterruptedDailyRemovalReportsMissingCopies(t *testing.T) {
 	}
 }
 
+func TestMaterializeRecoversInterruptedRemovalWithoutOffload(t *testing.T) {
+	for _, origin := range []string{"", "retention", "cap", "daily"} {
+		for _, status := range []string{"verified", "failed"} {
+			t.Run(origin+"/"+status, func(t *testing.T) {
+				f := offloadServer(t, "s3")
+				ctx := context.Background()
+				id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+				passOffload(t, f.s)
+				previous := "present"
+				if origin == "" {
+					previous = ""
+				}
+				if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing',status=?,
+				removal_origin=?,removal_previous=? WHERE segment_id=?`, status, origin, previous, id); err != nil {
+					t.Fatal(err)
+				}
+				before := len(f.s3.Requests())
+				f.s.Offload, f.s.Destinations = nil, nil
+				release, err := f.s.materialize(ctx, []archive.Segment{{ID: id}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				release()
+				if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != "present" || !exists(path) {
+					t.Fatalf("local=%s exists=%t", local, exists(path))
+				}
+				if len(f.s3.Requests()) != before {
+					t.Fatal("local recovery contacted the remote store")
+				}
+			})
+		}
+	}
+}
+
+func TestMaterializeWaitsForActiveAutomaticRemoval(t *testing.T) {
+	f, candidate := dailyCleanupFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	blocked := &blockingOffloadStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
+	f.s.Offload.Store = blocked
+	unblocked := false
+	defer func() {
+		if !unblocked {
+			close(blocked.resume)
+		}
+	}()
+	cleanup := make(chan error, 1)
+	go func() { cleanup <- f.s.dailySourceCleanup(ctx) }()
+	select {
+	case <-blocked.started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	type result struct {
+		release func()
+		err     error
+	}
+	materialized := make(chan result, 1)
+	go func() {
+		release, err := f.s.materialize(ctx, []archive.Segment{{ID: candidate.id}})
+		materialized <- result{release, err}
+	}()
+	for !f.s.pinned(candidate.id) {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	select {
+	case <-materialized:
+		t.Fatal("materialization did not wait for the active removal")
+	default:
+	}
+	close(blocked.resume)
+	unblocked = true
+	if err := <-cleanup; err != nil {
+		t.Fatal(err)
+	}
+	got := <-materialized
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	got.release()
+	if _, state, _, _ := offloadRowState(t, f.s.DB, candidate.id); state != "present" || !exists(candidate.path) {
+		t.Fatalf("state=%s exists=%t", state, exists(candidate.path))
+	}
+}
+
+func TestMaterializeRecoversInterruptedRemovalWithMissingLocal(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		t.Run(fmt.Sprintf("offload=%t", configured), func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx := context.Background()
+			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+			passOffload(t, f.s)
+			if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing',
+				removal_origin='daily',removal_previous='present' WHERE segment_id=?`, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if !configured {
+				f.s.Offload, f.s.Destinations = nil, nil
+			}
+			release, err := f.s.materialize(ctx, []archive.Segment{{ID: id}})
+			if !configured {
+				if err == nil || exists(path) {
+					t.Fatalf("unavailable remote err=%v exists=%t", err, exists(path))
+				}
+				if _, state, _, _ := offloadRowState(t, f.s.DB, id); state == "removed" {
+					t.Fatal("missing copies were marked removed")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			release()
+			data, err := os.ReadFile(path)
+			if err != nil || string(data) != "audio" {
+				t.Fatalf("restored %q: %v", data, err)
+			}
+		})
+	}
+}
+
+func TestMaterializeRejectsUnknownRemovalMetadata(t *testing.T) {
+	for _, tt := range []struct{ origin, previous string }{
+		{"unknown", "present"},
+		{"daily", "unknown"},
+	} {
+		t.Run(tt.origin+"/"+tt.previous, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx := context.Background()
+			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+			passOffload(t, f.s)
+			if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing',removal_origin=?,removal_previous=?
+				WHERE segment_id=?`, tt.origin, tt.previous, id); err != nil {
+				t.Fatal(err)
+			}
+			_, err := f.s.materialize(ctx, []archive.Segment{{ID: id}})
+			if err == nil || !strings.Contains(err.Error(), "unknown") || !exists(path) {
+				t.Fatalf("error=%v exists=%t", err, exists(path))
+			}
+		})
+	}
+}
+
 func TestAutomaticRemovalRechecksSelectionDuringReadback(t *testing.T) {
 	for _, changed := range []string{"status", "time", "policy"} {
 		t.Run(changed, func(t *testing.T) {

@@ -551,6 +551,10 @@ szükséges. Ennek hiányában a visszatöltés hibával leáll, nem használ
 nem biztonságos útvonalat. Ne helyezzen nem megbízható bind mountot a
 felvételi fába; az OASA-val nem egyeztetett külső fájlmódosítások továbbra
 is zavart okozhatnak.
+Ha egy megszakadt eltávolítás helyi fájlja még megvan, a lejátszás távoli
+célhely nélkül is helyreállíthatja az állapotát. Megszakításkor a rendszer
+ezt azonnal is megpróbálja. Ha a helyi fájl hiányzik, a helyreállításhoz
+beállított célhely és sikeres távoli ellenőrzés szükséges.
 
 A megőrzési, tárhelykorlát miatti és napi helyi forráseltávolítás az
 `OASA_OFFLOAD_DELETE_REMOTE=true` mellett is megtartja a távoli objektumot

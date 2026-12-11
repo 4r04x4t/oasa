@@ -55,6 +55,9 @@ rechecks transactionally after offload readback. Old unproven layouts are held.
 The predicate does not prove source bytes or the continued existence of daily
 copies; byte-identical offload readback remains mandatory. Review the current
 tests and operator guidance before pursuing the next independent gap.
+Cancelled automatic removals restore an existing local file's state when
+possible, and playback can recover a stale removal even with offload disabled.
+Missing local files still need a configured destination and remote verification.
 
 Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,
 worktree inventory, local and remote refs, PRs and diffs before changing

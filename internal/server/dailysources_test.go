@@ -298,6 +298,9 @@ func TestDailyCleanupRecoversCancelledReadback(t *testing.T) {
 	if err := <-done; err == nil || !exists(candidate.path) {
 		t.Fatalf("cancelled cleanup err=%v exists=%t", err, exists(candidate.path))
 	}
+	if _, state, _, _ := offloadRowState(t, f.s.DB, candidate.id); state != "present" {
+		t.Fatalf("cancelled cleanup left state=%q", state)
+	}
 	if err := f.s.finishOffloadRemovals(context.Background()); err != nil {
 		t.Fatal(err)
 	}

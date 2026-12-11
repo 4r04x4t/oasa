@@ -25,6 +25,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `internal/server/testdata/ui.js`, `internal/settings/settings.go`,
   `internal/i18n/hungarian.go`, `docs/experimental-go.md`,
   `docs/experimental-go.hu.md`, `docs/LLM-CONTINUATION.md` and this file.
+  Recovery milestone: `internal/server/offload.go`,
+  `internal/server/offload_test.go`, `internal/server/dailysources_test.go`,
+  `docs/experimental-go.md`, `docs/experimental-go.hu.md`,
+  `docs/LLM-CONTINUATION.md` and this file.
   Next: identify the next independently verifiable safety or reliability gap.
 
 ### Added
@@ -35,6 +39,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Playback recovers an interrupted local removal when the source still exists,
+  even with offload disabled; cancellation also restores the local state when
+  possible. Missing files still require verified remote recovery.
 - With an enabled daily rule, storage-cap removal requires proven layout
   coverage and strong recorded verification for all latest day files at the
   currently selected destinations, rechecked after offload readback. Older

@@ -511,6 +511,10 @@ requires `/proc/self/fd` to publish a verified copy without overwriting.
 If it is unavailable, hydration fails rather than falling back to unsafe
 paths. Do not place untrusted bind mounts within the recording tree; processes
 that modify its files outside OASA's coordination can still disrupt it.
+If a removal was interrupted while its local file still exists, playback can
+restore its state without an offload destination. Cancellation also attempts
+this recovery immediately. If the local file is gone, recovery needs the
+configured destination and a successful remote check.
 
 Retention, storage-cap and daily local-source cleanup retain the remote
 object and its segment index even with `OASA_OFFLOAD_DELETE_REMOTE=true`.

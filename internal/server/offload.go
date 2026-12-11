@@ -751,6 +751,12 @@ func (s *Server) startLocalRemoval(ctx context.Context, id int64, automatic *aut
 	}
 	var removed bool
 	err = s.completeRemoval(ctx, id, previous, automatic, false, &removed)
+	if err != nil && ctx.Err() != nil && automatic != nil {
+		recoveryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		recoveryErr := s.recoverInterruptedRemoval(recoveryCtx, id)
+		cancel()
+		err = errors.Join(err, recoveryErr)
+	}
 	return removed, err
 }
 
@@ -777,6 +783,16 @@ func (s *Server) completeRemoval(ctx context.Context, id int64, previous string,
 	path := filepath.Clean(stored)
 	if !filepath.IsAbs(path) || !withinRoot(s.Recordings, path) {
 		return fmt.Errorf("segment %d is outside the recordings directory", id)
+	}
+	if recoveringAutomatic {
+		if _, pathErr := archive.SafePath(s.Recordings, stored); pathErr == nil {
+			_, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state=?,removal_origin='',removal_previous=''
+				WHERE segment_id=? AND local_state='removing' AND status=? AND destination=? AND object_key=? AND sha256=? AND size_bytes=?`,
+				previous, id, status, dest, key, sha, size)
+			return err
+		} else if !errors.Is(pathErr, fs.ErrNotExist) {
+			return fmt.Errorf("segment %d: %w", id, pathErr)
+		}
 	}
 	failLocal := func(cause error) error {
 		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='present',status='failed',error=?,
@@ -1076,6 +1092,29 @@ func (s *Server) finishOffloadRemovals(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
+// recoverInterruptedRemoval is called with the removal lock held.
+func (s *Server) recoverInterruptedRemoval(ctx context.Context, id int64) error {
+	var origin, previous string
+	err := s.DB.QueryRowContext(ctx, `SELECT removal_origin,removal_previous FROM go_segment_offloads
+		WHERE segment_id=? AND local_state='removing'`, id).Scan(&origin, &previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if origin != "" && origin != "retention" && origin != "cap" && origin != "daily" {
+		return fmt.Errorf("segment %d has an unknown removal origin", id)
+	}
+	if previous != "present" && previous != "hydrated" {
+		if origin != "" {
+			return fmt.Errorf("segment %d has an unknown previous local state", id)
+		}
+		previous = "present"
+	}
+	return s.completeRemoval(ctx, id, previous, nil, true, nil)
+}
+
 // evictHydrated removes downloaded copies older than an hour, then the
 // oldest ones while the cache exceeds its limit.
 func (s *Server) evictHydrated(ctx context.Context) error {
@@ -1306,7 +1345,11 @@ func (s *Server) hydrate(ctx context.Context, id int64) error {
 			if err := m.lockRemoving(ctx); err != nil {
 				return err
 			}
+			err := s.recoverInterruptedRemoval(ctx, id)
 			m.unlockRemoving()
+			if err != nil {
+				return fmt.Errorf("recovering interrupted segment removal: %w", err)
+			}
 			continue
 		}
 		m.hydrateMu.Lock()
