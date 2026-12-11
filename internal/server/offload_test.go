@@ -296,6 +296,74 @@ func TestOffloadInterruptedRemovalChecksTheRemoteCopy(t *testing.T) {
 	}
 }
 
+func TestOffloadRemovalKeepsLocalWhenRemoteDeletionExists(t *testing.T) {
+	for _, state := range []string{"pending", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx := context.Background()
+			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+			passOffload(t, f.s)
+			_, _, key, _ := offloadRowState(t, f.s.DB, id)
+			if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
+				(destination,object_key,station_id,reason,state,created_at,updated_at)
+				VALUES ('s3',?,1,'retention',?,'x','x')`, key, state); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.removeLocal(ctx, id); err == nil {
+				t.Fatal("conflicting remote deletion was not reported")
+			}
+			if !exists(path) {
+				t.Fatal("local copy was removed despite a remote deletion")
+			}
+			if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != "present" {
+				t.Fatalf("local state %q", local)
+			}
+		})
+	}
+}
+
+func TestOffloadRemovalAllowsPreviouslyDeletedAndReuploadedObject(t *testing.T) {
+	f := offloadServer(t, "s3")
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	_, _, key, _ := offloadRowState(t, f.s.DB, id)
+	if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
+		(destination,object_key,station_id,reason,state,created_at,updated_at)
+		VALUES ('s3',?,1,'retention','deleted','x','x')`, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.removeLocal(context.Background(), id); err != nil || exists(path) {
+		t.Fatalf("previous deletion prevented verified removal: exists=%t err=%v", exists(path), err)
+	}
+}
+
+func TestOffloadRemovalRechecksRemoteDeletionAfterReadback(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	_, _, key, _ := offloadRowState(t, f.s.DB, id)
+	blocked := &blockingOffloadStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
+	f.s.Offload.Store = blocked
+	result := make(chan error, 1)
+	go func() { result <- f.s.removeLocal(ctx, id) }()
+	<-blocked.started
+	if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
+		(destination,object_key,station_id,reason,state,created_at,updated_at)
+		VALUES ('s3',?,1,'retention','deleted','x','x')`, key); err != nil {
+		close(blocked.resume)
+		<-result
+		t.Fatal(err)
+	}
+	close(blocked.resume)
+	if err := <-result; err == nil {
+		t.Fatal("concurrent remote deletion was not reported")
+	}
+	if !exists(path) {
+		t.Fatal("local copy was removed despite a concurrent remote deletion")
+	}
+}
+
 func TestOffloadRemovalPreservesChangedCopies(t *testing.T) {
 	for _, changed := range []string{"local", "remote"} {
 		t.Run(changed, func(t *testing.T) {

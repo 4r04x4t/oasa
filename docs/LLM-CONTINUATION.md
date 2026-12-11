@@ -119,7 +119,8 @@ Observed **2026-12-11**, during local reconciliation:
   including station changes during station deletion.
 - Offload local removal checks the current local fingerprint and downloads
   the remote object to verify its SHA-256 before unlinking, including crash
-  recovery. It also rechecks copy state and active protections before unlinking.
+  recovery. It also rechecks copy state, remote-deletion conflicts and active
+  protections before unlinking.
   This adds provider egress and does not by itself change the
   separate age-retention or storage-cap deletion policies above.
 - Private-copy deletion serializes last-copy decisions, compares available

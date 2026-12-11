@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Offload local removal checks for pending or concurrent deletion of the
+  same remote object before and after readback, retaining the local copy
+  when the remote evidence is unsafe.
 - Segment deletion skips stale candidates whose time range, size, status or
   salvage state changed after planning.
 - Stale retention and station-deletion candidates no longer schedule remote

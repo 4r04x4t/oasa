@@ -677,6 +677,15 @@ func (s *Server) removeLocal(ctx context.Context, id int64) error {
 	return s.completeRemoval(ctx, id, previous)
 }
 
+func offloadDeletionSnapshot(ctx context.Context, q rowQuerier, key string) (int64, int64, error) {
+	var active, completed int64
+	err := q.QueryRowContext(ctx, `SELECT
+		COALESCE(sum(CASE WHEN state IN ('pending','failed') THEN 1 ELSE 0 END),0),
+		COALESCE(sum(CASE WHEN state='deleted' THEN 1 ELSE 0 END),0)
+		FROM go_offload_remote_deletions WHERE object_key=?`, key).Scan(&active, &completed)
+	return active, completed, err
+}
+
 func (s *Server) completeRemoval(ctx context.Context, id int64, previous string) error {
 	var dest, key, stored, sha, status, grade string
 	var size int64
@@ -700,6 +709,16 @@ func (s *Server) completeRemoval(ctx context.Context, id int64, previous string)
 	}
 	if status != "verified" || (grade != destination.GradeChecksum && grade != destination.GradeDownload) || len(sha) != 64 || size <= 0 {
 		return failLocal(fmt.Errorf("segment %d has no strongly verified offload", id))
+	}
+	activeDeletes, completedDeletes, err := offloadDeletionSnapshot(ctx, s.DB, key)
+	if err != nil {
+		return err
+	}
+	if activeDeletes != 0 {
+		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state=?
+			WHERE segment_id=? AND local_state='removing' AND status=? AND destination=? AND object_key=? AND sha256=? AND size_bytes=?`,
+			previous, id, status, dest, key, sha, size)
+		return errors.Join(fmt.Errorf("segment %d has a conflicting remote deletion", id), dbErr)
 	}
 	var before os.FileInfo
 	safePath, pathErr := archive.SafePath(s.Recordings, stored)
@@ -787,6 +806,13 @@ func (s *Server) completeRemoval(ctx context.Context, id int64, previous string)
 	if currentDest != dest || currentKey != key || currentStored != stored || currentSHA != sha || currentSize != size ||
 		currentStatus != status || currentGrade != grade || localState != "removing" {
 		return reset(fmt.Errorf("segment %d offload changed during local removal", id), "present")
+	}
+	activeDeletes, currentCompletedDeletes, err := offloadDeletionSnapshot(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if activeDeletes != 0 || currentCompletedDeletes != completedDeletes {
+		return reset(fmt.Errorf("segment %d has a conflicting remote deletion", id), previous)
 	}
 	if before != nil {
 		start, okStart := parseStoredTime(startText)
