@@ -176,6 +176,42 @@ func TestRestoreFailureStopsStart(t *testing.T) {
 	}
 }
 
+func TestConfigOnlyRestoreAtStartup(t *testing.T) {
+	_, store, storage := restoreEnv(t)
+	t.Setenv("OASA_RESTORE_FROM", "s3:config")
+	raw := []byte(`{"oasa_config":1,"settings":{"OASA_BACKUP_INTERVAL":"1h"},"stations":[]}`)
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, m := sha256.Sum256(raw), md5.Sum(raw)
+	key := backup.ConfigKey(backup.Key(time.Now()))
+	if _, err := store.Put(context.Background(), key, path, destination.Fingerprint{
+		Size: int64(len(raw)), SHA256: hex.EncodeToString(s[:]), MD5: hex.EncodeToString(m[:]),
+	}, func(destination.MultipartState) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreIfNeeded(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	db, err := server.OpenDatabase(context.Background(), storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var interval string
+	if err := db.QueryRow(`SELECT value FROM go_settings WHERE key='OASA_BACKUP_INTERVAL'`).Scan(&interval); err != nil {
+		t.Fatal(err)
+	}
+	if interval != "1h" {
+		t.Fatalf("restored interval=%q", interval)
+	}
+}
+
 func TestBackupSettingsValidation(t *testing.T) {
 	base := func() map[string]string {
 		return map[string]string{"OASA_STORAGE": t.TempDir()}

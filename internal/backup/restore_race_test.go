@@ -35,7 +35,7 @@ func TestPublishRestoredDatabaseNeverOverwrites(t *testing.T) {
 	if err := os.WriteFile(target, []byte("existing fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := publishRestoredDatabase(plain, target); !errors.Is(err, ErrDatabaseExists) {
+	if err := PublishRestoredDatabase(plain, target); !errors.Is(err, ErrDatabaseExists) {
 		t.Fatalf("publish over concurrently created database: %v", err)
 	}
 	if got, err := os.ReadFile(target); err != nil || string(got) != "existing fixture" {
@@ -61,7 +61,7 @@ func TestPublishRestoredDatabaseConcurrent(t *testing.T) {
 	for _, path := range paths {
 		go func() {
 			<-start
-			results <- publishRestoredDatabase(path, target)
+			results <- PublishRestoredDatabase(path, target)
 		}()
 	}
 	close(start)

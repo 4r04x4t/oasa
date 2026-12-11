@@ -432,12 +432,14 @@ It acts only when `<OASA_STORAGE>/data.db` is missing; an existing database
 is never replaced. An empty `data.db`, a database that appears during
 restore, or a `data.db-wal` or `-shm` file without a database stops the
 start for inspection. Publication requires hard-link support in the storage
-directory; otherwise restore fails without replacing a file. The destination must be configured in the
-environment (`OASA_S3_*` or `OASA_FTP_*`), and `OASA_BACKUP_KEY` must be in
-the environment too, because saved settings are not available before the
-restore. The backup is decrypted, checked with `PRAGMA integrity_check`
+directory; otherwise restore fails without replacing a file. The destination
+must be configured in the environment (`OASA_S3_*` or `OASA_FTP_*`), and
+`OASA_BACKUP_KEY` must be in the environment too, because saved settings are
+not available before the restore. The backup is decrypted, checked with `PRAGMA integrity_check`
 and moved into place; its own backup row is marked verified, a "restored"
-row is added and a re-index of the offload destination is queued.
+row is added and a re-index of the offload destination is queued. A
+configuration-only restore is imported into an isolated staging database and
+published without overwriting an existing database.
 
 If the destination holds no backup, OASA logs "no backup found" and starts
 with a new database. Any other failure (network, wrong key, damaged file)

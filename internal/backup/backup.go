@@ -430,7 +430,7 @@ func Restore(ctx context.Context, store destination.Store, key, storage, passphr
 	if err != nil {
 		return "", err
 	}
-	if err := check(ctx, plain); err != nil {
+	if err := ValidateDatabase(ctx, plain); err != nil {
 		return "", err
 	}
 	// Check again just before moving it into place.
@@ -440,14 +440,16 @@ func Restore(ctx context.Context, store destination.Store, key, storage, passphr
 		}
 		return "", err
 	}
-	if err := publishRestoredDatabase(plain, filepath.Join(storage, "data.db")); err != nil {
+	if err := PublishRestoredDatabase(plain, filepath.Join(storage, "data.db")); err != nil {
 		return "", err
 	}
 	ok = true
 	return key, syncDir(storage)
 }
 
-func publishRestoredDatabase(plain, target string) error {
+// PublishRestoredDatabase publishes a staged database without replacing a
+// destination. Both paths must be on the same filesystem.
+func PublishRestoredDatabase(plain, target string) error {
 	if err := os.Link(plain, target); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return ErrDatabaseExists
@@ -472,8 +474,8 @@ func download(ctx context.Context, store destination.Store, key, path string) er
 	return errors.Join(err, f.Close())
 }
 
-// check runs an integrity check and requires the core tables.
-func check(ctx context.Context, path string) error {
+// ValidateDatabase checks SQLite integrity and requires the core OASA tables.
+func ValidateDatabase(ctx context.Context, path string) error {
 	db, err := openReadOnly(path)
 	if err != nil {
 		return err

@@ -742,16 +742,76 @@ func RestoreFixup(ctx context.Context, storage, dest, key string) error {
 
 // RestoreConfigOnly imports a configuration export into a new database.
 func RestoreConfigOnly(ctx context.Context, storage string, raw []byte, env func(string) string,
-	validate func(get func(string) string) error) error {
+	validate func(get func(string) string) error) (result error) {
 	doc, err := ParseConfig(raw)
 	if err != nil {
 		return err
 	}
-	db, err := OpenDatabase(ctx, storage)
+	if missing, err := backup.DatabaseMissing(storage); err != nil {
+		return err
+	} else if !missing {
+		return backup.ErrDatabaseExists
+	}
+	if err := os.MkdirAll(storage, 0700); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(storage, ".config-restore-")
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	_, err = ImportConfig(ctx, db, doc, false, env, validate, time.Now())
-	return err
+	var snapshot string
+	defer func() {
+		for _, path := range []string{snapshot, filepath.Join(stage, "data.db"), filepath.Join(stage, "data.db-wal"),
+			filepath.Join(stage, "data.db-shm"), filepath.Join(stage, "data.db-journal"), stage} {
+			if path == "" {
+				continue
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				result = errors.Join(result, fmt.Errorf("clean config restore stage: %w", err))
+			}
+		}
+	}()
+	db, err := OpenDatabase(ctx, stage)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if db != nil {
+			result = errors.Join(result, db.Close())
+		}
+	}()
+	if _, err := ImportConfig(ctx, db, doc, false, env, validate, time.Now()); err != nil {
+		return err
+	}
+	snapshot, _, _, err = backup.Snapshot(ctx, db, stage)
+	if err != nil {
+		return err
+	}
+	if err := db.Close(); err != nil {
+		db = nil
+		return err
+	}
+	db = nil
+	if err := backup.ValidateDatabase(ctx, snapshot); err != nil {
+		return err
+	}
+	file, err := os.Open(snapshot)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	if missing, err := backup.DatabaseMissing(storage); err != nil {
+		return err
+	} else if !missing {
+		return backup.ErrDatabaseExists
+	}
+	if err := backup.PublishRestoredDatabase(snapshot, filepath.Join(storage, "data.db")); err != nil {
+		return err
+	}
+	if err := syncDirectory(storage); err != nil {
+		return fmt.Errorf("configuration database published but directory sync failed: %w", err)
+	}
+	return nil
 }

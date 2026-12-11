@@ -113,9 +113,7 @@ Observed **2026-12-11**, during local reconciliation:
   hard-link support in the storage directory. A process using neither OASA's
   lock nor SQLite's normal coordination must still be stopped before restore;
   validate backup and restore on isolated fixtures. Configuration-only restore
-  still calls `OpenDatabase` after the initial existence check: investigate
-  whether a non-cooperating process can create the database before that call
-  and cause configuration import into an existing database.
+  now stages an isolated SQLite snapshot and uses no-overwrite publication.
 - No issues were returned by the all-state issue listing at inspection time.
 - The README and operations guides describe implemented recording, metadata,
   playback, sharing, optional uploads, Telegram and related functionality.

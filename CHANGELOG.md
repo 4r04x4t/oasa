@@ -11,6 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   restore attempts. It refuses an existing empty database file instead of
   replacing it or starting with an empty database, and refuses dangling or
   uninspectable SQLite sidecars.
+- Configuration-only restore imports into an isolated SQLite staging
+  database and publishes a validated snapshot without replacing an existing
+  database.
 - FLAC repair dry-run probing now has a timeout and reports cancellation or
   deadline errors instead of waiting indefinitely for an unresponsive probe.
 - Retention protects segment sources with failed, deleting or unknown private
