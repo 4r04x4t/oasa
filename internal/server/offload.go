@@ -1339,8 +1339,29 @@ func (s *Server) download(ctx context.Context, id int64, h hydrateRow) error {
 			return err
 		}
 	}
-	if err := os.Link(temp, path); err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
+	if err := os.Link(temp, path); err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		before, statErr := os.Lstat(path)
+		if statErr != nil || !before.Mode().IsRegular() || before.Size() != n {
+			return fmt.Errorf("%w: the local destination already exists with different or unsafe content", errHydrate)
+		}
+		safePath, safeErr := archive.SafePath(s.Recordings, path)
+		if safeErr != nil {
+			return fmt.Errorf("%w: the existing local destination is unsafe: %v", errHydrate, safeErr)
+		}
+		_, existingSHA, existingSize, digestErr := fileDigests(ctx, safePath)
+		if digestErr != nil {
+			return fmt.Errorf("%w: checking the existing local destination: %v", errHydrate, digestErr)
+		}
+		after, statErr := os.Lstat(path)
+		currentPath, safeErr := archive.SafePath(s.Recordings, path)
+		if statErr != nil || safeErr != nil || currentPath != safePath || !os.SameFile(before, after) ||
+			before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) ||
+			existingSize != n || existingSHA != hex.EncodeToString(digest.Sum(nil)) {
+			return fmt.Errorf("%w: the local destination already exists with different or unsafe content", errHydrate)
+		}
 	}
 	if err := syncDirectory(dir); err != nil {
 		return err

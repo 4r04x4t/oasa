@@ -35,8 +35,9 @@ English/Hungarian operator guides. The daily rendered-file lifecycle remains
 separate. Concurrent hydration now rechecks state after acquiring its
 single-flight slot. Full Go and FTS server tests, builds, vet, targeted race
 tests and English/Hungarian browser smoke passed with synthetic fixtures.
-Next inspect hydration's existing-destination collision handling; do not
-assume production readiness.
+Hydration now verifies an existing destination before accepting it. Next
+inspect symlinked parent directories in hydration; do not assume production
+readiness.
 
 Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,
 worktree inventory, local and remote refs, PRs and diffs before changing

@@ -974,6 +974,58 @@ func TestOffloadHydratesAndEvicts(t *testing.T) {
 	}
 }
 
+func TestOffloadHydrationExistingDestination(t *testing.T) {
+	for _, mode := range []string{"matching", "different", "symlink"} {
+		t.Run(mode, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			f.s.Offload.DeleteLocal = true
+			data := []byte("original audio")
+			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), data, false)
+			passOffload(t, f.s)
+			if exists(path) {
+				t.Fatal("fixture local copy was not removed")
+			}
+			other := []byte("different data")
+			if mode == "matching" {
+				other = data
+			}
+			if mode == "symlink" {
+				outside := filepath.Join(t.TempDir(), "outside.mp3")
+				if err := os.WriteFile(outside, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, other, 0600); err != nil {
+				t.Fatal(err)
+			}
+			release, err := f.s.materialize(context.Background(), []archive.Segment{{ID: id, Path: path}})
+			if mode == "matching" {
+				if err != nil {
+					t.Fatalf("matching interrupted copy: %v", err)
+				}
+				release()
+				if _, state, _, _ := offloadRowState(t, f.s.DB, id); state != "hydrated" {
+					t.Fatalf("state %q", state)
+				}
+			} else {
+				if err == nil {
+					release()
+					t.Fatal("unexpected existing destination was accepted")
+				}
+				if _, state, _, _ := offloadRowState(t, f.s.DB, id); state != "removed" {
+					t.Fatalf("state %q", state)
+				}
+			}
+			got, readErr := os.ReadFile(path)
+			if readErr != nil || mode != "symlink" && !bytes.Equal(got, other) || mode == "symlink" && !bytes.Equal(got, data) {
+				t.Fatalf("existing destination changed: %q, %v", got, readErr)
+			}
+		})
+	}
+}
+
 func TestOffloadRetentionKeepsRemoteIndex(t *testing.T) {
 	for _, deleteRemote := range []bool{false, true} {
 		f := offloadServer(t, "s3")

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Hydration refuses a different or symlinked destination instead of treating
+  it as the downloaded segment; an identical interrupted copy is accepted.
 - Concurrent offload hydration rechecks the segment after claiming its
   single-flight slot, avoiding redundant downloads from a stale state read.
 - Age retention and `delete-oldest` now remove only local segment copies
