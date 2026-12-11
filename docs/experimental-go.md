@@ -3164,8 +3164,10 @@ deleted. The following are kept:
 
 Every deletion is first written to the `go_retention_deletions` log, in one
 transaction together with the segment's index row, and only then is the file
-deleted; if the process stops in between, the next run finishes it. Deleting
-a salvaged (`salvaged-*`) segment also deletes the interrupted, unindexed
+deleted; if the process stops in between, the next run finishes it. Cleanup
+preserves a path reindexed before its check and rejects parent
+symlinks leading outside the recordings directory. Deleting a salvaged
+(`salvaged-*`) segment also deletes the interrupted, unindexed
 original. Run directories, the `segments.csv` and `run.json` files and the
 playlist (`metadata_logs`) are kept; recovery on restart skips the deleted
 files and does not report them as missing. Already completed clips are

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Retention tombstone cleanup serializes its index check with removal and
+  refuses parent symlinks that lead outside the recordings directory.
 - Remote-copy last-copy checks now compare content fingerprints, reject
   size-only verification as proof, and recheck local-file evidence before
   scheduling deletion.

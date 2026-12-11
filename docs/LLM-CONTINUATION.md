@@ -111,7 +111,10 @@ Observed **2026-12-11**, during local reconciliation:
   concurrent changes, upgrade compatibility, disk exhaustion and verification
   grades. Remote-copy deletion now checks for another copy and changes its
   state in one SQLite write transaction; retention eligibility must coordinate
-  with that transition, not merely read a verified row.
+  with that transition, not merely read a verified row. Tombstone cleanup
+  serializes its index check and removal, but existing tombstones contain no
+  copy-identity evidence; crash recovery must also be considered when
+  introducing a verified-copy retention policy.
 - Offload local removal checks the current local fingerprint and downloads
   the remote object to verify its SHA-256 before unlinking, including crash
   recovery. This adds provider egress and does not by itself change the

@@ -3340,7 +3340,9 @@ időnél. Megmaradnak:
 
 Minden törlés előbb bekerül a `go_retention_deletions` naplóba, a szegmens
 indexsorával együtt egy tranzakcióban, és csak utána törlődik a fájl; ha a
-folyamat közben leáll, a következő futás befejezi. Egy mentett
+folyamat közben leáll, a következő futás befejezi. A takarítás megtartja az
+ellenőrzés előtt újraindexelt útvonalakat, és elutasítja a felvételi
+könyvtáron kívülre mutató szülő szimbolikus linkeket. Egy mentett
 (`salvaged-*`) szegmenssel együtt törlődik a megszakított, nem indexelt
 eredeti is. A futáskönyvtárak, a `segments.csv` és `run.json` fájlok és a
 műsorlista (`metadata_logs`) megmaradnak; az újraindításkori helyreállítás a

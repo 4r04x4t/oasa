@@ -393,28 +393,59 @@ type tombstone struct {
 func (s *Server) removeTombstoned(ctx context.Context, stones []tombstone) error {
 	var failures []error
 	for _, stone := range stones {
-		var live int
-		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM segments WHERE filepath=?`, stone.path).Scan(&live); err != nil {
-			return err
-		}
-		state := 1
-		switch {
-		case live > 0:
-			state = 2
-		case !withinRoot(s.Recordings, stone.path):
-			failures = append(failures, fmt.Errorf("tombstone %d is outside the recordings directory", stone.id))
-			continue
-		default:
-			if err := os.Remove(stone.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				failures = append(failures, fmt.Errorf("tombstone %d: %w", stone.id, err))
-				continue
-			}
-		}
-		if _, err := s.DB.ExecContext(ctx, `UPDATE go_retention_deletions SET file_removed=? WHERE id=?`, state, stone.id); err != nil {
-			return err
+		if err := s.removeTombstone(ctx, stone); err != nil {
+			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func (s *Server) removeTombstone(ctx context.Context, stone tombstone) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var stored string
+	err = tx.QueryRowContext(ctx, `SELECT filepath FROM go_retention_deletions WHERE id=? AND file_removed=0`, stone.id).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if stored != stone.path {
+		return fmt.Errorf("tombstone %d changed path", stone.id)
+	}
+	var live int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM segments WHERE filepath=?`, stone.path).Scan(&live); err != nil {
+		return err
+	}
+	state := 1
+	switch {
+	case live > 0:
+		state = 2
+	case !withinRoot(s.Recordings, stone.path):
+		return fmt.Errorf("tombstone %d is outside the recordings directory", stone.id)
+	default:
+		parent, err := filepath.EvalSymlinks(filepath.Dir(stone.path))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("tombstone %d: %w", stone.id, err)
+		}
+		if err == nil {
+			path := filepath.Join(parent, filepath.Base(stone.path))
+			if !withinRoot(s.Recordings, path) {
+				return fmt.Errorf("tombstone %d is outside the recordings directory", stone.id)
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("tombstone %d: %w", stone.id, err)
+			}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE go_retention_deletions SET file_removed=? WHERE id=?`, state, stone.id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // finishTombstones completes deletions interrupted between the database

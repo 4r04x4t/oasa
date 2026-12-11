@@ -305,6 +305,71 @@ func TestRetentionFinishesInterruptedDeletions(t *testing.T) {
 	}
 }
 
+func TestRetentionTombstoneWaitsForConcurrentReindex(t *testing.T) {
+	f := newRetentionFixture(t)
+	path := filepath.Join(f.dir, "segment-000000003.mp3")
+	if err := os.WriteFile(path, []byte("audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_retention_deletions(station_id,filepath,start_time,end_time,size_bytes,deleted_at)
+		VALUES (1,?,'a','b',5,'c')`, path); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	tx, err := f.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,status,created_at)
+		VALUES (1,?,?,'2026-01-01T00:00:00Z','2026-01-01T00:05:00Z',300,5,'completed','x')`, filepath.Base(path), path); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- f.s.finishTombstones(ctx) }()
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for exists(path) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	removedBeforeCommit := !exists(path)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if removedBeforeCommit || !exists(path) {
+		t.Fatal("tombstone removed a concurrently reindexed file")
+	}
+	if rows(t, f, "SELECT count(*) FROM go_retention_deletions WHERE filepath=? AND file_removed=2", path) != 1 {
+		t.Fatal("reindexed file was not preserved")
+	}
+}
+
+func TestRetentionTombstoneRejectsOutsideSymlinkParent(t *testing.T) {
+	f := newRetentionFixture(t)
+	outside := t.TempDir()
+	target := filepath.Join(outside, "audio.mp3")
+	if err := os.WriteFile(target, []byte("audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.root, "redirected")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(link, "audio.mp3")
+	if _, err := f.s.DB.Exec(`INSERT INTO go_retention_deletions(station_id,filepath,start_time,end_time,size_bytes,deleted_at)
+		VALUES (1,?,'a','b',5,'c')`, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.finishTombstones(context.Background()); err == nil {
+		t.Fatal("outside symlink parent was not rejected")
+	}
+	if !exists(target) {
+		t.Fatal("tombstone deleted a file outside the recordings directory")
+	}
+}
+
 func TestRetentionRemovesInterruptedOriginalOfSalvagedSegment(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.enable(t)
