@@ -225,6 +225,30 @@ always-on instance, Telegram-first configuration through environment
 attributes, stations declared in `OASA_STATIONS`, and cost-effective,
 Archive.org-first archiving for containers without lasting storage.
 
+For a smaller self-hosted image, `Dockerfile.alpine` builds the same worker
+and frontend on Alpine Linux. It includes FFmpeg/ffprobe with the FLAC,
+libmp3lame and libopus codecs used by OASA, runs as UID/GID 10001, persists
+the database and recordings under `/data`, and has an HTTP frontend
+healthcheck. It is a separate image; the Debian-based `Dockerfile.cloud` is
+unchanged. Build and run it with an environment file containing your
+configuration and first administrator credentials (keep that file private):
+
+```sh
+docker build -f Dockerfile.alpine -t oasa:alpine .
+docker volume create oasa-data
+docker run -d --name oasa --restart unless-stopped --stop-timeout 45 \
+  --publish 127.0.0.1:8080:8080 --env-file ./oasa.env \
+  --volume oasa-data:/data oasa:alpine
+```
+
+The interface is exposed on the host's loopback address only; use an SSH
+tunnel or a separately secured reverse proxy for remote access. The named
+volume is required to retain the archive across container replacement. Stop
+gracefully with `docker stop --timeout 45 oasa`. The healthcheck only confirms
+the local web frontend responds; it does not prove that a station is
+recording. The image was built and smoke-tested locally, not deployed to a
+container platform.
+
 A declared station can also declare its programme guide sources (see
 [Programme guide](#programme-guide-epg)), e.g.
 `"epg":[{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu"}}]`.
@@ -1365,6 +1389,30 @@ command's transaction begins, so they do not hold the write lock and delay
 indexing.
 Startup recovery indexes every segment a previous run left unindexed;
 segments already finalized and unchanged are skipped.
+
+### Recovering old FLAC segments
+
+Older FLAC segments may have an incomplete header and report no duration.
+`oasa repair-flac` is a dry run: with the configured storage root it reports
+indexed `.flac` segments that are closed, inside `recordings/`, not already
+finalized or salvaged, and have no upload or offload history. It takes the
+normal OASA process lock and refuses to run while the service owns the store.
+Missing protection tables, uncertain timestamps, paths outside the recording
+root, symlinks, and any upload, verification, salvage or indexing-failure
+history are skipped.
+
+To write copies after reviewing the dry run, stop the service and run
+`oasa repair-flac --apply`. The command writes standalone, lossless copies to
+`repair-flac/segment-ID.flac`; it preserves the source modification time and
+copies container metadata where FFmpeg supports it. It verifies the FLAC
+codec, standalone start and duration, decoded PCM SHA-256 equality, and
+`flac -t` when that tool is installed. Output is staged beside its destination
+and published without overwriting an existing file. The source recordings and
+database index are never replaced or updated. These copies are therefore not
+available on the archive timeline; review and integrate them separately only
+with a verified backup and an offline maintenance plan. Container tags may
+not be equivalent across FFmpeg versions, and this command cannot discover
+uploads or verification performed outside the OASA database.
 
 After a reconnect, the server's connect burst can replay audio the previous
 run already recorded, so the two runs' segments overlap. A segment that

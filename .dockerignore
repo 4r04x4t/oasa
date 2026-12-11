@@ -6,3 +6,4 @@
 !internal/
 !internal/**
 !deploy/cloud/entrypoint.sh
+!deploy/alpine/entrypoint.sh

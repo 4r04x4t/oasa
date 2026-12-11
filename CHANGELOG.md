@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A separate Alpine-based `Dockerfile.alpine` image that runs the worker and
+  frontend as UID/GID 10001, uses a persistent `/data` volume, publishes the
+  frontend through an HTTP healthcheck, and includes the required FFmpeg
+  codecs. Its locally built image was 177 MB versus 576 MB for the existing
+  Debian cloud image; that cloud image is unchanged. Documented a loopback-only
+  host-port example in English and Hungarian; no platform deployment was made.
+- `oasa repair-flac [--apply]` safely prepares standalone copies of eligible
+  legacy FLAC segments. It defaults to a dry run, acquires the normal storage
+  lock, reads the index read-only, skips missing protection state and all
+  upload/offload/finalization evidence, and never replaces an indexed source
+  or changes the timeline. Applied copies are staged and atomically published
+  without overwrite after codec, duration, decoded-PCM hash and optional
+  `flac -t` checks. The copy-only behavior is documented in English and
+  Hungarian; these outputs are not automatically indexed.
 - `OASA_ARCHIVE_MIN_KBPS` (default 200 kbit/s, 8 to 1,000,000; Settings →
   Archive.org): the slowest upload speed the Archive.org upload deadline
   assumes. One upload may take 6 hours, or longer when the file would need

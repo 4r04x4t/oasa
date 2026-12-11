@@ -88,6 +88,73 @@ func TestTrackerPersistsICYChanges(t *testing.T) {
 	}
 }
 
+func TestTrackerTimesICYTransitionFromMediaPosition(t *testing.T) {
+	db := metadataDB(t)
+	const interval = 4000 // 32 kbit/s: one media second per ICY block.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("icy-metaint", "4000")
+		w.Header().Set("icy-br", "32")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		for i := 0; i < 7; i++ {
+			title := "Artist - Track A"
+			if i >= 4 {
+				title = "Artist - Track B"
+			}
+			block := icyBlock(strings.Repeat("a", interval), "StreamTitle='"+title+"';")
+			time.Sleep(time.Second)
+			if _, err := w.Write(block); err != nil {
+				return
+			}
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer server.Close()
+	tracker, err := NewTracker(db, 1, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.AllowPrivate = true
+	defer tracker.client.CloseIdleConnections()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- tracker.readOnce(ctx) }()
+	defer cancel()
+
+	deadline := time.Now().Add(8 * time.Second)
+	var transitionEpoch float64
+	for time.Now().Before(deadline) {
+		err := db.QueryRow(`SELECT timestamp_epoch FROM metadata_logs WHERE raw_text='Artist - Track B' ORDER BY id LIMIT 1`).
+			Scan(&transitionEpoch)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if transitionEpoch == 0 {
+		t.Fatal("synthetic track transition was not persisted")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("metadata reader did not stop after cancellation")
+	}
+	var anchor float64
+	if err := db.QueryRow(`SELECT start_epoch FROM go_metadata_coverage WHERE station_id=1 ORDER BY id LIMIT 1`).Scan(&anchor); err != nil {
+		t.Fatal(err)
+	}
+	observedOffset := time.Duration((transitionEpoch - anchor) * float64(time.Second))
+	const expectedOffset = 5 * time.Second
+	if delta := observedOffset - expectedOffset; delta < -750*time.Millisecond || delta > 750*time.Millisecond {
+		t.Fatalf("transition media offset=%s, want %s ±750ms", observedOffset, expectedOffset)
+	}
+	t.Logf("synthetic track B at %s from coverage start; expected %s", observedOffset, expectedOffset)
+}
+
 func TestTrackerUnavailableMetadata(t *testing.T) {
 	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "db"))
 	if err != nil {

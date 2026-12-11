@@ -1,7 +1,9 @@
 package recorder
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -87,6 +89,149 @@ func standaloneFLAC(ctx context.Context, ffprobe, path string) (bool, error) {
 		return false, nil
 	}
 	return math.Abs(first) < 0.001, nil
+}
+
+// InspectFLACRepair reports whether path is a decodable FLAC stream that
+// lacks a standalone header. It does not modify the source.
+func InspectFLACRepair(ctx context.Context, ffprobe, path string) (bool, error) {
+	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "a:0",
+		"-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", path).CombinedOutput()
+	if err != nil {
+		return false, fmt.Errorf("ffprobe codec: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if strings.TrimSpace(string(output)) != "flac" {
+		return false, fmt.Errorf("the first audio stream is not FLAC")
+	}
+	standalone, err := standaloneFLAC(ctx, ffprobe, path)
+	if err != nil {
+		return false, err
+	}
+	return !standalone, nil
+}
+
+// RepairFLACCopy writes a validated, lossless standalone FLAC copy to a new
+// path. The destination is published atomically without replacing anything;
+// the source is never changed. The caller owns eligibility and path checks.
+func RepairFLACCopy(ctx context.Context, ffmpeg, ffprobe, source, destination string) (published bool, result error) {
+	ctx, cancel := context.WithTimeout(ctx, flacRewriteTimeout)
+	defer cancel()
+	sourceInfo, err := os.Lstat(source)
+	if err != nil {
+		return false, err
+	}
+	if !sourceInfo.Mode().IsRegular() {
+		return false, errors.New("source is not a regular file")
+	}
+	if _, err := os.Lstat(destination); err == nil {
+		return false, os.ErrExist
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if needsRepair, err := InspectFLACRepair(ctx, ffprobe, source); err != nil {
+		return false, err
+	} else if !needsRepair {
+		return false, errors.New("source is already a standalone FLAC")
+	}
+
+	before, err := archive.MeasureDuration(ctx, ffprobe, source)
+	if err != nil {
+		return false, err
+	}
+	beforeHash, err := decodedPCMHash(ctx, ffmpeg, source)
+	if err != nil {
+		return false, fmt.Errorf("decode source: %w", err)
+	}
+	temp, err := os.CreateTemp(filepath.Dir(destination), ".repair-*.flac")
+	if err != nil {
+		return false, err
+	}
+	tempName := temp.Name()
+	if err := temp.Close(); err != nil {
+		return false, errors.Join(err, os.Remove(tempName))
+	}
+	defer func() {
+		if err := os.Remove(tempName); err != nil && !errors.Is(err, os.ErrNotExist) {
+			result = errors.Join(result, err)
+		}
+	}()
+
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", source,
+		"-map", "0:a:0", "-vn", "-map_metadata", "0", "-c:a", "flac", "-f", "flac", tempName}
+	if output, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput(); err != nil {
+		return false, fmt.Errorf("ffmpeg rewrite failed: %v: %s", err, strings.TrimSpace(string(output)))
+	}
+	standalone, err := standaloneFLAC(ctx, ffprobe, tempName)
+	if err != nil {
+		return false, err
+	}
+	if !standalone {
+		return false, errors.New("the rewritten file has no duration or does not start at 0")
+	}
+	after, err := archive.MeasureDuration(ctx, ffprobe, tempName)
+	if err != nil {
+		return false, err
+	}
+	if diff := (after - before).Abs(); diff > 100*time.Millisecond {
+		return false, fmt.Errorf("the rewritten file holds %s of audio, the original %s", after, before)
+	}
+	afterHash, err := decodedPCMHash(ctx, ffmpeg, tempName)
+	if err != nil {
+		return false, fmt.Errorf("decode rewritten file: %w", err)
+	}
+	if beforeHash != afterHash {
+		return false, errors.New("decoded audio differs from the original")
+	}
+	if flac, err := exec.LookPath("flac"); err == nil {
+		if output, err := exec.CommandContext(ctx, flac, "-t", "-s", tempName).CombinedOutput(); err != nil {
+			return false, fmt.Errorf("flac -t: %v: %s", err, strings.TrimSpace(string(output)))
+		}
+	}
+	sourceHashAfter, err := decodedPCMHash(ctx, ffmpeg, source)
+	if err != nil {
+		return false, fmt.Errorf("recheck source audio: %w", err)
+	}
+	if beforeHash != sourceHashAfter {
+		return false, errors.New("source audio changed while it was being copied")
+	}
+	if err := os.Chtimes(tempName, sourceInfo.ModTime(), sourceInfo.ModTime()); err != nil {
+		return false, err
+	}
+	currentInfo, err := os.Lstat(source)
+	if err != nil {
+		return false, err
+	}
+	if !os.SameFile(sourceInfo, currentInfo) || sourceInfo.Size() != currentInfo.Size() ||
+		!sourceInfo.ModTime().Equal(currentInfo.ModTime()) {
+		return false, errors.New("source changed while it was being copied")
+	}
+	if err := syncFile(tempName); err != nil {
+		return false, err
+	}
+	if err := os.Link(tempName, destination); err != nil {
+		return false, fmt.Errorf("publish without overwrite: %w", err)
+	}
+	if err := os.Remove(tempName); err != nil {
+		return true, err
+	}
+	if err := syncDir(filepath.Dir(destination)); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func decodedPCMHash(ctx context.Context, ffmpeg, path string) ([32]byte, error) {
+	h := sha256.New()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+		"-i", path, "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "pipe:1")
+	cmd.Stdout = h
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return [32]byte{}, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	var result [32]byte
+	copy(result[:], h.Sum(nil))
+	return result, nil
 }
 
 // finalizeFLAC rewrites the FLAC segment at path into a standalone file (see
