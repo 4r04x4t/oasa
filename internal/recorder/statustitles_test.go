@@ -134,6 +134,63 @@ func TestStatusSourcedTitlesOnlyStation(t *testing.T) {
 	}
 }
 
+func TestStatusTitleRecoveryCarriesUnchangedTrack(t *testing.T) {
+	opened := make(chan struct{})
+	stream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		close(opened)
+		<-r.Context().Done()
+	}))
+	defer stream.Close()
+	db := titlesOnlyDB(t, stream.URL, "timestamps")
+	ctx := context.Background()
+	manager := NewManager(ctx, db, t.TempDir(), "missing-ffmpeg", "missing-ffprobe")
+	manager.AllowPrivate = true
+	manager.TitleSource = func(context.Context, int64) (string, string, error) {
+		return TitleSourceStatus, "Artist - Song", nil
+	}
+	if err := manager.Start(1); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := manager.Stop(stopCtx, 1); err != nil {
+			t.Error(err)
+		}
+	}()
+	waitFor(t, "initial status title", func() bool {
+		var count int
+		return db.QueryRow(`SELECT count(*) FROM metadata_logs WHERE raw_text='Artist - Song'`).Scan(&count) == nil && count == 1
+	})
+	manager.StatusTitleMissing(1, true)
+	select {
+	case <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fallback did not connect")
+	}
+	if handled, err := manager.ObserveStatusTitle(ctx, 1, "Artist - Song", time.Now()); err != nil || !handled {
+		t.Fatalf("recovery: handled=%v error=%v", handled, err)
+	}
+	status := manager.Status(1)
+	if status.MetadataSource != metadata.SourceStatus || status.CurrentTrack == nil ||
+		status.CurrentTrack.Raw != "Artist - Song" {
+		t.Fatalf("recovered status: %+v", status)
+	}
+	var count, carried int
+	if err := db.QueryRow(`SELECT count(*) FROM metadata_logs WHERE raw_text='Artist - Song'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM go_metadata_coverage WHERE carried_id IS NOT NULL`).Scan(&carried); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || carried != 1 {
+		t.Fatalf("track entries=%d carried coverage=%d", count, carried)
+	}
+}
+
 // TestStreamSourcedTitlesOnlyIgnoresStatusTitles: a running station with its
 // own stream connection keeps its stream titles.
 func TestStreamSourcedTitlesOnlyIgnoresStatusTitles(t *testing.T) {

@@ -1207,8 +1207,11 @@ while the mount's server is disabled, such a station reads the stream from
 its start, and so does one started while the status has no title or the last
 poll of its server failed. A running station switches to the stream at once
 when its server is disabled or removed, the mount is unlinked or the title
-source becomes "stream", and returns to the status titles with the next
-status title it is given. Untested against real Icecast servers so far.
+source becomes "stream". After a failed poll, the first successful poll
+with a title restores status titles even if the title is unchanged or the
+server responds with HTTP 304; an unchanged title does not create another
+track change. Recovery is observed at the next poll, including any error
+backoff. Untested against real Icecast servers so far.
 
 In the stream finder, a candidate served by Icecast or SHOUTcast offers **Show
 all mounts on this server**: the status page is read once (nothing is stored)
