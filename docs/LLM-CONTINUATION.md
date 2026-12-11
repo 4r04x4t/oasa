@@ -25,12 +25,28 @@ already meets them. Do not promise continuous operation, exact timing,
 perceptual quality, or universal compatibility on the strength of short
 synthetic tests.
 
+## Starting point and immediate assignment
+
+Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,
+worktree inventory, local and remote refs, PRs and diffs before changing
+anything: the snapshot below is historical and another user or process may
+have changed the repository. Preserve all uncommitted changes and do not
+switch, reset, clean or delete another worktree. Review relevant developer
+work before integrating it; avoid duplicating changes already present in main.
+Use normal Git integration or reviewed cherry-picks, resolve conflicts
+semantically, and never copy an entire worktree over the main checkout.
+
+Prioritize one unblocked, measurable improvement at a time. Follow the
+acceptance criteria below, but do not assume all remaining work can be
+completed in one session. At each milestone run appropriate tests, document
+observed behavior and limits, and report the next concrete step.
+
 ## First actions
 
 1. Read the current user request and applicable agent instructions. Inspect
-   `git status --short --branch`, the current branch and HEAD, and the intended
-   base before changing anything. Preserve unrelated work and never work in
-   another checkout unless explicitly authorized.
+   `git status --short --branch`, current HEAD, `git worktree list --porcelain`
+   and branch ancestry before changing anything. Preserve unrelated work;
+   reviewing relevant OASA worktrees is authorized, but do not modify them.
 2. Read `README.md`, `README.hu.md`, the `Unreleased` and database migration
    sections of `CHANGELOG.md`, the relevant sections of
    `docs/experimental-go.md` and `docs/experimental-go.hu.md`,
@@ -56,26 +72,27 @@ synthetic tests.
 
 ## Evidence snapshot — refresh before relying on it
 
-Observed **2026-12-11 09:02–09:04 +01:00**:
+Observed **2026-12-11**, during local reconciliation:
 
-- GitHub `main` was
+- GitHub `main` was still
   [`d6b42758eada39d37ace935b44cd858dfbfb75bc`](https://github.com/4r04x4t/oasa/commit/d6b42758eada39d37ace935b44cd858dfbfb75bc),
-  committed 2026-12-11 07:33:05 UTC, the merge of
-  [#12](https://github.com/4r04x4t/oasa/pull/12). The `gate` and `browser`
-  checks on that commit reported success. The README calls the Go application
-  **experimental** and explicitly cautions that local tests do not establish
-  continuous operation or exact broadcast timing.
-- [#13](https://github.com/4r04x4t/oasa/pull/13), “Add safe FLAC repair and
-  Alpine image,” was open at head `e214ed647fe0ca0075fbb25569ecfb424700dd94`.
-  Its description reports synthetic FLAC/ICY tests and local image checks;
-  its proposed repair and Alpine image were not merged into the snapshot.
-- [#14](https://github.com/4r04x4t/oasa/pull/14), “Restore status titles
-  immediately after poll recovery,” was open at head
-  `b5857eca29196d9ef33cf9664f96579377e308cd`. Its description reports
-  synthetic recovery tests; real server behavior was not verified.
-- For both PR heads GitHub reported `gate` and `browser` successful and
-  mergeable at inspection time. These states can change; neither PR was
-  merged. No issues were returned by the all-state issue listing at that time.
+  the merge of [#12](https://github.com/4r04x4t/oasa/pull/12).
+  Local `main` fast-forwarded to `e214ed647fe0ca0075fbb25569ecfb424700dd94`
+  for [#13](https://github.com/4r04x4t/oasa/pull/13), then merged
+  `b5857eca29196d9ef33cf9664f96579377e308cd` from
+  [#14](https://github.com/4r04x4t/oasa/pull/14) as `a3fcf44`.
+  This is local integration, not a GitHub PR merge or push. Both PRs remained
+  open with successful reported `gate` and `browser` checks at inspection.
+  Refresh GitHub state and compare ancestry before taking further action.
+- Focused synthetic tests passed for FLAC repair, status recovery and metadata;
+  Alpine entrypoint syntax and ShellCheck passed. These checks do not prove
+  real-server behavior, 24/7 operation or exact broadcast timing. Consult the
+  preceding session's final report and re-run checks appropriate to new work.
+- The old radio-track and CI branches were already represented in main. An
+  older handoff branch contained stale information and conflicting live-test
+  guidance, so it was not integrated. The continuation-prompt worktree had
+  uncommitted edits and was left untouched. Recheck before any action there.
+- No issues were returned by the all-state issue listing at inspection time.
 - The README and operations guides describe implemented recording, metadata,
   playback, sharing, optional uploads, Telegram and related functionality.
   Their presence is evidence of intended behavior, not independent proof of
@@ -237,13 +254,12 @@ Add or update only directly relevant documentation and focused tests.
 
 ## Git, progress and completion
 
-The user wants small, validated commits pushed by default. Check the actual
-remote and branch before pushing, preserve dirty work, avoid committing
-secrets or generated private data, and follow repository and environment
-commit-attribution instructions. Never force-push or rewrite shared history.
-Use PRs where appropriate, but create or merge one only when the current user
-and environment authorize that action. Do not modify existing PR assessment
-blocks.
+Make small, validated local commits when appropriate. Check the actual remote
+and branch and obtain explicit authorization before pushing or creating or
+merging a PR. Preserve dirty work, avoid committing secrets or generated
+private data, and follow repository and environment commit-attribution
+instructions. Never force-push or rewrite shared history. Do not modify
+existing PR assessment blocks.
 
 At each meaningful milestone report the change, exact evidence, failures and
 remaining blockers without exposing secrets. Ask only for decisions that

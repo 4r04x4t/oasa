@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A continuation prompt in `docs/LLM-CONTINUATION.md` captures the local
+  reconciliation, safety boundaries, validation gate and remaining product
+  acceptance work for a future programming agent.
 - A separate Alpine-based `Dockerfile.alpine` image that runs the worker and
   frontend as UID/GID 10001, uses a persistent `/data` volume, publishes the
   frontend through an HTTP healthcheck, and includes the required FFmpeg
