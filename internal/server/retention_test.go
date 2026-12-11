@@ -333,6 +333,72 @@ func TestRetentionRechecksPendingOffloadAfterPreview(t *testing.T) {
 	}
 }
 
+func TestRetentionDoesNotTombstoneCopyForStaleCandidate(t *testing.T) {
+	for _, changed := range []string{"path", "station"} {
+		t.Run(changed, func(t *testing.T) {
+			f := newRetentionFixture(t)
+			f.enable(t)
+			f.s.Offload = &OffloadConfig{DeleteRemote: true}
+			id, path := f.segment(t, "segment-000000001.mp3", 40)
+			plan := f.station(t)
+			if len(plan.candidates) != 1 {
+				t.Fatalf("preview=%+v", plan)
+			}
+			if _, err := f.s.DB.Exec(`INSERT INTO go_segment_offloads
+				(segment_id,destination,object_key,size_bytes,status,verify_grade,sha256,created_at)
+				VALUES (?,'s3','segments/test',1000,'verified','checksum',?,'x')`, id, strings.Repeat("a", 64)); err != nil {
+				t.Fatal(err)
+			}
+			if changed == "path" {
+				if _, err := f.s.DB.Exec(`UPDATE segments SET filepath=? WHERE id=?`, path+".new", id); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := f.s.DB.Exec(`INSERT INTO stations(id,name,slug,stream_url,retention_days,created_at)
+					VALUES (2,'Other','other','http://127.0.0.1/stream',30,'2026-01-01T00:00:00Z')`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.s.DB.Exec(`UPDATE segments SET station_id=2 WHERE id=?`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deleted, _, err := f.s.deleteBatch(context.Background(), 1, plan.candidates, "retention", "")
+			if err != nil || deleted != 0 || !exists(path) {
+				t.Fatalf("deleted=%d exists=%t err=%v", deleted, exists(path), err)
+			}
+			if n := rows(t, f, "SELECT count(*) FROM go_offload_remote_deletions"); n != 0 {
+				t.Fatalf("stale candidate scheduled %d remote deletions", n)
+			}
+		})
+	}
+}
+
+func TestStationDeletionDoesNotTombstoneMovedSegment(t *testing.T) {
+	f := newRetentionFixture(t)
+	id, _ := f.segment(t, "segment-000000001.mp3", 40)
+	if _, err := f.s.DB.Exec(`INSERT INTO stations(id,name,slug,stream_url,retention_days,created_at)
+		VALUES (2,'Other','other','http://127.0.0.1/stream',30,'2026-01-01T00:00:00Z');
+		INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,status,created_at)
+		VALUES (?,'s3','segments/test',1000,'verified','x');
+		UPDATE segments SET station_id=2 WHERE id=?`, id, id); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.s.DB.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := f.s.tombstoneRemoteCopies(context.Background(), tx, 1, []int64{id}, "manual"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if n := rows(t, f, "SELECT count(*) FROM go_offload_remote_deletions"); n != 0 {
+		t.Fatalf("moved segment scheduled %d remote deletions", n)
+	}
+}
+
 func TestOffloadPlanningKeepsOtherCopyProtections(t *testing.T) {
 	f := newRetentionFixture(t)
 	first, firstPath := f.segment(t, "segment-000000001.mp3", 40)

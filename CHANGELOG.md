@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Stale retention and station-deletion candidates no longer schedule remote
+  offload copies for deletion after their segment path or station changes.
 - Offload local removal rechecks its copy state, active jobs and playback pins
   under a database transaction before unlinking; protected hydrated copies
   retain their cache state and do not prevent eviction of other copies.

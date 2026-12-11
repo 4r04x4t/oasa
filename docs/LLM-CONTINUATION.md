@@ -114,7 +114,9 @@ Observed **2026-12-11**, during local reconciliation:
   with that transition, not merely read a verified row. Tombstone cleanup
   serializes its index check and removal, but existing tombstones contain no
   copy-identity evidence; crash recovery must also be considered when
-  introducing a verified-copy retention policy.
+  introducing a verified-copy retention policy. Segment deletion rechecks
+  candidate identity before scheduling offload-copy deletion, including
+  station changes during station deletion.
 - Offload local removal checks the current local fingerprint and downloads
   the remote object to verify its SHA-256 before unlinking, including crash
   recovery. It also rechecks copy state and active protections before unlinking.

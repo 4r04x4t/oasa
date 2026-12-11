@@ -542,8 +542,10 @@ func (s *Server) tombstoneRemoteCopies(ctx context.Context, tx *sql.Tx, stationI
 	for _, id := range segmentIDs {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO go_offload_remote_deletions
 			(destination,object_key,station_id,size_bytes,reason,state,attempts,error,created_at,updated_at)
-			SELECT destination,object_key,?,size_bytes,?,?,0,'',?,? FROM go_segment_offloads WHERE segment_id=? AND object_key LIKE 'segments/%'`,
-			stationID, reason, state, now, now, id); err != nil {
+			SELECT o.destination,o.object_key,?,o.size_bytes,?,?,0,'',?,?
+			FROM go_segment_offloads o JOIN segments s ON s.id=o.segment_id
+			WHERE o.segment_id=? AND s.station_id=? AND o.object_key LIKE 'segments/%'`,
+			stationID, reason, state, now, now, id, stationID); err != nil {
 			return err
 		}
 	}
@@ -584,6 +586,14 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 	}
 	for _, c := range batch {
 		if protections.protects(c) || s.pinned(c.id) {
+			continue
+		}
+		var current int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM segments WHERE id=? AND station_id=? AND filepath=?`,
+			c.id, stationID, c.stored).Scan(&current); err != nil {
+			return 0, 0, err
+		}
+		if current == 0 {
 			continue
 		}
 		if err := s.tombstoneRemoteCopies(ctx, tx, stationID, []int64{c.id}, reason); err != nil {
