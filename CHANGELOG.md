@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Offload local removal rechecks its copy state, active jobs and playback pins
+  under a database transaction before unlinking; protected hydrated copies
+  retain their cache state and do not prevent eviction of other copies.
 - Deleting a failed or uncertain remote copy now always requires explicit
   confirmation because its contents cannot be established.
 - Retention protects unfinished or weakly verified offloads and private

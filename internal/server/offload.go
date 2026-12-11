@@ -636,25 +636,48 @@ func (s *Server) removeLocal(ctx context.Context, id int64) error {
 		return err
 	}
 	defer m.unlockRemoving()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	m.mu.Lock()
 	if m.pins[id] > 0 {
 		m.mu.Unlock()
 		return nil
 	}
-	result, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='removing',local_changed_at=?
+	var previous string
+	err = tx.QueryRowContext(ctx, `SELECT local_state FROM go_segment_offloads
 		WHERE segment_id=? AND status='verified' AND verify_grade IN ('checksum','download')
-		AND local_state IN ('present','hydrated')`, stamp(s.clock()), id)
+		AND local_state IN ('present','hydrated')`, id).Scan(&previous)
+	if errors.Is(err, sql.ErrNoRows) {
+		m.mu.Unlock()
+		return nil
+	}
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='removing',local_changed_at=?
+		WHERE segment_id=? AND status='verified' AND verify_grade IN ('checksum','download') AND local_state=?`,
+		stamp(s.clock()), id, previous)
+	if err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		m.mu.Unlock()
+		return err
+	}
+	err = tx.Commit()
 	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if n, err := result.RowsAffected(); err != nil || n == 0 {
-		return err
-	}
-	return s.completeRemoval(ctx, id)
+	return s.completeRemoval(ctx, id, previous)
 }
 
-func (s *Server) completeRemoval(ctx context.Context, id int64) error {
+func (s *Server) completeRemoval(ctx context.Context, id int64, previous string) error {
 	var dest, key, stored, sha, status, grade string
 	var size int64
 	err := s.DB.QueryRowContext(ctx, `SELECT o.destination,o.object_key,o.size_bytes,g.filepath,o.sha256,o.status,o.verify_grade FROM go_segment_offloads o
@@ -670,7 +693,9 @@ func (s *Server) completeRemoval(ctx context.Context, id int64) error {
 		return fmt.Errorf("segment %d is outside the recordings directory", id)
 	}
 	failLocal := func(cause error) error {
-		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='present',status='failed',error=? WHERE segment_id=?`, msgLocalChanged, id)
+		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='present',status='failed',error=?
+			WHERE segment_id=? AND local_state='removing' AND status=? AND destination=? AND object_key=? AND sha256=? AND size_bytes=?`,
+			msgLocalChanged, id, status, dest, key, sha, size)
 		return errors.Join(cause, dbErr)
 	}
 	if status != "verified" || (grade != destination.GradeChecksum && grade != destination.GradeDownload) || len(sha) != 64 || size <= 0 {
@@ -708,7 +733,9 @@ func (s *Server) completeRemoval(ctx context.Context, id int64) error {
 	}
 	store := s.offloadStore(dest)
 	if store == nil {
-		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='present' WHERE segment_id=?`, id)
+		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='present'
+			WHERE segment_id=? AND local_state='removing' AND status=? AND destination=? AND object_key=? AND sha256=? AND size_bytes=?`,
+			id, status, dest, key, sha, size)
 		return errors.Join(errors.New("the offload destination is not configured"), dbErr)
 	}
 	digest := sha256.New()
@@ -724,21 +751,70 @@ func (s *Server) completeRemoval(ctx context.Context, id int64) error {
 		if errors.Is(err, destination.ErrNotFound) || err == nil {
 			set += `,status='pending',attempts=0,next_attempt_at='',error='The remote copy is missing; uploading again'`
 		}
-		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET `+set+` WHERE segment_id=?`, id)
+		_, dbErr := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET `+set+`
+			WHERE segment_id=? AND local_state='removing' AND status=? AND destination=? AND object_key=? AND sha256=? AND size_bytes=?`,
+			id, status, dest, key, sha, size)
 		if err == nil || errors.Is(err, destination.ErrNotFound) {
 			return dbErr
 		}
 		return errors.Join(err, dbErr)
 	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var currentDest, currentKey, currentStored, currentSHA, currentStatus, currentGrade, localState, startText, endText string
+	var currentSize, station int64
+	err = tx.QueryRowContext(ctx, `SELECT o.destination,o.object_key,o.size_bytes,g.filepath,o.sha256,o.status,o.verify_grade,
+		o.local_state,g.station_id,g.start_time,COALESCE(g.end_time,'') FROM go_segment_offloads o
+		JOIN segments g ON g.id=o.segment_id WHERE o.segment_id=?`, id).
+		Scan(&currentDest, &currentKey, &currentSize, &currentStored, &currentSHA, &currentStatus, &currentGrade, &localState, &station, &startText, &endText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("segment %d offload changed during local removal", id)
+	}
+	if err != nil {
+		return err
+	}
+	reset := func(cause error, state string) error {
+		if localState == "removing" {
+			if _, err := tx.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state=? WHERE segment_id=? AND local_state='removing'`, state, id); err != nil {
+				return errors.Join(cause, err)
+			}
+		}
+		return errors.Join(cause, tx.Commit())
+	}
+	if currentDest != dest || currentKey != key || currentStored != stored || currentSHA != sha || currentSize != size ||
+		currentStatus != status || currentGrade != grade || localState != "removing" {
+		return reset(fmt.Errorf("segment %d offload changed during local removal", id), "present")
+	}
 	if before != nil {
+		start, okStart := parseStoredTime(startText)
+		end, okEnd := parseStoredTime(endText)
+		if !okStart || !okEnd {
+			return reset(fmt.Errorf("segment %d has unreadable times", id), "present")
+		}
+		protections, err := loadProtections(ctx, tx, station, s.clock())
+		if err != nil {
+			return err
+		}
+		protections.offload = nil
+		if protections.protects(retentionCandidate{id: id, start: start, end: end}) || s.pinned(id) {
+			return reset(nil, previous)
+		}
+		currentPath, pathErr := archive.SafePath(s.Recordings, stored)
 		after, statErr := os.Stat(path)
-		if statErr != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-			return failLocal(fmt.Errorf("segment %d: %s", id, msgLocalChanged))
+		if pathErr != nil || currentPath != path || statErr != nil || !os.SameFile(before, after) ||
+			before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+			if _, err := tx.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='present',status='failed',error=? WHERE segment_id=?`, msgLocalChanged, id); err != nil {
+				return err
+			}
+			return errors.Join(fmt.Errorf("segment %d: %s", id, msgLocalChanged), tx.Commit())
 		}
 	}
 	if before == nil {
 		if _, err := os.Lstat(path); err == nil {
-			return failLocal(fmt.Errorf("segment %d: %s", id, msgLocalChanged))
+			return reset(fmt.Errorf("segment %d: %s", id, msgLocalChanged), "present")
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -750,9 +826,12 @@ func (s *Server) completeRemoval(ctx context.Context, id int64) error {
 	if err := syncDirectory(filepath.Dir(path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='removed',local_changed_at=? WHERE segment_id=?`,
+	_, err = tx.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='removed',local_changed_at=? WHERE segment_id=?`,
 		stamp(s.clock()), id)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func syncDirectory(dir string) error {
@@ -791,7 +870,7 @@ func (s *Server) finishOffloadRemovals(ctx context.Context) error {
 	defer m.unlockRemoving()
 	var failures []error
 	for _, id := range ids {
-		if err := s.completeRemoval(ctx, id); err != nil {
+		if err := s.completeRemoval(ctx, id, "present"); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -841,7 +920,18 @@ func (s *Server) evictHydrated(ctx context.Context) error {
 			failures = append(failures, err)
 			continue
 		}
-		total -= c.size
+		var state string
+		err := s.DB.QueryRowContext(ctx, `SELECT local_state FROM go_segment_offloads WHERE segment_id=?`, c.id).Scan(&state)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			failures = append(failures, fmt.Errorf("segment %d: %w", c.id, err))
+			continue
+		}
+		if state == "removed" {
+			total -= c.size
+		}
 	}
 	return errors.Join(failures...)
 }

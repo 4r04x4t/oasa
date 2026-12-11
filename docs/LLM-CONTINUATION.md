@@ -117,7 +117,8 @@ Observed **2026-12-11**, during local reconciliation:
   introducing a verified-copy retention policy.
 - Offload local removal checks the current local fingerprint and downloads
   the remote object to verify its SHA-256 before unlinking, including crash
-  recovery. This adds provider egress and does not by itself change the
+  recovery. It also rechecks copy state and active protections before unlinking.
+  This adds provider egress and does not by itself change the
   separate age-retention or storage-cap deletion policies above.
 - Private-copy deletion serializes last-copy decisions, compares available
   fingerprints and requires additional confirmation for failed or uncertain

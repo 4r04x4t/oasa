@@ -18,7 +18,24 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/destination"
 )
+
+type blockingOffloadStore struct {
+	destination.Store
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (s *blockingOffloadStore) Get(ctx context.Context, key string, w io.Writer) (int64, error) {
+	close(s.started)
+	select {
+	case <-s.resume:
+		return s.Store.Get(ctx, key, w)
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
 
 // offloadServer is destServer with offload to dest configured from the
 // start, so segments added afterwards are candidates.
@@ -366,6 +383,100 @@ func TestOffloadRemovalReportsBothCopiesMissing(t *testing.T) {
 	}
 	if status, _, _, _ := offloadRowState(t, f.s.DB, id); status != "failed" {
 		t.Fatalf("status=%s, want failed", status)
+	}
+}
+
+func TestOffloadRemovalRechecksConcurrentChanges(t *testing.T) {
+	for _, change := range []string{"deleted", "failed", "replaced", "export", "pin", "pin-hydrated"} {
+		t.Run(change, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+			id, path := addOffloadSegment(t, f.s, start, []byte("audio"), false)
+			passOffload(t, f.s)
+			if change == "pin-hydrated" {
+				if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='hydrated' WHERE segment_id=?`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			blocked := &blockingOffloadStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
+			f.s.Offload.Store = blocked
+			done := make(chan error, 1)
+			go func() { done <- f.s.removeLocal(ctx, id) }()
+			select {
+			case <-blocked.started:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			switch change {
+			case "deleted":
+				_, err := f.s.DB.Exec(`DELETE FROM segments WHERE id=?`, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "failed":
+				if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET status='failed' WHERE segment_id=?`, id); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced":
+				if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET object_key='segments/replaced' WHERE segment_id=?`, id); err != nil {
+					t.Fatal(err)
+				}
+			case "export":
+				if _, err := f.s.DB.Exec(`INSERT INTO export_jobs(id,station_id,start_time,end_time,status,created_at)
+					VALUES ('go-new',1,?,?,'pending','x')`, stamp(start), stamp(start.Add(5*time.Minute))); err != nil {
+					t.Fatal(err)
+				}
+			case "pin", "pin-hydrated":
+				release := f.s.pin([]int64{id})
+				defer release()
+			}
+			close(blocked.resume)
+			err := <-done
+			protected := change == "export" || change == "pin" || change == "pin-hydrated"
+			if protected && err != nil {
+				t.Fatal(err)
+			}
+			if !protected && err == nil {
+				t.Fatal("concurrent offload change was not reported")
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("local audio removed after concurrent %s: %v", change, err)
+			}
+			if protected {
+				want := "present"
+				if change == "pin-hydrated" {
+					want = "hydrated"
+				}
+				if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != want {
+					t.Fatalf("local state after %s: %s", change, local)
+				}
+			}
+		})
+	}
+}
+
+func TestOffloadCacheEvictsPastNewlyProtectedCopy(t *testing.T) {
+	f := offloadServer(t, "s3")
+	base := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	first, firstPath := addOffloadSegment(t, f.s, base, bytes.Repeat([]byte("a"), 500), false)
+	second, secondPath := addOffloadSegment(t, f.s, base.Add(5*time.Minute), bytes.Repeat([]byte("b"), 500), false)
+	passOffload(t, f.s)
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='hydrated',local_changed_at=? WHERE segment_id IN (?,?)`,
+		stamp(*f.now), first, second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO export_jobs(id,station_id,start_time,end_time,status,created_at)
+		VALUES ('go-new',1,?,?,'pending','x')`, stamp(base), stamp(base.Add(5*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	f.s.Offload.CacheBytes = 500
+	if err := f.s.evictHydrated(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(firstPath) || exists(secondPath) {
+		t.Fatal("cache did not preserve the protected copy and evict the other")
 	}
 }
 
