@@ -309,6 +309,31 @@ mindig futó példány, Telegram-központú beállítás környezeti attribútum
 `OASA_STATIONS`-ben megadott állomások, valamint költséghatékony, Archive.org
 alapú archiválás tartós tárhely nélküli konténerekhez.
 
+Kisebb, saját üzemeltetésű képhez a `Dockerfile.alpine` ugyanazt a rögzítőt
+és előtétet Alpine Linuxra fordítja. Tartalmazza az OASA által használt
+FLAC-, libmp3lame- és libopus-kodekeket, a worker 10001-es UID/GID alatt
+fut, az adatbázist és felvételeket a `/data` útvonalon tartósítja, és HTTP
+ellenőrzéssel figyeli az előtétet. Külön kép; a Debian-alapú
+`Dockerfile.cloud` változatlan. Az összeállításhoz és futtatáshoz használjon
+saját, titkos környezeti fájlt az OASA-beállításokkal és az első
+adminisztrátor belépési adataival:
+
+```sh
+docker build -f Dockerfile.alpine -t oasa:alpine .
+docker volume create oasa-data
+docker run -d --name oasa --restart unless-stopped --stop-timeout 45 \
+  --publish 127.0.0.1:8080:8080 --env-file ./oasa.env \
+  --volume oasa-data:/data oasa:alpine
+```
+
+A felület csak a gazdagép loopback címén érhető el; távoli hozzáféréshez
+használjon SSH-alagutat vagy külön védett reverse proxyt. A konténer
+cseréjekor a mentéshez szükséges a névvel ellátott kötet. A leállítás
+kíméletes: `docker stop --timeout 45 oasa`. Az egészségellenőrzés csak a
+helyi webes előtét válaszát igazolja, nem bizonyítja az állomásrögzítést. A
+képet helyben lefordítottuk és kipróbáltuk; konténerplatformra nem
+telepítettük.
+
 A megadott állomás a műsorújság-forrásait is megadhatja (lásd
 [Műsorújság](#műsorújság-epg)), pl.
 `"epg":[{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu"}}]`.
@@ -1513,6 +1538,33 @@ tartják az írási zárat, és nem késleltetik az indexelést.
 Induláskor a helyreállítás minden olyan szegmenst indexel, amelyet
 egy korábbi futás indexeletlenül hagyott; a már véglegesített, változatlan
 szegmenseket kihagyja.
+
+### Régi FLAC-szegmensek helyreállítása
+
+A régi FLAC-szegmensek fejléce hiányos lehet, ezért a lejátszó nem tudja
+megállapítani az időtartamukat. Az `oasa repair-flac` alapértelmezésben csak
+próba: a beállított adattárban felsorolja azokat a lezárt, indexelt `.flac`
+szegmenseket, amelyek a `recordings/` könyvtáron belül vannak, még nincsenek
+véglegesítve vagy mentve, és nincs feltöltési vagy távoli tárolási előzményük.
+A szokásos OASA-folyamatzárat használja, és nem fut, ha a szolgáltatás már
+használja az adattárat. Kihagyja a hiányzó védelmi táblákat, a bizonytalan
+időbélyegeket, a felvételi gyökéren kívüli útvonalakat, a szimbolikus
+hivatkozásokat, valamint a feltöltési, ellenőrzési, mentési vagy indexelési
+hibaelőzményeket.
+
+A próba eredményének áttekintése után, leállított szolgáltatás mellett futtassa
+az `oasa repair-flac --apply` parancsot. A program önálló, veszteségmentes
+másolatokat ír a `repair-flac/segment-ID.flac` könyvtárba; megőrzi a forrás
+módosítási idejét, és ahol az FFmpeg támogatja, átmásolja a tároló
+metaadatait. Ellenőrzi a FLAC-kodeket, az önálló kezdést és időtartamot, a
+dekódolt PCM SHA-256-egyezését, valamint telepített `flac` program esetén a
+`flac -t` ellenőrzést. A kimenet ideiglenes fájlba készül, majd a program
+meglévő fájl felülírása nélkül teszi közzé. Az eredeti felvételeket és az
+adatbázis indexét nem cseréli le és nem módosítja. Ezért a másolatok nem
+jelennek meg az archívum idővonalán; külön ellenőrzés és igazolt mentés után,
+offline karbantartási terv részeként kezelje őket. A tárolócímkék FFmpeg-
+verziók között eltérhetnek, a parancs pedig nem találja meg az OASA-adatbázison
+kívüli feltöltéseket és ellenőrzéseket.
 
 Újracsatlakozás után a szerver csatlakozási löketje visszajátszhat olyan
 hangot, amelyet az előző futás már rögzített, így a két futás szegmensei

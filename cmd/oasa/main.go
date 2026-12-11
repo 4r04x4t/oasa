@@ -599,6 +599,10 @@ func main() {
 	cfg, err := settings()
 	if err == nil && len(os.Args) > 1 && os.Args[1] == "config" {
 		err = configCommand(context.Background(), cfg, os.Args[2:], os.Stdout)
+	} else if err == nil && len(os.Args) > 1 && os.Args[1] == "repair-flac" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = repairFLACCommand(ctx, cfg, os.Args[2:], os.Stdout)
 	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "move-storage" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -607,7 +611,7 @@ func main() {
 		err = deleteOldStorage(context.Background(), cfg, os.Args[2], os.Stdin, os.Stdout)
 	} else if err == nil && len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "migrate-user" {
-			err = errors.New("usage: oasa [migrate-user | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
+			err = errors.New("usage: oasa [migrate-user | repair-flac [--apply] | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
 		} else {
 			err = migrateUser(cfg)
 			if err == nil {
