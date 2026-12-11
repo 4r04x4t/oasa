@@ -1045,6 +1045,12 @@ func syncDirectory(dir string) error {
 // remote copy is checked again first: the crash may have come before that
 // check, and without a confirmed copy the local file stays.
 func (s *Server) finishOffloadRemovals(ctx context.Context) error {
+	m := s.offloadMem()
+	if err := m.lockRemoving(ctx); err != nil {
+		return err
+	}
+	defer m.unlockRemoving()
+
 	rows, err := s.DB.QueryContext(ctx, `SELECT segment_id,removal_origin,removal_previous
 		FROM go_segment_offloads WHERE local_state='removing' ORDER BY segment_id`)
 	if err != nil {
@@ -1066,11 +1072,6 @@ func (s *Server) finishOffloadRemovals(ctx context.Context) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	m := s.offloadMem()
-	if err := m.lockRemoving(ctx); err != nil {
-		return err
-	}
-	defer m.unlockRemoving()
 	var failures []error
 	for _, item := range pending {
 		automatic := item.origin == "retention" || item.origin == "cap" || item.origin == "daily"

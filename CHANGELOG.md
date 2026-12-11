@@ -29,6 +29,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `internal/server/offload_test.go`, `internal/server/dailysources_test.go`,
   `docs/experimental-go.md`, `docs/experimental-go.hu.md`,
   `docs/LLM-CONTINUATION.md` and this file.
+  Recovery serialization milestone: `internal/server/offload.go`,
+  `internal/server/offload_test.go` and this file.
   Next: identify the next independently verifiable safety or reliability gap.
 
 ### Added
@@ -39,6 +41,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Startup removal recovery now snapshots pending removal metadata under the
+  removal lock, preventing it from acting on a stale operation.
 - Playback recovers an interrupted local removal when the source still exists,
   even with offload disabled; cancellation also restores the local state when
   possible. Missing files still require verified remote recovery.

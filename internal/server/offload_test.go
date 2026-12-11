@@ -1662,3 +1662,69 @@ func TestOffloadHydrateWaitHonoursContext(t *testing.T) {
 		t.Fatal("hydrate ignored its context")
 	}
 }
+
+func TestFinishOffloadRemovalsWaitsForRemovalLockBeforeQuery(t *testing.T) {
+	db, err := sql.Open("sqlite3", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{DB: db}
+	m := s.offloadMem()
+	if err := m.lockRemoving(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer m.unlockRemoving()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := s.finishOffloadRemovals(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("recovery accessed the database before acquiring the removal lock: %v", err)
+	}
+}
+
+func TestFinishOffloadRemovalsUsesCurrentRemovalMetadata(t *testing.T) {
+	f := offloadServer(t, "s3")
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing',
+		removal_origin='',removal_previous='' WHERE segment_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	m := f.s.offloadMem()
+	if err := m.lockRemoving(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	locked := true
+	defer func() {
+		if locked {
+			m.unlockRemoving()
+		}
+	}()
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() {
+		close(started)
+		done <- f.s.finishOffloadRemovals(ctx)
+	}()
+	<-started
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET removal_origin='daily',removal_previous='present'
+		WHERE segment_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.s3.Requests())
+	m.unlockRemoving()
+	locked = false
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, state, _, _ := offloadRowState(t, f.s.DB, id); state != "present" || !exists(path) {
+		t.Fatalf("state=%s exists=%t", state, exists(path))
+	}
+	if len(f.s3.Requests()) != before {
+		t.Fatal("automatic recovery contacted the remote store")
+	}
+}
