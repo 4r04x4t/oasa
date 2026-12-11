@@ -68,6 +68,7 @@ type timeRange struct{ start, end time.Time }
 
 type retentionProtections struct {
 	published map[int64]bool
+	offload   map[int64]bool
 	ranges    []timeRange
 	// kinds names why each range is protected: export, transcript or
 	// daily; it is parallel to ranges.
@@ -85,7 +86,7 @@ func (p *retentionProtections) tag(kind string) {
 // Archive.org job or an unfinished private copy), "export", "transcript",
 // "daily", or "" when nothing protects it.
 func (p retentionProtections) protectedBy(c retentionCandidate) string {
-	if p.published[c.id] {
+	if p.published[c.id] || p.offload[c.id] {
 		return "published"
 	}
 	for i, r := range p.ranges {
@@ -128,15 +129,15 @@ func scanRanges(rows *sql.Rows, ranges []timeRange) ([]timeRange, error) {
 }
 
 // loadProtections returns segments retention must keep: segments that have
-// any Archive.org segment job or a private copy that is not verified or
-// definitively removed, and time ranges still needed by unfinished export or
+// any Archive.org segment job, a private copy or offload that is not
+// strongly verified or definitively removed, and time ranges needed by unfinished export or
 // transcript jobs, the days the daily archive still needs (whole
 // days, or from the first unrendered hour of an hourly day) and the gaps of
 // recently uploaded days that later recovered audio may still fill. The
 // transcript table is optional so this works with and without the
 // transcription feature.
 func loadProtections(ctx context.Context, q rowQuerier, stationID int64, now time.Time) (retentionProtections, error) {
-	p := retentionProtections{published: make(map[int64]bool)}
+	p := retentionProtections{published: make(map[int64]bool), offload: make(map[int64]bool)}
 	rows, err := q.QueryContext(ctx, `SELECT segment_id FROM go_archive_segment_jobs`)
 	if err != nil {
 		return p, err
@@ -153,12 +154,14 @@ func loadProtections(ctx context.Context, q rowQuerier, stationID int64, now tim
 		return p, err
 	}
 	// Failed and unknown copy states also protect the source. Only a
-	// verified, deleted or superseded copy ceases to protect it.
+	// strongly verified, deleted or superseded copy ceases to protect it.
 	if copies, err := tableExists(ctx, q, "go_destination_uploads"); err != nil {
 		return p, err
 	} else if copies {
 		rows, err = q.QueryContext(ctx, `SELECT CAST(source_id AS INTEGER) FROM go_destination_uploads
-			WHERE source_kind='segment' AND status NOT IN ('verified','deleted','superseded')`)
+			WHERE source_kind='segment' AND (status NOT IN ('verified','deleted','superseded')
+			OR (status='verified' AND (verify_grade NOT IN ('checksum','download') OR size_bytes<=0
+			OR length(sha256)!=64 OR sha256 GLOB '*[^0-9a-fA-F]*')))`)
 		if err != nil {
 			return p, err
 		}
@@ -169,6 +172,27 @@ func loadProtections(ctx context.Context, q rowQuerier, stationID int64, now tim
 				return p, err
 			}
 			p.published[id] = true
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return p, err
+		}
+	}
+	if offloads, err := tableExists(ctx, q, "go_segment_offloads"); err != nil {
+		return p, err
+	} else if offloads {
+		rows, err = q.QueryContext(ctx, `SELECT segment_id FROM go_segment_offloads
+			WHERE status!='verified' OR verify_grade NOT IN ('checksum','download') OR local_state='removing'
+			OR size_bytes<=0 OR length(sha256)!=64 OR sha256 GLOB '*[^0-9a-fA-F]*'`)
+		if err != nil {
+			return p, err
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return p, err
+			}
+			p.offload[id] = true
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return p, err
@@ -544,12 +568,15 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 	now := s.clock().Format(time.RFC3339Nano)
 	var stones []tombstone
 	deleted, freed := 0, int64(0)
-	insert := func(path string, c retentionCandidate, size int64) error {
+	insert := func(path string, c retentionCandidate, size int64, state int) error {
 		result, err := tx.ExecContext(ctx, `INSERT INTO go_retention_deletions
-			(station_id,filepath,start_time,end_time,size_bytes,deleted_at,file_removed,reason,op_id) VALUES (?,?,?,?,?,?,0,?,?)`,
-			stationID, path, c.start.Format(time.RFC3339Nano), c.end.Format(time.RFC3339Nano), size, now, reason, opID)
+			(station_id,filepath,start_time,end_time,size_bytes,deleted_at,file_removed,reason,op_id) VALUES (?,?,?,?,?,?,?,?,?)`,
+			stationID, path, c.start.Format(time.RFC3339Nano), c.end.Format(time.RFC3339Nano), size, now, state, reason, opID)
 		if err != nil {
 			return err
+		}
+		if state != 0 {
+			return nil
 		}
 		id, err := result.LastInsertId()
 		stones = append(stones, tombstone{id, path})
@@ -571,7 +598,7 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 		} else if n != 1 {
 			continue
 		}
-		if err := insert(c.path, c, c.size); err != nil {
+		if err := insert(c.path, c, c.size, 0); err != nil {
 			return 0, 0, err
 		}
 		deleted++
@@ -585,10 +612,11 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 				return 0, 0, err
 			}
 			if indexed == 0 {
-				if err := insert(path, c, size); err != nil {
+				// Preserve the unverified interrupted original, but keep
+				// recovery from indexing it as a new segment.
+				if err := insert(path, c, size, 2); err != nil {
 					return 0, 0, err
 				}
-				freed += size
 			}
 		}
 	}

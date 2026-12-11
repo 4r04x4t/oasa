@@ -17,30 +17,30 @@ func TestIndexManifestSkipsRetentionDeletedFiles(t *testing.T) {
 		start_time TEXT, end_time TEXT, size_bytes INTEGER, deleted_at TEXT, file_removed INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 4; i++ {
 		tone(t, filepath.Join(dir, fmt.Sprintf("segment-%09d.mp3", i)), "1.0")
 	}
 	anchor := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	if err := saveCheckpoint(dir, runAnchor{Version: 1, UTC: anchor, TrustedUS: 3500000}, true); err != nil {
+	if err := saveCheckpoint(dir, runAnchor{Version: 1, UTC: anchor, TrustedUS: 4500000}, true); err != nil {
 		t.Fatal(err)
 	}
-	list := "segment-000000000.mp3,0,1.0\nsegment-000000001.mp3,1.0,2.0\nsegment-000000002.mp3,2.0,3.0\n"
+	list := "segment-000000000.mp3,0,1.0\nsegment-000000001.mp3,1.0,2.0\nsegment-000000002.mp3,2.0,3.0\nsegment-000000003.mp3,3.0,4.0\n"
 	if err := os.WriteFile(filepath.Join(dir, "segments.csv"), []byte(list), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := indexManifest(context.Background(), db, root, 1, dir, "ffprobe", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	// Segment 0 is fully deleted; segment 1's file removal was interrupted.
-	for i, removeFile := range []bool{true, false} {
+	// Segment 0 is deleted, segment 1 is pending, and segment 2 is preserved.
+	for i, state := range []int{1, 0, 2} {
 		path := filepath.Join(dir, fmt.Sprintf("segment-%09d.mp3", i))
 		if _, err := db.Exec(`DELETE FROM segments WHERE filepath=?`, path); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(`INSERT INTO go_retention_deletions(station_id,filepath,file_removed) VALUES (1,?,?)`, path, removeFile); err != nil {
+		if _, err := db.Exec(`INSERT INTO go_retention_deletions(station_id,filepath,file_removed) VALUES (1,?,?)`, path, state); err != nil {
 			t.Fatal(err)
 		}
-		if removeFile {
+		if state == 1 {
 			if err := os.Remove(path); err != nil {
 				t.Fatal(err)
 			}

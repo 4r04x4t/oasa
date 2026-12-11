@@ -63,11 +63,14 @@ func rangeFilter(start, end time.Time) func(retentionCandidate) string {
 }
 
 // rangeCandidates plans a range operation on a station.
-func (s *Server) rangeCandidates(ctx context.Context, q rowQuerier, station int64, start, end time.Time) (rangePlan, retentionProtections, error) {
+func (s *Server) rangeCandidates(ctx context.Context, q rowQuerier, station int64, start, end time.Time, forOffload bool) (rangePlan, retentionProtections, error) {
 	var plan rangePlan
 	protections, err := loadProtections(ctx, q, station, s.clock())
 	if err != nil {
 		return plan, protections, err
+	}
+	if forOffload {
+		protections.offload = nil
 	}
 	err = s.scanCandidates(ctx, q, station, rangeFilter(start, end), protections, &plan)
 	return plan, protections, err
@@ -76,7 +79,7 @@ func (s *Server) rangeCandidates(ctx context.Context, q rowQuerier, station int6
 // previewRange describes what a range operation would do; it changes
 // nothing.
 func (s *Server) previewRange(ctx context.Context, kind string, station, target int64, start, end time.Time) (map[string]any, error) {
-	plan, _, err := s.rangeCandidates(ctx, s.DB, station, start, end)
+	plan, _, err := s.rangeCandidates(ctx, s.DB, station, start, end, kind == "range-offload")
 	if err != nil {
 		return nil, err
 	}
@@ -186,7 +189,7 @@ func (s *Server) opRangeDelete(ctx context.Context, op *manageOp) error {
 // deleteRangeStep deletes up to four batches and reports whether more
 // remain; the worker releases its lock between steps.
 func (s *Server) deleteRangeStep(ctx context.Context, op *manageOp, start, end time.Time) (bool, error) {
-	plan, _, err := s.rangeCandidates(ctx, s.DB, op.StationID, start, end)
+	plan, _, err := s.rangeCandidates(ctx, s.DB, op.StationID, start, end, false)
 	if err != nil {
 		return false, err
 	}
@@ -426,7 +429,7 @@ func (s *Server) opRangeReassign(ctx context.Context, op *manageOp) error {
 
 // reassignStep moves up to 100 segments and reports whether more remain.
 func (s *Server) reassignStep(ctx context.Context, op *manageOp, target int64, targetSlug string, start, end time.Time) (bool, error) {
-	plan, _, err := s.rangeCandidates(ctx, s.DB, op.StationID, start, end)
+	plan, _, err := s.rangeCandidates(ctx, s.DB, op.StationID, start, end, false)
 	if err != nil {
 		return false, err
 	}
@@ -636,7 +639,7 @@ func (s *Server) opRangeOffload(ctx context.Context, op *manageOp) error {
 			return err
 		}
 	}
-	plan, protections, err := s.rangeCandidates(ctx, s.DB, op.StationID, start, end)
+	plan, protections, err := s.rangeCandidates(ctx, s.DB, op.StationID, start, end, true)
 	if err != nil {
 		return err
 	}

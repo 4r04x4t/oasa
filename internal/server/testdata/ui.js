@@ -46,6 +46,11 @@ try {
     await page.getByRole("button", { name: t("Log in"), exact: true }).click();
     await page.getByText("Local test", { exact: true }).first().waitFor();
     if (await page.locator("html").getAttribute("lang") !== language) throw new Error("wrong language");
+    const protectedPreview = await page.evaluate(() => describePreview({
+      candidates: 0, candidate_bytes: 0, protected: 1, protected_by: { published: 1 },
+    }, "delete"));
+    const copyLabel = language === "hu" ? "feltöltések/másolatok: 1" : "uploads/copies: 1";
+    if (!protectedPreview.includes(copyLabel)) throw new Error(`copy protection preview: ${protectedPreview}`);
     await page.locator("#settings-details > summary").click();
     await page.locator("#setting-OASA_MAX_RECORDERS").fill("4");
     await page.getByRole("button", { name: t("Save settings"), exact: true }).click();

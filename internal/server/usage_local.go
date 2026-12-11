@@ -764,6 +764,9 @@ func (s *Server) capCandidates(ctx context.Context, station int64, verified bool
 		if err != nil {
 			return nil, err
 		}
+		if !verified {
+			protections.offload = nil
+		}
 		days, rule, err := verifiedDays(ctx, s.DB, id)
 		if err != nil {
 			return nil, err

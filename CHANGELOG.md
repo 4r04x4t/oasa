@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Retention protects unfinished or weakly verified offloads and private
+  copies, including missing fingerprints and local offload removal.
+- Deleting a salvaged segment preserves its unverified interrupted original
+  and records it to prevent recovery from indexing it again.
 - Retention tombstone cleanup serializes its index check with removal and
   refuses parent symlinks that lead outside the recordings directory.
 - Remote-copy last-copy checks now compare content fingerprints, reject

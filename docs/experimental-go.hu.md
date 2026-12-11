@@ -2801,9 +2801,12 @@ a már nem létező másolat töröltnek számít.
 
 **Megőrzés.** A függőben lévő, sikertelen, bizonytalan, törlés alatt álló
 vagy ismeretlen állapotú privát másolathoz tartozó szegmenst a megőrzés
-megtartja. Minden sikertelen másolat védelmet ad, amíg sikeresen újra nem
-próbálják vagy véglegesen el nem távolítják; az igazolt, törölt vagy
-felülváltott másolat már nem védi.
+megtartja. A csak méret alapján ellenőrzött, illetve hiányzó vagy hibás
+ujjlenyomatú másolat is védi a forrását.
+A sikertelen másolatok védenek a sikeres újrapróbálásig vagy végleges
+eltávolításig; az ellenőrzőösszeggel vagy visszaolvasással igazolt, törölt
+vagy felülváltott másolat már nem védi. A függőben lévő, sikertelen, gyengén
+ellenőrzött vagy helyi törlés alatt álló kiszervezés szintén védelmet ad.
 
 **FTP-biztonság.** Explicit TLS ajánlott: ha az `AUTH TLS` elutasított, a
 kliens sosem vált sima FTP-re, ellenőrzi a tanúsítványt (vagy a beállított
@@ -3331,7 +3334,8 @@ időnél. Megmaradnak:
 
 - a szegmensek, amelyekhez bármilyen Archive.org szegmensfeltöltési feladat
   tartozik;
-- a szegmensek, amelyeknek még nem igazolt privát (S3 vagy FTP) másolata van;
+- a szegmensek, amelyekhez befejezetlen vagy gyengén ellenőrzött privát
+  másolat vagy kiszervezés tartozik;
 - a még nem kész (`pending`, `running`) részletexportok és a még nem kész
   átiratfeladatok időtartományába eső szegmensek;
 - azok az indexsorok, amelyek fájlja hiányzik (például leválasztott kötet
@@ -3343,8 +3347,9 @@ indexsorával együtt egy tranzakcióban, és csak utána törlődik a fájl; ha
 folyamat közben leáll, a következő futás befejezi. A takarítás megtartja az
 ellenőrzés előtt újraindexelt útvonalakat, és elutasítja a felvételi
 könyvtáron kívülre mutató szülő szimbolikus linkeket. Egy mentett
-(`salvaged-*`) szegmenssel együtt törlődik a megszakított, nem indexelt
-eredeti is. A futáskönyvtárak, a `segments.csv` és `run.json` fájlok és a
+(`salvaged-*`) szegmens törlésekor a megszakított, nem indexelt eredeti
+megmarad; a napló megakadályozza, hogy a helyreállítás újraindexelje.
+A futáskönyvtárak, a `segments.csv` és `run.json` fájlok és a
 műsorlista (`metadata_logs`) megmaradnak; az újraindításkori helyreállítás a
 törölt fájlokat kihagyja, nem jelzi hiányzóként. A már elkészült részletek
 külön fájlok, ezért a forrásszegmensek törlése nem érinti őket.

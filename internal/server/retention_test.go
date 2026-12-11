@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -206,26 +207,36 @@ func TestRetentionKeepsProtectedSegments(t *testing.T) {
 func TestRetentionProtectsUnverifiedPrivateCopies(t *testing.T) {
 	for _, tc := range []struct {
 		status    string
+		grade     string
+		badHash   bool
 		protected bool
 	}{
-		{"pending", true},
-		{"uploading", true},
-		{"uncertain", true},
-		{"failed", true},
-		{"deleting", true},
-		{"unknown", true},
-		{"verified", false},
-		{"deleted", false},
-		{"superseded", false},
+		{"pending", "", false, true},
+		{"uploading", "", false, true},
+		{"uncertain", "", false, true},
+		{"failed", "", false, true},
+		{"deleting", "", false, true},
+		{"unknown", "", false, true},
+		{"verified", "", false, true},
+		{"verified", "size", false, true},
+		{"verified", "checksum", true, true},
+		{"verified", "checksum", false, false},
+		{"verified", "download", false, false},
+		{"deleted", "", false, false},
+		{"superseded", "", false, false},
 	} {
-		t.Run(tc.status, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s-%s-bad-hash-%t", tc.status, tc.grade, tc.badHash), func(t *testing.T) {
 			f := newRetentionFixture(t)
 			f.enable(t)
 			f.s.RetentionDelete = true
 			id, path := f.segment(t, "segment-000000001.mp3", 40)
+			sha := strings.Repeat("a", 64)
+			if tc.badHash {
+				sha = strings.Repeat("z", 64)
+			}
 			if _, err := f.s.DB.Exec(`INSERT INTO go_destination_uploads
-				(id,destination,source_kind,source_id,station_id,remote_key,path,status,created_at,updated_at)
-				VALUES ('copy','s3','segment',CAST(? AS TEXT),1,'remote',?,?, 'x','x')`, id, path, tc.status); err != nil {
+				(id,destination,source_kind,source_id,station_id,remote_key,path,status,verify_grade,sha256,size_bytes,created_at,updated_at)
+				VALUES ('copy','s3','segment',CAST(? AS TEXT),1,'remote',?,?,?,?,1000,'x','x')`, id, path, tc.status, tc.grade, sha); err != nil {
 				t.Fatal(err)
 			}
 			plan := f.station(t)
@@ -236,6 +247,48 @@ func TestRetentionProtectsUnverifiedPrivateCopies(t *testing.T) {
 			if exists(path) != tc.protected || (pass.Deleted == 0) != tc.protected ||
 				(rows(t, f, "SELECT count(*) FROM segments WHERE id=?", id) == 1) != tc.protected {
 				t.Fatalf("status %s: pass=%+v file exists=%t", tc.status, pass, exists(path))
+			}
+		})
+	}
+}
+
+func TestRetentionProtectsUnverifiedOffload(t *testing.T) {
+	for _, tc := range []struct {
+		status, grade, local string
+		badHash              bool
+		protected            bool
+	}{
+		{"pending", "", "present", false, true},
+		{"failed", "", "present", false, true},
+		{"verified", "", "present", false, true},
+		{"verified", "size", "present", false, true},
+		{"verified", "checksum", "present", true, true},
+		{"verified", "checksum", "removing", false, true},
+		{"verified", "checksum", "present", false, false},
+		{"verified", "download", "present", false, false},
+	} {
+		t.Run(fmt.Sprintf("%s-%s-%s-bad-hash-%t", tc.status, tc.grade, tc.local, tc.badHash), func(t *testing.T) {
+			f := newRetentionFixture(t)
+			f.enable(t)
+			id, path := f.segment(t, "segment-000000001.mp3", 40)
+			sha := strings.Repeat("a", 64)
+			if tc.badHash {
+				sha = strings.Repeat("z", 64)
+			}
+			if _, err := f.s.DB.Exec(`INSERT INTO go_segment_offloads
+				(segment_id,destination,object_key,size_bytes,status,verify_grade,local_state,sha256,created_at)
+				VALUES (?,'s3','segments/test',1000,?,?,?,?,'x')`, id, tc.status, tc.grade, tc.local, sha); err != nil {
+				t.Fatal(err)
+			}
+			plan := f.station(t)
+			if got := plan.Protected == 1 && plan.Candidates == 0; got != tc.protected {
+				t.Fatalf("preview=%+v", plan)
+			}
+			if tc.protected {
+				f.s.RetentionDelete = true
+				if pass := f.pass(t); pass.Deleted != 0 || !exists(path) {
+					t.Fatalf("protected offload was deleted: %+v", pass)
+				}
 			}
 		})
 	}
@@ -258,6 +311,47 @@ func TestRetentionRechecksFailedCopyAfterPreview(t *testing.T) {
 	deleted, _, err := f.s.deleteBatch(context.Background(), 1, plan.candidates, "retention", "")
 	if err != nil || deleted != 0 || !exists(path) || rows(t, f, "SELECT count(*) FROM segments WHERE id=?", id) != 1 {
 		t.Fatalf("deleted=%d exists=%t err=%v", deleted, exists(path), err)
+	}
+}
+
+func TestRetentionRechecksPendingOffloadAfterPreview(t *testing.T) {
+	f := newRetentionFixture(t)
+	f.enable(t)
+	id, path := f.segment(t, "segment-000000001.mp3", 40)
+	plan := f.station(t)
+	if len(plan.candidates) != 1 {
+		t.Fatalf("preview=%+v", plan)
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_segment_offloads
+		(segment_id,destination,object_key,size_bytes,status,created_at)
+		VALUES (?,'s3','segments/test',1000,'pending','x')`, id); err != nil {
+		t.Fatal(err)
+	}
+	deleted, _, err := f.s.deleteBatch(context.Background(), 1, plan.candidates, "retention", "")
+	if err != nil || deleted != 0 || !exists(path) {
+		t.Fatalf("deleted=%d exists=%t err=%v", deleted, exists(path), err)
+	}
+}
+
+func TestOffloadPlanningKeepsOtherCopyProtections(t *testing.T) {
+	f := newRetentionFixture(t)
+	first, firstPath := f.segment(t, "segment-000000001.mp3", 40)
+	second, secondPath := f.segment(t, "segment-000000002.mp3", 40)
+	for _, id := range []int64{first, second} {
+		if _, err := f.s.DB.Exec(`INSERT INTO go_segment_offloads
+			(segment_id,destination,object_key,size_bytes,status,created_at)
+			VALUES (?,'s3',?,1000,'pending','x')`, id, fmt.Sprintf("segments/%d", id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_destination_uploads
+		(id,destination,source_kind,source_id,station_id,remote_key,path,status,created_at,updated_at)
+		VALUES ('copy','s3','segment',CAST(? AS TEXT),1,'remote',?,'failed','x','x')`, second, secondPath); err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := f.s.rangeCandidates(context.Background(), f.s.DB, 1, f.now.Add(-50*24*time.Hour), f.now, true)
+	if err != nil || len(plan.Candidates) != 1 || plan.Candidates[0].path != firstPath || plan.Protected != 1 {
+		t.Fatalf("plan=%+v err=%v", plan, err)
 	}
 }
 
@@ -370,7 +464,7 @@ func TestRetentionTombstoneRejectsOutsideSymlinkParent(t *testing.T) {
 	}
 }
 
-func TestRetentionRemovesInterruptedOriginalOfSalvagedSegment(t *testing.T) {
+func TestRetentionPreservesInterruptedOriginalOfSalvagedSegment(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.enable(t)
 	f.s.RetentionDelete = true
@@ -383,8 +477,11 @@ func TestRetentionRemovesInterruptedOriginalOfSalvagedSegment(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass := f.pass(t)
-	if exists(salvaged) || exists(original) || pass.Deleted != 1 || pass.FreedBytes != 1007 {
-		t.Fatalf("salvaged pair not removed: %+v", pass)
+	if exists(salvaged) || !exists(original) || pass.Deleted != 1 || pass.FreedBytes != 1000 {
+		t.Fatalf("salvaged copy or original handled incorrectly: %+v", pass)
+	}
+	if rows(t, f, `SELECT count(*) FROM go_retention_deletions WHERE filepath=? AND file_removed=2`, original) != 1 {
+		t.Fatal("preserved original was not recorded for recovery")
 	}
 }
 

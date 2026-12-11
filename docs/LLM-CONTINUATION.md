@@ -101,8 +101,8 @@ Observed **2026-12-11**, during local reconciliation:
   older handoff branch contained stale information and conflicting live-test
   guidance, so it was not integrated. The continuation-prompt worktree had
   uncommitted edits and was left untouched. Recheck before any action there.
-- Retention protects failed, deleting and unknown private-copy states as well
-  as pending and uncertain copies. Existing age-based retention can still
+- Retention protects unfinished and weakly verified private-copy and offload
+  states, including local offload removal. Existing age-based retention can still
   delete segments without any verified copy when explicitly enabled; storage
   caps can also invoke this deletion path. Offload can additionally be
   configured to delete remote copies when segments are deleted. Reconcile

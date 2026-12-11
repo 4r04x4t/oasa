@@ -3084,7 +3084,7 @@ function describePreview(data, action) {
   const parts = [t("{count} segments ({size}) will be changed.", { count: data.candidates, size: formatBytes(data.candidate_bytes) })];
   if (data.protected) {
     const by = data.protected_by || {};
-    parts.push(t("{count} are kept because they are still needed (published: {published}, clips: {export}, transcripts: {transcript}, daily archive: {daily}).",
+    parts.push(t("{count} are kept because they are still needed (uploads/copies: {published}, clips: {export}, transcripts: {transcript}, daily archive: {daily}).",
       { count: data.protected, published: by.published || 0, export: by.export || 0, transcript: by.transcript || 0, daily: by.daily || 0 }));
   }
   if (data.partial) parts.push(t("Segments only partly inside the range are kept ({count}).", { count: data.partial }));

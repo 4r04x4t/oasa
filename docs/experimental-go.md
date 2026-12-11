@@ -2646,9 +2646,13 @@ deletion is saved before it is sent, so it finishes after a crash; a copy
 that is already gone counts as deleted.
 
 **Retention.** A segment with a pending, failed, uncertain, deleting or
-otherwise unrecognized private-copy state is kept by retention. Each failed
-copy remains protective until it is retried successfully or definitively
-removed; a verified, deleted or superseded copy no longer protects it.
+otherwise unrecognized private-copy state is kept by retention. A copy
+verified only by size, or with a missing or invalid fingerprint, also protects
+its source. Failed copies remain
+protective until retried successfully or definitively removed; checksum- or
+download-verified, deleted or superseded copies no longer protect it.
+Pending, failed, weakly verified and locally removing offloads protect their
+sources too.
 
 **FTP security.** Use explicit TLS: the client never falls back to plain FTP
 when `AUTH TLS` is refused, verifies the certificate (or the configured
@@ -3154,7 +3158,7 @@ Only finalized segments whose end is older than the retention period are
 deleted. The following are kept:
 
 - segments that have any Archive.org segment upload job;
-- segments with a private copy (S3 or FTP) that is not verified yet;
+- segments with an unfinished or weakly verified private copy or offload;
 - segments that fall within the time range of clip exports that are not yet
   complete (`pending`, `running`) or of transcript jobs that are not yet
   complete;
@@ -3167,9 +3171,10 @@ transaction together with the segment's index row, and only then is the file
 deleted; if the process stops in between, the next run finishes it. Cleanup
 preserves a path reindexed before its check and rejects parent
 symlinks leading outside the recordings directory. Deleting a salvaged
-(`salvaged-*`) segment also deletes the interrupted, unindexed
-original. Run directories, the `segments.csv` and `run.json` files and the
-playlist (`metadata_logs`) are kept; recovery on restart skips the deleted
+(`salvaged-*`) segment leaves its interrupted, unindexed original intact and
+records it so recovery does not re-index it. Run directories, the
+`segments.csv` and `run.json` files and the playlist (`metadata_logs`) are
+kept; recovery on restart skips the deleted
 files and does not report them as missing. Already completed clips are
 separate files, so deleting the source segments does not affect them.
 

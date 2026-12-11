@@ -400,7 +400,7 @@ func TestRangeDeleteFinishesAfterACrashBeforeUnlink(t *testing.T) {
 	s := manageServer(t)
 	base := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
 	_, path := addManagedSegment(t, s, 1, "radio", "run-1", "segment-a.mp3", base)
-	plan, _, err := s.rangeCandidates(context.Background(), s.DB, 1, base, base.Add(time.Hour))
+	plan, _, err := s.rangeCandidates(context.Background(), s.DB, 1, base, base.Add(time.Hour), false)
 	if err != nil || len(plan.Candidates) != 1 {
 		t.Fatal(plan, err)
 	}

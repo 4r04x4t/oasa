@@ -1869,7 +1869,7 @@ var hungarian = map[string]string{
 	"confirmed":     "megerősítve",
 	"Copies on Archive.org and in private storage are kept.":                                                                                       "Az Archive.org-on és a privát tárhelyeken lévő példányok megmaradnak.",
 	"Copies on Archive.org stay public unless you also delete them.":                                                                               "Az Archive.org-on lévő példányok nyilvánosak maradnak, hacsak azokat is nem törli.",
-	"{count} are kept because they are still needed (published: {published}, clips: {export}, transcripts: {transcript}, daily archive: {daily}).": "{count} megmarad, mert még szükség van rá (közzétett: {published}, részletek: {export}, átiratok: {transcript}, napi archívum: {daily}).",
+	"{count} are kept because they are still needed (uploads/copies: {published}, clips: {export}, transcripts: {transcript}, daily archive: {daily}).": "{count} megmarad, mert még szükség van rá (feltöltések/másolatok: {published}, részletek: {export}, átiratok: {transcript}, napi archívum: {daily}).",
 	"{count} kept": "{count} megmaradt",
 	"{count} segments have no file and are kept.":                      "{count} szegmensnek nincs fájlja, ezek megmaradnak.",
 	"{count} segments ({size}) will be changed.":                       "{count} szegmens ({size}) változik.",
