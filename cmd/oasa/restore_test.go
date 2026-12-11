@@ -121,6 +121,29 @@ func TestRestoreKeepsExistingDatabase(t *testing.T) {
 	}
 }
 
+func TestRestoreRefusesEmptyDatabaseFile(t *testing.T) {
+	fake, store, storage := restoreEnv(t)
+	uploadBackup(t, store)
+	path := filepath.Join(storage, "data.db")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := len(fake.Requests())
+	cfg, err := settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreIfNeeded(context.Background(), cfg); err == nil {
+		t.Fatal("restore allowed startup with an ambiguous empty database file")
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() != 0 {
+		t.Fatalf("empty database changed: info=%v err=%v", info, err)
+	}
+	if len(fake.Requests()) != before {
+		t.Fatal("destination was contacted despite an existing empty database")
+	}
+}
+
 func TestRestoreWithoutBackupStartsFresh(t *testing.T) {
 	_, _, storage := restoreEnv(t)
 	cfg, err := settings()

@@ -428,9 +428,11 @@ disk.
 - `s3:config` or a `.config.json` key: only the configuration, imported into
   a new database (stations, rules, settings; no history).
 
-It acts only when `<OASA_STORAGE>/data.db` is missing or empty; an existing
-database is never replaced, and a `data.db-wal` or `-shm` file without a
-database stops the start. The destination must be configured in the
+It acts only when `<OASA_STORAGE>/data.db` is missing; an existing database
+is never replaced. An empty `data.db`, a database that appears during
+restore, or a `data.db-wal` or `-shm` file without a database stops the
+start for inspection. Publication requires hard-link support in the storage
+directory; otherwise restore fails without replacing a file. The destination must be configured in the
 environment (`OASA_S3_*` or `OASA_FTP_*`), and `OASA_BACKUP_KEY` must be in
 the environment too, because saved settings are not available before the
 restore. The backup is decrypted, checked with `PRAGMA integrity_check`

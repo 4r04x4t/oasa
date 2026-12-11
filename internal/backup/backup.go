@@ -341,21 +341,25 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
-// DatabaseMissing reports whether storage has no usable database: data.db
-// is missing or empty. A WAL or shared-memory file without a database is
-// refused, because it may belong to a database that was moved away.
+// DatabaseMissing reports whether storage has no database file. An empty
+// file or a WAL or shared-memory file without a database is refused, because
+// it may be in use or belong to a database that was moved away.
 func DatabaseMissing(storage string) (bool, error) {
 	path := filepath.Join(storage, "data.db")
 	info, err := os.Stat(path)
 	switch {
 	case err == nil && info.Size() > 0:
 		return false, nil
+	case err == nil:
+		return false, errors.New("empty data.db exists; inspect it before restoring")
 	case err != nil && !errors.Is(err, os.ErrNotExist):
 		return false, err
 	}
 	for _, suffix := range []string{"-wal", "-shm"} {
-		if _, err := os.Stat(path + suffix); err == nil {
+		if _, err := os.Lstat(path + suffix); err == nil {
 			return false, fmt.Errorf("data.db%s exists without a database; move it away before restoring", suffix)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, fmt.Errorf("inspect data.db%s: %w", suffix, err)
 		}
 	}
 	return true, nil
@@ -436,11 +440,24 @@ func Restore(ctx context.Context, store destination.Store, key, storage, passphr
 		}
 		return "", err
 	}
-	if err := os.Rename(plain, filepath.Join(storage, "data.db")); err != nil {
+	if err := publishRestoredDatabase(plain, filepath.Join(storage, "data.db")); err != nil {
 		return "", err
 	}
 	ok = true
 	return key, syncDir(storage)
+}
+
+func publishRestoredDatabase(plain, target string) error {
+	if err := os.Link(plain, target); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return ErrDatabaseExists
+		}
+		return fmt.Errorf("publish restored database without overwrite: %w", err)
+	}
+	if err := os.Remove(plain); err != nil {
+		return fmt.Errorf("database published but staging cleanup failed: %w", err)
+	}
+	return nil
 }
 
 func download(ctx context.Context, store destination.Store, key, path string) error {

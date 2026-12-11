@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Database restore publishes its validated copy without overwriting a
+  database created after the last existence check, including concurrent
+  restore attempts. It refuses an existing empty database file instead of
+  replacing it or starting with an empty database, and refuses dangling or
+  uninspectable SQLite sidecars.
 - FLAC repair dry-run probing now has a timeout and reports cancellation or
   deadline errors instead of waiting indefinitely for an unresponsive probe.
 - Retention protects segment sources with failed, deleting or unknown private

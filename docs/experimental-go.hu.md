@@ -462,9 +462,11 @@ Az `OASA_RESTORE_FROM` (csak környezeti változó) induláskor visszaállít:
   adatbázisba importálva (állomások, szabályok, beállítások; előzmények
   nélkül).
 
-Csak akkor lép működésbe, ha a `<OASA_STORAGE>/data.db` hiányzik vagy üres;
-meglévő adatbázist sosem cserél le, és adatbázis nélküli `data.db-wal` vagy
-`-shm` fájl esetén nem indul el. A célhelyet a környezetben kell beállítani
+Csak akkor lép működésbe, ha a `<OASA_STORAGE>/data.db` hiányzik; meglévő
+adatbázist sosem cserél le. Üres `data.db`, visszaállítás közben megjelenő
+adatbázis vagy adatbázis nélküli `data.db-wal` vagy `-shm` esetén az indulás
+vizsgálatig leáll. A közzétételhez a tárolón hard link támogatás szükséges;
+ennek hiányában a visszaállítás fájlcsere nélkül meghiúsul. A célhelyet a környezetben kell beállítani
 (`OASA_S3_*` vagy `OASA_FTP_*`), és az `OASA_BACKUP_KEY`-nek is a
 környezetben kell lennie, mert a mentett beállítások a visszaállítás előtt
 nem érhetők el. A mentést visszafejti, `PRAGMA integrity_check`-kel

@@ -1223,7 +1223,7 @@ func restoreIfNeeded(ctx context.Context, cfg config) (result error) {
 			log.Printf("restore: no backup found at %s, starting with a new database", dest)
 			return nil
 		case errors.Is(err, backup.ErrDatabaseExists):
-			return nil
+			return fmt.Errorf("restore refused because the database appeared during restore: %w", err)
 		}
 		if ctx.Err() != nil || time.Now().Add(wait).After(deadline) {
 			return fmt.Errorf("restore from %s failed; not starting without the database: %w", dest, err)
