@@ -87,19 +87,27 @@ Observed **2026-12-11**, during local reconciliation:
   its main branch to `2381e6f0b28d50f13d74350456a723a97f371d63`.
   Refresh GitHub state and compare ancestry before taking further action.
 - Focused synthetic tests passed for FLAC repair, status recovery and metadata;
-  Alpine entrypoint syntax and ShellCheck passed. These checks do not prove
-  real-server behavior, 24/7 operation or exact broadcast timing. Consult the
-  preceding session's final report and re-run checks appropriate to new work.
+  the non-browser gate, affected server/FTS5 and race tests, and English and
+  Hungarian browser smoke tests also passed. Alpine entrypoint syntax and
+  ShellCheck passed. An offline Alpine image build and isolated synthetic
+  container smoke test verified UID/GID 10001, frontend HTTP, codecs,
+  graceful stop and volume persistence across replacement. These checks do
+  not prove real-server behavior, 24/7 operation or exact broadcast timing.
+  Consult the preceding session's final report and re-run checks appropriate
+  to new work.
 - The old radio-track and CI branches were already represented in main. An
   older handoff branch contained stale information and conflicting live-test
   guidance, so it was not integrated. The continuation-prompt worktree had
   uncommitted edits and was left untouched. Recheck before any action there.
 - Retention protects failed, deleting and unknown private-copy states as well
   as pending and uncertain copies. Existing age-based retention can still
-  delete segments without any verified copy when explicitly enabled. Reconcile
-  that behavior with the requirement for verified eligible copies before
-  claiming the retention acceptance target is met; account for upgrade
-  compatibility, disk exhaustion and all copy-verification grades.
+  delete segments without any verified copy when explicitly enabled; storage
+  caps can also invoke this deletion path. Offload can additionally be
+  configured to delete remote copies when segments are deleted. Reconcile
+  these behaviors with the requirement for verified eligible copies before
+  claiming the retention acceptance target is met; account for copy identity,
+  concurrent changes, upgrade compatibility, disk exhaustion and verification
+  grades.
 - No issues were returned by the all-state issue listing at inspection time.
 - The README and operations guides describe implemented recording, metadata,
   playback, sharing, optional uploads, Telegram and related functionality.
