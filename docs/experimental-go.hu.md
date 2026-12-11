@@ -130,12 +130,38 @@ go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./int
 ```
 
 A tesztek ideiglenes adattárakat és helyi mintákat használnak, nem élő
-archívumot. Az `OASA_TEST_S3_ENDPOINT`, `OASA_TEST_FTP_URL`,
-`OASA_BROWSER_TEST` és `OASA_UPDATE_GOLDEN` maradjon beállítatlan: a valódi
-szolgáltatások tesztjei, az opcionális böngészős ellenőrzés és a
-referenciafájlok frissítése nem része a CI-nak. Hitelesítő adatok és felhős
-szolgáltatások nem szükségesek. A tesztkimenet nincs szűrve, így a hibakód
-és a hiba részletei megmaradnak. A `.tmp` eldobható helyi tesztfájlokat tárol.
+archívumot. Az `OASA_TEST_S3_ENDPOINT`, `OASA_TEST_FTP_URL` és
+`OASA_UPDATE_GOLDEN` maradjon beállítatlan: a valódi szolgáltatások tesztjei
+és a referenciafájlok frissítése nem része a CI-nak. Hitelesítő adatok és
+felhős szolgáltatások nem szükségesek. A tesztkimenet nincs szűrve, így a
+hibakód és a hiba részletei megmaradnak. A `.tmp` eldobható helyi
+tesztfájlokat tárol.
+
+Külön, 10 perces böngészős smoke job fut Node.js 22-vel, Playwright
+1.65.2-vel és a hozzá tartozó Chromiummal, kifejezetten telepített
+rendszerfüggőségekkel. Csak a `TestBrowserArchivePlaybackAndSharing`
+tesztet futtatja, `OASA_BROWSER_TEST=1` mellett, 5 perces tesztidőkorláttal,
+nem ismétli meg a teljes tesztkészletet. Az angol és magyar ellenőrzések
+egymás után, egy jobban futnak: be- és kijelentkezés, beállítások megőrzése,
+állomásszerkesztés, archív idővonal, szegmenseken átívelő lejátszás,
+számhatárok, részletkészítés és megosztás, letöltés és időzónák.
+Az alkalmazás csak loopback címen figyel, szintetikus hangot és ideiglenes
+adatbázist használ véletlen jelszóval; a böngésző nem kérhet le külső címet.
+Böngészőprofil, felvétel és hitelesítő adat nem kerül a feltöltött
+eredmények közé.
+
+Helyben telepítse globálisan a Playwright 1.65.2-t, és használja a
+`/usr/bin/brave` böngészőt, vagy a `PLAYWRIGHT_EXECUTABLE_PATH` változóban
+adjon meg egy kifejezetten telepített, kompatibilis Chromiumot:
+
+```sh
+OASA_BROWSER_TEST=1 go test -count=1 -timeout 5m \
+  -run '^TestBrowserArchivePlaybackAndSharing$' -v ./internal/server/...
+```
+
+A Chromium ideiglenes socketútvonalának rövidnek kell lennie; hosszú
+munkakönyvtárnál a `TMPDIR` mutasson a `.tmp` könyvtár rövid szimbolikus
+hivatkozására.
 
 ### Nyelv
 

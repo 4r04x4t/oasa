@@ -124,11 +124,33 @@ go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./int
 ```
 
 Tests use temporary stores and local fixtures, not a live archive. Leave
-`OASA_TEST_S3_ENDPOINT`, `OASA_TEST_FTP_URL`, `OASA_BROWSER_TEST` and
-`OASA_UPDATE_GOLDEN` unset: real-service tests, the optional browser check and
-golden-file updates are not part of CI. No credentials or cloud services
-are required. Test output is not filtered, so failures retain their exit
-status and diagnostics. `.tmp` contains disposable local test files.
+`OASA_TEST_S3_ENDPOINT`, `OASA_TEST_FTP_URL` and `OASA_UPDATE_GOLDEN` unset:
+real-service tests and golden-file updates are not part of CI. No credentials
+or cloud services are required. Test output is not filtered, so failures retain
+their exit status and diagnostics. `.tmp` contains disposable local test files.
+
+A separate 10-minute browser smoke job uses Node.js 22, Playwright 1.65.2 and
+its matching Chromium, installed explicitly with system dependencies. It runs
+only `TestBrowserArchivePlaybackAndSharing` with `OASA_BROWSER_TEST=1` and a
+5-minute test timeout, not the full suite again. English and Hungarian run
+sequentially in one job: login/logout, settings persistence, station editing,
+archive timelines, playback across segments, track boundaries, clip creation
+and sharing, downloads and time zones. The app binds only to loopback, uses
+synthetic audio and a temporary database with a random password, and rejects
+non-fixture browser requests. Browser profiles, recordings and credentials
+are not uploaded as artifacts.
+
+Locally, install Playwright 1.65.2 globally and use Brave at `/usr/bin/brave`,
+or set `PLAYWRIGHT_EXECUTABLE_PATH` to an explicitly installed compatible
+Chromium. Then run:
+
+```sh
+OASA_BROWSER_TEST=1 go test -count=1 -timeout 5m \
+  -run '^TestBrowserArchivePlaybackAndSharing$' -v ./internal/server/...
+```
+
+Chromium's temporary socket path must be short; if the checkout path is long,
+point `TMPDIR` at a short symlink to the checkout's `.tmp` directory.
 
 ### Language
 
