@@ -39,9 +39,16 @@ Hydration now verifies an existing destination and confines parent directory
 access beneath the recording root; safe publication requires Linux
 `/proc/self/fd`. Parent-swap, collision and missing-directory regressions,
 the server/FTS suites, race tests and Go 1.24 compatibility checks passed.
-Next investigate restoring daily source cleanup through the verified-offload
-path with transactional rule and coverage rechecks; do not assume production
-readiness.
+Daily source cleanup remains disabled. A part can become `verified` before
+weak or failed destination copies are checked, and completed days are not
+revisited when an offload becomes available. Copy rows reflect the rule when
+each file was created, not necessarily its current destinations. Restoring
+cleanup therefore needs a bounded, fair retry mechanism and a transactional
+eligibility check of the current rule, every required destination and file,
+and segment coverage across all touched parts and days, as well as the
+verified-offload readback and crash recovery. Keep existing sources until
+that design and its race, restart and synthetic-fixture tests are complete;
+do not assume production readiness.
 
 Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,
 worktree inventory, local and remote refs, PRs and diffs before changing

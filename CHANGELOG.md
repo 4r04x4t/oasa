@@ -4,6 +4,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Known limitations
+
+- Daily source cleanup remains disabled pending safe eligibility checks and
+  retries; `docs/LLM-CONTINUATION.md` records the remaining design work.
+
 ### Fixed
 
 - Offload hydration confines directory access to the recording root and
