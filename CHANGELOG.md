@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- FLAC repair dry-run probing now has a timeout and reports cancellation or
+  deadline errors instead of waiting indefinitely for an unresponsive probe.
 - Retention protects segment sources with failed, deleting or unknown private
   copy states as well as pending and uncertain copies. A failed copy remains
   protective until it is retried successfully or definitively removed.

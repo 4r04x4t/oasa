@@ -94,9 +94,18 @@ func standaloneFLAC(ctx context.Context, ffprobe, path string) (bool, error) {
 // InspectFLACRepair reports whether path is a decodable FLAC stream that
 // lacks a standalone header. It does not modify the source.
 func InspectFLACRepair(ctx context.Context, ffprobe, path string) (bool, error) {
+	return inspectFLACRepair(ctx, ffprobe, path, flacRewriteTimeout)
+}
+
+func inspectFLACRepair(ctx context.Context, ffprobe, path string, timeout time.Duration) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "a:0",
 		"-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", path).CombinedOutput()
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, fmt.Errorf("ffprobe codec: %w", ctx.Err())
+		}
 		return false, fmt.Errorf("ffprobe codec: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	if strings.TrimSpace(string(output)) != "flac" {
@@ -104,6 +113,9 @@ func InspectFLACRepair(ctx context.Context, ffprobe, path string) (bool, error) 
 	}
 	standalone, err := standaloneFLAC(ctx, ffprobe, path)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, fmt.Errorf("ffprobe format: %w", ctx.Err())
+		}
 		return false, err
 	}
 	return !standalone, nil

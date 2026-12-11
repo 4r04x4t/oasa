@@ -1550,7 +1550,8 @@ A szokásos OASA-folyamatzárat használja, és nem fut, ha a szolgáltatás má
 használja az adattárat. Kihagyja a hiányzó védelmi táblákat, a bizonytalan
 időbélyegeket, a felvételi gyökéren kívüli útvonalakat, a szimbolikus
 hivatkozásokat, valamint a feltöltési, ellenőrzési, mentési vagy indexelési
-hibaelőzményeket.
+hibaelőzményeket. Az egyes vizsgálatok legfeljebb két percig tartanak; az
+időtúllépést a parancs hibaként jelzi.
 
 A próba eredményének áttekintése után, leállított szolgáltatás mellett futtassa
 az `oasa repair-flac --apply` parancsot. A program önálló, veszteségmentes

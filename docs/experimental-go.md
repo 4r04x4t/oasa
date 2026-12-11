@@ -1463,7 +1463,8 @@ finalized or salvaged, and have no upload or offload history. It takes the
 normal OASA process lock and refuses to run while the service owns the store.
 Missing protection tables, uncertain timestamps, paths outside the recording
 root, symlinks, and any upload, verification, salvage or indexing-failure
-history are skipped.
+history are skipped. Each inspection is bounded to two minutes and reports
+an error if its probe times out.
 
 To write copies after reviewing the dry run, stop the service and run
 `oasa repair-flac --apply`. The command writes standalone, lossless copies to

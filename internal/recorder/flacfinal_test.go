@@ -3,6 +3,7 @@ package recorder
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,34 @@ import (
 
 	"onlineaudiostreamarchiver/internal/archive"
 )
+
+func TestInspectFLACRepairBoundsProbes(t *testing.T) {
+	for _, tc := range []struct {
+		name, script string
+	}{
+		{"codec", "#!/bin/sh\nexec sleep 30\n"},
+		{"format", "#!/bin/sh\ncase \"$*\" in *stream=codec_name*) printf 'flac\\n';; *) exec sleep 30;; esac\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := filepath.Join(t.TempDir(), "ffprobe")
+			if err := os.WriteFile(probe, []byte(tc.script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if output, err := exec.Command("sh", "-n", probe).CombinedOutput(); err != nil {
+				t.Fatalf("sh -n: %v: %s", err, output)
+			}
+			if shellcheck, err := exec.LookPath("shellcheck"); err == nil {
+				if output, err := exec.Command(shellcheck, probe).CombinedOutput(); err != nil {
+					t.Fatalf("shellcheck: %v: %s", err, output)
+				}
+			}
+			_, err := inspectFLACRepair(context.Background(), probe, "fixture.flac", 150*time.Millisecond)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected probe timeout, got %v", err)
+			}
+		})
+	}
+}
 
 // probeFormat returns ffprobe's format fields of a file.
 func probeFormat(t *testing.T, path string, fields ...string) map[string]string {
