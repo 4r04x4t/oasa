@@ -81,11 +81,13 @@ Observed **2026-12-11**, during local reconciliation:
   for [#13](https://github.com/4r04x4t/oasa/pull/13), then merged
   `b5857eca29196d9ef33cf9664f96579377e308cd` from
   [#14](https://github.com/4r04x4t/oasa/pull/14) as `a3fcf44`.
-  This is local integration, not a GitHub PR merge or push. Both PRs remained
-  open with successful reported `gate` and `browser` checks at inspection.
-  Subsequently GitHub merged the original continuation prompt as #15, moving
-  its main branch to `2381e6f0b28d50f13d74350456a723a97f371d63`.
-  Refresh GitHub state and compare ancestry before taking further action.
+  At first this was local integration only; both PRs were then merged
+  independently on GitHub, after the original continuation prompt was merged
+  as #15. GitHub `main` subsequently reached
+  `49b1291da317b7fe8ddbe75790ddd7e6a3d5aabb`, and its history was merged
+  into the local checkout without changing the local tree. The local
+  follow-up fixes were not pushed. Refresh GitHub state and compare ancestry
+  before taking further action.
 - Focused synthetic tests passed for FLAC repair, status recovery and metadata;
   the non-browser gate, affected server/FTS5 and race tests, and English and
   Hungarian browser smoke tests also passed. Alpine entrypoint syntax and
