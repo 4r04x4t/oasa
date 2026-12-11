@@ -203,6 +203,64 @@ func TestRetentionKeepsProtectedSegments(t *testing.T) {
 	}
 }
 
+func TestRetentionProtectsUnverifiedPrivateCopies(t *testing.T) {
+	for _, tc := range []struct {
+		status    string
+		protected bool
+	}{
+		{"pending", true},
+		{"uploading", true},
+		{"uncertain", true},
+		{"failed", true},
+		{"deleting", true},
+		{"unknown", true},
+		{"verified", false},
+		{"deleted", false},
+		{"superseded", false},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			f := newRetentionFixture(t)
+			f.enable(t)
+			f.s.RetentionDelete = true
+			id, path := f.segment(t, "segment-000000001.mp3", 40)
+			if _, err := f.s.DB.Exec(`INSERT INTO go_destination_uploads
+				(id,destination,source_kind,source_id,station_id,remote_key,path,status,created_at,updated_at)
+				VALUES ('copy','s3','segment',CAST(? AS TEXT),1,'remote',?,?, 'x','x')`, id, path, tc.status); err != nil {
+				t.Fatal(err)
+			}
+			plan := f.station(t)
+			if got := plan.Protected == 1 && plan.Candidates == 0; got != tc.protected {
+				t.Fatalf("status %s: preview=%+v", tc.status, plan)
+			}
+			pass := f.pass(t)
+			if exists(path) != tc.protected || (pass.Deleted == 0) != tc.protected ||
+				(rows(t, f, "SELECT count(*) FROM segments WHERE id=?", id) == 1) != tc.protected {
+				t.Fatalf("status %s: pass=%+v file exists=%t", tc.status, pass, exists(path))
+			}
+		})
+	}
+}
+
+func TestRetentionRechecksFailedCopyAfterPreview(t *testing.T) {
+	f := newRetentionFixture(t)
+	f.enable(t)
+	f.s.RetentionDelete = true
+	id, path := f.segment(t, "segment-000000001.mp3", 40)
+	plan := f.station(t)
+	if len(plan.candidates) != 1 {
+		t.Fatalf("preview=%+v", plan)
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_destination_uploads
+		(id,destination,source_kind,source_id,station_id,remote_key,path,status,created_at,updated_at)
+		VALUES ('copy','s3','segment',CAST(? AS TEXT),1,'remote',?,'failed','x','x')`, id, path); err != nil {
+		t.Fatal(err)
+	}
+	deleted, _, err := f.s.deleteBatch(context.Background(), 1, plan.candidates, "retention", "")
+	if err != nil || deleted != 0 || !exists(path) || rows(t, f, "SELECT count(*) FROM segments WHERE id=?", id) != 1 {
+		t.Fatalf("deleted=%d exists=%t err=%v", deleted, exists(path), err)
+	}
+}
+
 func TestRetentionKeepsRowsOfMissingFilesAndPathsOutsideRoot(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.enable(t)

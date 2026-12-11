@@ -128,8 +128,9 @@ func scanRanges(rows *sql.Rows, ranges []timeRange) ([]timeRange, error) {
 }
 
 // loadProtections returns segments retention must keep: segments that have
-// any Archive.org segment job or a private copy that is not verified yet, and time ranges still needed by unfinished
-// export or transcript jobs, the days the daily archive still needs (whole
+// any Archive.org segment job or a private copy that is not verified or
+// definitively removed, and time ranges still needed by unfinished export or
+// transcript jobs, the days the daily archive still needs (whole
 // days, or from the first unrendered hour of an hourly day) and the gaps of
 // recently uploaded days that later recovered audio may still fill. The
 // transcript table is optional so this works with and without the
@@ -151,13 +152,13 @@ func loadProtections(ctx context.Context, q rowQuerier, stationID int64, now tim
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return p, err
 	}
-	// Segments with an unfinished private copy are kept like published
-	// ones; a verified copy no longer protects the segment.
+	// Failed and unknown copy states also protect the source. Only a
+	// verified, deleted or superseded copy ceases to protect it.
 	if copies, err := tableExists(ctx, q, "go_destination_uploads"); err != nil {
 		return p, err
 	} else if copies {
 		rows, err = q.QueryContext(ctx, `SELECT CAST(source_id AS INTEGER) FROM go_destination_uploads
-			WHERE source_kind='segment' AND status IN ('pending','uploading','uncertain')`)
+			WHERE source_kind='segment' AND status NOT IN ('verified','deleted','superseded')`)
 		if err != nil {
 			return p, err
 		}

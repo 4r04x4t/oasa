@@ -365,8 +365,8 @@ func TestChangedSourceFails(t *testing.T) {
 	if status, _, _, message := copyState(t, f.s.DB, id); status != "failed" || message != "The finalized segment has changed" {
 		t.Fatalf("changed segment: %s %s", status, message)
 	}
-	if protections, _ := loadProtections(context.Background(), f.s.DB, 1, time.Now()); protections.published[7] {
-		t.Fatal("a failed copy still protects the segment")
+	if protections, err := loadProtections(context.Background(), f.s.DB, 1, time.Now()); err != nil || !protections.published[7] {
+		t.Fatalf("failed copy did not protect the segment: %v", err)
 	}
 }
 

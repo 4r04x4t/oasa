@@ -2787,8 +2787,11 @@ igazolt másolat, az „Ez az utolsó megmaradt másolat; törlés mégis” meg
 is kell. A törlést küldés előtt elmentjük, így összeomlás után is befejeződik;
 a már nem létező másolat töröltnek számít.
 
-**Megőrzés.** A még nem igazolt másolatú szegmenst a megőrzés megtartja; az
-igazolt másolat már nem védi.
+**Megőrzés.** A függőben lévő, sikertelen, bizonytalan, törlés alatt álló
+vagy ismeretlen állapotú privát másolathoz tartozó szegmenst a megőrzés
+megtartja. Minden sikertelen másolat védelmet ad, amíg sikeresen újra nem
+próbálják vagy véglegesen el nem távolítják; az igazolt, törölt vagy
+felülváltott másolat már nem védi.
 
 **FTP-biztonság.** Explicit TLS ajánlott: ha az `AUTH TLS` elutasított, a
 kliens sosem vált sima FTP-re, ellenőrzi a tanúsítványt (vagy a beállított

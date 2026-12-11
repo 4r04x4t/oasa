@@ -2635,8 +2635,10 @@ remain, it also needs "This is the only copy left; delete it anyway". The
 deletion is saved before it is sent, so it finishes after a crash; a copy
 that is already gone counts as deleted.
 
-**Retention.** A segment with a copy that is not yet verified is kept by
-retention; a verified copy no longer protects it.
+**Retention.** A segment with a pending, failed, uncertain, deleting or
+otherwise unrecognized private-copy state is kept by retention. Each failed
+copy remains protective until it is retried successfully or definitively
+removed; a verified, deleted or superseded copy no longer protects it.
 
 **FTP security.** Use explicit TLS: the client never falls back to plain FTP
 when `AUTH TLS` is refused, verifies the certificate (or the configured

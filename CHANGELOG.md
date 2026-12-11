@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Retention protects segment sources with failed, deleting or unknown private
+  copy states as well as pending and uncertain copies. A failed copy remains
+  protective until it is retried successfully or definitively removed.
 - Status-sourced stations return from stream fallback on the first successful
   status poll after a failure, including unchanged titles and HTTP 304, without
   recording a duplicate track change. Recovery is limited by the polling

@@ -74,7 +74,7 @@ observed behavior and limits, and report the next concrete step.
 
 Observed **2026-12-11**, during local reconciliation:
 
-- GitHub `main` was still
+- GitHub `main` was initially
   [`d6b42758eada39d37ace935b44cd858dfbfb75bc`](https://github.com/4r04x4t/oasa/commit/d6b42758eada39d37ace935b44cd858dfbfb75bc),
   the merge of [#12](https://github.com/4r04x4t/oasa/pull/12).
   Local `main` fast-forwarded to `e214ed647fe0ca0075fbb25569ecfb424700dd94`
@@ -83,6 +83,8 @@ Observed **2026-12-11**, during local reconciliation:
   [#14](https://github.com/4r04x4t/oasa/pull/14) as `a3fcf44`.
   This is local integration, not a GitHub PR merge or push. Both PRs remained
   open with successful reported `gate` and `browser` checks at inspection.
+  Subsequently GitHub merged the original continuation prompt as #15, moving
+  its main branch to `2381e6f0b28d50f13d74350456a723a97f371d63`.
   Refresh GitHub state and compare ancestry before taking further action.
 - Focused synthetic tests passed for FLAC repair, status recovery and metadata;
   Alpine entrypoint syntax and ShellCheck passed. These checks do not prove
@@ -92,6 +94,12 @@ Observed **2026-12-11**, during local reconciliation:
   older handoff branch contained stale information and conflicting live-test
   guidance, so it was not integrated. The continuation-prompt worktree had
   uncommitted edits and was left untouched. Recheck before any action there.
+- Retention protects failed, deleting and unknown private-copy states as well
+  as pending and uncertain copies. Existing age-based retention can still
+  delete segments without any verified copy when explicitly enabled. Reconcile
+  that behavior with the requirement for verified eligible copies before
+  claiming the retention acceptance target is met; account for upgrade
+  compatibility, disk exhaustion and all copy-verification grades.
 - No issues were returned by the all-state issue listing at inspection time.
 - The README and operations guides describe implemented recording, metadata,
   playback, sharing, optional uploads, Telegram and related functionality.
