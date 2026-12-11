@@ -53,6 +53,11 @@ Storage-cap removal now rechecks enabled daily rules and all touched day
 statuses transactionally after offload readback. Its day-status check still
 does not prove segment coverage or copies at the current daily destinations;
 the separate byte-identical offload readback remains mandatory.
+Newly rendered parts record `layout_proof_v1`, binding the stored layout to
+the freshly rendered audio row's ID, SHA-256 and size in the same transaction.
+Migrated and reconstructed layouts have no evidence. Next build and test a
+fail-closed coverage and destination predicate using this evidence; it does
+not itself prove the source bytes or the continued existence of copies.
 
 Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,
 worktree inventory, local and remote refs, PRs and diffs before changing

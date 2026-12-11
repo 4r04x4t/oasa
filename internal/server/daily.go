@@ -418,6 +418,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 		size                int64
 	}
 	var files []renderedFile
+	var evidence renderedLayoutEvidence
 	for _, file := range []struct{ kind, path string }{{"audio", audioPath}, {"notes", notesPath}} {
 		sum, size, err := fileDigest(file.path)
 		if err != nil {
@@ -428,6 +429,9 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 			return "", err
 		}
 		files = append(files, renderedFile{kind: file.kind, path: file.path, id: "day-" + random, sum: sum, size: size})
+		if file.kind == "audio" {
+			evidence = renderedLayoutEvidence{fileID: "day-" + random, sha256: sum, size: size}
+		}
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -440,7 +444,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if _, err := tx.ExecContext(ctx, `DELETE FROM go_daily_archive_parts WHERE station_id=? AND day=?`, station, day); err != nil {
 		return "", err
 	}
-	if err := saveRenderedPart(ctx, tx, station, day, "day", "rendered", layout, s.clock()); err != nil {
+	if err := saveProvenRenderedPart(ctx, tx, station, day, "day", layout, s.clock(), evidence); err != nil {
 		return "", err
 	}
 	itemID := ""

@@ -2192,6 +2192,9 @@ uploading is an extra, per-station choice.
 - **Local copies:** daily source-recording deletion is disabled even if
   `delete_recordings` is selected: a rendered day does not prove that the
   original segment bytes survive. Normal verified-offload retention still applies.
+  New renders record a layout-to-audio-row digest for future coverage checks;
+  older or reconstructed layouts lack it. This metadata does not verify
+  source bytes or enable daily source deletion.
   Retention keeps a day's recordings until the day has been rendered. The
   rendered day files stay in `exports/daily/<station>/` and can be downloaded
   from the web interface. "Delete the day files after every selected

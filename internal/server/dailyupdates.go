@@ -979,14 +979,15 @@ func (s *Server) renderLatePart(ctx context.Context, station int64, day, part st
 		return err
 	}
 	defer tx.Rollback()
-	if err := saveRenderedPart(ctx, tx, station, day, part, "rendered", layout, now); err != nil {
+	evidence := renderedLayoutEvidence{fileID: "day-" + random, sha256: sum, size: size}
+	if err := saveProvenRenderedPart(ctx, tx, station, day, part, layout, now, evidence); err != nil {
 		return err
 	}
 	status := "local"
 	if upload && s.Archive != nil && item != "" {
 		status = "pending"
 	}
-	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: "day-" + random, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: item,
+	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: item,
 		Filename: filepath.Base(path), Path: path, SHA256: sum, Size: size, Title: dayTitle(name, day), Status: status, Part: part, NoDerive: true},
 		dailyRule{StationID: station, Upload: upload, Destinations: parseDestinationList(destinations)}, now); err != nil {
 		return err

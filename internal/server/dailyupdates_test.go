@@ -415,6 +415,10 @@ func TestDailyMetadataLegacyBackfill(t *testing.T) {
 	if parts != 1 {
 		t.Fatal("no part backfilled")
 	}
+	var proof string
+	if err := s.DB.QueryRow(`SELECT layout_proof_v1 FROM go_daily_archive_parts WHERE part='day'`).Scan(&proof); err != nil || proof != "" {
+		t.Fatalf("reconstructed layout has evidence %q: %v", proof, err)
+	}
 	if _, err := s.DB.Exec(`DELETE FROM go_daily_archive_parts; DELETE FROM segments WHERE start_time LIKE '%00:00:12%'`); err != nil {
 		t.Fatal(err)
 	}
@@ -543,6 +547,7 @@ func TestLateAudioSupplement(t *testing.T) {
 	if status != "rendered" || err != nil || duration < 11.5 || duration > 12.5 {
 		t.Fatalf("late01 %s duration %v %v", status, duration, err)
 	}
+	requireRenderedLayoutEvidence(t, s, "2026-03-01", "late01")
 	var notesPath string
 	_ = s.DB.QueryRow(`SELECT path FROM go_daily_archive_files WHERE kind='notes' AND revision=2`).Scan(&notesPath)
 	notes, _ := os.ReadFile(notesPath)
@@ -704,6 +709,7 @@ func TestHourlyUploads(t *testing.T) {
 	if status, _ := dayStatus(t, s, "2026-03-01"); status != "hourly" {
 		t.Fatalf("status %s", status)
 	}
+	requireRenderedLayoutEvidence(t, s, "2026-03-01", "h00")
 	if err := s.processArchiveUpload(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -899,6 +905,9 @@ func TestMigrateDailyArchiveUpdates(t *testing.T) {
 	// Make the database look like one from before this feature.
 	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'R','r','https://r.example/','x');
 		INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,'2026-03-01','verified','x','x');
+		INSERT INTO go_daily_archive_parts(station_id,day,part,window_start,window_end,status,layout,created_at,updated_at)
+		VALUES(1,'2026-03-01','day','start','end','verified','{}','x','x');
+		ALTER TABLE go_daily_archive_parts DROP COLUMN layout_proof_v1;
 		DROP INDEX idx_go_daily_files_revision; DROP INDEX idx_go_daily_files_day;
 		ALTER TABLE go_daily_archive_files DROP COLUMN part; ALTER TABLE go_daily_archive_files DROP COLUMN revision;
 		ALTER TABLE go_daily_archive_rules DROP COLUMN late_audio;
@@ -923,6 +932,10 @@ func TestMigrateDailyArchiveUpdates(t *testing.T) {
 		var lateAudio int
 		if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('go_daily_archive_rules') WHERE name='late_audio'`).Scan(&lateAudio); err != nil || lateAudio != 1 {
 			t.Fatalf("late_audio column %d %v", lateAudio, err)
+		}
+		var layout, proof string
+		if err := db.QueryRow(`SELECT layout,layout_proof_v1 FROM go_daily_archive_parts WHERE part='day'`).Scan(&layout, &proof); err != nil || layout != "{}" || proof != "" {
+			t.Fatalf("legacy layout %q proof %q: %v", layout, proof, err)
 		}
 		if _, err := db.Exec(`INSERT INTO go_daily_archive_files(id,station_id,day,kind,filename,path,sha256,size_bytes,status,created_at,updated_at,revision)
 			VALUES('c',1,'2026-03-01','notes','n.txt','p','s',1,'pending','x','x',2)`); err == nil {

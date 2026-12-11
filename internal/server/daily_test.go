@@ -104,6 +104,51 @@ func dayStatus(t *testing.T, s *Server, day string) (string, string) {
 	return status, message
 }
 
+func requireRenderedLayoutEvidence(t *testing.T, s *Server, day, part string) {
+	t.Helper()
+	var layout, proof string
+	var file renderedLayoutEvidence
+	if err := s.DB.QueryRow(`SELECT p.layout,p.layout_proof_v1,f.id,f.sha256,f.size_bytes
+		FROM go_daily_archive_parts p JOIN go_daily_archive_files f
+		ON f.station_id=p.station_id AND f.day=p.day AND f.part=p.part AND f.kind='audio'
+		WHERE p.station_id=1 AND p.day=? AND p.part=?`, day, part).
+		Scan(&layout, &proof, &file.fileID, &file.sha256, &file.size); err != nil {
+		t.Fatal(err)
+	}
+	if proof == "" || proof != layoutProofV1(layout, file) {
+		t.Fatalf("layout evidence does not match rendered audio for %s %s", day, part)
+	}
+	changed := file
+	changed.sha256 = strings.Repeat("0", 64)
+	if proof == layoutProofV1(layout+" ", file) || proof == layoutProofV1(layout, changed) {
+		t.Fatal("layout evidence did not bind the layout and audio fingerprint")
+	}
+}
+
+func TestDailyLayoutEvidenceClearedOnReplacement(t *testing.T) {
+	s, day := dailyFixture(t)
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,format,first_day,updated_at)
+		VALUES(1,1,0,'flac','2026-03-01','x')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireRenderedLayoutEvidence(t, s, "2026-03-01", "day")
+	parts, err := loadParts(ctx, s.DB, 1, "2026-03-01")
+	if err != nil || len(parts) != 1 {
+		t.Fatalf("parts: %d, %v", len(parts), err)
+	}
+	if err := saveRenderedPart(ctx, s.DB, 1, "2026-03-01", "day", "rendered", parts[0].Layout, day); err != nil {
+		t.Fatal(err)
+	}
+	var proof string
+	if err := s.DB.QueryRow(`SELECT layout_proof_v1 FROM go_daily_archive_parts WHERE station_id=1 AND day='2026-03-01' AND part='day'`).Scan(&proof); err != nil || proof != "" {
+		t.Fatalf("replacement proof %q: %v", proof, err)
+	}
+}
+
 func TestDailyArchiveLocalWithGaps(t *testing.T) {
 	s, day := dailyFixture(t)
 	ctx := context.Background()
@@ -133,6 +178,7 @@ func TestDailyArchiveLocalWithGaps(t *testing.T) {
 	if status, message := dayStatus(t, s, "2026-03-01"); status != "local" {
 		t.Fatalf("status %s: %s", status, message)
 	}
+	requireRenderedLayoutEvidence(t, s, "2026-03-01", "day")
 	var recorded float64
 	var gaps int
 	if err := s.DB.QueryRow(`SELECT recorded_seconds,gap_count FROM go_daily_archive_days`).Scan(&recorded, &gaps); err != nil ||

@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -143,6 +145,7 @@ type storedPart struct {
 	Name, Status, Error string
 	Window              timeRange
 	Layout              partLayout
+	LayoutData, Proof   string
 	DetectedAt          time.Time
 	UpdatedAt           string
 }
@@ -159,7 +162,7 @@ func partOrder(name string) string {
 }
 
 func loadParts(ctx context.Context, q rowQuerier, station int64, day string) ([]storedPart, error) {
-	rows, err := q.QueryContext(ctx, `SELECT part,status,error,window_start,window_end,layout,detected_at,updated_at FROM go_daily_archive_parts
+	rows, err := q.QueryContext(ctx, `SELECT part,status,error,window_start,window_end,layout,detected_at,updated_at,layout_proof_v1 FROM go_daily_archive_parts
 		WHERE station_id=? AND day=?`, station, day)
 	if err != nil {
 		return nil, err
@@ -169,9 +172,10 @@ func loadParts(ctx context.Context, q rowQuerier, station int64, day string) ([]
 	for rows.Next() {
 		var p storedPart
 		var start, end, layout, detected string
-		if err := rows.Scan(&p.Name, &p.Status, &p.Error, &start, &end, &layout, &detected, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.Name, &p.Status, &p.Error, &start, &end, &layout, &detected, &p.UpdatedAt, &p.Proof); err != nil {
 			return nil, err
 		}
+		p.LayoutData = layout
 		p.Window.start, _ = time.Parse(time.RFC3339Nano, start)
 		p.Window.end, _ = time.Parse(time.RFC3339Nano, end)
 		p.DetectedAt, _ = time.Parse(time.RFC3339Nano, detected)
@@ -186,20 +190,47 @@ func loadParts(ctx context.Context, q rowQuerier, station int64, day string) ([]
 	return parts, rows.Err()
 }
 
-// saveRenderedPart inserts or replaces a part with its layout.
+type renderedLayoutEvidence struct {
+	fileID, sha256 string
+	size           int64
+}
+
+func layoutProofV1(layout string, file renderedLayoutEvidence) string {
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%s\x00%s\x00%d", layout, file.fileID, file.sha256, file.size)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func saveRenderedPart(ctx context.Context, exec sqlExecer, station int64, day, part, status string, l partLayout, now time.Time) error {
+	return storePartLayout(ctx, exec, station, day, part, status, l, now, nil)
+}
+
+// saveProvenRenderedPart is used only when the audio row is inserted in tx.
+func saveProvenRenderedPart(ctx context.Context, tx *sql.Tx, station int64, day, part string, l partLayout, now time.Time, evidence renderedLayoutEvidence) error {
+	return storePartLayout(ctx, tx, station, day, part, "rendered", l, now, &evidence)
+}
+
+func storePartLayout(ctx context.Context, exec sqlExecer, station int64, day, part, status string, l partLayout, now time.Time, evidence *renderedLayoutEvidence) error {
 	data, err := json.Marshal(l)
 	if err != nil {
 		return err
 	}
+	proof := ""
+	if evidence != nil {
+		digest, err := hex.DecodeString(evidence.sha256)
+		if status != "rendered" || l.File == "" || evidence.fileID == "" || evidence.size <= 0 || err != nil || len(digest) != sha256.Size {
+			return errors.New("invalid rendered layout evidence")
+		}
+		proof = layoutProofV1(string(data), *evidence)
+	}
 	stamp := now.Format(time.RFC3339Nano)
 	_, err = exec.ExecContext(ctx, `INSERT INTO go_daily_archive_parts(station_id,day,part,window_start,window_end,status,layout,recorded_seconds,
-		gap_count,gap_seconds,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?)
+		gap_count,gap_seconds,error,created_at,updated_at,layout_proof_v1) VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?)
 		ON CONFLICT(station_id,day,part) DO UPDATE SET window_start=excluded.window_start,window_end=excluded.window_end,status=excluded.status,
 		layout=excluded.layout,recorded_seconds=excluded.recorded_seconds,gap_count=excluded.gap_count,gap_seconds=excluded.gap_seconds,
-		error='',updated_at=excluded.updated_at`,
+		error='',updated_at=excluded.updated_at,layout_proof_v1=excluded.layout_proof_v1`,
 		station, day, part, l.Window[0].Format(time.RFC3339Nano), l.Window[1].Format(time.RFC3339Nano), status, string(data),
-		l.recorded().Seconds(), len(l.Gaps), l.missing().Seconds(), stamp, stamp)
+		l.recorded().Seconds(), len(l.Gaps), l.missing().Seconds(), stamp, stamp, proof)
 	return err
 }
 

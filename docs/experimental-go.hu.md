@@ -2317,7 +2317,11 @@ feltöltés állomásonként választható többlet.
 - **Helyi példányok:** a napi forrásfelvétel-törlés akkor is le van tiltva,
   ha a `delete_recordings` be van jelölve: az összeállított nap nem
   bizonyítja az eredeti szegmensek bájtjainak meglétét. Az ellenőrzött
-  távoli másolaton alapuló megőrzés továbbra is érvényes. A megőrzés
+  távoli másolaton alapuló megőrzés továbbra is érvényes. Az új összeállítások
+  elrendezését és hangfájlsorát egy lenyomat köti össze későbbi lefedettségi
+  ellenőrzésekhez; a régi vagy utólag rekonstruált elrendezésekből ez hiányzik.
+  Ez a metaadat nem igazolja a forrás bájtjait, és nem engedélyezi a forrás
+  törlését. A megőrzés
   a nap összeállításáig megtartja a nap felvételeit. Az összeállított napi
   fájlok az `exports/daily/<állomás>/` könyvtárban maradnak és a webes
   felületről letölthetők. „A napi fájlok törlése, miután minden kiválasztott

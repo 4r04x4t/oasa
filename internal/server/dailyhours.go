@@ -216,7 +216,8 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 		return err
 	}
 	defer tx.Rollback()
-	if err := saveRenderedPart(ctx, tx, station, day, part, "rendered", layout, now); err != nil {
+	evidence := renderedLayoutEvidence{fileID: "day-" + random, sha256: sum, size: size}
+	if err := saveProvenRenderedPart(ctx, tx, station, day, part, layout, now, evidence); err != nil {
 		return err
 	}
 	// A re-rendered hour replaces its earlier, unverified file row.
@@ -228,7 +229,7 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 	if rule.Upload && s.Archive != nil {
 		status = "pending"
 	}
-	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: "day-" + random, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: item,
+	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: item,
 		Filename: filepath.Base(path), Path: path, SHA256: sum, Size: size, Title: dayTitle(name, day), Status: status, Part: part, NoDerive: true},
 		rule, now); err != nil {
 		return err

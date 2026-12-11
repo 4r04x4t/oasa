@@ -11,6 +11,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Storage-cap daily protection checks day statuses, not coverage of each
   segment or copies at current daily destinations.
 
+### Added
+
+- Freshly rendered daily-part layouts record a digest tied to the audio-file
+  row, as groundwork for future coverage checks. Existing and reconstructed
+  layouts have no such evidence; no deletion behavior changes.
+
 ### Fixed
 
 - Storage-cap removal rechecks the current daily rule and all touched UTC day
