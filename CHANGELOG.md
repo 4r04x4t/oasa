@@ -4,6 +4,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Fixed
+
+- Status-sourced stations return from stream fallback on the first successful
+  status poll after a failure, including unchanged titles and HTTP 304, without
+  recording a duplicate track change. Recovery is limited by the polling
+  interval and error backoff; validation uses synthetic servers.
+- In-flight status polls no longer store results after their observed server
+  has been disabled.
+
 ### Added
 
 - A separate Alpine-based `Dockerfile.alpine` image that runs the worker and

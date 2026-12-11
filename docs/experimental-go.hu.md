@@ -1307,9 +1307,12 @@ indulásától a streamet olvassa, és ugyanígy az is, amelyik akkor indul, ami
 az állapotoldalon nincs cím, vagy a szerver legutóbbi lekérdezése sikertelen
 volt. A futó állomás azonnal a streamre vált, ha a szerverét letiltják vagy
 eltávolítják, a csatolási pont kapcsolatát megszüntetik, vagy a címforrás
-„stream” lesz, és a következő kapott állapotoldali címmel tér vissza az
-állapotoldal címeihez. Valódi Icecast-szervereken még nem
-volt kipróbálva.
+„stream” lesz. Sikertelen lekérdezés után az első sikeres, címet tartalmazó
+lekérdezés visszaállítja az állapotoldali címeket akkor is, ha a cím nem
+változott, vagy a szerver HTTP 304 választ ad; a változatlan címből nem
+keletkezik új címváltás. A helyreállás a következő lekérdezéskor észlelhető,
+beleértve a hibák utáni várakozási időt is. Valódi Icecast-szervereken még
+nem volt kipróbálva.
 
 A stream-cím kereső az Icecast vagy SHOUTcast által kiszolgált jelöltnél
 felajánlja **A szerver összes csatolási pontjának megjelenítése** lehetőséget:

@@ -233,6 +233,136 @@ func TestStatusTitleStationPath(t *testing.T) {
 	}
 }
 
+func TestStatusTitleRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, initial, title, etag string
+		missing                    bool
+		history                    int
+	}{
+		{"same 304", "A - One", "A - One", `"v1"`, false, 1},
+		{"same 200", "A - One", "A - One", `"v2"`, false, 1},
+		{"changed", "A - One", "B - Two", `"v2"`, false, 2},
+		{"blank", "A - One", "", `"v2"`, true, 1},
+		{"blank 304", "", "", `"v1"`, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db := testDB(t)
+			fake := &fakeIcecast{body: icecastBody("1", tc.initial), etag: `"v1"`}
+			ts := httptest.NewServer(fake)
+			defer ts.Close()
+			id := addServer(t, db, ts.URL)
+			now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+			sink := &recordingSink{}
+			svc := &Service{DB: db, Getter: streamfind.NewFetcher(true), Sink: sink, Now: func() time.Time { return now }}
+			poll := func() error {
+				_, err := svc.PollOnce(ctx, id, ts.URL+"/", KindIcecastJSON, "")
+				return err
+			}
+			if err := poll(); err != nil {
+				t.Fatal(err)
+			}
+			mounts, err := ListMounts(ctx, db, id, 0, 0)
+			if err != nil || len(mounts) != 1 {
+				t.Fatalf("mounts: %+v, %v", mounts, err)
+			}
+			if _, err := db.Exec(`INSERT INTO stations(id,name) VALUES(5,'Status'),(6,'Stream')`); err != nil {
+				t.Fatal(err)
+			}
+			for station, source := range map[int64]string{5: "status", 6: "stream"} {
+				if err := SetLink(ctx, db, station, mounts[0].ID, source, now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fake.failing.Store(true)
+			now = now.Add(time.Minute)
+			if err := poll(); err == nil {
+				t.Fatal("expected failure")
+			}
+			if events := sink.take(); len(events) != 1 || !events[0].Missing || events[0].StationID != 5 {
+				t.Fatalf("failure events: %+v", events)
+			}
+			fake.mu.Lock()
+			fake.body, fake.etag = icecastBody("1", tc.title), tc.etag
+			fake.mu.Unlock()
+			fake.failing.Store(false)
+			now = now.Add(time.Minute)
+			if err := poll(); err != nil {
+				t.Fatal(err)
+			}
+			events := sink.take()
+			if len(events) == 0 || events[0].StationID != 5 || events[0].Missing != tc.missing ||
+				(!tc.missing && events[0].Title != tc.title) || !events[0].At.Equal(now) {
+				t.Fatalf("recovery events: %+v", events)
+			}
+			if tc.title == "A - One" && len(events) != 1 {
+				t.Fatalf("unchanged title reached stream station: %+v", events)
+			}
+			server, err := GetServer(ctx, db, id)
+			if err != nil || server.Failures != 0 || server.LastError != "" {
+				t.Fatalf("recovered server: %+v, %v", server, err)
+			}
+			titles, err := Titles(ctx, db, mounts[0].ID, time.Unix(0, 0), 10, 0)
+			if err != nil || len(titles) != tc.history {
+				t.Fatalf("history: %+v, %v", titles, err)
+			}
+			mount, err := GetMount(ctx, db, mounts[0].ID)
+			if err != nil || (tc.title == "A - One" && mount.TitleSince != mounts[0].TitleSince) {
+				t.Fatalf("title since changed: %+v, %v", mount, err)
+			}
+			now = now.Add(time.Minute)
+			if err := poll(); err != nil {
+				t.Fatal(err)
+			}
+			if events := sink.take(); len(events) != 0 {
+				t.Fatalf("duplicate 304 events: %+v", events)
+			}
+		})
+	}
+}
+
+func TestPollDiscardsResponseAfterDisable(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ctx := context.Background()
+			db := testDB(t)
+			started, release := make(chan struct{}), make(chan struct{})
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				close(started)
+				<-release
+				w.WriteHeader(status)
+				if status == http.StatusOK {
+					_, _ = w.Write([]byte(icecastBody("1", "Stale - Title")))
+				}
+			}))
+			defer ts.Close()
+			id := addServer(t, db, ts.URL)
+			sink := &recordingSink{}
+			svc := &Service{DB: db, Getter: streamfind.NewFetcher(true), Sink: sink}
+			done := make(chan error, 1)
+			go func() {
+				_, err := svc.PollOnce(ctx, id, ts.URL+"/", KindIcecastJSON, "")
+				done <- err
+			}()
+			<-started
+			if _, err := db.Exec(`UPDATE go_observed_servers SET enabled=0 WHERE id=?`, id); err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			if err := <-done; err == nil {
+				t.Fatal("expected discarded poll")
+			}
+			server, err := GetServer(ctx, db, id)
+			if err != nil || server.Failures != 0 || server.LastOKAt != "" || server.LastError != "" {
+				t.Fatalf("disabled server changed: %+v, %v", server, err)
+			}
+			if events := sink.take(); len(events) != 0 {
+				t.Fatalf("disabled server events: %+v", events)
+			}
+		})
+	}
+}
+
 func TestPollRefusesPrivateAddresses(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
