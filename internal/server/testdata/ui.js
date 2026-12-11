@@ -12,6 +12,17 @@ try {
 }
 
 (async () => {
+  const origin = new URL(process.argv[2]).origin;
+  const language = process.argv[3] || "en";
+  const response = await fetch(`${origin}/assets/i18n/hu.json`);
+  if (!response.ok) throw new Error(`dictionary: HTTP ${response.status}`);
+  const dictionary = await response.json();
+  const t = (text) => {
+    if (language === "en") return text;
+    if (!(text in dictionary)) throw new Error(`missing translation: ${text}`);
+    return dictionary[text];
+  };
+  if (!process.env.OASA_BROWSER_PASSWORD) throw new Error("missing fixture password");
   const browser = await playwright.chromium.launch({
     executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || "/usr/bin/brave",
     headless: true,
@@ -19,24 +30,40 @@ try {
   });
   try {
     const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
     const errors = [];
+    await page.route("**/*", async (route) => {
+      if (new URL(route.request().url()).origin === origin) return route.continue();
+      errors.push(`non-fixture request: ${route.request().url()}`);
+      await route.abort();
+    });
+    await page.addInitScript((lang) => localStorage.setItem("oasa-language", lang), language);
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => { if (message.text().includes("Content Security Policy")) errors.push(message.text()); });
     await page.goto(process.argv[2]);
-    await page.getByLabel("Identifier", { exact: true }).fill("TEST-IDENTITY-01");
-    await page.getByLabel("Password", { exact: true }).fill("test-passphrase-long");
-    await page.getByRole("button", { name: "Log in" }).click();
+    await page.getByLabel(t("Identifier"), { exact: true }).fill("TEST-IDENTITY-01");
+    await page.getByLabel(t("Password"), { exact: true }).fill(process.env.OASA_BROWSER_PASSWORD);
+    await page.getByRole("button", { name: t("Log in"), exact: true }).click();
     await page.getByText("Local test", { exact: true }).first().waitFor();
-    await page.getByRole("button", { name: "Edit", exact: true }).first().click();
+    if (await page.locator("html").getAttribute("lang") !== language) throw new Error("wrong language");
+    await page.locator("#settings-details > summary").click();
+    await page.locator("#setting-OASA_MAX_RECORDERS").fill("4");
+    await page.getByRole("button", { name: t("Save settings"), exact: true }).click();
+    await page.getByText(t("Settings saved. Apply them to take effect."), { exact: true }).waitFor();
+    await page.reload();
+    await page.locator("#settings-details > summary").click();
+    if (await page.locator("#setting-OASA_MAX_RECORDERS").inputValue() !== "4") throw new Error("setting not persisted");
+    await page.locator("#settings-details > summary").click();
+    await page.getByRole("button", { name: t("Edit"), exact: true }).first().click();
     await page.locator("#station-name").fill("Local edited");
-    await page.getByRole("button", { name: "Save station" }).click();
+    await page.getByRole("button", { name: t("Save station"), exact: true }).click();
     await page.getByText("Local edited", { exact: true }).first().waitFor();
-    await page.getByLabel("Day (UTC)", { exact: true }).fill("2026-01-01");
-    await page.getByRole("button", { name: "Load timeline" }).click();
+    await page.getByLabel(t("Day (UTC)"), { exact: true }).fill("2026-01-01");
+    await page.getByRole("button", { name: t("Load timeline"), exact: true }).click();
     await page.getByText("First", { exact: true }).waitFor();
     await page.getByText("Second", { exact: true }).waitFor();
-    await page.getByLabel("Playback start", { exact: true }).fill("2026-01-01T00:00:00.500");
-    await page.getByRole("button", { name: "Play back" }).click();
+    await page.getByLabel(t("Playback start"), { exact: true }).fill("2026-01-01T00:00:00.500");
+    await page.getByRole("button", { name: t("Play back"), exact: true }).click();
     await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("First"), null, { timeout: 5000 });
     await page.waitForFunction(() => document.getElementById("audio").currentSrc.endsWith("/api/timeshift/segment/2"), null, { timeout: 8000 });
     await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("Second"), null, { timeout: 5000 });
@@ -80,7 +107,7 @@ try {
     await page.mouse.down();
     await page.mouse.move(xAt(7000), y, { steps: 8 });
     await page.mouse.up();
-    if (!(await page.locator("#tl-selection").textContent()).includes("gap")) throw new Error("selection across the gap not flagged");
+    if (!(await page.locator("#tl-selection").textContent()).includes(t("The selection contains a gap; a clip cannot be made across it."))) throw new Error("selection across the gap not flagged");
     await bar.focus();
     await page.keyboard.press("Home");
     await page.keyboard.press("s");
@@ -90,7 +117,7 @@ try {
       throw new Error(`keyboard selection: ${await page.locator("#clip-start").inputValue()} – ${await page.locator("#clip-end").inputValue()}`);
     }
     const valueText = await bar.getAttribute("aria-valuetext");
-    if (!valueText.includes("00:00:03") || !valueText.includes("Recorded")) throw new Error(`aria-valuetext: ${valueText}`);
+    if (!valueText.includes("00:00:03") || !valueText.includes(t("Recorded"))) throw new Error(`aria-valuetext: ${valueText}`);
     await page.keyboard.press("0");
     if (await page.locator("#tl-overview").isVisible()) throw new Error("overview visible at whole-day zoom");
     const bandFill = () => page.locator("#tl-svg .tl-band").first().evaluate((element) => getComputedStyle(element).fill);
@@ -99,18 +126,18 @@ try {
     const darkFill = await bandFill();
     await page.emulateMedia({ colorScheme: "light" });
     if (lightFill === darkFill) throw new Error(`band fill ignores the colour scheme: ${lightFill}`);
-    await page.locator("#track-rows tr").nth(0).getByRole("button", { name: "Start" }).click();
-    await page.locator("#track-rows tr").nth(1).getByRole("button", { name: "End" }).click();
+    await page.locator("#track-rows tr").nth(0).getByRole("button", { name: t("Start"), exact: true }).click();
+    await page.locator("#track-rows tr").nth(1).getByRole("button", { name: t("End"), exact: true }).click();
     const clipStart = await page.locator("#clip-start").inputValue();
     const clipEnd = await page.locator("#clip-end").inputValue();
     if (Date.parse(clipStart + "Z") !== Date.parse("2026-01-01T00:00:00.100Z") ||
         Date.parse(clipEnd + "Z") !== Date.parse("2026-01-01T00:00:02.100Z")) {
       throw new Error(`Track boundaries lost millisecond precision: ${clipStart}, ${clipEnd}`);
     }
-    await page.getByLabel("Title", { exact: true }).first().fill("Test clip");
-    await page.getByRole("button", { name: "Create clip" }).click();
+    await page.locator("#clip-form").getByLabel(t("Title"), { exact: true }).fill("Test clip");
+    await page.getByRole("button", { name: t("Create clip"), exact: true }).click();
     await page.getByText("Test clip", { exact: true }).first().waitFor();
-    await page.getByRole("button", { name: "Share (24 hours)" }).click({ timeout: 15000 });
+    await page.getByRole("button", { name: t("Share (24 hours)"), exact: true }).click({ timeout: 15000 });
     await page.locator("#share-result a").waitFor();
     const shared = await page.locator("#share-result a").getAttribute("href");
     if (!shared.includes("/share/")) throw new Error("Missing share link");
@@ -128,15 +155,15 @@ try {
       throw new Error("MP3 low-rate bit rates not limited");
     }
     await page.locator("#clip-sample-rate").selectOption("0");
-    await page.locator("#clip-format").selectOption({ label: "Original (no re-encoding)" });
+    await page.locator("#clip-format").selectOption({ label: t("Original (no re-encoding)") });
     for (const id of ["#clip-bitrate-field", "#clip-channels-field", "#clip-sample-rate-field"]) {
       if (await page.locator(id).isVisible()) throw new Error(`${id} visible for the original format`);
     }
-    if (!(await page.locator("#clip-format-hint").textContent()).includes("without re-encoding")) throw new Error("copy hint missing");
-    await page.getByRole("button", { name: "Create clip" }).click();
-    await page.getByText("Recordings in this format cannot be kept unchanged; choose MP3, Opus or FLAC").first().waitFor();
+    if (!(await page.locator("#clip-format-hint").textContent()).includes(t("Cheapest: the recorded audio is cut at frame boundaries without re-encoding, so the clip may start or end a few hundredths of a second off. All selected recordings must have the same format."))) throw new Error("copy hint missing");
+    await page.getByRole("button", { name: t("Create clip"), exact: true }).click();
+    await page.getByText(t("Recordings in this format cannot be kept unchanged; choose MP3, Opus or FLAC")).first().waitFor();
     await page.locator("#clip-format").selectOption("mp3");
-    const download = page.locator("#segment-rows a", { hasText: "Download" }).first();
+    const download = page.locator("#segment-rows a", { hasText: t("Download") }).first();
     const href = await download.getAttribute("href");
     if (!href.endsWith("?download=1") || await download.getAttribute("download") === null) throw new Error(`segment download link: ${href}`);
     const disposition = await page.evaluate(async (url) => (await fetch(url)).headers.get("content-disposition"), href);
@@ -145,39 +172,42 @@ try {
     if (segmentCells.length !== 8 || segmentCells[2] !== "0:02" || segmentCells[3] !== "WAV") throw new Error(`segment row: ${segmentCells}`);
     // Station time zone: shown and typed in station time, UTC on request.
     const wallOf = async (id) => new Date(await page.locator(id).inputValue() + "Z").toISOString().slice(0, 23);
-    await page.getByRole("button", { name: "Edit", exact: true }).first().click();
-    await page.getByLabel("Time zone (IANA name, for display)").fill("Europe/Budapest");
-    await page.getByLabel("Place", { exact: true }).fill("Budapest");
-    await page.getByLabel("Country (two-letter ISO code)").fill("hu");
-    await page.getByRole("button", { name: "Save station" }).click();
+    await page.getByRole("button", { name: t("Edit"), exact: true }).first().click();
+    await page.getByLabel(t("Time zone (IANA name, for display)")).fill("Europe/Budapest");
+    await page.getByLabel(t("Place"), { exact: true }).fill("Budapest");
+    await page.getByLabel(t("Country (two-letter ISO code)")).fill("hu");
+    await page.getByRole("button", { name: t("Save station"), exact: true }).click();
     await page.getByText("· Budapest, HU · Europe/Budapest").first().waitFor();
-    await page.getByRole("button", { name: "Load timeline" }).click();
+    await page.getByRole("button", { name: t("Load timeline"), exact: true }).click();
     await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 01:00:00 – 01:00:02 UTC+01:00").waitFor();
     if (await wallOf("#clip-start") !== "2026-01-01T01:00:00.100") {
       throw new Error(`clip start not converted to station time: ${await page.locator("#clip-start").inputValue()}`);
     }
-    await page.locator("#track-rows tr").nth(1).getByRole("button", { name: "Start" }).click();
+    await page.locator("#track-rows tr").nth(1).getByRole("button", { name: t("Start"), exact: true }).click();
     if (await wallOf("#clip-start") !== "2026-01-01T01:00:02.100") {
       throw new Error(`station-time fill: ${await page.locator("#clip-start").inputValue()}`);
     }
     const note = await page.locator("#time-zone-note").textContent();
     if (!note.includes("Europe/Budapest (UTC+01:00)")) throw new Error(`zone note: ${note}`);
-    await page.getByLabel("Show and enter times in").selectOption("utc");
+    await page.getByLabel(t("Show and enter times in")).selectOption("utc");
     await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 00:00:00 – 00:00:02 UTC").waitFor();
     if (await wallOf("#clip-start") !== "2026-01-01T00:00:02.100") {
       throw new Error(`UTC mode: ${await page.locator("#clip-start").inputValue()}`);
     }
-    await page.getByLabel("Show and enter times in").selectOption("station");
-    await page.getByLabel("Playback start", { exact: true }).fill("2026-01-01T01:00:00.500");
-    await page.getByRole("button", { name: "Play back" }).click();
+    await page.getByLabel(t("Show and enter times in")).selectOption("station");
+    await page.getByLabel(t("Playback start"), { exact: true }).fill("2026-01-01T01:00:00.500");
+    await page.getByRole("button", { name: t("Play back"), exact: true }).click();
     await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("First"), null, { timeout: 5000 });
-    // A shared link with a day and a moment, in Hungarian.
-    await page.evaluate(() => localStorage.setItem("oasa-language", "hu"));
+    // A shared link with a day and a moment.
     await page.goto(`${process.argv[2]}/?station=1&date=2026-01-01&t=2026-01-01T00:00:01Z`);
     await page.locator("#tl").waitFor();
-    if (await page.locator("#tl-whole").textContent() !== "Egész nap") throw new Error("timeline buttons not translated");
+    if (await page.locator("#tl-whole").textContent() !== t("Whole day")) throw new Error("timeline buttons not translated");
     if (await page.locator("#day").inputValue() !== "2026-01-01") throw new Error("link date not applied");
     if (await wallOf("#play-time") !== "2026-01-01T01:00:01.000") throw new Error(`link moment: ${await page.locator("#play-time").inputValue()}`);
+    await page.getByRole("button", { name: t("Log out"), exact: true }).click();
+    await page.getByRole("button", { name: t("Log in"), exact: true }).waitFor();
+    const protectedStatus = await page.evaluate(async () => (await fetch("/api/settings")).status);
+    if (protectedStatus !== 401) throw new Error(`settings after logout: HTTP ${protectedStatus}`);
     if (errors.length) throw new Error(errors.join("\n"));
   } finally {
     await browser.close();

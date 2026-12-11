@@ -20,6 +20,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   without overwrite after codec, duration, decoded-PCM hash and optional
   `flac -t` checks. The copy-only behavior is documented in English and
   Hungarian; these outputs are not automatically indexed.
+- GitHub Actions Go gate for pull requests and pushes to `main`, with
+  stable Go, FFmpeg, CGO and Node.js, a `go.sum`-keyed cache, formatting,
+  build/vet, full tests, FTS5 tests/build, JavaScript syntax checks and
+  targeted race tests. Test commands have a 45-minute timeout; superseded
+  runs are cancelled. The English and Hungarian operations guides document
+  the same local gate.
+- A dedicated, bounded browser CI smoke job reuses the synthetic-fixture
+  harness in English and Hungarian, including settings persistence,
+  authentication, archive playback, track boundaries and clip interactions.
+  Playwright and its matching Chromium are installed explicitly; temporary
+  credentials and recordings are never uploaded.
 - `OASA_ARCHIVE_MIN_KBPS` (default 200 kbit/s, 8 to 1,000,000; Settings →
   Archive.org): the slowest upload speed the Archive.org upload deadline
   assumes. One upload may take 6 hours, or longer when the file would need
@@ -1052,12 +1063,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   The station's "Source" row shows `flac (lossless re-encode of flac for
   continuous timestamps), level N`. See the operator guide for the
   measurements.
-- For FLAC and ADTS AAC segments, whose length is measured from their packets,
-  the measured length now takes precedence over the segment manifest: a file
-  holding less audio than its manifest span is no longer stretched over it,
-  and the first segment of a run is aligned to the end of its span (the
-  manifest starts it at 0 even when the first packet is later). Packet
-  lengths are summed instead of taking the span of packet timestamps.
+- For FLAC and ADTS AAC segments, whose length is measured from decoded samples
+  and packets respectively, the measured length now takes precedence over the
+  segment manifest: a file holding less audio than its manifest span is no
+  longer stretched over it, and the first segment is aligned to the end of
+  its span (the
+  manifest starts it at 0 even when the first packet is later). Timing does
+  not rely on the span of packet timestamps.
 - Recorded segments carry no tags from the source any more: the recorder's
   connection asks for no inline ICY titles (`-icy 0`) and source metadata is
   not copied (`-map_metadata -1`), so a title from connect time no longer
@@ -1074,6 +1086,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- FLAC segment durations are measured from decoded sample counts, including
+  chained recordings and ffprobe versions with missing or inaccurate packet
+  timings. Decode errors leave the original file untouched.
 - ICY title connections now settle a media-time anchor during the initial
   burst and place queued titles at their audio offsets. Once the stream is
   paced, titles use their observation time instead of remaining a burst
