@@ -592,6 +592,39 @@ func TestRemoteDeleteRejectsStaleLocalEvidence(t *testing.T) {
 	}
 }
 
+func TestRemoteDeleteRequiresConfirmationForUnknownCopy(t *testing.T) {
+	for _, status := range []string{"failed", "uncertain"} {
+		for _, noFingerprint := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s-missing-fingerprint-%t", status, noFingerprint), func(t *testing.T) {
+				f := destServer(t)
+				_, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)
+				id := out["id"].(string)
+				f.pass(t)
+				sha := sha256.Sum256(f.clip)
+				fingerprint := hex.EncodeToString(sha[:])
+				if noFingerprint {
+					fingerprint = ""
+					if err := os.Remove(filepath.Join(f.s.Exports, "go-clip1.mp3")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := f.s.DB.Exec(`UPDATE go_destination_uploads SET status=?,sha256=? WHERE id=?`, status, fingerprint, id); err != nil {
+					t.Fatal(err)
+				}
+				path := "/api/destination-uploads/" + id + "/delete-remote"
+				code, response := f.call(t, "admin", http.MethodPost, path, `{"password":"`+adminPassword+`"}`)
+				if code != http.StatusConflict || response["last_copy"] != true {
+					t.Fatalf("status %s: %d %v", status, code, response)
+				}
+				code, _ = f.call(t, "admin", http.MethodPost, path, `{"password":"`+adminPassword+`","last_copy_confirmed":true}`)
+				if code != http.StatusAccepted {
+					t.Fatalf("confirmed %s: %d", status, code)
+				}
+			})
+		}
+	}
+}
+
 func TestPermanentErrorFailsImmediately(t *testing.T) {
 	f := destServer(t)
 	_, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)

@@ -2639,8 +2639,10 @@ cancelled; a copy of an unconfigured destination waits with an error.
 
 **Deleting remote copies.** "Delete remote copy" needs the current password.
 If no matching local file, verified Archive.org upload or strongly verified
-private copy would remain, it also needs "This is the only copy left; delete
-it anyway". Local files are hashed for this check; missing fingerprints and
+private copy would remain, it also needs "No other matching copy could be
+confirmed; delete it anyway". Failed or uncertain copies always require this
+confirmation because their remote content is unknown. Local files are hashed
+for this check; missing fingerprints and
 size-only verification do not prove another copy. The
 deletion is saved before it is sent, so it finishes after a crash; a copy
 that is already gone counts as deleted.

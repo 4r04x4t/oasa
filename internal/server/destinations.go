@@ -35,7 +35,7 @@ const (
 	maxActiveCopies    = 200
 	maxCopyAttempts    = 8
 	copyStampLayout    = "2006-01-02T15:04:05.000000000Z"
-	lastCopyDetail     = "This is the only remaining copy"
+	lastCopyDetail     = "No other matching copy could be confirmed"
 	storedRemoteDetail = "The clip is stored only at a destination; restore it first"
 )
 
@@ -657,7 +657,7 @@ func (s *Server) requestRemoteCopyDeletion(ctx context.Context, id string, confi
 		if err != nil {
 			return nil, false, err
 		}
-		if c.status == "verified" {
+		if c.status == "verified" && len(c.sha) == 64 && c.size > 0 {
 			local, err = s.fingerprintLocalCopy(ctx, c)
 			if err != nil {
 				return nil, false, err
@@ -672,6 +672,9 @@ func (s *Server) requestRemoteCopyDeletion(ctx context.Context, id string, confi
 	c, err := scanCopy(tx.QueryRowContext(ctx, `SELECT `+copyColumns+` FROM go_destination_uploads WHERE id=?`, id))
 	if err != nil {
 		return nil, false, err
+	}
+	if !confirmed && (c.status == "failed" || c.status == "uncertain") {
+		return nil, true, nil
 	}
 	if c.status == "verified" && !confirmed {
 		remains, err := s.otherCopyRemains(ctx, tx, c, local)

@@ -51,6 +51,33 @@ try {
     }, "delete"));
     const copyLabel = language === "hu" ? "feltöltések/másolatok: 1" : "uploads/copies: 1";
     if (!protectedPreview.includes(copyLabel)) throw new Error(`copy protection preview: ${protectedPreview}`);
+    const deleteRequests = [];
+    await page.route("**/api/destination-uploads/du-preview/delete-remote", async (route) => {
+      deleteRequests.push(route.request().postDataJSON());
+      if (deleteRequests.length === 1) {
+        return route.fulfill({ status: 409, json: { detail: "No other matching copy could be confirmed", last_copy: true } });
+      }
+      return route.fulfill({ status: 202, json: { status: "deleting" } });
+    });
+    const prompts = await page.evaluate(async () => {
+      const original = window.confirmDestructive;
+      const seen = [];
+      window.confirmDestructive = async (options) => {
+        seen.push(options.extra);
+        return { password: "fixture", extra: true };
+      };
+      try {
+        await deleteRemoteCopy({ id: "du-preview", target: "fixture", destination: "s3" });
+        return seen;
+      } finally {
+        window.confirmDestructive = original;
+      }
+    });
+    const confirmCopy = t("No other matching copy could be confirmed; delete it anyway");
+    if (prompts.length !== 2 || prompts[1] !== confirmCopy || deleteRequests.length !== 2 ||
+        deleteRequests[0].last_copy_confirmed || !deleteRequests[1].last_copy_confirmed) {
+      throw new Error("ambiguous-copy confirmation did not round-trip");
+    }
     await page.locator("#settings-details > summary").click();
     await page.locator("#setting-OASA_MAX_RECORDERS").fill("4");
     await page.getByRole("button", { name: t("Save settings"), exact: true }).click();

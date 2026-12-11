@@ -1270,7 +1270,7 @@ async function deleteRemoteCopy(copy) {
   for (;;) {
     const answer = await confirmDestructive({
       message: t("Delete the copy {name} at {destination}? This cannot be undone.", { name: copy.target, destination: destinationName(copy.destination) }),
-      extra: confirmed ? t("This is the only copy left; delete it anyway") : "",
+      extra: confirmed ? t("No other matching copy could be confirmed; delete it anyway") : "",
       password: "always" });
     if (!answer) return;
     if (confirmed && !answer.extra) return;
@@ -1281,7 +1281,7 @@ async function deleteRemoteCopy(copy) {
       await loadDestinations();
       return;
     } catch (err) {
-      if (!confirmed && err.message === t("This is the only remaining copy")) { confirmed = true; continue; }
+      if (!confirmed && err.message === t("No other matching copy could be confirmed")) { confirmed = true; continue; }
       throw err;
     }
   }

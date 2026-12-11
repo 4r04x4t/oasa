@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Deleting a failed or uncertain remote copy now always requires explicit
+  confirmation because its contents cannot be established.
 - Retention protects unfinished or weakly verified offloads and private
   copies, including missing fingerprints and local offload removal.
 - Deleting a salvaged segment preserves its unverified interrupted original
