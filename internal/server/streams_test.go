@@ -210,7 +210,7 @@ func TestRecorderCapacityLimit(t *testing.T) {
 	var usage map[string]any
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
-		time.Sleep(time.Second)
+		time.Sleep(100 * time.Millisecond)
 		code, out := adminCall(t, s, http.MethodGet, "/api/capacity", "")
 		if code != http.StatusOK {
 			t.Fatalf("capacity: %d %v", code, out)
