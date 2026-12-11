@@ -49,7 +49,7 @@ function usageMeterLabel(m) {
   })[m.kind] || m.id;
 }
 
-const usageActions = { stop: "Stop: refuse new recordings and clips", "delete-oldest": "Delete the oldest recordings",
+const usageActions = { stop: "Stop: refuse new recordings and clips", "delete-oldest": "Remove oldest verified local copies",
   offload: "Move the oldest segments to the offload destination" };
 const usageCategoryLabels = { recordings: "Recordings", metadata: "Title logs", exports: "Clips and exports", day_files: "Day files and indexes",
   backups: "Backups", epg: "Programme guide", database: "Database", other: "Other" };
@@ -111,6 +111,7 @@ async function loadUsage() {
   if (caps.storage_cap_bytes) {
     summary.push(t("At the storage cap: {action}.", { action: t(usageActions[caps.storage_action] || caps.storage_action) }));
     if (caps.storage_action === "delete-oldest" && !caps.retention_delete) summary.push(t("Deleting needs OASA_RETENTION_DELETE=true; until then new recordings are refused instead."));
+    if (caps.storage_action === "delete-oldest") summary.push(t("Without enough verified offloaded copies, new recordings are refused and storage may fill."));
     if (caps.storage_action === "offload" && !caps.offload_configured) summary.push(t("Offload is not configured; new recordings are refused instead."));
   }
   if (caps.data_cap_in_bytes) summary.push(t(caps.enforce === "stop" ? "At the incoming data cap running recorders stop." : "At the incoming data cap no new recorder starts."));

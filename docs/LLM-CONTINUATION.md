@@ -27,6 +27,17 @@ synthetic tests.
 
 ## Starting point and immediate assignment
 
+**Current safety milestone:** verified-offload age retention and storage-cap
+local removal, held legacy automatic deletion intents, and disabled daily
+source deletion are implemented in `internal/server/{retention,offload,
+usage_local,dailyparts,database}.go`, related tests, web settings and the
+English/Hungarian operator guides. The daily rendered-file lifecycle remains
+separate. Concurrent hydration now rechecks state after acquiring its
+single-flight slot. Full Go and FTS server tests, builds, vet, targeted race
+tests and English/Hungarian browser smoke passed with synthetic fixtures.
+Next inspect hydration's existing-destination collision handling; do not
+assume production readiness.
+
 Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,
 worktree inventory, local and remote refs, PRs and diffs before changing
 anything: the snapshot below is historical and another user or process may
@@ -101,28 +112,17 @@ Observed **2026-12-11**, during local reconciliation:
   older handoff branch contained stale information and conflicting live-test
   guidance, so it was not integrated. The continuation-prompt worktree had
   uncommitted edits and was left untouched. Recheck before any action there.
-- Retention protects unfinished and weakly verified private-copy and offload
-  states, including local offload removal. Existing age-based retention can still
-  delete segments without any verified copy when explicitly enabled; storage
-  caps can also invoke this deletion path. Offload can additionally be
-  configured to delete remote copies when segments are deleted. Reconcile
-  these behaviors with the requirement for verified eligible copies before
-  claiming the retention acceptance target is met; account for copy identity,
-  concurrent changes, upgrade compatibility, disk exhaustion and verification
-  grades. Remote-copy deletion now checks for another copy and changes its
-  state in one SQLite write transaction; retention eligibility must coordinate
-  with that transition, not merely read a verified row. Tombstone cleanup
-  serializes its index check and removal, but existing tombstones contain no
-  copy-identity evidence; crash recovery must also be considered when
-  introducing a verified-copy retention policy. Segment deletion rechecks
-  candidate identity and metadata before scheduling offload-copy deletion,
-  including station changes during station deletion.
+- Age retention and storage-cap removal now require a freshly read-back,
+  byte-identical segment offload; the remote object and index are retained.
+  Daily source deletion is disabled because rendered audio is not equivalent
+  evidence. Legacy pending automatic deletions are held for inspection.
+  Manual deletion remains explicit and separate. Inspect the operator guides
+  for upgrade, rollback, disk-full and egress implications.
 - Offload local removal checks the current local fingerprint and downloads
   the remote object to verify its SHA-256 before unlinking, including crash
   recovery. It also rechecks copy state, remote-deletion conflicts and active
-  protections before unlinking.
-  This adds provider egress and does not by itself change the
-  separate age-retention or storage-cap deletion policies above.
+  protections and the applicable age or cap policy before unlinking. This
+  adds provider egress.
 - Offload re-index reads new objects back and verifies their named SHA-256;
   pending or concurrent remote deletions prevent re-indexing. Remote deletion
   refuses objects still referenced by an indexed offload.

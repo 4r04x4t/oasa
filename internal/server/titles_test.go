@@ -268,7 +268,7 @@ func TestTitlesOnlyLivenessReportsTracker(t *testing.T) {
 	}
 }
 
-func TestRetentionDeletesOldTitleLogsOnlyWhenEnabled(t *testing.T) {
+func TestRetentionPreservesUnverifiedTitleLogs(t *testing.T) {
 	root := t.TempDir()
 	s := userAgentServer(t)
 	s.Recordings = root
@@ -299,8 +299,8 @@ func TestRetentionDeletesOldTitleLogsOnlyWhenEnabled(t *testing.T) {
 	if _, err := s.RetentionPass(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "2026-11-01.txt")); !os.IsNotExist(err) {
-		t.Fatal("old title log kept")
+	if _, err := os.Stat(filepath.Join(dir, "2026-11-01.txt")); err != nil {
+		t.Fatal("old title log was deleted without copy verification")
 	}
 	for _, name := range []string{"2026-12-09.txt", "notes.txt"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {

@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Concurrent offload hydration rechecks the segment after claiming its
+  single-flight slot, avoiding redundant downloads from a stale state read.
+- Age retention and `delete-oldest` now remove only local segment copies
+  after fresh verified offload readback, retaining remote objects and indexes;
+  legacy automatic deletions without copy evidence are held for inspection.
+- Daily archive source deletion is disabled because a rendered archive does
+  not establish byte-identical segment copies. Day-file deletion is separate.
+- Retention and storage-cap UI and English/Hungarian guides explain the
+  verified-copy requirement, held legacy deletions and disk-full risk.
 - Offload re-index verifies object bytes and avoids objects with conflicting
   deletions; remote deletion also refuses objects still indexed by OASA.
 - Offload local removal checks for pending or concurrent deletion of the

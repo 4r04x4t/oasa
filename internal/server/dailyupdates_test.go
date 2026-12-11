@@ -581,7 +581,7 @@ func TestEmptyDayWithLateAudioGoesBackToPending(t *testing.T) {
 	}
 }
 
-func TestDeleteVerifiedRecordingsSkipsSegmentsIndexedAfterRender(t *testing.T) {
+func TestVerifiedDayKeepsRecordingsIncludingLateSegments(t *testing.T) {
 	s, day := dailyFixture(t)
 	ctx := context.Background()
 	s.Archive = newUpdatingArchive()
@@ -614,7 +614,7 @@ func TestDeleteVerifiedRecordingsSkipsSegmentsIndexedAfterRender(t *testing.T) {
 		left = append(left, name)
 	}
 	rows.Close()
-	if strings.Join(left, ",") != "salvaged.mp3" {
+	if len(left) != 6 {
 		t.Fatalf("left %v", left)
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -795,9 +795,9 @@ func TestHourlyDeleteAfterVerifyPerPart(t *testing.T) {
 		rows.Close()
 		return strings.Join(names, ",")
 	}
-	// Hour 00 is verified: its own segments go, the one crossing into hour
-	// 01 waits.
-	if got := segments(); got != "hour-0.mp3,hour-1.mp3" {
+	// Verified rendered hours do not prove source segment bytes.
+	want := "hour-0.mp3,hour-1.mp3,segment-000000000.mp3,segment-000000001.mp3,segment-000000002.mp3,segment-000000003.mp3,segment-000000004.mp3"
+	if got := segments(); got != want {
 		t.Fatalf("after h00: %s", got)
 	}
 	s.Now = func() time.Time { return day.Add(2*time.Hour + 16*time.Minute) }
@@ -805,7 +805,7 @@ func TestHourlyDeleteAfterVerifyPerPart(t *testing.T) {
 		t.Fatal(err)
 	}
 	uploadAll(t, s)
-	if got := segments(); got != "" {
+	if got := segments(); got != want {
 		t.Fatalf("after h01: %s", got)
 	}
 	_ = fake
@@ -976,7 +976,7 @@ func TestHourlyDeleteWaitsForPrivateCopies(t *testing.T) {
 	if _, err := os.Stat(h00); err != nil || segments() != all || part != "verified" {
 		t.Fatalf("weak copy: file %v, segments %d, part %s", err, segments(), part)
 	}
-	// A checksum-verified copy allows the deletion.
+	// A checksum-verified copy allows deleting the rendered file, not sources.
 	if _, err := s.DB.Exec(`UPDATE go_daily_archive_parts SET status='rendered' WHERE part='h00';
 		UPDATE go_destination_uploads SET verify_grade='checksum' WHERE id='copy-h00'`); err != nil {
 		t.Fatal(err)
@@ -984,7 +984,7 @@ func TestHourlyDeleteWaitsForPrivateCopies(t *testing.T) {
 	if err := s.dailyPass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(h00); !errors.Is(err, os.ErrNotExist) || segments() >= all {
+	if _, err := os.Stat(h00); !errors.Is(err, os.ErrNotExist) || segments() != all {
 		t.Fatalf("verified copy: file %v, segments %d", err, segments())
 	}
 }

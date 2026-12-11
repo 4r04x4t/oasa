@@ -28,7 +28,7 @@ func runCopies(t *testing.T, s *Server, n int) {
 	}
 }
 
-func TestDailyArchiveToDestinationsDeletesAfterVerification(t *testing.T) {
+func TestDailyArchiveDeletesDayFilesButKeepsSources(t *testing.T) {
 	s, _ := dailyFixture(t)
 	ctx := context.Background()
 	fakeS3, fakeFTP := fakeDestinations(t, s, "download")
@@ -73,7 +73,7 @@ func TestDailyArchiveToDestinationsDeletesAfterVerification(t *testing.T) {
 	var segments, tombstones int
 	s.DB.QueryRow(`SELECT count(*) FROM segments`).Scan(&segments)
 	s.DB.QueryRow(`SELECT count(*) FROM go_retention_deletions`).Scan(&tombstones)
-	if segments != 0 || tombstones != 5 {
+	if segments != 5 || tombstones != 0 {
 		t.Fatalf("recordings: %d segments, %d tombstones", segments, tombstones)
 	}
 	objects, ftpFiles := fakeS3.Objects(), fakeFTP.Files()

@@ -135,7 +135,7 @@
           <div><label for="station-bitrate">Bit rate</label><input id="station-bitrate" name="bitrate" value="96k" required pattern="[0-9]{2,3}k"></div>
           <div><label for="segment-minutes">Segment length (minutes)</label><input id="segment-minutes" name="segment_minutes" type="number" min="1" max="60" value="5" required></div>
           <div><label for="retention-days">Retention (days)</label><input id="retention-days" name="retention_days" type="number" min="1" max="365" value="30" required><small>On its own this deletes nothing.</small></div>
-          <div><input id="retention-enabled" name="retention_enabled" type="checkbox"><label for="retention-enabled">Automatically delete recordings older than the retention period</label><small>Deletes only if the operator has also set <code>OASA_RETENTION_DELETE=true</code>; until then only a preview is made.</small></div>
+          <div><input id="retention-enabled" name="retention_enabled" type="checkbox" aria-describedby="retention-enabled-help"><label for="retention-enabled">Automatically remove older local copies</label><small id="retention-enabled-help">Requires OASA_RETENTION_DELETE=true and a verified offloaded copy; the remote copy and index remain.</small></div>
           <div id="station-password-field" hidden><label for="station-password">Current password (to delete older recordings)</label><input id="station-password" name="password" type="password" autocomplete="current-password" maxlength="1024"><small>Needed only when the operator has enabled deletion.</small></div>
           <div><input id="auto-start" name="auto_start" type="checkbox"><label for="auto-start">Start when the server starts</label></div>
           <p id="station-declared-note" class="wide" hidden>This station is declared in OASA_STATIONS: its name, stream URL, description, segment length, profile, User-Agent, time zone, location and title options are reset from there at every start.</p>
@@ -171,8 +171,8 @@
         <p id="retention-mode"></p>
         <p><button id="load-retention" type="button">Refresh preview</button></p>
         <div class="table-wrap">
-          <table><caption>Retention preview: what would be deleted now</caption>
-            <thead><tr><th scope="col">Station</th><th scope="col">Rule</th><th scope="col">To delete</th><th scope="col">Protected</th><th scope="col">Note</th></tr></thead>
+          <table><caption>Retention preview: local copies eligible for verification</caption>
+            <thead><tr><th scope="col">Station</th><th scope="col">Rule</th><th scope="col">Eligible</th><th scope="col">Protected</th><th scope="col">Note</th></tr></thead>
             <tbody id="retention-rows"></tbody>
           </table>
         </div>
@@ -485,7 +485,7 @@
         <fieldset id="daily-destinations" class="wide"><legend>Private copies</legend></fieldset>
         <div id="daily-after-fields" class="wide grid" hidden>
           <div class="wide"><input id="daily-delete" type="checkbox"><label for="daily-delete">Delete the day files after every selected destination has verified them (recordings are kept)</label></div>
-          <div class="wide"><input id="daily-delete-recordings" type="checkbox"><label for="daily-delete-recordings">Also delete the day's recordings after every selected destination has verified the upload</label><small>For servers without lasting storage. Works only when deleting recordings is allowed in the settings; cannot be undone.</small></div>
+          <div class="wide"><input id="daily-delete-recordings" type="checkbox" aria-describedby="daily-delete-recordings-help"><label for="daily-delete-recordings">Request deletion of source recordings after archive verification</label><small id="daily-delete-recordings-help">Currently disabled for safety: a rendered archive does not verify the original segment bytes. Source recordings are kept even when this option is selected.</small></div>
           <div id="daily-indexes-field" class="wide"><input id="daily-upload-indexes" type="checkbox"><label for="daily-upload-indexes">Also upload the day metadata files (tracks, programmes, CUE sheet) and the station's archive index</label><small>With Archive.org uploading, the index goes into the public item PREFIX-index; on S3 and FTP it is stored under index/.</small></div>
           <div id="daily-password-field" hidden><label for="daily-password">Current password (to enable deletion)</label><input id="daily-password" type="password" autocomplete="current-password" maxlength="1024"></div>
         </div>
@@ -632,7 +632,7 @@
         <summary>Change the caps</summary>
         <form id="usage-form" class="grid">
           <div><label for="usage-storage-cap">Local storage cap</label><input id="usage-storage-cap" data-usage-key="OASA_STORAGE_CAP" spellcheck="false"><small>Empty means no cap.</small></div>
-          <div><label for="usage-storage-action">At the storage cap</label><select id="usage-storage-action" data-usage-key="OASA_STORAGE_CAP_ACTION"><option value="stop">Stop: refuse new recordings and clips</option><option value="delete-oldest">Delete the oldest recordings</option><option value="offload">Move the oldest segments to the offload destination</option></select></div>
+          <div><label for="usage-storage-action">At the storage cap</label><select id="usage-storage-action" data-usage-key="OASA_STORAGE_CAP_ACTION"><option value="stop">Stop: refuse new recordings and clips</option><option value="delete-oldest">Remove oldest verified local copies</option><option value="offload">Move the oldest segments to the offload destination</option></select></div>
           <div><label for="usage-data-in">Monthly incoming data cap</label><input id="usage-data-in" data-usage-key="OASA_DATA_CAP_IN" spellcheck="false"></div>
           <div><label for="usage-data-out">Monthly outgoing data cap</label><input id="usage-data-out" data-usage-key="OASA_DATA_CAP_OUT" spellcheck="false"></div>
           <div><label for="usage-reset-day">Day of the month the data caps reset</label><input id="usage-reset-day" data-usage-key="OASA_DATA_CAP_RESET_DAY" type="number" min="1" max="28" step="1"></div>
@@ -647,7 +647,7 @@
           <div><label for="usage-ftp-upload">FTP: bytes uploaded per month</label><input id="usage-ftp-upload" data-usage-key="OASA_FTP_MAX_UPLOAD_BYTES_PER_MONTH" spellcheck="false"></div>
           <div><label for="usage-station">Station</label><select id="usage-station"></select></div>
           <div><label for="usage-station-cap">Station storage cap</label><input id="usage-station-cap" spellcheck="false"><small>Empty means no cap.</small></div>
-          <div><label for="usage-station-action">Station action at its cap</label><select id="usage-station-action"><option value="">Same as the global action</option><option value="stop">Stop: refuse new recordings and clips</option><option value="delete-oldest">Delete the oldest recordings</option><option value="offload">Move the oldest segments to the offload destination</option></select></div>
+          <div><label for="usage-station-action">Station action at its cap</label><select id="usage-station-action"><option value="">Same as the global action</option><option value="stop">Stop: refuse new recordings and clips</option><option value="delete-oldest">Remove oldest verified local copies</option><option value="offload">Move the oldest segments to the offload destination</option></select></div>
           <div><label for="usage-station-in">Station incoming data cap per month</label><input id="usage-station-in" spellcheck="false"></div>
           <div><label for="usage-password">Current password</label><input id="usage-password" type="password" autocomplete="current-password" maxlength="1024"><small>Needed only to switch on deleting the oldest recordings, or to lower a cap that deletes.</small></div>
           <div class="wide"><button>Save the caps</button></div>

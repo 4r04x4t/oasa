@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/destination"
 )
 
 // retentionBatch bounds how many segment rows one transaction deletes.
@@ -51,6 +52,8 @@ type StationRetention struct {
 	NewestEnd      *time.Time `json:"newest_end,omitempty"`
 	Protected      int        `json:"protected"`
 	ProtectedBytes int64      `json:"protected_bytes"`
+	AwaitingCopy   int        `json:"awaiting_copy"`
+	AwaitingBytes  int64      `json:"awaiting_copy_bytes"`
 	MissingFiles   int        `json:"missing_files"`
 	Skipped        int        `json:"skipped"`
 	candidates     []retentionCandidate
@@ -289,12 +292,72 @@ func (s *Server) planStation(ctx context.Context, now time.Time, station *Statio
 	if err != nil {
 		return err
 	}
-	station.candidates = plan.Candidates
-	station.Candidates, station.CandidateBytes = plan.Count, plan.Bytes
+	eligible, err := s.eligibleOffloads(ctx, station.StationID)
+	if err != nil {
+		return err
+	}
+	for _, c := range plan.Candidates {
+		info, err := os.Stat(c.path)
+		if errors.Is(err, fs.ErrNotExist) {
+			// A remote-only segment already has no local copy to remove.
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			plan.Skipped++
+			continue
+		}
+		if size, ok := eligible[c.id]; !ok || size != info.Size() || size != c.size {
+			station.AwaitingCopy++
+			station.AwaitingBytes += c.size
+			continue
+		}
+		station.candidates = append(station.candidates, c)
+		station.Candidates++
+		station.CandidateBytes += c.size
+		if station.OldestStart == nil || c.start.Before(*station.OldestStart) {
+			start := c.start
+			station.OldestStart = &start
+		}
+		if station.NewestEnd == nil || c.end.After(*station.NewestEnd) {
+			end := c.end
+			station.NewestEnd = &end
+		}
+	}
 	station.Protected, station.ProtectedBytes = plan.Protected, plan.ProtectedBytes
 	station.MissingFiles, station.Skipped = plan.Missing, plan.Skipped
-	station.OldestStart, station.NewestEnd = plan.Oldest, plan.Newest
 	return nil
+}
+
+// eligibleOffloads identifies locally present copies whose stored verification
+// is strong enough for a fresh readback. The readback itself happens before
+// removal; this query alone is not evidence that an object still exists.
+func (s *Server) eligibleOffloads(ctx context.Context, stationID int64) (map[int64]int64, error) {
+	eligible := make(map[int64]int64)
+	if s.Offload == nil || s.Offload.Err != nil {
+		return eligible, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT o.segment_id,o.destination,o.object_key,o.size_bytes
+		FROM go_segment_offloads o JOIN segments g ON g.id=o.segment_id
+		WHERE g.station_id=? AND o.status='verified' AND o.local_state IN ('present','hydrated')
+		AND o.verify_grade IN ('checksum','download') AND o.size_bytes>0
+		AND length(o.sha256)=64 AND o.sha256 NOT GLOB '*[^0-9a-fA-F]*'
+		AND NOT EXISTS (SELECT 1 FROM go_offload_remote_deletions d
+			WHERE d.object_key=o.object_key AND d.state IN ('pending','failed'))`, stationID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, size int64
+		var dest, key string
+		if err := rows.Scan(&id, &dest, &key, &size); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if strings.HasPrefix(key, "segments/") && destination.ValidKey(key) && s.offloadStore(dest) != nil {
+			eligible[id] = size
+		}
+	}
+	return eligible, errors.Join(rows.Err(), rows.Close())
 }
 
 // rangePlan is what a deletion or move would touch.
@@ -430,8 +493,8 @@ func (s *Server) removeTombstone(ctx context.Context, stone tombstone) error {
 		return err
 	}
 	defer tx.Rollback()
-	var stored string
-	err = tx.QueryRowContext(ctx, `SELECT filepath FROM go_retention_deletions WHERE id=? AND file_removed=0`, stone.id).Scan(&stored)
+	var stored, reason string
+	err = tx.QueryRowContext(ctx, `SELECT filepath,reason FROM go_retention_deletions WHERE id=? AND file_removed=0`, stone.id).Scan(&stored, &reason)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -449,6 +512,8 @@ func (s *Server) removeTombstone(ctx context.Context, stone tombstone) error {
 	switch {
 	case live > 0:
 		state = 2
+	case reason == "retention" || reason == "cap" || reason == "daily":
+		return fmt.Errorf("automatic deletion %d has no verified-copy evidence; the file needs manual inspection", stone.id)
 	case !withinRoot(s.Recordings, stone.path):
 		return fmt.Errorf("tombstone %d is outside the recordings directory", stone.id)
 	default:
@@ -552,10 +617,33 @@ func (s *Server) tombstoneRemoteCopies(ctx context.Context, tx *sql.Tx, stationI
 	return nil
 }
 
+func candidateStillMatches(ctx context.Context, q rowQuerier, stationID int64, c retentionCandidate) (bool, error) {
+	var startText, endText string
+	var size int64
+	var salvaged bool
+	err := q.QueryRowContext(ctx, `SELECT g.start_time,COALESCE(g.end_time,''),COALESCE(g.size_bytes,0),
+		v.segment_id IS NOT NULL FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
+		WHERE g.id=? AND g.station_id=? AND g.filepath=? AND g.status IN ('completed','duplicate')`,
+		c.id, stationID, c.stored).Scan(&startText, &endText, &size, &salvaged)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	start, validStart := parseStoredTime(startText)
+	end, validEnd := parseStoredTime(endText)
+	return validStart && validEnd && start.Equal(c.start) && end.Equal(c.end) &&
+		size == c.size && salvaged == c.salvaged, nil
+}
+
 // deleteBatch deletes segment rows and then their files, crash-safely. reason
 // is retention, daily, manual, moved or offload; opID names the operation
 // that asked for it, if any. Segments in use right now are skipped.
 func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []retentionCandidate, reason, opID string) (int, int64, error) {
+	if reason == "retention" || reason == "cap" || reason == "daily" {
+		return 0, 0, errors.New("automatic deletion requires a verified-copy removal path")
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, err
@@ -588,23 +676,11 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 		if protections.protects(c) || s.pinned(c.id) {
 			continue
 		}
-		var startText, endText string
-		var size int64
-		var salvaged bool
-		err := tx.QueryRowContext(ctx, `SELECT g.start_time,COALESCE(g.end_time,''),COALESCE(g.size_bytes,0),
-			v.segment_id IS NOT NULL FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
-			WHERE g.id=? AND g.station_id=? AND g.filepath=? AND g.status IN ('completed','duplicate')`,
-			c.id, stationID, c.stored).Scan(&startText, &endText, &size, &salvaged)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
+		current, err := candidateStillMatches(ctx, tx, stationID, c)
 		if err != nil {
 			return 0, 0, err
 		}
-		start, validStart := parseStoredTime(startText)
-		end, validEnd := parseStoredTime(endText)
-		if !validStart || !validEnd || !start.Equal(c.start) || !end.Equal(c.end) ||
-			size != c.size || salvaged != c.salvaged {
+		if !current {
 			continue
 		}
 		if err := s.tombstoneRemoteCopies(ctx, tx, stationID, []int64{c.id}, reason); err != nil {
@@ -648,8 +724,7 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 }
 
 // RetentionPass applies every enabled station's policy once. Without
-// RetentionDelete it only logs what it would delete. Disk state never widens
-// what is deleted.
+// RetentionDelete it only logs what it would remove locally.
 func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
 	s.retentionMu.Lock()
 	defer s.retentionMu.Unlock()
@@ -675,27 +750,29 @@ func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
 			continue
 		}
 		if !s.RetentionDelete {
-			log.Printf("retention station %d (report only): would delete %d segments, %d bytes, ended before %s",
+			log.Printf("retention station %d (report only): would remove %d local copies, %d bytes, ended before %s",
 				station.StationID, station.Candidates, station.CandidateBytes, station.Cutoff.Format(time.RFC3339))
 			continue
 		}
 		deleted, freed := 0, int64(0)
-		for start := 0; start < len(station.candidates); start += retentionBatch {
-			end := min(start+retentionBatch, len(station.candidates))
-			n, bytes, err := s.deleteBatch(ctx, station.StationID, station.candidates[start:end], "retention", "")
-			deleted, freed = deleted+n, freed+bytes
+		for _, c := range station.candidates {
+			removed, err := s.startLocalRemoval(ctx, c.id, &automaticRemoval{station: station.StationID, candidate: c, reason: "retention"})
 			if err != nil {
 				failures = append(failures, fmt.Errorf("station %d: %w", station.StationID, err))
-				break
+				continue
+			}
+			if removed {
+				deleted++
+				freed += c.size
 			}
 		}
 		pass.Deleted += deleted
 		pass.FreedBytes += freed
 		if deleted > 0 {
 			s.systemAudit(ctx, "retention.delete", "station", strconv.FormatInt(station.StationID, 10),
-				map[string]any{"deleted": deleted, "freed_bytes": freed})
+				map[string]any{"deleted": deleted, "freed_bytes": freed, "local_only": true})
 		}
-		log.Printf("retention station %d: deleted %d segments, %d bytes, ended before %s",
+		log.Printf("retention station %d: removed %d local copies, %d bytes, ended before %s",
 			station.StationID, deleted, freed, station.Cutoff.Format(time.RFC3339))
 	}
 	err = errors.Join(failures...)
@@ -742,9 +819,17 @@ func (s *Server) retentionReport(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The retention preview cannot be prepared")
 		return
 	}
-	var deleted, freed int64
-	if err := s.DB.QueryRowContext(r.Context(), `SELECT count(*),COALESCE(sum(size_bytes),0) FROM go_retention_deletions
-		WHERE file_removed=1 AND reason!='moved'`).Scan(&deleted, &freed); err != nil {
+	var deleted, freed, pending, remotePending int64
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT
+		COALESCE(sum(CASE WHEN file_removed=1 AND reason!='moved' THEN 1 ELSE 0 END),0),
+		COALESCE(sum(CASE WHEN file_removed=1 AND reason!='moved' THEN size_bytes ELSE 0 END),0),
+		COALESCE(sum(CASE WHEN file_removed=0 AND reason IN ('retention','cap','daily') THEN 1 ELSE 0 END),0)
+		FROM go_retention_deletions`).Scan(&deleted, &freed, &pending); err != nil {
+		failure(w, http.StatusInternalServerError, "The retention log cannot be read")
+		return
+	}
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM go_offload_remote_deletions
+		WHERE state='pending' AND reason IN ('retention','cap','daily')`).Scan(&remotePending); err != nil {
 		failure(w, http.StatusInternalServerError, "The retention log cannot be read")
 		return
 	}
@@ -753,15 +838,14 @@ func (s *Server) retentionReport(w http.ResponseWriter, r *http.Request) {
 		plan = []StationRetention{}
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"delete_enabled": s.RetentionDelete, "stations": plan,
-		"last_pass": last, "deleted_files": deleted, "freed_bytes": freed})
+		"last_pass": last, "deleted_files": deleted, "freed_bytes": freed, "unverified_pending": pending,
+		"unverified_remote_pending": remotePending})
 }
 
 var titleLogName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\.txt$`)
 
-// retainTitleLogs applies retention to a station's plain-text title logs
-// (<recordings>/<slug>/metadata/YYYY-MM-DD.txt): days that ended before
-// cutoff are deleted only with OASA_RETENTION_DELETE, and otherwise only
-// reported. The titles in the database are kept.
+// retainTitleLogs reports old title logs; they stay until their own copy
+// verification and crash-safe removal are supported.
 func (s *Server) retainTitleLogs(ctx context.Context, stationID int64, cutoff time.Time) error {
 	var slug string
 	if err := s.DB.QueryRowContext(ctx, `SELECT slug FROM stations WHERE id=?`, stationID).Scan(&slug); err != nil {
@@ -805,17 +889,7 @@ func (s *Server) retainTitleLogs(ctx context.Context, stationID int64, cutoff ti
 	if len(old) == 0 {
 		return nil
 	}
-	if !s.RetentionDelete {
-		log.Printf("retention station %d (report only): would delete %d title log files, ended before %s",
-			stationID, len(old), cutoff.Format(time.RFC3339))
-		return nil
-	}
-	var failures []error
-	for _, name := range old {
-		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			failures = append(failures, err)
-		}
-	}
-	log.Printf("retention station %d: deleted %d title log files, ended before %s", stationID, len(old)-len(failures), cutoff.Format(time.RFC3339))
-	return errors.Join(failures...)
+	log.Printf("retention station %d: kept %d title log files without verified-copy removal, ended before %s",
+		stationID, len(old), cutoff.Format(time.RFC3339))
+	return nil
 }

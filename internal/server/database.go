@@ -164,6 +164,8 @@ var addedColumns = []struct{ table, column, ddl string }{
 	// manual, moved, offload) and the operation that deleted it.
 	{"go_retention_deletions", "reason", "TEXT NOT NULL DEFAULT 'retention'"},
 	{"go_retention_deletions", "op_id", "TEXT NOT NULL DEFAULT ''"},
+	{"go_segment_offloads", "removal_origin", "TEXT NOT NULL DEFAULT ''"},
+	{"go_segment_offloads", "removal_previous", "TEXT NOT NULL DEFAULT ''"},
 	// archive-management: a day title set by an admin; renderDay and the
 	// Archive.org metadata use it instead of the generated title.
 	{"go_daily_archive_days", "title_override", "TEXT NOT NULL DEFAULT ''"},
@@ -567,6 +569,7 @@ CREATE TABLE IF NOT EXISTS go_segment_offloads (
   destination TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL CHECK(status IN ('pending','verified','failed')),
   local_state TEXT NOT NULL DEFAULT 'present' CHECK(local_state IN ('present','removing','removed','hydrated')),
+  removal_origin TEXT NOT NULL DEFAULT '', removal_previous TEXT NOT NULL DEFAULT '',
   verify_grade TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '',
   error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, uploaded_at TEXT NOT NULL DEFAULT '', local_changed_at TEXT NOT NULL DEFAULT '',
   UNIQUE(destination,object_key)

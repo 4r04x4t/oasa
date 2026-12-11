@@ -46,6 +46,29 @@ try {
     await page.getByRole("button", { name: t("Log in"), exact: true }).click();
     await page.getByText("Local test", { exact: true }).first().waitFor();
     if (await page.locator("html").getAttribute("lang") !== language) throw new Error("wrong language");
+    await page.route("**/api/retention", (route) => route.fulfill({ json: {
+      delete_enabled: true, deleted_files: 2, freed_bytes: 20, unverified_pending: 3, unverified_remote_pending: 4,
+      stations: [{ name: "Local test", enabled: true, keep_days: 30, candidates: 0, protected: 0,
+        awaiting_copy: 5, awaiting_copy_bytes: 100, missing_files: 0, skipped: 0 }],
+    } }));
+    await page.locator("#retention-details > summary").click();
+    const mode = page.locator("#retention-mode");
+    await page.waitForFunction((text) => document.querySelector("#retention-mode").textContent.includes(text),
+      t("Retention can remove older local segments hourly only after verifying an offloaded copy. The remote copy and index remain."));
+    const modeText = await mode.textContent();
+    for (const text of [
+      t("Historical whole-file deletions: {files} files, {bytes} freed.").replace("{files}", "2"),
+      t("Warning: {n} older interrupted deletions lack copy evidence. They are preserved for operator inspection; see the retention guide.").replace("{n}", "3"),
+      t("Warning: {n} older automatic remote deletions are held for operator inspection; see the retention guide.").replace("{n}", "4"),
+    ]) {
+      if (!modeText.includes(text.split("{bytes}")[0])) throw new Error(`missing retention warning: ${text}`);
+    }
+    const awaiting = t("{n} segments, {bytes} awaiting verified offload").replace("{n}", "5");
+    if (!(await page.locator("#retention-rows").textContent()).includes(awaiting.split("{bytes}")[0])) throw new Error("missing awaiting-copy count");
+    const dailyHelp = t("Currently disabled for safety: a rendered archive does not verify the original segment bytes. Source recordings are kept even when this option is selected.");
+    if ((await page.locator("#daily-delete-recordings-help").textContent()) !== dailyHelp) throw new Error("incorrect daily source-deletion warning");
+    if ((await page.locator("#usage-storage-action option[value='delete-oldest']").textContent()) !== t("Remove oldest verified local copies")) throw new Error("incorrect storage-cap action");
+    await page.locator("#retention-details > summary").click();
     const protectedPreview = await page.evaluate(() => describePreview({
       candidates: 0, candidate_bytes: 0, protected: 1, protected_by: { published: 1 },
     }, "delete"));

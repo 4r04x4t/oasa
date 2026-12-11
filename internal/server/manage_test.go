@@ -194,13 +194,14 @@ func TestRetentionPassWritesSystemAuditRow(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.s.RetentionDelete = true
 	f.enable(t)
-	f.segment(t, "segment-old.mp3", 40)
+	id, path := f.segment(t, "segment-old.mp3", 40)
+	f.verifiedOffload(t, id, path)
 	f.pass(t)
 	var actor, details string
 	if err := f.s.DB.QueryRow(`SELECT actor_kind,details FROM go_audit_log WHERE action='retention.delete'`).Scan(&actor, &details); err != nil {
 		t.Fatal(err)
 	}
-	if actor != "system" || !strings.Contains(details, `"deleted":1`) {
+	if actor != "system" || !strings.Contains(details, `"deleted":1`) || !strings.Contains(details, `"local_only":true`) {
 		t.Fatalf("audit: %s %s", actor, details)
 	}
 }

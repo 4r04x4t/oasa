@@ -8,7 +8,7 @@ var usageDefinitions = []Definition{
 		Help: "Total size of everything under the data directory, e.g. 50GiB; empty means no cap. Warnings at 80%, then at 95%; at the cap the action below runs. The minimum free space stays a separate guard."},
 	{Key: "OASA_STORAGE_CAP_ACTION", Group: "Data and storage caps", Label: "At the storage cap", Kind: Choice, Default: "stop",
 		Choices: []string{"stop", "delete-oldest", "offload"}, Sensitive: true,
-		Help: "stop: refuse new recordings and clips and stop the recorders over the cap; nothing is deleted. delete-oldest: delete the oldest recordings through retention (needs retention deletion; never deletes what a daily archive rule has not verified at a destination). offload: move the oldest segments to the offload destination, then remove them locally. A station can override it."},
+		Help: "stop: refuse new recordings and clips and stop the recorders over the cap; nothing is deleted. delete-oldest: remove oldest local segments only after offload verification (needs retention deletion); remote copies and indexes remain. Without enough verified copies, new work is refused and storage may fill. offload: move the oldest segments to the offload destination, then remove them locally. A station can override it."},
 	{Key: "OASA_DATA_CAP_IN", Group: "Data and storage caps", Label: "Monthly incoming data cap", Kind: Text,
 		Help: "Bytes received from streams, the stream finder, the Icecast observer, the programme guide and storage destinations per month, e.g. 1TB; empty means no cap."},
 	{Key: "OASA_DATA_CAP_OUT", Group: "Data and storage caps", Label: "Monthly outgoing data cap", Kind: Text,

@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"io/fs"
-	"log"
 	"math"
 	"path/filepath"
 	"regexp"
@@ -257,103 +255,10 @@ func (s *Server) backfillLegacyLayout(ctx context.Context, station int64, day st
 	return true, saveRenderedPart(ctx, s.DB, station, day, "day", partStatus, l, s.clock())
 }
 
-// deleteVerifiedRecordings deletes, for setups without lasting storage, the
-// recordings of a window whose uploads were verified. A segment is deleted
-// only if every instant of it lies inside the windows of verified parts
-// that list it, so recordings indexed after rendering (never uploaded) are
-// kept. Days rendered before parts existed keep the previous rule. It
-// needs OASA_RETENTION_DELETE and uses retention's crash-safe deletion.
+// A verified rendered day is not a byte-identical copy of its source segments.
 func (s *Server) deleteVerifiedRecordings(ctx context.Context, station int64, window timeRange) error {
 	if !s.RetentionDelete {
 		return nil
 	}
-	var windows []struct {
-		window timeRange
-		layout partLayout
-	}
-	legacy := map[string]bool{}
-	for day := utcMidnight(window.start.Add(-24 * time.Hour)); day.Before(window.end.Add(24 * time.Hour)); day = day.AddDate(0, 0, 1) {
-		parts, err := loadParts(ctx, s.DB, station, day.Format(dayLayout))
-		if err != nil {
-			return err
-		}
-		if len(parts) == 0 {
-			legacy[day.Format(dayLayout)] = true
-		}
-		for _, p := range parts {
-			if p.Status == "verified" && len(p.Layout.Spans) > 0 {
-				windows = append(windows, struct {
-					window timeRange
-					layout partLayout
-				}{p.Window, p.Layout})
-			}
-		}
-	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT g.id,g.filepath,g.start_time,COALESCE(g.end_time,''),COALESCE(g.size_bytes,0),
-		v.segment_id IS NOT NULL FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
-		WHERE g.station_id=? AND g.status='completed'`, station)
-	if err != nil {
-		return err
-	}
-	var batch []retentionCandidate
-	for rows.Next() {
-		var c retentionCandidate
-		var startText, endText string
-		if err := rows.Scan(&c.id, &c.stored, &startText, &endText, &c.size, &c.salvaged); err != nil {
-			rows.Close()
-			return err
-		}
-		var okStart, okEnd bool
-		c.start, okStart = parseStoredTime(startText)
-		c.end, okEnd = parseStoredTime(endText)
-		if !okStart || !okEnd || !c.start.Before(window.end) || !c.end.After(window.start) {
-			continue
-		}
-		var covering []timeRange
-		for _, w := range windows {
-			if w.layout.lists(c.id) {
-				covering = append(covering, timeRange{maxTime(w.window.start, c.start), minTime(w.window.end, c.end)})
-			}
-		}
-		covered := len(covering) > 0 && unionLength(covering) >= c.end.Sub(c.start)-50*time.Millisecond
-		if !covered && len(covering) == 0 && legacy[utcMidnight(c.start).Format(dayLayout)] {
-			// A legacy day: the previous rule (inside the window, or begun
-			// on a previous day that was archived too).
-			day := utcMidnight(window.start)
-			previous := ""
-			_ = s.DB.QueryRowContext(ctx, `SELECT status FROM go_daily_archive_days WHERE station_id=? AND day=?`, station,
-				day.AddDate(0, 0, -1).Format(dayLayout)).Scan(&previous)
-			covered = !c.end.After(window.end) && (!c.start.Before(window.start) || previous == "verified" || previous == "empty") &&
-				legacy[window.start.Format(dayLayout)]
-		}
-		if !covered {
-			continue
-		}
-		if c.path, err = archive.SafePath(s.Recordings, c.stored); err != nil {
-			path, ok, offErr := s.offloadRemovedPath(ctx, s.DB, c.id, c.stored)
-			if offErr != nil || !ok || !errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			c.path = path
-		}
-		batch = append(batch, c)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
-	}
-	if len(batch) == 0 {
-		return nil
-	}
-	s.retentionMu.Lock()
-	defer s.retentionMu.Unlock()
-	deleted, freed, err := s.deleteBatch(ctx, station, batch, "daily", "")
-	if err == nil {
-		log.Printf("daily archive: station %d %s – %s verified; %d recordings deleted (%d bytes)", station,
-			window.start.Format(time.RFC3339), window.end.Format(time.RFC3339), deleted, freed)
-	}
-	if deleted > 0 {
-		s.systemAudit(ctx, "daily.delete_recordings", "station", stationIDText(station), map[string]any{"deleted": deleted,
-			"freed_bytes": freed, "start": window.start.Format(time.RFC3339), "end": window.end.Format(time.RFC3339)})
-	}
-	return err
+	return fmt.Errorf("daily source deletion is disabled: a rendered archive does not verify the original segment bytes")
 }

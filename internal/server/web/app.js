@@ -369,9 +369,11 @@ function formatDay(value) {
 async function loadRetention() {
   const data = await request("/api/retention");
   let mode = data.delete_enabled
-    ? t("Deletion enabled: older recordings of stations with the rule turned on are deleted hourly.")
+    ? t("Retention can remove older local segments hourly only after verifying an offloaded copy. The remote copy and index remain.")
     : t("Preview only: the operator has not enabled deletion (OASA_RETENTION_DELETE), so nothing is deleted.");
-  if (data.deleted_files) mode += " " + t("{files} files deleted so far, {bytes} freed.", { files: data.deleted_files, bytes: formatBytes(data.freed_bytes) });
+  if (data.deleted_files) mode += " " + t("Historical whole-file deletions: {files} files, {bytes} freed.", { files: data.deleted_files, bytes: formatBytes(data.freed_bytes) });
+  if (data.unverified_pending) mode += " " + t("Warning: {n} older interrupted deletions lack copy evidence. They are preserved for operator inspection; see the retention guide.", { n: data.unverified_pending });
+  if (data.unverified_remote_pending) mode += " " + t("Warning: {n} older automatic remote deletions are held for operator inspection; see the retention guide.", { n: data.unverified_remote_pending });
   if (data.last_pass && data.last_pass.failed) mode += " " + t("The last pass ended with an error; details are in the server log.");
   $("retention-mode").textContent = mode;
   const rows = $("retention-rows");
@@ -383,7 +385,8 @@ async function loadRetention() {
     cell(row, station.candidates ? t("{n} segments, {bytes} ({from} – {to})", { n: station.candidates, bytes: formatBytes(station.candidate_bytes), from: formatDay(station.oldest_start), to: formatDay(station.newest_end) }) : t("none"));
     cell(row, station.protected ? t("{n} segments, {bytes}", { n: station.protected, bytes: formatBytes(station.protected_bytes) }) : "–");
     const notes = [];
-    if (!station.enabled && station.candidates) notes.push(t("would be deleted if turned on"));
+    if (!station.enabled && station.candidates) notes.push(t("local copies could be removed if turned on"));
+    if (station.awaiting_copy) notes.push(t("{n} segments, {bytes} awaiting verified offload", { n: station.awaiting_copy, bytes: formatBytes(station.awaiting_copy_bytes) }));
     if (station.missing_files) notes.push(t("{n} missing files (not removed from the index)", { n: station.missing_files }));
     if (station.skipped) notes.push(t("{n} skipped", { n: station.skipped }));
     cell(row, notes.join("; ") || "–");
@@ -1431,7 +1434,7 @@ async function loadUploads() {
         detail.textContent = files.map((f) => t("{kind}: {uploaded} uploaded, {waiting} waiting", { kind: t(uploadKindLabels[f.kind] || f.kind), uploaded: f.uploaded, waiting: f.waiting })).join("; ");
         extras.appendChild(detail);
       }
-      cell(row, u.delete_recordings ? t("recordings deleted after verification") : u.delete_day_files ? t("day files deleted after verification") : t("everything kept"));
+      cell(row, u.delete_recordings ? t("source deletion requested but disabled; recordings kept") : u.delete_day_files ? t("day files deleted after verification") : t("everything kept"));
       cell(row, uploadTime(u.last_upload));
       const next = cell(row, uploadTime(u.next_upload));
       if (u.next_reason) next.textContent += ` (${t(u.next_reason === "paused" ? "paused" : u.next_reason === "cap_reached" ? "usage cap reached" : "pacing")})`;
@@ -1943,7 +1946,7 @@ $("station-form").addEventListener("submit", async (event) => {
     if (!validUserAgent(userAgent)) throw new Error(t("The User-Agent may contain only printable ASCII characters, at most 256."));
     const retention = data.has("retention_enabled");
     if (retention && !form.dataset.retentionWas &&
-        !confirm(t("Recordings older than {days} days can be deleted if the operator has enabled deletion. Deletion cannot be undone. Continue?", { days: data.get("retention_days") }))) return;
+        !confirm(t("Local segments older than {days} days can be removed after offload verification if the operator has enabled deletion. The remote copy and index remain. Continue?", { days: data.get("retention_days") }))) return;
     const lat = String(data.get("latitude") || "").trim();
     const lon = String(data.get("longitude") || "").trim();
     if ((lat === "") !== (lon === "")) throw new Error(t("Enter both coordinates or neither."));
@@ -3029,7 +3032,7 @@ function auditActionLabel(action) {
     "day.retitle": t("Day title changed"), "range.delete": t("Recordings deleted"), "range.reassign": t("Recordings moved to another station"),
     "range.offload": t("Recordings moved to other storage"), "station.rename": t("Station renamed"), "station.delete": t("Station deleted"),
     "storage.move": t("Data directory moved"), "storage.delete_old": t("Old data directory deleted"),
-    "retention.delete": t("Deleted by retention"), "daily.delete_recordings": t("Deleted after daily archiving"),
+    "retention.delete": t("Retention removal"), "daily.delete_recordings": t("Deleted after daily archiving"),
     "copy.delete_remote": t("Private copy deleted"), "epg.delete_source": t("Programme source deleted"), "backup.prune": t("Old backups removed")
   })[action] || action;
 }

@@ -662,7 +662,7 @@ func (s *Server) applyCapActions(ctx context.Context, meters []capMeter) error {
 			if err != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", c.ID, err))
 			}
-			if freed > 0 || pending {
+			if freed >= need || pending {
 				continue
 			}
 			// stop, or nothing could be freed: refuse new recordings and
@@ -792,11 +792,8 @@ func (s *Server) capCandidates(ctx context.Context, station int64, verified bool
 	return out, nil
 }
 
-// capDeleteOldest deletes the oldest recordings of station (0: of all
-// stations) through the retention path, with tombstones, until need bytes
-// are freed. It never deletes a segment of a station with a daily archive
-// rule unless its days are verified at their destinations, and deletes
-// nothing when deleting every candidate could not free need bytes.
+// capDeleteOldest removes local copies of the oldest eligible offloaded
+// recordings until need bytes are freed. Their remote index remains intact.
 func (s *Server) capDeleteOldest(ctx context.Context, station, need int64) (int64, error) {
 	s.retentionMu.Lock()
 	defer s.retentionMu.Unlock()
@@ -804,8 +801,22 @@ func (s *Server) capDeleteOldest(ctx context.Context, station, need int64) (int6
 	if err != nil {
 		return 0, err
 	}
+	byStation := make(map[int64]map[int64]int64)
+	var eligible []capCandidate
 	var freeable int64
 	for _, c := range candidates {
+		copies, ok := byStation[c.station]
+		if !ok {
+			copies, err = s.eligibleOffloads(ctx, c.station)
+			if err != nil {
+				return 0, err
+			}
+			byStation[c.station] = copies
+		}
+		if size, ok := copies[c.cand.id]; !ok || size != c.cand.size {
+			continue
+		}
+		eligible = append(eligible, c)
 		freeable += c.cand.size
 	}
 	if freeable < need {
@@ -816,32 +827,26 @@ func (s *Server) capDeleteOldest(ctx context.Context, station, need int64) (int6
 		log.Printf("usage caps: deleting every deletable recording would free %d of the %d bytes needed; nothing is deleted, new recordings are refused", freeable, need)
 		return 0, nil
 	}
-	byStation := map[int64][]retentionCandidate{}
-	var order []int64
-	var planned int64
-	for _, c := range candidates {
-		if planned >= need || len(byStation[c.station]) >= retentionBatch {
-			break
-		}
-		if byStation[c.station] == nil {
-			order = append(order, c.station)
-		}
-		byStation[c.station] = append(byStation[c.station], c.cand)
-		planned += c.cand.size
-	}
 	var freed int64
 	var failures []error
-	for _, id := range order {
-		deleted, bytes, err := s.deleteBatch(ctx, id, byStation[id], "cap", "")
+	for i, c := range eligible {
+		if freed >= need || i >= retentionBatch {
+			break
+		}
+		removed, err := s.startLocalRemoval(ctx, c.cand.id, &automaticRemoval{station: c.station, candidate: c.cand, reason: "cap", capScope: station})
 		if err != nil {
-			failures = append(failures, fmt.Errorf("station %d: %w", id, err))
+			failures = append(failures, fmt.Errorf("station %d: %w", c.station, err))
+			continue
 		}
-		if deleted > 0 {
-			freed += bytes
-			s.Usage.freed(id, bytes)
-			log.Printf("usage caps: station %d: deleted the %d oldest segments, %d bytes", id, deleted, bytes)
-			s.systemAudit(ctx, "usage.delete_oldest", "station", strconv.FormatInt(id, 10), map[string]any{"deleted": deleted, "freed_bytes": bytes})
+		if removed {
+			freed += c.cand.size
+			s.Usage.freed(c.station, c.cand.size)
+			s.systemAudit(ctx, "usage.delete_oldest", "station", strconv.FormatInt(c.station, 10),
+				map[string]any{"deleted": 1, "freed_bytes": c.cand.size, "local_only": true})
 		}
+	}
+	if freed > 0 {
+		log.Printf("usage caps: removed local copies of the oldest offloaded segments, %d bytes", freed)
 	}
 	return freed, errors.Join(failures...)
 }

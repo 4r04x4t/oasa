@@ -19,6 +19,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/destination"
+	"onlineaudiostreamarchiver/internal/usage"
 )
 
 type blockingOffloadStore struct {
@@ -31,6 +32,12 @@ type blockingOffloadDeleteStore struct {
 	destination.Store
 	started chan struct{}
 	resume  chan struct{}
+}
+
+type unavailableOffloadStore struct{ destination.Store }
+
+func (s *unavailableOffloadStore) Get(context.Context, string, io.Writer) (int64, error) {
+	return 0, errors.New("synthetic destination outage")
 }
 
 func (s *blockingOffloadDeleteStore) Delete(ctx context.Context, key string) error {
@@ -287,6 +294,198 @@ func TestOffloadFinishesInterruptedRemoval(t *testing.T) {
 	}
 }
 
+func TestOffloadRemovalColumnsMigrateExistingDatabase(t *testing.T) {
+	f := newRetentionFixture(t)
+	id, path := f.segment(t, "segment-000000001.mp3", 40)
+	if _, err := f.s.DB.Exec(`INSERT INTO go_segment_offloads
+		(segment_id,destination,object_key,size_bytes,sha256,status,verify_grade,created_at)
+		VALUES (?,'s3','segments/test',1000,?,'verified','checksum','x')`, id, strings.Repeat("a", 64)); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`CREATE TABLE old_offloads (
+			segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
+			destination TEXT NOT NULL, object_key TEXT NOT NULL, size_bytes INTEGER NOT NULL, sha256 TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL, local_state TEXT NOT NULL DEFAULT 'present', verify_grade TEXT NOT NULL DEFAULT '',
+			attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL, uploaded_at TEXT NOT NULL DEFAULT '', local_changed_at TEXT NOT NULL DEFAULT '',
+			UNIQUE(destination,object_key))`,
+		`INSERT INTO old_offloads SELECT segment_id,destination,object_key,size_bytes,sha256,status,local_state,verify_grade,
+			attempts,next_attempt_at,error,created_at,uploaded_at,local_changed_at FROM go_segment_offloads`,
+		`DROP TABLE go_segment_offloads`,
+		`ALTER TABLE old_offloads RENAME TO go_segment_offloads`,
+	} {
+		if _, err := f.s.DB.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if err := f.s.DB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		db, err := OpenDatabase(context.Background(), filepath.Dir(f.root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var origin, previous, status, sha string
+		err = db.QueryRow(`SELECT removal_origin,removal_previous,status,sha256 FROM go_segment_offloads WHERE segment_id=?`, id).
+			Scan(&origin, &previous, &status, &sha)
+		if err != nil || origin != "" || previous != "" || status != "verified" || sha != strings.Repeat("a", 64) || !exists(path) {
+			db.Close()
+			t.Fatalf("migration changed existing data: origin=%q previous=%q status=%q err=%v", origin, previous, status, err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOffloadInterruptedAutomaticRemovalPreservesExistingFile(t *testing.T) {
+	for _, origin := range []string{"retention", "cap"} {
+		t.Run(origin, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+			passOffload(t, f.s)
+			if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing',
+				removal_origin=?,removal_previous='present' WHERE segment_id=?`, origin, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.finishOffloadRemovals(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if !exists(path) {
+				t.Fatal("recovery completed an automatic deletion without re-evaluating the policy")
+			}
+			var state, savedOrigin string
+			if err := f.s.DB.QueryRow(`SELECT local_state,removal_origin FROM go_segment_offloads WHERE segment_id=?`, id).Scan(&state, &savedOrigin); err != nil || state != "present" || savedOrigin != "" {
+				t.Fatalf("state=%q origin=%q err=%v", state, savedOrigin, err)
+			}
+		})
+	}
+}
+
+func TestOffloadInterruptedAutomaticRemovalVerifiesMissingLocal(t *testing.T) {
+	f := offloadServer(t, "s3")
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing',
+		removal_origin='retention',removal_previous='present' WHERE segment_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.finishOffloadRemovals(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != "removed" {
+		t.Fatalf("local state %q", local)
+	}
+}
+
+func TestAutomaticRemovalRechecksSelectionDuringReadback(t *testing.T) {
+	for _, changed := range []string{"status", "time", "policy"} {
+		t.Run(changed, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx := context.Background()
+			start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+			id, path := addOffloadSegment(t, f.s, start, []byte("audio"), false)
+			passOffload(t, f.s)
+			*f.now = start.Add(40 * 24 * time.Hour)
+			f.s.RetentionDelete = true
+			if err := setRetentionPolicy(ctx, f.s.DB, 1, true, *f.now); err != nil {
+				t.Fatal(err)
+			}
+			candidate := retentionCandidate{id: id, stored: path, path: path, start: start, end: start.Add(5 * time.Minute), size: 5}
+			automatic := &automaticRemoval{station: 1, candidate: candidate, reason: "retention"}
+			blocked := &blockingOffloadStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
+			f.s.Offload.Store = blocked
+			type outcome struct {
+				removed bool
+				err     error
+			}
+			result := make(chan outcome, 1)
+			go func() {
+				removed, err := f.s.startLocalRemoval(ctx, id, automatic)
+				result <- outcome{removed, err}
+			}()
+			<-blocked.started
+			var err error
+			switch changed {
+			case "status":
+				_, err = f.s.DB.Exec(`UPDATE segments SET status='recording' WHERE id=?`, id)
+			case "time":
+				_, err = f.s.DB.Exec(`UPDATE segments SET end_time=? WHERE id=?`, f.now.Format(time.RFC3339Nano), id)
+			case "policy":
+				err = setRetentionPolicy(ctx, f.s.DB, 1, false, *f.now)
+			}
+			close(blocked.resume)
+			got := <-result
+			if err != nil || got.err != nil || got.removed || !exists(path) {
+				t.Fatalf("mutation=%v removed=%t exists=%t err=%v", err, got.removed, exists(path), got.err)
+			}
+		})
+	}
+}
+
+func TestCapRemovalRechecksPolicyDuringReadback(t *testing.T) {
+	for _, scope := range []string{"global", "station"} {
+		t.Run(scope, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+			id, path := addOffloadSegment(t, f.s, start, []byte("audio"), false)
+			passOffload(t, f.s)
+			f.s.RetentionDelete = true
+			cfg := usage.Config{StorageCap: 1000, StorageAction: usage.ActionDeleteOldest, ResetDay: 1}
+			f.s.Usage = usageMeterAt(f.s.DB, cfg, f.now)
+			var capScope int64
+			if scope == "station" {
+				capScope = 1
+				if _, err := f.s.DB.Exec(`INSERT INTO go_station_options(station_id,storage_cap_bytes,storage_cap_action,updated_at)
+					VALUES(1,1000,'delete-oldest','x') ON CONFLICT(station_id) DO UPDATE
+					SET storage_cap_bytes=1000,storage_cap_action='delete-oldest'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			candidate := retentionCandidate{id: id, stored: path, path: path, start: start, end: start.Add(5 * time.Minute), size: 5}
+			automatic := &automaticRemoval{station: 1, candidate: candidate, reason: "cap", capScope: capScope}
+			blocked := &blockingOffloadStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
+			f.s.Offload.Store = blocked
+			type outcome struct {
+				removed bool
+				err     error
+			}
+			result := make(chan outcome, 1)
+			go func() {
+				removed, err := f.s.startLocalRemoval(ctx, id, automatic)
+				result <- outcome{removed, err}
+			}()
+			select {
+			case <-blocked.started:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			var err error
+			if scope == "global" {
+				_, err = f.s.DB.Exec(`INSERT INTO go_settings(key,value,updated_at)
+					VALUES('OASA_STORAGE_CAP_ACTION','stop','x')
+					ON CONFLICT(key) DO UPDATE SET value='stop'`)
+				cfg.StorageAction = usage.ActionStop
+				f.s.Usage.SetConfig(cfg)
+			} else {
+				_, err = f.s.DB.Exec(`UPDATE go_station_options SET storage_cap_action='stop' WHERE station_id=1`)
+			}
+			close(blocked.resume)
+			got := <-result
+			if err != nil || got.err != nil || got.removed || !exists(path) {
+				t.Fatalf("mutation=%v removed=%t exists=%t err=%v", err, got.removed, exists(path), got.err)
+			}
+		})
+	}
+}
+
 // A removal interrupted before the remote check checks the remote copy at
 // startup: when it vanished meanwhile, the local file is the only copy and
 // stays.
@@ -391,7 +590,7 @@ func TestOffloadRemoteDeletionKeepsReferencedObject(t *testing.T) {
 	}
 	if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
 		(destination,object_key,station_id,reason,state,created_at,updated_at)
-		VALUES ('s3',?,1,'retention','pending','x','x')`, key); err != nil {
+		VALUES ('s3',?,1,'manual','pending','x','x')`, key); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.deleteRemoteTombstones(ctx); err == nil {
@@ -514,7 +713,7 @@ func TestOffloadReindexWaitsForInFlightRemoteDeletion(t *testing.T) {
 	}
 	if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
 		(destination,object_key,station_id,reason,state,created_at,updated_at)
-		VALUES ('s3',?,1,'retention','pending','x','x')`, key); err != nil {
+		VALUES ('s3',?,1,'manual','pending','x','x')`, key); err != nil {
 		t.Fatal(err)
 	}
 	blocked := &blockingOffloadDeleteStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
@@ -775,60 +974,105 @@ func TestOffloadHydratesAndEvicts(t *testing.T) {
 	}
 }
 
-func TestOffloadRetentionTombstones(t *testing.T) {
+func TestOffloadRetentionKeepsRemoteIndex(t *testing.T) {
 	for _, deleteRemote := range []bool{false, true} {
 		f := offloadServer(t, "s3")
-		f.s.Offload.DeleteLocal, f.s.Offload.DeleteRemote = true, deleteRemote
+		f.s.Offload.DeleteRemote = deleteRemote
 		f.s.RetentionDelete = true
 		f.s.DB.Exec(`UPDATE stations SET retention_days=1 WHERE id=1`)
 		f.s.DB.Exec(`INSERT INTO go_retention_policies(station_id,enabled_at) VALUES(1,'x')`)
-		id, _ := addOffloadSegment(t, f.s, f.now.Add(-72*time.Hour), []byte("old audio"), false)
+		id, path := addOffloadSegment(t, f.s, f.now.Add(-72*time.Hour), []byte("old audio"), false)
 		passOffload(t, f.s)
-		_, local, key, _ := offloadRowState(t, f.s.DB, id)
-		if local != "removed" {
-			t.Fatal(local)
-		}
+		_, _, key, _ := offloadRowState(t, f.s.DB, id)
 		pass, err := f.s.RetentionPass(context.Background())
-		if err != nil || pass.Deleted != 1 {
+		if err != nil || pass.Deleted != 1 || exists(path) {
 			t.Fatalf("retention: %+v %v", pass, err)
 		}
-		var state, reason string
-		if err := f.s.DB.QueryRow(`SELECT state,reason FROM go_offload_remote_deletions WHERE object_key=?`, key).Scan(&state, &reason); err != nil {
-			t.Fatal(err)
-		}
-		_, stored := f.s3.Objects()["oasa/"+key]
-		if !deleteRemote {
-			if state != "kept" || reason != "retention" || !stored {
-				t.Fatalf("kept: %s %s %v", state, reason, stored)
-			}
-			continue
-		}
 		passOffload(t, f.s)
-		f.s.DB.QueryRow(`SELECT state FROM go_offload_remote_deletions WHERE object_key=?`, key).Scan(&state)
-		if _, stored := f.s3.Objects()["oasa/"+key]; state != "deleted" || stored {
-			t.Fatalf("deleted: %s %v", state, stored)
+		if _, stored := f.s3.Objects()["oasa/"+key]; !stored ||
+			count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE segment_id=? AND local_state='removed'`, id) != 1 ||
+			count(t, f.s, `SELECT count(*) FROM go_offload_remote_deletions WHERE object_key=?`, key) != 0 {
+			t.Fatalf("retention did not preserve the indexed remote copy (deleteRemote=%t)", deleteRemote)
 		}
 	}
 }
 
-func TestDailyDeletionTombstonesRemoteCopies(t *testing.T) {
+func TestRetentionKeepsLocalWhenOffloadCannotBeVerified(t *testing.T) {
+	for _, failure := range []string{"missing", "corrupt", "unavailable"} {
+		t.Run(failure, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx := context.Background()
+			f.s.RetentionDelete = true
+			if _, err := f.s.DB.Exec(`UPDATE stations SET retention_days=1 WHERE id=1`); err != nil {
+				t.Fatal(err)
+			}
+			if err := setRetentionPolicy(ctx, f.s.DB, 1, true, *f.now); err != nil {
+				t.Fatal(err)
+			}
+			id, path := addOffloadSegment(t, f.s, f.now.Add(-72*time.Hour), []byte("old audio"), false)
+			passOffload(t, f.s)
+			_, _, key, _ := offloadRowState(t, f.s.DB, id)
+			switch failure {
+			case "missing":
+				if err := f.s.Destinations["s3"].Delete(ctx, key); err != nil {
+					t.Fatal(err)
+				}
+			case "corrupt":
+				f.s3.Put("oasa/"+key, []byte("bad audio"), "")
+			case "unavailable":
+				f.s.Offload.Store = &unavailableOffloadStore{Store: f.s.Offload.Store}
+			}
+			pass, err := f.s.RetentionPass(ctx)
+			if (failure == "unavailable") != (err != nil) || pass.Deleted != 0 || !exists(path) {
+				t.Fatalf("pass=%+v exists=%t err=%v", pass, exists(path), err)
+			}
+			if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != "present" {
+				t.Fatalf("local state %q", local)
+			}
+		})
+	}
+}
+
+func TestDailyDeletionCannotTombstoneRemoteCopies(t *testing.T) {
 	f := offloadServer(t, "s3")
 	f.s.RetentionDelete = true
 	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("day audio"), false)
 	passOffload(t, f.s)
 	c := retentionCandidate{id: id, stored: path, path: path, start: time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC),
 		end: time.Date(2026, 3, 1, 10, 5, 0, 0, time.UTC), size: 9}
-	if n, _, err := f.s.deleteBatch(context.Background(), 1, []retentionCandidate{c}, "daily", ""); err != nil || n != 1 {
+	if n, _, err := f.s.deleteBatch(context.Background(), 1, []retentionCandidate{c}, "daily", ""); err == nil || n != 0 {
 		t.Fatalf("%d %v", n, err)
 	}
-	var reason, state string
-	if err := f.s.DB.QueryRow(`SELECT reason,state FROM go_offload_remote_deletions`).Scan(&reason, &state); err != nil || reason != "daily" || state != "kept" {
-		t.Fatalf("%s %s %v", reason, state, err)
+	if !exists(path) || count(t, f.s, `SELECT count(*) FROM go_offload_remote_deletions`) != 0 {
+		t.Fatal("daily deletion removed the local file or queued remote deletion")
 	}
-	var logged string
-	f.s.DB.QueryRow(`SELECT reason FROM go_retention_deletions`).Scan(&logged)
-	if logged != "daily" {
-		t.Fatal(logged)
+}
+
+func TestLegacyAutomaticRemoteDeletionsAreHeld(t *testing.T) {
+	for _, reason := range []string{"retention", "cap", "daily"} {
+		t.Run(reason, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			id, _ := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+			passOffload(t, f.s)
+			_, _, key, _ := offloadRowState(t, f.s.DB, id)
+			if _, err := f.s.DB.Exec(`DELETE FROM segments WHERE id=?`, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
+				(destination,object_key,station_id,reason,state,created_at,updated_at)
+				VALUES ('s3',?,1,?,'pending','x','x')`, key, reason); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.deleteRemoteTombstones(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := f.s3.Objects()["oasa/"+key]; !ok {
+				t.Fatal("legacy automatic remote copy was deleted")
+			}
+			if count(t, f.s, `SELECT count(*) FROM go_offload_remote_deletions WHERE state='pending'`) != 1 {
+				t.Fatal("legacy automatic deletion was not held")
+			}
+		})
 	}
 }
 

@@ -472,7 +472,7 @@ aside, and start once with `OASA_RESTORE_FROM=s3` (or
 | `OASA_OFFLOAD_DELETE_LOCAL` 🔒 | `false` | delete verified local copies |
 | `OASA_OFFLOAD_LOCAL_KEEP` | `1h` | how long after its end a segment stays local, 0s to 720h |
 | `OASA_OFFLOAD_CACHE` | `1GiB` | space for segments downloaded again, at least 64MiB |
-| `OASA_OFFLOAD_DELETE_REMOTE` 🔒 | `false` | delete remote copies when retention or the daily archive deletes recordings |
+| `OASA_OFFLOAD_DELETE_REMOTE` 🔒 | `false` | delete remote copies after manual recording deletion |
 
 Every finalized or salvaged segment is copied right after indexing, outside
 the recorder (a failing destination never affects recording), to
@@ -505,12 +505,13 @@ is never sent to the bucket. Downloaded copies are removed after an hour or
 when they exceed `OASA_OFFLOAD_CACHE`. Playback and exports of old audio
 therefore cost egress and requests at the provider; prefer a provider with
 free egress if you play old audio a lot. An object deleted outside OASA
-makes its segment unplayable until retention removes it.
+makes its remote-only segment unplayable until the object is restored.
 
-Retention and the daily archive's recording deletion also delete
-remote-only segments. Their remote copies are kept and listed as kept,
-unless `OASA_OFFLOAD_DELETE_REMOTE=true`; then they are deleted by the
-offload worker, with retries. Recovery after a crash skips offloaded files.
+Retention and storage-cap removal retain the remote object and its segment
+index even with `OASA_OFFLOAD_DELETE_REMOTE=true`. Daily source deletion is
+disabled. Explicit manual recording deletion can queue remote deletion when
+that setting is true. Legacy pending automatic remote deletions are held for
+operator inspection instead of being retried.
 
 After a restore, and on request (Re-index from the destination, optionally
 from a given day at most 400 days back), OASA lists the destination day by
@@ -2183,18 +2184,18 @@ uploading is an extra, per-station choice.
   (private)"), next to Archive.org or instead of it. A day stays `uploading`
   until Archive.org (if chosen) and every selected destination have verified
   their copies.
-- **Local copies:** recordings are never changed, and deleted by the daily
-  archive only when the rule asks for it (see below); normal retention still
-  applies.
+- **Local copies:** daily source-recording deletion is disabled even if
+  `delete_recordings` is selected: a rendered day does not prove that the
+  original segment bytes survive. Normal verified-offload retention still applies.
   Retention keeps a day's recordings until the day has been rendered. The
   rendered day files stay in `exports/daily/<station>/` and can be downloaded
   from the web interface. "Delete the day files after every selected
-  destination has verified them" and "Also delete the day's recordings…" act
+  destination has verified them" acts
   only after every selected destination (Archive.org and the private copies)
   has verified its copy, and only when every private copy was verified with a
   checksum or by reading it back; a copy checked by size only keeps
-  everything (the day shows "Not deleted: a copy was verified by size only").
-  Turning either option on needs the current password.
+  the day files (the day shows "Not deleted: a copy was verified by size only").
+  Turning either configured deletion option on needs the current password.
 - **States:** `pending`, `rendering`, `local` (rendered, not uploaded),
   `hourly` (hour parts in progress), `uploading`, `updating` (verified, with
   later files in flight), `verified`, `empty`, `failed` and `skipped`. Parts
@@ -2284,14 +2285,10 @@ remaining hours and finishes it.
 "Delete the day files…" removes each hour file once that hour is verified
 on Archive.org and every private copy of it (S3, FTP) is verified by
 checksum or by reading it back; a failed or size-only copy keeps the file
-and the hour's recordings.
-"Also delete the day's recordings…" deletes only segments contained in
-verified uploaded parts: a segment crossing an hour waits until both hours
-are verified, a recovered segment waits for its supplement, and recordings
-indexed after rendering (never uploaded) are kept. Days uploaded before this
-version keep the previous rule. Deletion still needs
-`OASA_RETENTION_DELETE`, and turning either deletion option on, or switching
-to hourly uploads while recordings are deleted, needs the current password.
+and the hour's recordings. Source-recording deletion is disabled regardless
+of archive verification. Turning either configured deletion option on, or
+switching to hourly uploads with source deletion requested, needs the
+current password.
 
 #### Archive.org pacing and duplicates
 
@@ -2352,8 +2349,8 @@ files, clips, segments, revisions and later additions:
   `oasa-coverage` and `oasa-audio-md5`. Before a day's first upload, items of
   the same source are searched (scrape API, then advancedsearch; cached 6 h):
   a day already there completely is skipped and shown as "already on
-  Archive.org" (recordings and day files are deleted after such a skip only
-  when the MD5 matched); a partly present day is still uploaded with the
+  Archive.org" (day files can be deleted after such a skip only when the MD5
+  matched; source deletion is disabled); a partly present day is still uploaded with the
   other items in its description and `oasa-overlaps`, unless "Skip a day when
   Archive.org already holds all but less than 10% of it" (`skip_partial`) is
   on. Clips and segments inside a day this database verified on Archive.org
@@ -2625,7 +2622,7 @@ form.
 the MD5 (single upload) or the multipart ETag computed locally, or the
 `x-amz-meta-oasa-sha256` metadata equals the SHA-256. `download` re-reads the
 copy and compares the SHA-256. `size` (FTP default) compares the size only.
-Local files (moved clips, day files, day recordings) are deleted only when
+Local files (moved clips and day files) are deleted only when
 every required copy is verified as `checksum` or `download`; FTP with `size`
 verification never allows deletion, and a daily rule combining it with a
 deletion option is refused.
@@ -2694,7 +2691,8 @@ The archive object also takes `period` (`day` or `hour`), `update_metadata`,
 are off by default.
 
 `keep_day_files` keeps the day files; otherwise they are deleted after
-verification. Every listed destination must be configured, and with FTP
+verification. `delete_recordings` is retained as configuration but currently
+does not delete source recordings. Every listed destination must be configured, and with FTP
 `size` verification only `"keep_day_files": true` without
 `delete_recordings` is accepted.
 
@@ -2812,7 +2810,7 @@ The title logs of the range's finished days
 `metadata/<slug>/<YYYY>/<day>.txt`, through the destination copy queue. An
 unchanged log is not copied twice; a log that changed (for example after a
 range was deleted or moved) is copied again over the same name. Local title
-logs are never removed by offload; retention handles them. Titles-only
+logs are not automatically removed by offload or retention. Titles-only
 stations with a daily archive rule also send their day's `-titles.txt` and
 metadata files to the rule's destinations.
 
@@ -3131,14 +3129,14 @@ paths. The monitor never stops recording and never deletes anything.
 
 With segment offload and local deletion, the projection uses the net local
 growth (segments whose local copy was removed in the same 24 hours do not
-count), and retention also deletes remote-only segments; see
+count); see
 [Backups and offload](#backups-and-offload).
 
 **Retention.** Automatic deletion is off by default and is enabled in two
 separate steps:
 
-1. Per station, when editing the station, with the "Automatically delete
-   recordings older than the retention period" checkbox. The retention period is the existing
+1. Per station, when editing the station, with the "Automatically remove older
+   local copies" checkbox. The retention period is the existing
    "Retention (days)" field; in old databases it defaults to 30, so on its
    own it never deletes anything.
 2. The operator enables actual deletion with `OASA_RETENTION_DELETE=true`.
@@ -3161,8 +3159,12 @@ like every other password confirmation: five failures in a minute lock the
 check for that user until the minute has passed.
 
 The first run happens 2 minutes after the worker starts, then every hour.
-Only finalized segments whose end is older than the retention period are
-deleted. The following are kept:
+Only finalized local segments whose end is older than the retention period
+and which have a strong verified offload are candidates. Before removal OASA
+hashes the local file and downloads and hashes the remote object again; this
+incurs request and egress charges. The segment index and remote copy remain.
+The preview shows candidates awaiting this check and segments awaiting an
+eligible offload; a candidate can still fail readback. The following are kept:
 
 - segments that have any Archive.org segment upload job;
 - segments with an unfinished or weakly verified private copy or offload;
@@ -3173,24 +3175,33 @@ deleted. The following are kept:
   volume) or is outside the recording directory; the preview flags these
   separately.
 
-Every deletion is first written to the `go_retention_deletions` log, in one
-transaction together with the segment's index row, and only then is the file
-deleted; if the process stops in between, the next run finishes it. Cleanup
-preserves a path reindexed before its check and rejects parent
-symlinks leading outside the recordings directory. Deleting a salvaged
-(`salvaged-*`) segment leaves its interrupted, unindexed original intact and
-records it so recovery does not re-index it. Run directories, the
-`segments.csv` and `run.json` files and the playlist (`metadata_logs`) are
-kept; recovery on restart skips the deleted
-files and does not report them as missing. Already completed clips are
-separate files, so deleting the source segments does not affect them.
+Removal uses the offload engine's durable removal state and rechecks policy,
+copy evidence and active jobs; interrupted removals are recovered safely.
+Title logs, run directories, `segments.csv`, `run.json` and unindexed
+interrupted originals remain. Completed clips are separate files.
 
 Limitations: retention decides only based on indexed rows; it does not delete
-unindexed files or files written elsewhere by the old application. There is
+unindexed files or files written elsewhere by the old application. Without
+an eligible offload it does not free the local copy. Private copies,
+Archive.org uploads and rendered day files do not establish bit-identical
+segment evidence. There is
 no emergency deletion even when storage is low, and the storage estimate does
-not account for space that retention will free later. Deletion cannot be
-undone; restoring from backup is the only way back. A copy uploaded to
+not account for space that retention will free later. The disk can fill and
+recording can stop. A copy uploaded to
 Archive.org stays public regardless of local deletion.
+
+**Upgrade and recovery:** old interrupted automatic `retention`, `cap` or
+`daily` file deletions lack copy evidence and are held, not resumed. Their
+segment rows may already be gone: inspect `go_retention_deletions` rows with
+`file_removed=0`, the files, and backups using a SQLite-aware backup before
+making any manual repair. Pending automatic remote-deletion rows in
+`go_offload_remote_deletions` are also held; inspect their objects and
+dependencies before any manual action. `/api/retention` and the preview
+show their counts; historical whole-file deletion totals do not include new
+local offload removals. Do not downgrade against this database: older versions
+may resume those deletions or permanently delete remote copies. Keep a
+separate tested backup before any migration or rollback. Use a destination
+prefix exclusively for one OASA installation.
 
 Manual deletions from Archive management are made the same way, with the
 reason `manual`, and count in the freed-space total; recordings moved to
@@ -3224,16 +3235,15 @@ programme guide, database and other files. At 100% the action
 - `stop` (default): new recordings and clips are refused and the recorders
   over the cap are stopped cleanly; nothing is deleted. Their recording
   intent stays, so they start again once there is room or the cap is raised.
-- `delete-oldest`: the oldest recordings are deleted through the normal
-  retention path (tombstones in `go_retention_deletions` with the reason
-  `cap`, the audit log, remote offload copies tombstoned) until the use is
-  below 99% of the cap. It needs `OASA_RETENTION_DELETE=true`. Everything
+- `delete-oldest`: oldest eligible local segment copies are removed after
+  offload readback until use is below 99% of the cap. Remote copies and
+  indexes remain. It needs `OASA_RETENTION_DELETE=true`. Everything
   retention keeps is kept, and for a station with a daily archive rule only
   segments of days whose archive is verified at its destinations
-  (`verified`) are deleted. When nothing more may be deleted, or deleting
-  every deletable recording could not bring the use below the cap (because
-  the space is used by exports, day files, the database or protected
-  recordings), nothing is deleted and it behaves like `stop`.
+  (`verified`) are eligible. If the estimated eligible bytes cannot reach
+  the target, nothing is removed and it behaves like `stop`. Verification
+  or policy changes during a pass can instead leave a partial removal; if
+  not enough was freed, it also behaves like `stop`.
 - `offload`: the oldest segments are queued for the offload destination (see
   [Segment offload](#segment-offload)) and their local copies are removed once
   verified there by checksum. Without a configured offload destination it

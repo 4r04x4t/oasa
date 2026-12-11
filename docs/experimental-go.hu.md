@@ -509,7 +509,7 @@ Kézi visszaállítás: állítsa le az OASA-t, tegye félre a `data.db`,
 | `OASA_OFFLOAD_DELETE_LOCAL` 🔒 | `false` | az ellenőrzött helyi példányok törlése |
 | `OASA_OFFLOAD_LOCAL_KEEP` | `1h` | a szegmens vége után ennyi ideig marad helyben, 0s és 720h között |
 | `OASA_OFFLOAD_CACHE` | `1GiB` | hely az újra letöltött szegmenseknek, legalább 64MiB |
-| `OASA_OFFLOAD_DELETE_REMOTE` 🔒 | `false` | távoli példányok törlése, amikor a megőrzés vagy a napi archívum felvételt töröl |
+| `OASA_OFFLOAD_DELETE_REMOTE` 🔒 | `false` | távoli példányok törlése kézi felvételtörlés után |
 
 Minden lezárt vagy mentett szegmens az indexelés után azonnal, a rögzítőtől
 függetlenül (hibás célhely sosem zavarja a felvételt) ide másolódik:
@@ -544,13 +544,13 @@ tárolóhoz. A letöltött példányok egy óra után vagy az `OASA_OFFLOAD_CACH
 túllépésekor törlődnek. A régi hang lejátszása és exportálása ezért
 adatforgalmi és kérésköltséggel jár a szolgáltatónál; sok lejátszáshoz
 ingyenes kimenő forgalmú szolgáltató ajánlott. Az OASA-n kívül törölt
-objektum szegmense lejátszhatatlan, amíg a megőrzés el nem távolítja.
+objektum csak távoli szegmense a visszaállításig lejátszhatatlan.
 
-A megőrzés és a napi archívum felvételtörlése a csak távol tárolt
-szegmenseket is törli. Távoli példányaik megmaradnak és „megtartva”
-állapotúak, hacsak nem `OASA_OFFLOAD_DELETE_REMOTE=true`; ekkor a távoli
-tárolás feldolgozója törli őket, újrapróbálással. Összeomlás utáni
-helyreállításkor a távol tárolt fájlokat kihagyja.
+A megőrzés és tárhelykorlát miatti eltávolítás az
+`OASA_OFFLOAD_DELETE_REMOTE=true` mellett is megtartja a távoli objektumot
+és a szegmens indexét. A napi forrástörlés le van tiltva. Kifejezett kézi
+felvételtörlés e beállítás mellett sorba állíthatja a távoli törlést. A
+korábbi függő automatikus távoli törlések üzemeltetői ellenőrzésre várnak.
 
 Visszaállítás után és kérésre (Újraindexelés a távoli tárhelyről,
 legfeljebb 400 nappal korábbi kezdőnappal) az OASA naponként listázza a
@@ -2308,12 +2308,14 @@ feltöltés állomásonként választható többlet.
   másolása az FTP-kiszolgálóra (privát)”), az Archive.org mellett vagy helyett.
   Egy nap addig `uploading`, amíg az Archive.org (ha be van kapcsolva) és
   minden kiválasztott célhely igazolta a másolatát.
-- **Helyi példányok:** a napi archívum a felvételeket sosem módosítja, és
-  csak akkor törli, ha a szabály ezt kéri (lásd lent); a megőrzési szabályok továbbra is érvényesek. A megőrzés
+- **Helyi példányok:** a napi forrásfelvétel-törlés akkor is le van tiltva,
+  ha a `delete_recordings` be van jelölve: az összeállított nap nem
+  bizonyítja az eredeti szegmensek bájtjainak meglétét. Az ellenőrzött
+  távoli másolaton alapuló megőrzés továbbra is érvényes. A megőrzés
   a nap összeállításáig megtartja a nap felvételeit. Az összeállított napi
   fájlok az `exports/daily/<állomás>/` könyvtárban maradnak és a webes
   felületről letölthetők. „A napi fájlok törlése, miután minden kiválasztott
-  célhely igazolta őket” és „A nap felvételeinek törlése is…” csak azután
+  célhely igazolta őket” csak azután
   működik, hogy minden kiválasztott célhely (Archive.org és a privát
   másolatok) igazolta a másolatát, és csak ha minden privát másolatot
   ellenőrzőösszeggel vagy visszaolvasással igazoltunk; egy csak méret alapján
@@ -2412,15 +2414,10 @@ mellett is. A felvétel nélküli órák hézagként szerepelnek; egy óránkén
 „A napi fájlok törlése…” minden órafájlt akkor töröl, amikor az órát az
 Archive.org-on igazolták, és minden privát másolatát (S3, FTP) ellenőrző
 összeggel vagy visszaolvasással igazolták; sikertelen vagy csak méret
-szerint igazolt másolat esetén a fájl és az óra felvételei megmaradnak. „A
-nap felvételeinek törlése is…” csak az igazoltan feltöltött részekben
-szereplő szegmenseket törli: az órahatáron átnyúló szegmens mindkét óra
-igazolására vár, az előkerült szegmens a saját kiegészítésére, az
-összeállítás után indexelt (fel nem töltött) felvételek pedig megmaradnak.
-Az e verzió előtt feltöltött napokra a korábbi szabály érvényes. A törléshez
-továbbra is `OASA_RETENTION_DELETE` kell, és bármelyik törlési lehetőség
-bekapcsolásához, illetve törlés mellett óránkénti feltöltésre váltáshoz a
-jelenlegi jelszó szükséges.
+szerint igazolt másolat esetén a fájl és az óra felvételei megmaradnak.
+A forrásfelvételek törlése az archívum igazolásától függetlenül le van
+tiltva. Bármelyik törlési lehetőség bekapcsolásához, illetve kért
+forrástörlés mellett óránkénti feltöltésre váltáshoz a jelenlegi jelszó kell.
 
 #### Archive.org ütemezés és ismétlődések
 
@@ -2487,8 +2484,8 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   `oasa-start`, `oasa-end`, `oasa-coverage` és `oasa-audio-md5` mezőket. Egy
   nap első feltöltése előtt az OASA megkeresi az azonos forrású elemeket
   (scrape API, utána advancedsearch; 6 órás gyorsítótár): a teljesen meglévő
-  napot kihagyja, „már az Archive.org-on van” jelzéssel (a felvételek és a
-  napi fájlok ilyenkor csak egyező MD5 esetén törlődnek); a részben meglévő
+  napot kihagyja, „már az Archive.org-on van” jelzéssel (a napi fájlok
+  ilyenkor csak egyező MD5 esetén törlődhetnek; a forrástörlés letiltott); a részben meglévő
   napot a többi elemet a leírásában és az `oasa-overlaps` mezőben felsorolva
   feltölti, kivéve, ha be van kapcsolva „A nap kihagyása, ha az
   Archive.org-on 10%-nál kisebb rész kivételével már megvan” (`skip_partial`).
@@ -2778,8 +2775,8 @@ teszi. A napi szabályok a célhelyeiket a napi archívum űrlapján választjá
 (egyrészes feltöltés) vagy a helyben számolt többrészes ETaggel egyezik,
 vagy az `x-amz-meta-oasa-sha256` metaadat egyezik a SHA-256 értékkel.
 `download`: a másolat visszaolvasása és SHA-256 összevetése. `size` (FTP
-alapértelmezés): csak a méret. Helyi fájl (áthelyezett részlet, napi fájl, a
-nap felvételei) csak akkor törlődik, ha minden szükséges másolat `checksum`
+alapértelmezés): csak a méret. Helyi fájl (áthelyezett részlet, napi fájl)
+csak akkor törlődik, ha minden szükséges másolat `checksum`
 vagy `download` szinten igazolt; a `size` ellenőrzésű FTP sosem enged
 törlést, és az ezt törlési lehetőséggel együtt kérő napi szabályt a mentés
 elutasítja.
@@ -2850,7 +2847,8 @@ Az archive objektum a `period` (`day` vagy `hour`), `update_metadata`,
 mindegyikhez `upload` kell, és alapból ki vannak kapcsolva.
 
 A `keep_day_files` megtartja a napi fájlokat; különben igazolás után
-törlődnek. Minden felsorolt célhelynek beállítva kell lennie, és `size`
+törlődnek. A `delete_recordings` beállítás megmarad, de jelenleg nem törli a
+forrásfelvételeket. Minden felsorolt célhelynek beállítva kell lennie, és `size`
 ellenőrzésű FTP-vel csak a `"keep_day_files": true` beállítás fogadható el
 `delete_recordings` nélkül.
 
@@ -2974,7 +2972,7 @@ Az időszak lezárult napjainak címnaplói
 `metadata/<slug>/<ÉÉÉÉ>/<nap>.txt` néven, a célhelyi másolási soron át. A
 változatlan naplót nem másoljuk kétszer; a megváltozott naplót (például egy
 időszak törlése vagy áthelyezése után) ugyanazon a néven újra átmásoljuk. A
-helyi címnaplókat a kiszervezés sosem törli; ezt a megőrzés kezeli. A napi
+helyi címnaplókat sem a kiszervezés, sem a megőrzés nem törli automatikusan. A napi
 archiválási szabállyal rendelkező, csak címeket gyűjtő állomások a nap
 `-titles.txt` fájlját és metaadatfájljait is elküldik a szabály célhelyeire.
 
@@ -3305,13 +3303,13 @@ A figyelő soha nem állítja le a rögzítést és nem töröl semmit.
 
 Szegmens-tárolással és helyi törléssel az előrejelzés a nettó helyi
 növekedést használja (az ugyanabban a 24 órában helyben törölt szegmensek
-nem számítanak), és a megőrzés a csak távol tárolt szegmenseket is törli;
+nem számítanak);
 lásd [Biztonsági mentés és távoli tárolás](#biztonsági-mentés-és-távoli-tárolás).
 
 **Megőrzés.** Az automatikus törlés alapból ki van kapcsolva, és két
 külön lépéssel kapcsolható be:
 
-1. Az állomás szerkesztésekor a „régebbi felvételek automatikus törlése”
+1. Az állomás szerkesztésekor a „Régebbi helyi példányok automatikus eltávolítása”
    jelölőnégyzettel állomásonként. A megőrzési idő a meglévő „Megőrzés (nap)”
    mező; ez a régi adatbázisokban alapból 30, ezért önmagában soha nem töröl.
 2. Az üzemeltető az `OASA_RETENTION_DELETE=true` beállítással engedélyezi a
@@ -3336,8 +3334,13 @@ megerősítésnél: egy percen belül öt hiba a perc végéig zárolja az
 ellenőrzést az adott felhasználónál.
 
 Az első futás a worker indulása után 2 perccel, utána óránként történik.
-Csak azok a lezárt szegmensek törlődnek, amelyek vége régebbi a megőrzési
-időnél. Megmaradnak:
+Csak a megőrzési időnél régebben befejezett, erősen ellenőrzött távoli
+másolattal rendelkező lezárt helyi szegmensek jelöltek. Eltávolítás előtt az
+OASA újra kiszámítja a helyi SHA-256 értéket, majd letölti és ellenőrzi a
+távoli objektumot is; ez kérés- és adatforgalmi költséggel járhat. A távoli
+példány és a szegmens indexe megmarad. Az előnézet külön jelzi az
+ellenőrizhető és a megfelelő távoli másolatra váró szegmenseket; az
+ellenőrzés még sikertelen lehet. Megmaradnak:
 
 - a szegmensek, amelyekhez bármilyen Archive.org szegmensfeltöltési feladat
   tartozik;
@@ -3349,24 +3352,34 @@ időnél. Megmaradnak:
   miatt), vagy a felvételi könyvtáron kívül van; ezeket az előnézet külön
   jelzi.
 
-Minden törlés előbb bekerül a `go_retention_deletions` naplóba, a szegmens
-indexsorával együtt egy tranzakcióban, és csak utána törlődik a fájl; ha a
-folyamat közben leáll, a következő futás befejezi. A takarítás megtartja az
-ellenőrzés előtt újraindexelt útvonalakat, és elutasítja a felvételi
-könyvtáron kívülre mutató szülő szimbolikus linkeket. Egy mentett
-(`salvaged-*`) szegmens törlésekor a megszakított, nem indexelt eredeti
-megmarad; a napló megakadályozza, hogy a helyreállítás újraindexelje.
-A futáskönyvtárak, a `segments.csv` és `run.json` fájlok és a
-műsorlista (`metadata_logs`) megmaradnak; az újraindításkori helyreállítás a
-törölt fájlokat kihagyja, nem jelzi hiányzóként. A már elkészült részletek
-külön fájlok, ezért a forrásszegmensek törlése nem érinti őket.
+Az eltávolítás a távoli tárolás tartós eltávolítási állapotát használja, és
+újra ellenőrzi a szabályt, a másolatot és az aktív feladatokat; a megszakadt
+eltávolítás biztonságosan helyreáll. A címnaplók, futáskönyvtárak,
+`segments.csv`, `run.json` és a nem indexelt megszakított eredetik
+megmaradnak. A kész részletek külön fájlok.
 
 Korlátok: a megőrzés csak az indexelt sorok alapján dönt; nem indexelt vagy
-a régi alkalmazás által máshová írt fájlokat nem töröl. Kevés tárhely esetén
+a régi alkalmazás által máshová írt fájlokat nem töröl. Megfelelő távoli
+másolat nélkül a helyi példány megmarad; privát másolatok, Archive.org
+feltöltések és összeállított napok nem bizonyítják a szegmens azonosságát.
+Kevés tárhely esetén
 sincs vészhelyzeti törlés, és a tárhelybecslés nem számol a megőrzés által
-később felszabadított hellyel. A törlés nem vonható vissza; a mentésből
-való visszaállítás az egyetlen visszaút. Archive.org-ra feltöltött példány
+később felszabadított hellyel. A lemez megtelhet, a felvétel leállhat.
+Archive.org-ra feltöltött példány
 a helyi törléstől függetlenül nyilvános marad.
+
+**Frissítés és helyreállítás:** a régi megszakadt `retention`, `cap` vagy
+`daily` automatikus fájltörlésekhez nincs másolatbizonyíték, ezért nem
+folytatódnak. A szegmenssor már hiányozhat: kézi javítás előtt SQLite-tudatos
+mentésen vizsgálja meg a `go_retention_deletions` tábla `file_removed=0`
+sorait, a fájlokat és a mentéseket. A függő automatikus távoli törlések a
+`go_offload_remote_deletions` táblában szintén várnak; kézi beavatkozás
+előtt vizsgálja meg az objektumokat és függőségeiket. A `/api/retention`
+és az előnézet mutatja a számukat; a korábbi teljes fájltörlések számai
+nem tartalmazzák az új helyi eltávolításokat. Ne váltson vissza régebbi
+verzióra ezzel az adatbázissal: folytathatja a törléseket, vagy végleg
+törölheti a távoli példányokat. Frissítés és visszaállás előtt külön
+tesztelt mentés szükséges. Egy célhelyprefixet csak egy OASA használjon.
 
 Az Archívumkezelésből indított kézi törlések ugyanígy, `manual` okkal
 történnek, és beleszámítanak a felszabadított helybe; a másik állomáshoz
@@ -3403,17 +3416,17 @@ lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállít�
   elutasítja, a korlát fölötti rögzítők szabályosan leállnak; semmi sem
   törlődik. A rögzítési szándék megmarad, így amint lesz hely, vagy a
   korlátot megemelik, újraindulnak.
-- `delete-oldest`: a legrégebbi felvételek törlése a szokásos megőrzési úton
-  (sírkövek a `go_retention_deletions` táblában `cap` okkal, auditnapló, a
-  távoli tárolásban lévő másolatok sírkövei), amíg a használat a korlát 99%-a
-  alá nem csökken. Az `OASA_RETENTION_DELETE=true` beállítás szükséges hozzá.
+- `delete-oldest`: a legrégebbi megfelelő helyi szegmensek eltávolítása a
+  távoli másolat visszaellenőrzése után, amíg a használat a korlát 99%-a alá
+  nem csökken. A távoli példány és az index megmarad. Az
+  `OASA_RETENTION_DELETE=true` beállítás szükséges hozzá.
   Amit a megőrzés megtart, azt ez is megtartja, és napi archiválási szabállyal
   rendelkező állomásnál csak azoknak a napoknak a szegmensei törlődnek,
-  amelyek archívumát a célhelyeken már ellenőrizték (`verified`). Ha semmi
-  több nem törölhető, vagy az összes törölhető felvétel törlése sem vinné a
-  használatot a korlát alá (mert a helyet exportok, napi fájlok, az
-  adatbázis vagy védett felvételek foglalják), semmi sem törlődik, és
-  `stop`-ként viselkedik.
+  amelyek archívumát a célhelyeken már ellenőrizték (`verified`). Ha a
+  megfelelő példányok becsült mérete nem elég a célhoz, semmit sem távolít
+  el, és `stop`-ként viselkedik. Futás közbeni ellenőrzési hiba vagy
+  szabályváltozás részleges eltávolítást is okozhat; ha ez nem szabadít fel
+  elég helyet, szintén `stop`-ként viselkedik.
 - `offload`: a legrégebbi szegmensek a távoli tárolás célhelyére kerülnek a
   sorba (lásd [Szegmensek távoli tárolása](#szegmensek-távoli-tárolása)), és
   helyi példányuk akkor törlődik, amikor ott ellenőrzőösszeggel igazolták őket.

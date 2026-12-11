@@ -227,10 +227,8 @@ func usageSegment(t *testing.T, f *retentionFixture, name string, start time.Tim
 	return id, path
 }
 
-// delete-oldest frees space through retention's deletion path, with
-// tombstones, but never deletes a day the station's daily archive rule has
-// not verified at its destinations; when not enough can be freed, new
-// recordings and clips are refused.
+// delete-oldest removes verified local offloads, but not a day the daily
+// archive has not verified; when insufficient, new recordings are refused.
 func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 	f := newRetentionFixture(t)
 	ctx := context.Background()
@@ -244,7 +242,8 @@ func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, verified := usageSegment(t, f, "verified.mp3", time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC))
+	verifiedID, verified := usageSegment(t, f, "verified.mp3", time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC))
+	f.verifiedOffload(t, verifiedID, verified)
 	_, unverified := usageSegment(t, f, "unverified.mp3", time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC))
 	_, recent := usageSegment(t, f, "recent.mp3", time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC))
 	now := f.now
@@ -255,8 +254,8 @@ func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 	if exists(verified) || !exists(unverified) || !exists(recent) {
 		t.Fatalf("after the first check: verified %v, unverified %v, recent %v", exists(verified), exists(unverified), exists(recent))
 	}
-	if n := rows(t, f, `SELECT count(*) FROM go_retention_deletions WHERE reason='cap' AND file_removed=1`); n != 1 {
-		t.Fatalf("tombstones: %d", n)
+	if n := rows(t, f, `SELECT count(*) FROM go_segment_offloads WHERE segment_id=? AND local_state='removed'`, verifiedID); n != 1 {
+		t.Fatalf("removed offloads: %d", n)
 	}
 	if f.s.Usage.Blocked("storage", 1) {
 		t.Fatal("blocked although space was freed")
@@ -282,6 +281,31 @@ func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 	}
 	if !exists(unverified) {
 		t.Fatal("deleted without OASA_RETENTION_DELETE")
+	}
+}
+
+func TestStorageCapBlocksWhenVerifiedCopiesCannotFreeEnough(t *testing.T) {
+	f := newRetentionFixture(t)
+	ctx := context.Background()
+	f.s.RetentionDelete = true
+	firstID, first := f.segment(t, "segment-000000001.mp3", 40)
+	secondID, second := f.segment(t, "segment-000000002.mp3", 39)
+	f.verifiedOffload(t, firstID, first)
+	f.verifiedOffload(t, secondID, second)
+	var key string
+	if err := f.s.DB.QueryRow(`SELECT object_key FROM go_segment_offloads WHERE segment_id=?`, secondID).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Offload.Store.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	now := f.now
+	f.s.Usage = usageMeterAt(f.s.DB, usage.Config{StorageCap: 500, StorageAction: usage.ActionDeleteOldest, ResetDay: 1}, &now)
+	if err := f.s.UsagePass(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if exists(first) || !exists(second) || !f.s.Usage.Blocked("storage", 1) {
+		t.Fatalf("first=%t second=%t blocked=%t", exists(first), exists(second), f.s.Usage.Blocked("storage", 1))
 	}
 }
 

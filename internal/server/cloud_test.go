@@ -161,7 +161,7 @@ func TestDailyRulesMigration(t *testing.T) {
 	}
 }
 
-func TestVerifiedDayDeletesItsRecordings(t *testing.T) {
+func TestVerifiedDayKeepsSourceRecordings(t *testing.T) {
 	s, day := dailyFixture(t)
 	ctx := context.Background()
 	s.Archive = &recordingArchive{}
@@ -212,27 +212,18 @@ func TestVerifiedDayDeletesItsRecordings(t *testing.T) {
 	if count != 6 {
 		t.Fatalf("recordings deleted without permission: %d left", count)
 	}
-	// With deletion allowed, the day's own recordings go, crash-safely.
+	// A verified rendered day does not prove that the source bytes survive.
 	s.RetentionDelete = true
-	if err := s.deleteVerifiedRecordings(ctx, 1, timeRange{day, day.AddDate(0, 0, 1)}); err != nil {
-		t.Fatal(err)
+	if err := s.deleteVerifiedRecordings(ctx, 1, timeRange{day, day.AddDate(0, 0, 1)}); err == nil {
+		t.Fatal("source deletion did not report that it is disabled")
 	}
-	var left []string
-	rows, _ := s.DB.Query(`SELECT filename FROM segments`)
-	for rows.Next() {
-		var name string
-		_ = rows.Scan(&name)
-		left = append(left, name)
-	}
-	rows.Close()
-	// segment-000000000 lies entirely under segment-early, so the rendered
-	// day never used it; only segments the upload contains are deleted.
-	if strings.Join(left, ",") != "segment-000000000.mp3,segment-early.mp3" {
-		t.Fatalf("left: %v", left)
+	_ = s.DB.QueryRow(`SELECT count(*) FROM segments`).Scan(&count)
+	if count != 6 {
+		t.Fatalf("source segments lost: %d left", count)
 	}
 	var tombstones int
 	_ = s.DB.QueryRow(`SELECT count(*) FROM go_retention_deletions WHERE file_removed=1`).Scan(&tombstones)
-	if tombstones != 4 {
+	if tombstones != 0 {
 		t.Fatalf("%d deletions recorded", tombstones)
 	}
 	if _, err := os.Stat(early); err != nil {

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/destination"
 )
 
 type retentionFixture struct {
@@ -97,6 +100,37 @@ func (f *retentionFixture) station(t *testing.T) StationRetention {
 	return plan[0]
 }
 
+func (f *retentionFixture) verifiedOffload(t *testing.T, id int64, path string) {
+	t.Helper()
+	if f.s.Offload == nil {
+		fakeDestinations(t, f.s, "download")
+		f.s.Offload = &OffloadConfig{Store: f.s.Destinations["s3"], Destination: "s3"}
+	}
+	md5, sha, size, err := fileDigests(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := fmt.Sprintf("segments/test/%d.mp3", id)
+	if _, err := f.s.Offload.Store.Put(context.Background(), key, path,
+		destination.Fingerprint{Size: size, MD5: md5, SHA256: sha}, noParts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_segment_offloads
+		(segment_id,destination,object_key,size_bytes,sha256,status,verify_grade,created_at)
+		VALUES (?,'s3',?,?,?,'verified','download','x')`, id, key, size, sha); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *retentionFixture) rangeCandidates(t *testing.T) []retentionCandidate {
+	t.Helper()
+	plan, _, err := f.s.rangeCandidates(context.Background(), f.s.DB, 1, f.now.Add(-500*24*time.Hour), f.now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan.Candidates
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
@@ -119,7 +153,7 @@ func TestRetentionLegacyDaysAloneNeverDeletes(t *testing.T) {
 	if !exists(old) || rows(t, f, "SELECT count(*) FROM segments") != 1 {
 		t.Fatal("legacy retention_days deleted a recording without an explicit policy")
 	}
-	if station := f.station(t); station.Enabled || station.Candidates != 1 {
+	if station := f.station(t); station.Enabled || station.Candidates != 0 || station.AwaitingCopy != 1 {
 		t.Fatalf("preview=%+v", station)
 	}
 }
@@ -127,7 +161,8 @@ func TestRetentionLegacyDaysAloneNeverDeletes(t *testing.T) {
 func TestRetentionReportOnlyDeletesNothing(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.enable(t)
-	_, old := f.segment(t, "segment-000000001.mp3", 31)
+	id, old := f.segment(t, "segment-000000001.mp3", 31)
+	f.verifiedOffload(t, id, old)
 	pass := f.pass(t)
 	if pass.Mode != "report" || pass.Deleted != 0 || !exists(old) || rows(t, f, "SELECT count(*) FROM segments") != 1 {
 		t.Fatalf("report-only pass changed data: %+v", pass)
@@ -144,6 +179,7 @@ func TestRetentionDeletesOnlyExpiredSegments(t *testing.T) {
 	f.s.RetentionDelete = true
 	oldID, old := f.segment(t, "segment-000000001.mp3", 31)
 	_, recent := f.segment(t, "segment-000000002.mp3", 29)
+	f.verifiedOffload(t, oldID, old)
 	if _, err := f.s.DB.Exec(`INSERT INTO go_finalized_segments(segment_id,size_bytes,mtime_ns) VALUES (?,1000,1)`, oldID); err != nil {
 		t.Fatal(err)
 	}
@@ -154,14 +190,19 @@ func TestRetentionDeletesOnlyExpiredSegments(t *testing.T) {
 	if exists(old) || !exists(recent) {
 		t.Fatal("wrong file deleted")
 	}
-	if rows(t, f, "SELECT count(*) FROM segments WHERE id=?", oldID) != 0 ||
-		rows(t, f, "SELECT count(*) FROM go_finalized_segments") != 0 ||
-		rows(t, f, "SELECT count(*) FROM go_retention_deletions WHERE filepath=? AND file_removed=1", old) != 1 {
-		t.Fatal("index or audit log not updated")
+	if rows(t, f, "SELECT count(*) FROM segments WHERE id=?", oldID) != 1 ||
+		rows(t, f, "SELECT count(*) FROM go_finalized_segments") != 1 ||
+		rows(t, f, "SELECT count(*) FROM go_segment_offloads WHERE segment_id=? AND local_state='removed'", oldID) != 1 {
+		t.Fatal("remote segment index was not preserved")
 	}
 	if pass := f.pass(t); pass.Deleted != 0 {
 		t.Fatalf("second pass deleted again: %+v", pass)
 	}
+	release, err := f.s.materialize(context.Background(), []archive.Segment{{ID: oldID}})
+	if err != nil || !exists(old) {
+		t.Fatalf("retained remote segment could not be played: %v", err)
+	}
+	release()
 }
 
 func TestRetentionKeepsProtectedSegments(t *testing.T) {
@@ -171,7 +212,8 @@ func TestRetentionKeepsProtectedSegments(t *testing.T) {
 	published, publishedPath := f.segment(t, "segment-000000001.mp3", 40)
 	_, exported := f.segment(t, "segment-000000002.mp3", 39)
 	_, transcribed := f.segment(t, "segment-000000003.mp3", 38)
-	_, finished := f.segment(t, "segment-000000004.mp3", 37)
+	finishedID, finished := f.segment(t, "segment-000000004.mp3", 37)
+	f.verifiedOffload(t, finishedID, finished)
 	if _, err := f.s.DB.Exec(`INSERT INTO go_finalized_segments(segment_id,size_bytes,mtime_ns) VALUES (?,1000,1);
 		INSERT INTO go_archive_segment_jobs(id,segment_id,item_id,filename,title,description,status,created_at,updated_at)
 		VALUES ('a',?,'item','f.mp3','t','d','verified','x','x')`, published, published); err != nil {
@@ -244,8 +286,7 @@ func TestRetentionProtectsUnverifiedPrivateCopies(t *testing.T) {
 				t.Fatalf("status %s: preview=%+v", tc.status, plan)
 			}
 			pass := f.pass(t)
-			if exists(path) != tc.protected || (pass.Deleted == 0) != tc.protected ||
-				(rows(t, f, "SELECT count(*) FROM segments WHERE id=?", id) == 1) != tc.protected {
+			if !exists(path) || pass.Deleted != 0 || rows(t, f, "SELECT count(*) FROM segments WHERE id=?", id) != 1 {
 				t.Fatalf("status %s: pass=%+v file exists=%t", tc.status, pass, exists(path))
 			}
 		})
@@ -299,16 +340,16 @@ func TestRetentionRechecksFailedCopyAfterPreview(t *testing.T) {
 	f.enable(t)
 	f.s.RetentionDelete = true
 	id, path := f.segment(t, "segment-000000001.mp3", 40)
-	plan := f.station(t)
-	if len(plan.candidates) != 1 {
-		t.Fatalf("preview=%+v", plan)
+	candidates := f.rangeCandidates(t)
+	if len(candidates) != 1 {
+		t.Fatalf("candidates=%+v", candidates)
 	}
 	if _, err := f.s.DB.Exec(`INSERT INTO go_destination_uploads
 		(id,destination,source_kind,source_id,station_id,remote_key,path,status,created_at,updated_at)
 		VALUES ('copy','s3','segment',CAST(? AS TEXT),1,'remote',?,'failed','x','x')`, id, path); err != nil {
 		t.Fatal(err)
 	}
-	deleted, _, err := f.s.deleteBatch(context.Background(), 1, plan.candidates, "retention", "")
+	deleted, _, err := f.s.deleteBatch(context.Background(), 1, candidates, "manual", "")
 	if err != nil || deleted != 0 || !exists(path) || rows(t, f, "SELECT count(*) FROM segments WHERE id=?", id) != 1 {
 		t.Fatalf("deleted=%d exists=%t err=%v", deleted, exists(path), err)
 	}
@@ -318,16 +359,16 @@ func TestRetentionRechecksPendingOffloadAfterPreview(t *testing.T) {
 	f := newRetentionFixture(t)
 	f.enable(t)
 	id, path := f.segment(t, "segment-000000001.mp3", 40)
-	plan := f.station(t)
-	if len(plan.candidates) != 1 {
-		t.Fatalf("preview=%+v", plan)
+	candidates := f.rangeCandidates(t)
+	if len(candidates) != 1 {
+		t.Fatalf("candidates=%+v", candidates)
 	}
 	if _, err := f.s.DB.Exec(`INSERT INTO go_segment_offloads
 		(segment_id,destination,object_key,size_bytes,status,created_at)
 		VALUES (?,'s3','segments/test',1000,'pending','x')`, id); err != nil {
 		t.Fatal(err)
 	}
-	deleted, _, err := f.s.deleteBatch(context.Background(), 1, plan.candidates, "retention", "")
+	deleted, _, err := f.s.deleteBatch(context.Background(), 1, candidates, "manual", "")
 	if err != nil || deleted != 0 || !exists(path) {
 		t.Fatalf("deleted=%d exists=%t err=%v", deleted, exists(path), err)
 	}
@@ -340,9 +381,9 @@ func TestRetentionDoesNotTombstoneCopyForStaleCandidate(t *testing.T) {
 			f.enable(t)
 			f.s.Offload = &OffloadConfig{DeleteRemote: true}
 			id, path := f.segment(t, "segment-000000001.mp3", 40)
-			plan := f.station(t)
-			if len(plan.candidates) != 1 {
-				t.Fatalf("preview=%+v", plan)
+			candidates := f.rangeCandidates(t)
+			if len(candidates) != 1 {
+				t.Fatalf("candidates=%+v", candidates)
 			}
 			if _, err := f.s.DB.Exec(`INSERT INTO go_segment_offloads
 				(segment_id,destination,object_key,size_bytes,status,verify_grade,sha256,created_at)
@@ -362,7 +403,7 @@ func TestRetentionDoesNotTombstoneCopyForStaleCandidate(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			deleted, _, err := f.s.deleteBatch(context.Background(), 1, plan.candidates, "retention", "")
+			deleted, _, err := f.s.deleteBatch(context.Background(), 1, candidates, "manual", "")
 			if err != nil || deleted != 0 || !exists(path) {
 				t.Fatalf("deleted=%d exists=%t err=%v", deleted, exists(path), err)
 			}
@@ -379,9 +420,9 @@ func TestRetentionSkipsChangedCandidateMetadata(t *testing.T) {
 			f := newRetentionFixture(t)
 			f.enable(t)
 			id, path := f.segment(t, "segment-000000001.mp3", 40)
-			plan := f.station(t)
-			if len(plan.candidates) != 1 {
-				t.Fatalf("preview=%+v", plan)
+			candidates := f.rangeCandidates(t)
+			if len(candidates) != 1 {
+				t.Fatalf("candidates=%+v", candidates)
 			}
 			var err error
 			switch field {
@@ -399,7 +440,7 @@ func TestRetentionSkipsChangedCandidateMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			deleted, _, err := f.s.deleteBatch(context.Background(), 1, plan.candidates, "retention", "")
+			deleted, _, err := f.s.deleteBatch(context.Background(), 1, candidates, "manual", "")
 			if err != nil || deleted != 0 || !exists(path) || rows(t, f, "SELECT count(*) FROM segments WHERE id=?", id) != 1 {
 				t.Fatalf("deleted=%d exists=%t err=%v", deleted, exists(path), err)
 			}
@@ -483,8 +524,8 @@ func TestRetentionFinishesInterruptedDeletions(t *testing.T) {
 		if err := os.WriteFile(path, []byte("x"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.s.DB.Exec(`INSERT INTO go_retention_deletions(station_id,filepath,start_time,end_time,size_bytes,deleted_at)
-			VALUES (1,?,'a','b',1,'c')`, path); err != nil {
+		if _, err := f.s.DB.Exec(`INSERT INTO go_retention_deletions(station_id,filepath,start_time,end_time,size_bytes,deleted_at,reason)
+			VALUES (1,?,'a','b',1,'c','manual')`, path); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -496,6 +537,29 @@ func TestRetentionFinishesInterruptedDeletions(t *testing.T) {
 	if rows(t, f, "SELECT count(*) FROM go_retention_deletions WHERE file_removed=0") != 0 ||
 		rows(t, f, "SELECT count(*) FROM go_retention_deletions WHERE filepath=? AND file_removed=2", reindexed) != 1 {
 		t.Fatal("tombstones not completed")
+	}
+}
+
+func TestRetentionPreservesLegacyPendingAutomaticDeletions(t *testing.T) {
+	for _, reason := range []string{"retention", "cap", "daily"} {
+		t.Run(reason, func(t *testing.T) {
+			f := newRetentionFixture(t)
+			path := filepath.Join(f.dir, "segment-000000001.mp3")
+			if err := os.WriteFile(path, []byte("only copy"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.DB.Exec(`INSERT INTO go_retention_deletions
+				(station_id,filepath,start_time,end_time,size_bytes,deleted_at,reason)
+				VALUES (1,?,'a','b',9,'c',?)`, path, reason); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.finishTombstones(context.Background()); err == nil {
+				t.Fatal("unproven deletion was not reported")
+			}
+			if !exists(path) || rows(t, f, `SELECT count(*) FROM go_retention_deletions WHERE filepath=? AND file_removed=0`, path) != 1 {
+				t.Fatal("unproven interrupted deletion was not preserved for inspection")
+			}
+		})
 	}
 }
 
@@ -576,12 +640,14 @@ func TestRetentionPreservesInterruptedOriginalOfSalvagedSegment(t *testing.T) {
 	if _, err := f.s.DB.Exec(`INSERT INTO go_salvaged_segments(segment_id,reason,created_at) VALUES (?,'r','x')`, id); err != nil {
 		t.Fatal(err)
 	}
+	f.verifiedOffload(t, id, salvaged)
 	pass := f.pass(t)
 	if exists(salvaged) || !exists(original) || pass.Deleted != 1 || pass.FreedBytes != 1000 {
 		t.Fatalf("salvaged copy or original handled incorrectly: %+v", pass)
 	}
-	if rows(t, f, `SELECT count(*) FROM go_retention_deletions WHERE filepath=? AND file_removed=2`, original) != 1 {
-		t.Fatal("preserved original was not recorded for recovery")
+	if rows(t, f, `SELECT count(*) FROM segments WHERE id=?`, id) != 1 ||
+		rows(t, f, `SELECT count(*) FROM go_segment_offloads WHERE segment_id=? AND local_state='removed'`, id) != 1 {
+		t.Fatal("salvaged offload index was not preserved for recovery")
 	}
 }
 
@@ -612,6 +678,14 @@ func TestRetentionPolicyThroughStationSettings(t *testing.T) {
 		rows(t, f, "SELECT count(*) FROM go_retention_policies p JOIN stations s ON s.id=p.station_id WHERE s.slug='second'") != 1 {
 		t.Fatalf("create=%d %s", w.Code, w.Body)
 	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_retention_deletions
+		(station_id,filepath,start_time,end_time,size_bytes,deleted_at,reason) VALUES
+		(1,'/old','a','b',3,'c','daily'),(1,'/manual','a','b',3,'c','manual');
+		INSERT INTO go_offload_remote_deletions(destination,object_key,station_id,reason,state,created_at,updated_at)
+		VALUES ('s3','segments/old',1,'retention','pending','x','x'),
+		('s3','segments/manual',1,'manual','pending','x','x')`); err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest(http.MethodGet, "http://example.test/api/retention", nil)
 	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "admin"})
 	w := httptest.NewRecorder()
@@ -619,8 +693,11 @@ func TestRetentionPolicyThroughStationSettings(t *testing.T) {
 	var report struct {
 		DeleteEnabled bool               `json:"delete_enabled"`
 		Stations      []StationRetention `json:"stations"`
+		Pending       int                `json:"unverified_pending"`
+		RemotePending int                `json:"unverified_remote_pending"`
 	}
-	if err := json.NewDecoder(w.Body).Decode(&report); err != nil || w.Code != http.StatusOK || report.DeleteEnabled || len(report.Stations) != 2 {
+	if err := json.NewDecoder(w.Body).Decode(&report); err != nil || w.Code != http.StatusOK || report.DeleteEnabled ||
+		len(report.Stations) != 2 || report.Pending != 1 || report.RemotePending != 1 {
 		t.Fatalf("report=%d %+v %v", w.Code, report, err)
 	}
 }
