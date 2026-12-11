@@ -119,6 +119,10 @@ Observed **2026-12-11**, during local reconciliation:
   the remote object to verify its SHA-256 before unlinking, including crash
   recovery. This adds provider egress and does not by itself change the
   separate age-retention or storage-cap deletion policies above.
+- Private-copy deletion serializes last-copy decisions, compares available
+  fingerprints and requires additional confirmation for failed or uncertain
+  remote copies. These checks do not prove that previously verified remote
+  objects still exist; do not treat them as a complete retention policy.
 - FLAC repair inspection has a per-segment timeout. Database restore uses
   no-overwrite publication, refuses ambiguous empty database files, and needs
   hard-link support in the storage directory. A process using neither OASA's
