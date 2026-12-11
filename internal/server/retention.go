@@ -588,12 +588,23 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 		if protections.protects(c) || s.pinned(c.id) {
 			continue
 		}
-		var current int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM segments WHERE id=? AND station_id=? AND filepath=?`,
-			c.id, stationID, c.stored).Scan(&current); err != nil {
+		var startText, endText string
+		var size int64
+		var salvaged bool
+		err := tx.QueryRowContext(ctx, `SELECT g.start_time,COALESCE(g.end_time,''),COALESCE(g.size_bytes,0),
+			v.segment_id IS NOT NULL FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
+			WHERE g.id=? AND g.station_id=? AND g.filepath=? AND g.status IN ('completed','duplicate')`,
+			c.id, stationID, c.stored).Scan(&startText, &endText, &size, &salvaged)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
 			return 0, 0, err
 		}
-		if current == 0 {
+		start, validStart := parseStoredTime(startText)
+		end, validEnd := parseStoredTime(endText)
+		if !validStart || !validEnd || !start.Equal(c.start) || !end.Equal(c.end) ||
+			size != c.size || salvaged != c.salvaged {
 			continue
 		}
 		if err := s.tombstoneRemoteCopies(ctx, tx, stationID, []int64{c.id}, reason); err != nil {

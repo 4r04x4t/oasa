@@ -373,6 +373,40 @@ func TestRetentionDoesNotTombstoneCopyForStaleCandidate(t *testing.T) {
 	}
 }
 
+func TestRetentionSkipsChangedCandidateMetadata(t *testing.T) {
+	for _, field := range []string{"start", "end", "status", "size", "salvaged"} {
+		t.Run(field, func(t *testing.T) {
+			f := newRetentionFixture(t)
+			f.enable(t)
+			id, path := f.segment(t, "segment-000000001.mp3", 40)
+			plan := f.station(t)
+			if len(plan.candidates) != 1 {
+				t.Fatalf("preview=%+v", plan)
+			}
+			var err error
+			switch field {
+			case "start":
+				_, err = f.s.DB.Exec(`UPDATE segments SET start_time=? WHERE id=?`, f.now.Add(-time.Hour).Format(time.RFC3339Nano), id)
+			case "end":
+				_, err = f.s.DB.Exec(`UPDATE segments SET end_time=? WHERE id=?`, f.now.Format(time.RFC3339Nano), id)
+			case "status":
+				_, err = f.s.DB.Exec(`UPDATE segments SET status='recording' WHERE id=?`, id)
+			case "size":
+				_, err = f.s.DB.Exec(`UPDATE segments SET size_bytes=2000 WHERE id=?`, id)
+			case "salvaged":
+				_, err = f.s.DB.Exec(`INSERT INTO go_salvaged_segments(segment_id,reason,created_at) VALUES (?,'test','x')`, id)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			deleted, _, err := f.s.deleteBatch(context.Background(), 1, plan.candidates, "retention", "")
+			if err != nil || deleted != 0 || !exists(path) || rows(t, f, "SELECT count(*) FROM segments WHERE id=?", id) != 1 {
+				t.Fatalf("deleted=%d exists=%t err=%v", deleted, exists(path), err)
+			}
+		})
+	}
+}
+
 func TestStationDeletionDoesNotTombstoneMovedSegment(t *testing.T) {
 	f := newRetentionFixture(t)
 	id, _ := f.segment(t, "segment-000000001.mp3", 40)

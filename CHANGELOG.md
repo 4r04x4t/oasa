@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Segment deletion skips stale candidates whose time range, size, status or
+  salvage state changed after planning.
 - Stale retention and station-deletion candidates no longer schedule remote
   offload copies for deletion after their segment path or station changes.
 - Offload local removal rechecks its copy state, active jobs and playback pins
