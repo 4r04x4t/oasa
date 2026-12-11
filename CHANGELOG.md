@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Remote-copy last-copy checks now compare content fingerprints, reject
+  size-only verification as proof, and recheck local-file evidence before
+  scheduling deletion.
 - Concurrent requests to delete private remote copies now check for another
   copy and schedule deletion in the same transaction, preventing each request
   from counting the other as the last remaining copy.

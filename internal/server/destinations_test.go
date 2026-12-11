@@ -474,8 +474,8 @@ func TestConcurrentRemoteDeletionsProtectLastCopy(t *testing.T) {
 		ids := []string{fmt.Sprintf("du-%d-a", i), fmt.Sprintf("du-%d-b", i)}
 		for j, id := range ids {
 			_, err := f.s.DB.Exec(`INSERT INTO go_destination_uploads
-				(id,destination,source_kind,source_id,station_id,remote_key,path,status,created_at,updated_at)
-				VALUES(?,?,'export',?,1,?,'','verified','x','x')`, id, []string{"s3", "ftp"}[j], source, id)
+				(id,destination,source_kind,source_id,station_id,remote_key,path,status,sha256,size_bytes,verify_grade,created_at,updated_at)
+				VALUES(?,?,'export',?,1,?,'','verified',?,1,'checksum','x','x')`, id, []string{"s3", "ftp"}[j], source, id, strings.Repeat("a", 64))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -513,6 +513,82 @@ func TestConcurrentRemoteDeletionsProtectLastCopy(t *testing.T) {
 		if deleted != 1 || protected != 1 {
 			t.Fatalf("iteration %d: scheduled=%d last-copy conflicts=%d", i, deleted, protected)
 		}
+	}
+}
+
+func TestRemoteDeleteRequiresMatchingCopies(t *testing.T) {
+	for _, changed := range []string{"local", "remote", "weak"} {
+		t.Run(changed, func(t *testing.T) {
+			f := destServer(t)
+			_, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)
+			id := out["id"].(string)
+			if changed != "local" {
+				_, out = f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"ftp"}`)
+			}
+			f.pass(t)
+			if changed != "local" {
+				f.pass(t)
+				if status, _, _, _ := copyState(t, f.s.DB, out["id"].(string)); status != "verified" {
+					t.Fatalf("second copy is %s", status)
+				}
+			}
+			path := filepath.Join(f.s.Exports, "go-clip1.mp3")
+			if changed == "local" {
+				if err := os.WriteFile(path, bytes.Repeat([]byte("x"), len(f.clip)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				query := `UPDATE go_destination_uploads SET sha256=? WHERE id=?`
+				value := strings.Repeat("0", 64)
+				if changed == "weak" {
+					query = `UPDATE go_destination_uploads SET verify_grade=? WHERE id=?`
+					value = "size"
+				}
+				if _, err := f.s.DB.Exec(query, value, out["id"].(string)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deletePath := "/api/destination-uploads/" + id + "/delete-remote"
+			code, response := f.call(t, "admin", http.MethodPost, deletePath, `{"password":"`+adminPassword+`"}`)
+			if code != http.StatusConflict || response["last_copy"] != true {
+				t.Fatalf("changed %s: %d %v", changed, code, response)
+			}
+		})
+	}
+}
+
+func TestRemoteDeleteRejectsStaleLocalEvidence(t *testing.T) {
+	f := destServer(t)
+	ctx := context.Background()
+	_, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)
+	id := out["id"].(string)
+	f.pass(t)
+	c, err := scanCopy(f.s.DB.QueryRow(`SELECT `+copyColumns+` FROM go_destination_uploads WHERE id=?`, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := f.s.fingerprintLocalCopy(ctx, c)
+	if err != nil || evidence == nil {
+		t.Fatalf("local evidence: %v %v", evidence, err)
+	}
+	if err := os.WriteFile(evidence.path, bytes.Repeat([]byte("x"), len(f.clip)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	later := evidence.info.ModTime().Add(time.Second)
+	if err := os.Chtimes(evidence.path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	remains, err := f.s.otherCopyRemains(ctx, tx, c, evidence)
+	if err != nil || remains {
+		t.Fatalf("changed local file counted as matching: remains=%v err=%v", remains, err)
 	}
 }
 

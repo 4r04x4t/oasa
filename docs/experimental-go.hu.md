@@ -2792,9 +2792,11 @@ küldjük újra (a maradék többrészes feltöltést megszakítjuk). Nagy felt�
 megszakítható; a beállítatlan célhely másolata hibaüzenettel várakozik.
 
 **Távoli másolat törlése.** A „Távoli másolat törlése” a jelenlegi jelszót
-kéri. Ha nem maradna helyi fájl, igazolt Archive.org feltöltés vagy másik
-igazolt másolat, az „Ez az utolsó megmaradt másolat; törlés mégis” megerősítés
-is kell. A törlést küldés előtt elmentjük, így összeomlás után is befejeződik;
+kéri. Ha nem maradna egyező helyi fájl, igazolt Archive.org feltöltés vagy
+erősen ellenőrzött privát másolat, az „Ez az utolsó megmaradt másolat;
+törlés mégis” megerősítés is kell. A helyi fájlt ehhez hash-eli; hiányzó
+ujjlenyomat vagy csak méret szerinti ellenőrzés nem bizonyít másik példányt.
+A törlést küldés előtt elmentjük, így összeomlás után is befejeződik;
 a már nem létező másolat töröltnek számít.
 
 **Megőrzés.** A függőben lévő, sikertelen, bizonytalan, törlés alatt álló

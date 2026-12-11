@@ -518,60 +518,152 @@ func scanCopy(row interface{ Scan(...any) error }) (copyRow, error) {
 	return c, err
 }
 
-// otherCopyRemains reports whether something besides copy c still holds
-// the audio: the local file, a verified Archive.org upload or another
-// verified destination copy.
-func (s *Server) otherCopyRemains(ctx context.Context, q rowQuerier, c copyRow) (bool, error) {
-	var n int
-	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_destination_uploads WHERE source_kind=? AND source_id=?
-		AND id!=? AND status='verified'`, c.kind, c.sourceID, c.id).Scan(&n); err != nil || n > 0 {
-		return n > 0, err
-	}
-	var local string
-	var root string
-	var query string
+type localCopyEvidence struct {
+	path string
+	info os.FileInfo
+	sha  string
+	size int64
+}
+
+func (s *Server) localCopyPath(ctx context.Context, q rowQuerier, c copyRow) (string, error) {
+	var root, query string
 	switch c.kind {
 	case "export":
 		if c.local != "kept" {
-			break
+			return "", nil
 		}
 		root, query = s.Exports, `SELECT COALESCE(output_path,'') FROM export_jobs WHERE id=? AND status='completed'`
-		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_jobs WHERE export_id=? AND status='verified'`, c.sourceID).Scan(&n); err != nil || n > 0 {
-			return n > 0, err
-		}
 	case "segment":
 		root, query = s.Recordings, `SELECT filepath FROM segments WHERE id=? AND status='completed'`
-		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_segment_jobs WHERE segment_id=? AND status='verified'`, c.sourceID).Scan(&n); err != nil || n > 0 {
-			return n > 0, err
-		}
 	case "daily":
 		root, query = filepath.Join(s.Exports, "daily"), `SELECT path FROM go_daily_archive_files WHERE id=? AND status!='removed'`
-		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE id=? AND item_id!='' AND status IN ('verified','removed')`,
-			c.sourceID).Scan(&n); err != nil || n > 0 {
+	default:
+		return "", nil
+	}
+	var local string
+	err := q.QueryRowContext(ctx, query, c.sourceID).Scan(&local)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	path, err := archive.SafePath(root, local)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return path, err
+}
+
+func (s *Server) fingerprintLocalCopy(ctx context.Context, c copyRow) (*localCopyEvidence, error) {
+	path, err := s.localCopyPath(ctx, s.DB, c)
+	if err != nil || path == "" {
+		return nil, err
+	}
+	before, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, sha, size, err := fileDigests(ctx, path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	after, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		return nil, nil
+	}
+	return &localCopyEvidence{path: path, info: after, sha: sha, size: size}, nil
+}
+
+// otherCopyRemains reports whether another copy matches c's fingerprint.
+func (s *Server) otherCopyRemains(ctx context.Context, q rowQuerier, c copyRow, local *localCopyEvidence) (bool, error) {
+	if len(c.sha) != 64 || c.size <= 0 {
+		return false, nil
+	}
+	if _, err := hex.DecodeString(c.sha); err != nil {
+		return false, nil
+	}
+	var n int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_destination_uploads WHERE source_kind=? AND source_id=?
+		AND id!=? AND status='verified' AND verify_grade IN ('checksum','download')
+		AND lower(sha256)=lower(?) AND size_bytes=?`, c.kind, c.sourceID, c.id, c.sha, c.size).Scan(&n); err != nil || n > 0 {
+		return n > 0, err
+	}
+	validMD5 := len(c.md5) == 32
+	if validMD5 {
+		_, err := hex.DecodeString(c.md5)
+		validMD5 = err == nil
+	}
+	switch c.kind {
+	case "export":
+		if validMD5 {
+			if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_jobs WHERE export_id=? AND status='verified'
+				AND lower(md5)=lower(?) AND size_bytes=?`, c.sourceID, c.md5, c.size).Scan(&n); err != nil || n > 0 {
+				return n > 0, err
+			}
+		}
+	case "segment":
+		if validMD5 {
+			if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_segment_jobs WHERE segment_id=? AND status='verified'
+				AND lower(md5)=lower(?) AND size_bytes=?`, c.sourceID, c.md5, c.size).Scan(&n); err != nil || n > 0 {
+				return n > 0, err
+			}
+		}
+	case "daily":
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE id=? AND item_id!=''
+			AND status IN ('verified','removed') AND lower(sha256)=lower(?) AND size_bytes=?`,
+			c.sourceID, c.sha, c.size).Scan(&n); err != nil || n > 0 {
 			return n > 0, err
 		}
 	}
-	if query == "" {
+	if local == nil || !strings.EqualFold(local.sha, c.sha) || local.size != c.size {
 		return false, nil
 	}
-	err := q.QueryRowContext(ctx, query, c.sourceID).Scan(&local)
-	if errors.Is(err, sql.ErrNoRows) {
+	path, err := s.localCopyPath(ctx, q, c)
+	if err != nil {
+		return false, err
+	}
+	if path != local.path {
+		return false, nil
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	path, err := archive.SafePath(root, local)
-	if err != nil {
-		return false, nil
-	}
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular(), nil
+	return os.SameFile(local.info, info) && local.info.Size() == info.Size() && local.info.ModTime().Equal(info.ModTime()), nil
 }
 
 // requestRemoteCopyDeletion checks and changes copy state in one write
 // transaction, so concurrent deletions cannot both count the other copy.
 func (s *Server) requestRemoteCopyDeletion(ctx context.Context, id string, confirmed bool, stamp string) (sql.Result, bool, error) {
+	var local *localCopyEvidence
+	if !confirmed {
+		c, err := scanCopy(s.DB.QueryRowContext(ctx, `SELECT `+copyColumns+` FROM go_destination_uploads WHERE id=?`, id))
+		if err != nil {
+			return nil, false, err
+		}
+		if c.status == "verified" {
+			local, err = s.fingerprintLocalCopy(ctx, c)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, false, err
@@ -582,7 +674,7 @@ func (s *Server) requestRemoteCopyDeletion(ctx context.Context, id string, confi
 		return nil, false, err
 	}
 	if c.status == "verified" && !confirmed {
-		remains, err := s.otherCopyRemains(ctx, tx, c)
+		remains, err := s.otherCopyRemains(ctx, tx, c, local)
 		if err != nil {
 			return nil, false, err
 		}
