@@ -466,6 +466,56 @@ func TestRemoteDeleteRequiresPasswordAndLastCopyConfirmation(t *testing.T) {
 	}
 }
 
+func TestConcurrentRemoteDeletionsProtectLastCopy(t *testing.T) {
+	f := destServer(t)
+	ctx := context.Background()
+	for i := 0; i < 10; i++ {
+		source := fmt.Sprintf("missing-export-%d", i)
+		ids := []string{fmt.Sprintf("du-%d-a", i), fmt.Sprintf("du-%d-b", i)}
+		for j, id := range ids {
+			_, err := f.s.DB.Exec(`INSERT INTO go_destination_uploads
+				(id,destination,source_kind,source_id,station_id,remote_key,path,status,created_at,updated_at)
+				VALUES(?,?,'export',?,1,?,'','verified','x','x')`, id, []string{"s3", "ftp"}[j], source, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		type outcome struct {
+			last bool
+			n    int64
+			err  error
+		}
+		start := make(chan struct{})
+		results := make(chan outcome, 2)
+		for _, id := range ids {
+			go func(id string) {
+				<-start
+				result, last, err := f.s.requestRemoteCopyDeletion(ctx, id, false, "x")
+				var n int64
+				if err == nil && !last {
+					n, err = result.RowsAffected()
+				}
+				results <- outcome{last: last, n: n, err: err}
+			}(id)
+		}
+		close(start)
+		var deleted, protected int64
+		for range ids {
+			result := <-results
+			if result.err != nil {
+				t.Fatal(result.err)
+			}
+			deleted += result.n
+			if result.last {
+				protected++
+			}
+		}
+		if deleted != 1 || protected != 1 {
+			t.Fatalf("iteration %d: scheduled=%d last-copy conflicts=%d", i, deleted, protected)
+		}
+	}
+}
+
 func TestPermanentErrorFailsImmediately(t *testing.T) {
 	f := destServer(t)
 	_, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)

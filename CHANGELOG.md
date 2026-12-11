@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Concurrent requests to delete private remote copies now check for another
+  copy and schedule deletion in the same transaction, preventing each request
+  from counting the other as the last remaining copy.
 - Offload local removal checks the local fingerprint and reads back the
   remote object before deleting, including after interrupted removals. Changed
   local audio is kept and reported; this verification incurs remote egress.

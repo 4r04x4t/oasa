@@ -109,9 +109,9 @@ Observed **2026-12-11**, during local reconciliation:
   these behaviors with the requirement for verified eligible copies before
   claiming the retention acceptance target is met; account for copy identity,
   concurrent changes, upgrade compatibility, disk exhaustion and verification
-  grades. In particular, remote-copy deletion currently checks for another
-  copy before separately changing its status; a retention eligibility check
-  must coordinate with that transition, not merely read a verified row.
+  grades. Remote-copy deletion now checks for another copy and changes its
+  state in one SQLite write transaction; retention eligibility must coordinate
+  with that transition, not merely read a verified row.
 - Offload local removal checks the current local fingerprint and downloads
   the remote object to verify its SHA-256 before unlinking, including crash
   recovery. This adds provider egress and does not by itself change the

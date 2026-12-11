@@ -521,9 +521,9 @@ func scanCopy(row interface{ Scan(...any) error }) (copyRow, error) {
 // otherCopyRemains reports whether something besides copy c still holds
 // the audio: the local file, a verified Archive.org upload or another
 // verified destination copy.
-func (s *Server) otherCopyRemains(ctx context.Context, c copyRow) (bool, error) {
+func (s *Server) otherCopyRemains(ctx context.Context, q rowQuerier, c copyRow) (bool, error) {
 	var n int
-	if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_destination_uploads WHERE source_kind=? AND source_id=?
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_destination_uploads WHERE source_kind=? AND source_id=?
 		AND id!=? AND status='verified'`, c.kind, c.sourceID, c.id).Scan(&n); err != nil || n > 0 {
 		return n > 0, err
 	}
@@ -536,17 +536,17 @@ func (s *Server) otherCopyRemains(ctx context.Context, c copyRow) (bool, error) 
 			break
 		}
 		root, query = s.Exports, `SELECT COALESCE(output_path,'') FROM export_jobs WHERE id=? AND status='completed'`
-		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_jobs WHERE export_id=? AND status='verified'`, c.sourceID).Scan(&n); err != nil || n > 0 {
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_jobs WHERE export_id=? AND status='verified'`, c.sourceID).Scan(&n); err != nil || n > 0 {
 			return n > 0, err
 		}
 	case "segment":
 		root, query = s.Recordings, `SELECT filepath FROM segments WHERE id=? AND status='completed'`
-		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_segment_jobs WHERE segment_id=? AND status='verified'`, c.sourceID).Scan(&n); err != nil || n > 0 {
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_segment_jobs WHERE segment_id=? AND status='verified'`, c.sourceID).Scan(&n); err != nil || n > 0 {
 			return n > 0, err
 		}
 	case "daily":
 		root, query = filepath.Join(s.Exports, "daily"), `SELECT path FROM go_daily_archive_files WHERE id=? AND status!='removed'`
-		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE id=? AND item_id!='' AND status IN ('verified','removed')`,
+		if err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE id=? AND item_id!='' AND status IN ('verified','removed')`,
 			c.sourceID).Scan(&n); err != nil || n > 0 {
 			return n > 0, err
 		}
@@ -554,7 +554,7 @@ func (s *Server) otherCopyRemains(ctx context.Context, c copyRow) (bool, error) 
 	if query == "" {
 		return false, nil
 	}
-	err := s.DB.QueryRowContext(ctx, query, c.sourceID).Scan(&local)
+	err := q.QueryRowContext(ctx, query, c.sourceID).Scan(&local)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -567,6 +567,38 @@ func (s *Server) otherCopyRemains(ctx context.Context, c copyRow) (bool, error) 
 	}
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular(), nil
+}
+
+// requestRemoteCopyDeletion checks and changes copy state in one write
+// transaction, so concurrent deletions cannot both count the other copy.
+func (s *Server) requestRemoteCopyDeletion(ctx context.Context, id string, confirmed bool, stamp string) (sql.Result, bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	c, err := scanCopy(tx.QueryRowContext(ctx, `SELECT `+copyColumns+` FROM go_destination_uploads WHERE id=?`, id))
+	if err != nil {
+		return nil, false, err
+	}
+	if c.status == "verified" && !confirmed {
+		remains, err := s.otherCopyRemains(ctx, tx, c)
+		if err != nil {
+			return nil, false, err
+		}
+		if !remains {
+			return nil, true, nil
+		}
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE go_destination_uploads SET status='deleting',error='',next_attempt_at='',updated_at=?
+		WHERE id=? AND status IN ('verified','failed','uncertain') AND local_state IN ('kept','removed')`, stamp, id)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return result, false, nil
 }
 
 func (s *Server) destinationUploadAction(w http.ResponseWriter, r *http.Request, user User) {
@@ -664,19 +696,11 @@ func (s *Server) destinationUploadAction(w http.ResponseWriter, r *http.Request,
 			confirmFailure(w, err)
 			return
 		}
-		if c.status == "verified" && !request.LastCopyConfirmed {
-			remains, err := s.otherCopyRemains(ctx, c)
-			if err != nil {
-				failure(w, http.StatusInternalServerError, "The copy cannot be read")
-				return
-			}
-			if !remains {
-				jsonResponse(w, http.StatusConflict, map[string]any{"detail": lastCopyDetail, "last_copy": true})
-				return
-			}
+		result, lastCopy, err := s.requestRemoteCopyDeletion(ctx, c.id, request.LastCopyConfirmed, stamp)
+		if lastCopy {
+			jsonResponse(w, http.StatusConflict, map[string]any{"detail": lastCopyDetail, "last_copy": true})
+			return
 		}
-		result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='deleting',error='',next_attempt_at='',updated_at=?
-			WHERE id=? AND status IN ('verified','failed','uncertain') AND local_state IN ('kept','removed')`, stamp, c.id)
 		if err == nil {
 			log.Printf("destination copy %s (%s): remote deletion requested by user %d", c.id, c.dest, user.ID)
 			kind, actor := actorOf(user)
