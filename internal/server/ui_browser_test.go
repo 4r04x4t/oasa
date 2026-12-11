@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -13,13 +14,20 @@ import (
 
 func TestBrowserArchivePlaybackAndSharing(t *testing.T) {
 	if os.Getenv("OASA_BROWSER_TEST") != "1" {
-		t.Skip("set OASA_BROWSER_TEST=1 to run the optional Brave/Playwright check")
+		t.Skip("set OASA_BROWSER_TEST=1 to run the browser smoke check")
 	}
 	for _, binary := range []string{"node", "ffmpeg", "ffprobe"} {
 		if _, err := exec.LookPath(binary); err != nil {
 			t.Fatalf("%s is required: %v", binary, err)
 		}
 	}
+	for _, language := range []string{"en", "hu"} {
+		t.Run(language, func(t *testing.T) { browserArchivePlaybackAndSharing(t, language) })
+	}
+}
+
+func browserArchivePlaybackAndSharing(t *testing.T, language string) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	dir := t.TempDir()
@@ -32,7 +40,8 @@ func TestBrowserArchivePlaybackAndSharing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := Bootstrap(ctx, db, "TEST-IDENTITY-01", "test-passphrase-long"); err != nil {
+	password := rand.Text()
+	if err := Bootstrap(ctx, db, "TEST-IDENTITY-01", password); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,auto_start,created_at)
@@ -71,6 +80,16 @@ func TestBrowserArchivePlaybackAndSharing(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := New(db, recordings, exports, false)
+	app.Settings = &SettingsHooks{
+		Env: func(string) string { return "" },
+		Validate: func(get func(string) string) error {
+			value, err := strconv.Atoi(get("OASA_MAX_RECORDERS"))
+			if err != nil || value < 0 {
+				return fmt.Errorf("invalid recorder limit")
+			}
+			return nil
+		},
+	}
 	queueDone := make(chan error, 1)
 	go func() { queueDone <- app.RunExports(ctx) }()
 	defer func() {
@@ -81,8 +100,8 @@ func TestBrowserArchivePlaybackAndSharing(t *testing.T) {
 	}()
 	web := httptest.NewServer(app)
 	defer web.Close()
-	cmd := exec.Command("node", "testdata/ui.js", web.URL)
-	cmd.Env = append(os.Environ(), "TZ=UTC")
+	cmd := exec.CommandContext(ctx, "node", "testdata/ui.js", web.URL, language)
+	cmd.Env = append(os.Environ(), "TZ=UTC", "OASA_BROWSER_PASSWORD="+password)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("browser test: %v\n%s", err, output)
 	}

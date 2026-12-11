@@ -97,6 +97,72 @@ Az állomások beállításai szerkeszthetők, az állandó azonosítójuk nem; 
 futó felvétel a következő indításakor veszi át a módosításokat.
 Ne használjon élő adattárat próbához.
 
+### Fejlesztői ellenőrzés
+
+A [Go gate](../.github/workflows/gate.yml) pull requesteknél és a `main`
+ágra küldött pushoknál fut Ubuntu 24.04-en, stabil Go-val, CGO-val,
+C fordítóval, FFmpeg/ffprobe-bal és Node.js-szel. A Go-modulok és a fordítás
+eredményei a `go.sum` alapján gyorsítótárazódnak. Az azonos ref korábbi
+futását az új megszakítja. Tesztparancsonként 45 perc, a teljes feladatra
+180 perc az időkorlát.
+
+Ugyanez helyben, a tároló gyökeréből, a fenti eszközök telepítése után:
+
+```sh
+set -eu
+export CGO_ENABLED=1
+export TMPDIR="$PWD/.tmp"
+mkdir -p "$TMPDIR"
+files=$(gofmt -l ./cmd ./internal)
+if [ -n "$files" ]; then
+  printf '%s\n' "$files"
+  exit 1
+fi
+go build ./...
+go vet ./...
+go test -timeout 45m ./...
+go test -timeout 45m -tags sqlite_fts5 ./internal/server/...
+go build -tags sqlite_fts5 ./...
+for f in internal/server/web/*.js; do
+  node --check "$f"
+done
+go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./internal/telegram/...
+```
+
+A tesztek ideiglenes adattárakat és helyi mintákat használnak, nem élő
+archívumot. Az `OASA_TEST_S3_ENDPOINT`, `OASA_TEST_FTP_URL` és
+`OASA_UPDATE_GOLDEN` maradjon beállítatlan: a valódi szolgáltatások tesztjei
+és a referenciafájlok frissítése nem része a CI-nak. Hitelesítő adatok és
+felhős szolgáltatások nem szükségesek. A tesztkimenet nincs szűrve, így a
+hibakód és a hiba részletei megmaradnak. A `.tmp` eldobható helyi
+tesztfájlokat tárol.
+
+Külön, 10 perces böngészős smoke job fut Node.js 22-vel, Playwright
+1.65.2-vel és a hozzá tartozó Chromiummal, kifejezetten telepített
+rendszerfüggőségekkel. Csak a `TestBrowserArchivePlaybackAndSharing`
+tesztet futtatja, `OASA_BROWSER_TEST=1` mellett, 5 perces tesztidőkorláttal,
+nem ismétli meg a teljes tesztkészletet. Az angol és magyar ellenőrzések
+egymás után, egy jobban futnak: be- és kijelentkezés, beállítások megőrzése,
+állomásszerkesztés, archív idővonal, szegmenseken átívelő lejátszás,
+számhatárok, részletkészítés és megosztás, letöltés és időzónák.
+Az alkalmazás csak loopback címen figyel, szintetikus hangot és ideiglenes
+adatbázist használ véletlen jelszóval; a böngésző nem kérhet le külső címet.
+Böngészőprofil, felvétel és hitelesítő adat nem kerül a feltöltött
+eredmények közé.
+
+Helyben telepítse globálisan a Playwright 1.65.2-t, és használja a
+`/usr/bin/brave` böngészőt, vagy a `PLAYWRIGHT_EXECUTABLE_PATH` változóban
+adjon meg egy kifejezetten telepített, kompatibilis Chromiumot:
+
+```sh
+OASA_BROWSER_TEST=1 go test -count=1 -timeout 5m \
+  -run '^TestBrowserArchivePlaybackAndSharing$' -v ./internal/server/...
+```
+
+A Chromium ideiglenes socketútvonalának rövidnek kell lennie; hosszú
+munkakönyvtárnál a `TMPDIR` mutasson a `.tmp` könyvtár rövid szimbolikus
+hivatkozására.
+
 ### Nyelv
 
 A webes felület, a Telegram-bot és az üzemeltetői riasztások alapértelmezett
@@ -1316,10 +1382,12 @@ tartalmazza.
 
 **FLAC szegmensek.** Az FFmpeg nem ír megbízható hosszt a FLAC szegmensekbe
 (semmit, illetve az utolsó szegmensnél a teljes futás hosszát), ezért az
-indexelő a FLAC (és az ADTS AAC) szegmensek hosszát a hangcsomagok hosszának
-összegeként méri. Ezeknél a formátumoknál a mért hossz elsőbbséget élvez a
-szegmenslistával szemben: a fesztávjánál kevesebb hangot tartalmazó fájl nem
-nyúlik rá a teljes fesztávra, a futás első szegmensét pedig – amelyet az
+indexelő a FLAC szegmensek hosszát a dekódolt minták számából, az ADTS AAC
+hosszát a hangcsomagok hosszából méri. Így a régebbi ffprobe hiányzó vagy
+pontatlan FLAC-csomagidőzítése is kezelhető. Ezeknél a formátumoknál a mért
+hossz elsőbbséget élvez a szegmenslistával szemben: a fesztávjánál kevesebb
+hangot tartalmazó fájl nem nyúlik rá a teljes fesztávra, a futás első
+szegmensét pedig – amelyet az
 FFmpeg akkor is 0-tól listáz, ha az első csomagja később kezdődik (láncolt
 Ogg-folyam közepére csatlakozva) – a fesztávja végéhez igazítja.
 
@@ -1341,7 +1409,7 @@ számolódnak. Ha az újraírás nem sikerül, az eredeti marad, és a korábbi 
 indexelődik, naplósorral. Az index által már ismert fájl sosem íródik újra,
 így a feltöltött és ellenőrzött fájlok ellenőrzőösszege változatlan; az e
 verzió előtt rögzített szegmensek megtartják az FFmpeg fejléceit (hosszukat
-továbbra is a csomagokból méri).
+továbbra is a dekódolt mintákból méri).
 
 **A FLAC forrásokat veszteségmentesen újrakódolja, nem másolja.** A FLAC
 rádiók láncolt Ogg FLAC-ként sugároznak: minden számváltáskor új lánc indul,

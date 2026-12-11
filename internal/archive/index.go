@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -150,8 +151,8 @@ func MeasureDuration(ctx context.Context, ffprobe, path string) (time.Duration, 
 	return time.Duration(seconds * float64(time.Second)), nil
 }
 
-// measureDuration probes a file's length. measured is true when the packets
-// were counted, which is exact, rather than a header or bit-rate estimate.
+// measureDuration probes a file's length. measured is true when audio was
+// counted, rather than estimated from a header or bit rate.
 func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64, measured bool, err error) {
 	name := filepath.Base(path)
 	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).CombinedOutput()
@@ -165,7 +166,7 @@ func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64
 		// started (the recorder now rewrites its segments as standalone files,
 		// but older recordings keep these headers); raw ADTS AAC (including
 		// HE-AAC) has no length at all and ffprobe only estimates it from the
-		// bit rate. Measure the packets.
+		// bit rate. Measure the audio.
 		seconds, err = packetDuration(ctx, ffprobe, path)
 		if err != nil && !errors.Is(err, ErrUnreadableMedia) {
 			return 0, false, err
@@ -178,12 +179,12 @@ func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64
 	return seconds, measured, nil
 }
 
-// packetDuration is the audio a file holds: the sum of its packets'
-// durations. It reads packet headers only, not the decoded audio. Packet
-// timestamps are not used: FLAC frames copied from a chained Ogg stream keep
-// each chain's own frame numbers, so timestamps restart at every chain
-// boundary while the durations stay exact.
+// packetDuration measures audio without relying on timestamps, which may
+// restart at chain boundaries in FLAC copied from an Ogg stream.
 func packetDuration(ctx context.Context, ffprobe, path string) (float64, error) {
+	if strings.EqualFold(filepath.Ext(path), ".flac") {
+		return flacDuration(ctx, ffprobe, path)
+	}
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "a:0",
 		"-show_entries", "packet=duration_time", "-of", "csv=p=0", path)
@@ -206,6 +207,56 @@ func packetDuration(ctx context.Context, ffprobe, path string) (float64, error) 
 		return 0, fmt.Errorf("%w: no audio packets", ErrUnreadableMedia)
 	}
 	return total, nil
+}
+
+// Older ffprobe versions can report missing or incorrect FLAC packet
+// durations. Decoded frame sample counts remain valid across timestamp resets.
+func flacDuration(ctx context.Context, ffprobe, path string) (float64, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-err_detect", "explode", "-select_streams", "a:0",
+		"-show_entries", "frame=nb_samples:stream=sample_rate", "-of", "json", path)
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		return 0, probeFailure(ctx, path, err, stderr.Bytes())
+	}
+	if stderr.Len() > 0 {
+		text := strings.TrimSpace(stderr.String())
+		if len(text) > 300 {
+			text = text[:300]
+		}
+		return 0, fmt.Errorf("ffprobe %s reported decoding errors: %s", filepath.Base(path), text)
+	}
+	return flacSampleDuration(output)
+}
+
+func flacSampleDuration(output []byte) (float64, error) {
+	var probe struct {
+		Frames []struct {
+			Samples int64 `json:"nb_samples"`
+		} `json:"frames"`
+		Streams []struct {
+			SampleRate string `json:"sample_rate"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(output, &probe); err != nil {
+		return 0, fmt.Errorf("%w: unreadable FLAC frame data: %v", ErrUnreadableMedia, err)
+	}
+	if len(probe.Streams) != 1 || len(probe.Frames) == 0 {
+		return 0, fmt.Errorf("%w: missing FLAC audio frames or stream", ErrUnreadableMedia)
+	}
+	rate, err := strconv.ParseInt(probe.Streams[0].SampleRate, 10, 32)
+	if err != nil || rate <= 0 {
+		return 0, fmt.Errorf("%w: invalid FLAC sample rate %q", ErrUnreadableMedia, probe.Streams[0].SampleRate)
+	}
+	var samples int64
+	for _, frame := range probe.Frames {
+		if frame.Samples <= 0 || frame.Samples > 65535 || samples > math.MaxInt64-frame.Samples {
+			return 0, fmt.Errorf("%w: invalid FLAC frame sample count %d", ErrUnreadableMedia, frame.Samples)
+		}
+		samples += frame.Samples
+	}
+	return float64(samples) / float64(rate), nil
 }
 
 // transientProbeErrors are system errors in ffprobe's output that say
