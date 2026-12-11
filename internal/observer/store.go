@@ -547,16 +547,16 @@ type TitleEvent struct {
 }
 
 // RecordFailure stores a failed poll of baseURL and returns the new error
-// count. When the server's address has changed since the poll started (or
-// baseURL is "" and the server is gone), nothing is stored and ErrNotFound
-// is returned; baseURL "" skips the address check.
+// count. When the server is disabled or its address has changed since the
+// poll started, nothing is stored and ErrNotFound is returned; baseURL ""
+// skips those checks.
 func RecordFailure(ctx context.Context, db *sql.DB, serverID int64, baseURL, message string) (int, error) {
 	if len(message) > 500 {
 		message = message[:500]
 	}
 	message = strings.ToValidUTF8(message, "")
 	var failures int
-	err := db.QueryRowContext(ctx, `UPDATE go_observed_servers SET last_error=?,failures=failures+1 WHERE id=? AND (?='' OR base_url=?)
+	err := db.QueryRowContext(ctx, `UPDATE go_observed_servers SET last_error=?,failures=failures+1 WHERE id=? AND (?='' OR (base_url=? AND enabled=1))
 		RETURNING failures`, message, serverID, baseURL, baseURL).Scan(&failures)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
@@ -567,8 +567,8 @@ func RecordFailure(ctx context.Context, db *sql.DB, serverID int64, baseURL, mes
 // RecordResult stores a successful poll: the server state, every mount's
 // fields, one listener sample per online mount, and title changes. It
 // returns the title events of linked stations. When result.BaseURL is set
-// and the server's address has changed since the poll started, nothing is
-// stored and ErrNotFound is returned.
+// and the server was disabled or its address changed since the poll started,
+// nothing is stored and ErrNotFound is returned.
 func RecordResult(ctx context.Context, db *sql.DB, serverID int64, result Result, now time.Time) ([]TitleEvent, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -576,14 +576,18 @@ func RecordResult(ctx context.Context, db *sql.DB, serverID int64, result Result
 	}
 	defer tx.Rollback()
 	at := now.Unix()
-	res, err := tx.ExecContext(ctx, `UPDATE go_observed_servers SET last_ok_at=?,last_error='',failures=0,
-		kind=CASE WHEN ?<>'' THEN ? ELSE kind END WHERE id=? AND (?='' OR base_url=?)`,
-		stamp(now), result.Kind, result.Kind, serverID, result.BaseURL, result.BaseURL)
+	var failures int
+	err = tx.QueryRowContext(ctx, `UPDATE go_observed_servers SET last_ok_at=?,last_error='',
+		kind=CASE WHEN ?<>'' THEN ? ELSE kind END WHERE id=? AND (?='' OR (base_url=? AND enabled=1))
+		RETURNING failures`, stamp(now), result.Kind, result.Kind, serverID, result.BaseURL, result.BaseURL).Scan(&failures)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
-		return nil, errors.Join(err, ErrNotFound)
+	if _, err := tx.ExecContext(ctx, `UPDATE go_observed_servers SET failures=0 WHERE id=?`, serverID); err != nil {
+		return nil, err
 	}
 	var events []TitleEvent
 	if result.NotModified {
@@ -594,7 +598,29 @@ func RecordResult(ctx context.Context, db *sql.DB, serverID int64, result Result
 		if _, err := tx.ExecContext(ctx, `UPDATE go_observed_mounts SET last_seen=? WHERE server_id=? AND online=1`, stamp(now), serverID); err != nil {
 			return nil, err
 		}
-		return nil, tx.Commit()
+		// A 304 confirms the cached titles again after an outage, even though
+		// it does not represent a new title change.
+		if failures > 0 {
+			rows, err := tx.QueryContext(ctx, `SELECT l.station_id,m.id,m.title FROM go_observed_links l
+				JOIN go_observed_mounts m ON m.id=l.mount_id
+				WHERE m.server_id=? AND m.online=1 AND l.title_source='status' ORDER BY l.station_id`, serverID)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var e TitleEvent
+				if err := rows.Scan(&e.StationID, &e.MountID, &e.Title); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				e.TitleSource, e.Missing, e.At = "status", e.Title == "", now
+				events = append(events, e)
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return nil, err
+			}
+		}
+		return events, tx.Commit()
 	}
 	seen := map[int64]bool{}
 	for _, m := range result.Mounts {
@@ -643,7 +669,7 @@ func RecordResult(ctx context.Context, db *sql.DB, serverID int64, result Result
 			switch {
 			case m.Title == "" && link.TitleSource == "status":
 				events = append(events, TitleEvent{StationID: link.StationID, MountID: id, TitleSource: link.TitleSource, Missing: true, At: now})
-			case m.Title != "" && changed:
+			case m.Title != "" && (changed || (failures > 0 && link.TitleSource == "status")):
 				events = append(events, TitleEvent{StationID: link.StationID, MountID: id, TitleSource: link.TitleSource, Title: m.Title, At: now})
 			}
 		}
