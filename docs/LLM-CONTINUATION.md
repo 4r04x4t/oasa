@@ -123,6 +123,9 @@ Observed **2026-12-11**, during local reconciliation:
   protections before unlinking.
   This adds provider egress and does not by itself change the
   separate age-retention or storage-cap deletion policies above.
+- Offload re-index reads new objects back and verifies their named SHA-256;
+  pending or concurrent remote deletions prevent re-indexing. Remote deletion
+  refuses objects still referenced by an indexed offload.
 - Private-copy deletion serializes last-copy decisions, compares available
   fingerprints and requires additional confirmation for failed or uncertain
   remote copies. These checks do not prove that previously verified remote

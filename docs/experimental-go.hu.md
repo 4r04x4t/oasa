@@ -490,6 +490,12 @@ rögzített ICY-metaadatok, a Telegram-állapot, a munkamenetek és a
 beállításváltozások; távoli tárolással a mentés utáni felvételek az
 újraindexeléssel visszakerülnek. Felhőben `OASA_BACKUP_INTERVAL=1h` ajánlott.
 
+Az újraindexelés minden új távoli szegmenst visszaolvas, és ellenőrzi a
+SHA-256 értékét és méretét, mielőtt csak távoli sort hozna létre. Ez
+szolgáltatói kimenő forgalommal jár; a hiányzó, sérült vagy törléssel
+ütköző objektumot jelzi, és nem indexeli. Távoli törlést sem végez, amíg
+egy indexelt szegmens az objektumra hivatkozik.
+
 Kézi visszaállítás: állítsa le az OASA-t, tegye félre a `data.db`,
 `data.db-wal` és `data.db-shm` fájlokat, és indítsa el egyszer
 `OASA_RESTORE_FROM=s3` (vagy `s3:backups/oasa-….sqlite.gz.enc`) értékkel.

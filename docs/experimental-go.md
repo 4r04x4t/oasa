@@ -454,6 +454,11 @@ on a restart without a disk; with offload, recordings made after the backup
 come back through the re-index. In the cloud, `OASA_BACKUP_INTERVAL=1h` is
 recommended.
 
+Re-index reads each new remote segment back and checks its SHA-256 and size
+before adding a remote-only row. This uses provider egress; missing, corrupt
+or deletion-conflicted objects are reported and not indexed. A remote
+deletion is also refused while any indexed offload references that object.
+
 Manual restore: stop OASA, move `data.db`, `data.db-wal` and `data.db-shm`
 aside, and start once with `OASA_RESTORE_FROM=s3` (or
 `s3:backups/oasa-….sqlite.gz.enc`).

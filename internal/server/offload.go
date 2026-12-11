@@ -1002,6 +1002,15 @@ func (s *Server) deleteRemoteTombstones(ctx context.Context) error {
 				stamp(now), st.id)
 			continue
 		}
+		var references int
+		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_segment_offloads WHERE object_key=?`, st.key).Scan(&references); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if references != 0 {
+			failures = append(failures, fmt.Errorf("offload remote deletion %d conflicts with an indexed segment", st.id))
+			continue
+		}
 		if err := store.Delete(ctx, st.key); err != nil {
 			state := "pending"
 			if st.attempts+1 >= 10 {
@@ -1238,6 +1247,7 @@ func (s *Server) ReindexOffloaded(ctx context.Context, fromDay time.Time) (int, 
 	}
 	today := utcMidnight(s.clock())
 	total := 0
+	var failures []error
 	for _, slug := range slugs {
 		for day := utcMidnight(fromDay); !day.After(today); day = day.AddDate(0, 0, 1) {
 			objects, err := backup.ListAll(ctx, c.Store, "segments/"+slug+"/"+day.Format("2006/01/02")+"/")
@@ -1247,18 +1257,71 @@ func (s *Server) ReindexOffloaded(ctx context.Context, fromDay time.Time) (int, 
 			n, err := s.reindexDay(ctx, stations[slug], slug, root, objects)
 			total += n
 			if err != nil {
-				return total, err
+				if ctx.Err() != nil {
+					return total, ctx.Err()
+				}
+				failures = append(failures, fmt.Errorf("offload reindex %s %s: %w", slug, day.Format(dayLayout), err))
 			}
 		}
 	}
-	return total, nil
+	return total, errors.Join(failures...)
 }
 
 func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root string, objects []destination.Object) (int, error) {
 	if len(objects) == 0 {
 		return 0, nil
 	}
+	if s.Offload == nil || s.Offload.Store == nil {
+		return 0, errors.New("offload is not configured")
+	}
 	sort.Slice(objects, func(i, j int) bool { return objects[i].Key < objects[j].Key })
+	type verifiedObject struct {
+		object    destination.Object
+		info      offloadKeyInfo
+		completed int64
+	}
+	var verified []verifiedObject
+	var failures []error
+	for _, o := range objects {
+		info, ok := parseOffloadKey(o.Key)
+		if !ok || info.Slug != slug || o.Size <= 0 {
+			continue
+		}
+		start := info.Start.Format(time.RFC3339Nano)
+		var known int
+		if err := s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_segment_offloads WHERE destination=? AND object_key=?)+
+			(SELECT count(*) FROM segments WHERE station_id=? AND start_time=?)`, s.Offload.Destination, o.Key, stationID, start).Scan(&known); err != nil {
+			return 0, err
+		}
+		if known > 0 {
+			continue
+		}
+		active, completed, err := offloadDeletionSnapshot(ctx, s.DB, o.Key)
+		if err != nil {
+			return 0, err
+		}
+		if active != 0 {
+			failures = append(failures, errors.New("offload reindex: remote object has a pending or failed deletion"))
+			continue
+		}
+		digest := sha256.New()
+		n, err := s.Offload.Store.Get(ctx, o.Key, digest)
+		if err != nil {
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			failures = append(failures, fmt.Errorf("offload reindex: readback failed: %s", destination.Message(err)))
+			continue
+		}
+		if n != o.Size || hex.EncodeToString(digest.Sum(nil)) != info.SHA256 {
+			failures = append(failures, errors.New("offload reindex: remote object differs from its name or listed size"))
+			continue
+		}
+		verified = append(verified, verifiedObject{o, info, completed})
+	}
+	if len(verified) == 0 {
+		return 0, errors.Join(failures...)
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -1266,9 +1329,14 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 	defer tx.Rollback()
 	now := s.clock()
 	added := 0
-	for _, o := range objects {
-		info, ok := parseOffloadKey(o.Key)
-		if !ok || info.Slug != slug || o.Size <= 0 {
+	for _, v := range verified {
+		o, info := v.object, v.info
+		active, completed, err := offloadDeletionSnapshot(ctx, tx, o.Key)
+		if err != nil {
+			return 0, err
+		}
+		if active != 0 || completed != v.completed {
+			failures = append(failures, errors.New("offload reindex: remote object changed deletion state during readback"))
 			continue
 		}
 		start := info.Start.Format(time.RFC3339Nano)
@@ -1304,13 +1372,16 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,
-			local_state,verify_grade,created_at,uploaded_at,local_changed_at) VALUES(?,?,?,?,?,'verified','removed','checksum',?,?,?)`,
+			local_state,verify_grade,created_at,uploaded_at,local_changed_at) VALUES(?,?,?,?,?,'verified','removed','download',?,?,?)`,
 			id, s.Offload.Destination, o.Key, o.Size, info.SHA256, stamp(now), stamp(now), stamp(now)); err != nil {
 			return 0, err
 		}
 		added++
 	}
-	return added, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return added, errors.Join(failures...)
 }
 
 // runReindex performs a requested re-index and records its outcome.

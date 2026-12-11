@@ -27,6 +27,22 @@ type blockingOffloadStore struct {
 	resume  chan struct{}
 }
 
+type blockingOffloadDeleteStore struct {
+	destination.Store
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (s *blockingOffloadDeleteStore) Delete(ctx context.Context, key string) error {
+	close(s.started)
+	select {
+	case <-s.resume:
+		return s.Store.Delete(ctx, key)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (s *blockingOffloadStore) Get(ctx context.Context, key string, w io.Writer) (int64, error) {
 	close(s.started)
 	select {
@@ -364,6 +380,163 @@ func TestOffloadRemovalRechecksRemoteDeletionAfterReadback(t *testing.T) {
 	}
 }
 
+func TestOffloadRemoteDeletionKeepsReferencedObject(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	_, _, key, _ := offloadRowState(t, f.s.DB, id)
+	if err := f.s.removeLocal(ctx, id); err != nil || exists(path) {
+		t.Fatalf("local removal: exists=%t err=%v", exists(path), err)
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
+		(destination,object_key,station_id,reason,state,created_at,updated_at)
+		VALUES ('s3',?,1,'retention','pending','x','x')`, key); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.deleteRemoteTombstones(ctx); err == nil {
+		t.Fatal("referenced remote deletion was not reported")
+	}
+	if _, ok := f.s3.Objects()["oasa/"+key]; !ok {
+		t.Fatal("deleted the only copy of an indexed segment")
+	}
+}
+
+func TestOffloadReindexRejectsPendingRemoteDeletion(t *testing.T) {
+	for _, state := range []string{"pending", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			ctx := context.Background()
+			id, _ := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+			passOffload(t, f.s)
+			_, _, key, _ := offloadRowState(t, f.s.DB, id)
+			if _, err := f.s.DB.Exec(`DELETE FROM segments WHERE id=?`, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
+				(destination,object_key,station_id,reason,state,created_at,updated_at)
+				VALUES ('s3',?,1,'retention',?,'x','x')`, key, state); err != nil {
+				t.Fatal(err)
+			}
+			n, err := f.s.reindexDay(ctx, 1, "radio", f.s.Recordings, []destination.Object{{Key: key, Size: 5}})
+			if err == nil || n != 0 {
+				t.Fatalf("reindexed conflicting object: count=%d err=%v", n, err)
+			}
+			if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE object_key=?`, key); n != 0 {
+				t.Fatalf("created %d remote-only rows from an object scheduled for deletion", n)
+			}
+		})
+	}
+}
+
+func TestOffloadReindexVerifiesObjectContents(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	id, _ := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	_, _, key, _ := offloadRowState(t, f.s.DB, id)
+	if _, err := f.s.DB.Exec(`DELETE FROM segments WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	f.s3.Put("oasa/"+key, []byte("other"), "")
+	if n, err := f.s.reindexDay(ctx, 1, "radio", f.s.Recordings, []destination.Object{{Key: key, Size: 5}}); err == nil || n != 0 {
+		t.Fatalf("reindexed corrupt object: count=%d err=%v", n, err)
+	}
+	f.s3.Put("oasa/"+key, []byte("audio"), "")
+	if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
+		(destination,object_key,station_id,reason,state,created_at,updated_at)
+		VALUES ('s3',?,1,'retention','deleted','x','x')`, key); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.s.reindexDay(ctx, 1, "radio", f.s.Recordings, []destination.Object{{Key: key, Size: 5}}); err != nil || n != 1 {
+		t.Fatalf("could not reindex verified reuploaded object: count=%d err=%v", n, err)
+	}
+}
+
+func TestOffloadReindexContinuesAfterCorruptDay(t *testing.T) {
+	f := offloadServer(t, "s3")
+	data := []byte("audio")
+	sha := sha256.Sum256(data)
+	digest := hex.EncodeToString(sha[:])
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	bad := offloadKey("radio", day.Add(time.Hour), 5*time.Minute, false, digest, ".mp3")
+	good := offloadKey("radio", day.Add(25*time.Hour), 5*time.Minute, false, digest, ".mp3")
+	f.s3.Put("oasa/"+bad, []byte("other"), "")
+	f.s3.Put("oasa/"+good, data, "")
+	n, err := f.s.ReindexOffloaded(context.Background(), day)
+	if err == nil || n != 1 || count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE object_key=?`, good) != 1 {
+		t.Fatalf("reindex=%d err=%v", n, err)
+	}
+}
+
+func TestOffloadReindexRechecksRemoteDeletionAfterReadback(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	id, _ := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	_, _, key, _ := offloadRowState(t, f.s.DB, id)
+	if _, err := f.s.DB.Exec(`DELETE FROM segments WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	blocked := &blockingOffloadStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
+	f.s.Offload.Store = blocked
+	result := make(chan error, 1)
+	go func() {
+		_, err := f.s.reindexDay(ctx, 1, "radio", f.s.Recordings, []destination.Object{{Key: key, Size: 5}})
+		result <- err
+	}()
+	<-blocked.started
+	if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
+		(destination,object_key,station_id,reason,state,created_at,updated_at)
+		VALUES ('s3',?,1,'retention','deleted','x','x')`, key); err != nil {
+		close(blocked.resume)
+		<-result
+		t.Fatal(err)
+	}
+	close(blocked.resume)
+	if err := <-result; err == nil {
+		t.Fatal("concurrent remote deletion was not reported")
+	}
+	if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE object_key=?`, key); n != 0 {
+		t.Fatalf("created %d remote-only rows from stale readback", n)
+	}
+}
+
+func TestOffloadReindexWaitsForInFlightRemoteDeletion(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id, _ := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	_, _, key, _ := offloadRowState(t, f.s.DB, id)
+	if _, err := f.s.DB.Exec(`DELETE FROM segments WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions
+		(destination,object_key,station_id,reason,state,created_at,updated_at)
+		VALUES ('s3',?,1,'retention','pending','x','x')`, key); err != nil {
+		t.Fatal(err)
+	}
+	blocked := &blockingOffloadDeleteStore{Store: f.s.Offload.Store, started: make(chan struct{}), resume: make(chan struct{})}
+	f.s.Offload.Store = blocked
+	result := make(chan error, 1)
+	go func() { result <- f.s.deleteRemoteTombstones(ctx) }()
+	select {
+	case <-blocked.started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	n, err := f.s.reindexDay(ctx, 1, "radio", f.s.Recordings, []destination.Object{{Key: key, Size: 5}})
+	close(blocked.resume)
+	deleteErr := <-result
+	if err == nil || n != 0 || deleteErr != nil {
+		t.Fatalf("reindex=%d err=%v deletion=%v", n, err, deleteErr)
+	}
+	if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE object_key=?`, key); n != 0 {
+		t.Fatalf("created %d remote-only rows during deletion", n)
+	}
+}
+
 func TestOffloadRemovalPreservesChangedCopies(t *testing.T) {
 	for _, changed := range []string{"local", "remote"} {
 		t.Run(changed, func(t *testing.T) {
@@ -665,9 +838,11 @@ func TestReindexOffloaded(t *testing.T) {
 	sha := hex.EncodeToString(digest[:])
 	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
 	good := offloadKey("radio", day.Add(10*time.Hour), 5*time.Minute, false, sha, ".mp3")
-	salvaged := offloadKey("radio", day.Add(11*time.Hour), 90*time.Second, true, sha, ".opus")
+	tailDigest := sha256.Sum256([]byte("remote tail"))
+	tailSHA := hex.EncodeToString(tailDigest[:])
+	salvaged := offloadKey("radio", day.Add(11*time.Hour), 90*time.Second, true, tailSHA, ".opus")
 	f.s3.Put("oasa/"+good, []byte("remote audio"), sha)
-	f.s3.Put("oasa/"+salvaged, []byte("remote tail"), sha)
+	f.s3.Put("oasa/"+salvaged, []byte("remote tail"), tailSHA)
 	f.s3.Put("oasa/segments/radio/2026/03/01/garbage.mp3", []byte("x"), "")
 	f.s3.Put("oasa/segments/other/2026/03/01/"+filepath.Base(good), []byte("x"), "")
 	n, err := f.s.ReindexOffloaded(context.Background(), day)

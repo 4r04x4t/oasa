@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Offload re-index verifies object bytes and avoids objects with conflicting
+  deletions; remote deletion also refuses objects still indexed by OASA.
 - Offload local removal checks for pending or concurrent deletion of the
   same remote object before and after readback, retaining the local copy
   when the remote evidence is unsafe.
