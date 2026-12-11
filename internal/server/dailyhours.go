@@ -331,13 +331,12 @@ func (s *Server) finishHourlyDay(ctx context.Context, station int64, day, item s
 }
 
 // completeParts marks hour parts verified once their file is, removes the
-// local file with delete_after_verify and the recordings of that hour with
-// delete_recordings, but only once every private copy of the hour file was
+// local file with delete_after_verify, but only once every private copy was
 // verified by checksum or download. A failed hour file makes the part
 // failed, which keeps the day from finishing until it is retried.
 func (s *Server) completeParts(ctx context.Context) error {
-	rows, err := s.DB.QueryContext(ctx, `SELECT p.station_id,p.day,p.part,p.window_start,p.window_end,f.id,f.status,f.error,
-		r.delete_after_verify,r.delete_recordings,f.duplicate_md5,
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.station_id,p.day,p.part,f.id,f.status,f.error,
+		r.delete_after_verify,f.duplicate_md5,
 		(SELECT count(*) FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.source_id=f.id AND u.status NOT IN ('superseded','deleted')),
 		(SELECT count(*) FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.source_id=f.id AND u.status='verified'),
 		(SELECT count(*) FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.source_id=f.id AND u.status='verified'
@@ -354,15 +353,15 @@ func (s *Server) completeParts(ctx context.Context) error {
 	}
 	type done struct {
 		station                                    int64
-		day, part, start, end, id, stat            string
+		day, part, id, stat                        string
 		message                                    string
-		remove, recordings, sameMD5                bool
+		remove, sameMD5                            bool
 		copies, copiesVerified, weak, copiesFailed int
 	}
 	var list []done
 	for rows.Next() {
 		var d done
-		if err := rows.Scan(&d.station, &d.day, &d.part, &d.start, &d.end, &d.id, &d.stat, &d.message, &d.remove, &d.recordings, &d.sameMD5, &d.copies, &d.copiesVerified, &d.weak, &d.copiesFailed); err != nil {
+		if err := rows.Scan(&d.station, &d.day, &d.part, &d.id, &d.stat, &d.message, &d.remove, &d.sameMD5, &d.copies, &d.copiesVerified, &d.weak, &d.copiesFailed); err != nil {
 			rows.Close()
 			return err
 		}
@@ -401,13 +400,6 @@ func (s *Server) completeParts(ctx context.Context) error {
 			if d.remove {
 				if err := s.removeDayFile(ctx, d.id); err != nil {
 					return err
-				}
-			}
-			if d.recordings {
-				start, _ := time.Parse(time.RFC3339Nano, d.start)
-				end, _ := time.Parse(time.RFC3339Nano, d.end)
-				if err := s.deleteVerifiedRecordings(ctx, d.station, timeRange{start, end}); err != nil {
-					log.Printf("daily archive: deleting the recordings of station %d %s %s: %v", d.station, d.day, d.part, err)
 				}
 			}
 		}

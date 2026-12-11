@@ -165,7 +165,7 @@ var Definitions = []Definition{
 	{Key: "OASA_OFFLOAD_CACHE", Group: "Backups and offload", Label: "Space for downloaded segments", Kind: Text, Default: "1GiB",
 		Help: "For example 512MiB; downloaded copies are removed after an hour or when this is exceeded."},
 	{Key: "OASA_OFFLOAD_DELETE_REMOTE", Group: "Backups and offload", Label: "Delete offloaded copies with the recordings", Kind: Bool, Default: "false", Sensitive: true,
-		Help: "When a manual deletion removes recordings, also delete their offloaded copies. Retention and storage-cap removal keep remote copies and indexes; daily source deletion is disabled. Remote deletion cannot be undone."},
+		Help: "When manual deletion removes recordings, also delete their offloaded copies. Retention, storage-cap and daily cleanup keep remote copies and indexes. Remote deletion cannot be undone."},
 	{Key: "OASA_WHISPER_CLI", Group: "Transcription", Label: "whisper.cpp program", Kind: Text, Sensitive: true,
 		Help: "Path of whisper-cli for local transcription; together with the model."},
 	{Key: "OASA_WHISPER_MODEL", Group: "Transcription", Label: "whisper.cpp model file", Kind: Text},

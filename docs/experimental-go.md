@@ -512,10 +512,10 @@ If it is unavailable, hydration fails rather than falling back to unsafe
 paths. Do not place untrusted bind mounts within the recording tree; processes
 that modify its files outside OASA's coordination can still disrupt it.
 
-Retention and storage-cap removal retain the remote object and its segment
-index even with `OASA_OFFLOAD_DELETE_REMOTE=true`. Daily source deletion is
-disabled. Explicit manual recording deletion can queue remote deletion when
-that setting is true. Legacy pending automatic remote deletions are held for
+Retention, storage-cap and daily local-source cleanup retain the remote
+object and its segment index even with `OASA_OFFLOAD_DELETE_REMOTE=true`.
+Explicit manual recording deletion can queue remote deletion when that
+setting is true. Legacy pending automatic remote deletions are held for
 operator inspection instead of being retried.
 
 After a restore, and on request (Re-index from the destination, optionally
@@ -2189,12 +2189,23 @@ uploading is an extra, per-station choice.
   (private)"), next to Archive.org or instead of it. A day stays `uploading`
   until Archive.org (if chosen) and every selected destination have verified
   their copies.
-- **Local copies:** daily source-recording deletion is disabled even if
-  `delete_recordings` is selected: a rendered day does not prove that the
-  original segment bytes survive. Normal verified-offload retention still applies.
-  New renders record a layout-to-audio-row digest for future coverage checks;
-  older or reconstructed layouts lack it. This metadata does not verify
-  source bytes or enable daily source deletion.
+- **Local copies:** `delete_recordings` requests local source cleanup only
+  with `OASA_RETENTION_DELETE=true` and a configured, strongly verified
+  segment offload. Every touched UTC day must be `verified` or `updating`, proven layouts
+  must cover the whole segment, and all latest day files must have strong
+  recorded verification at the current destination names. The local and
+  offloaded source bytes are hashed and the remote segment is read back
+  immediately before removal. The segment index and remote copy remain.
+  Active protections and playback pins are respected. Daily destination
+  records are not fresh remote readbacks.
+  Older or reconstructed layouts lack provenance and stay local; public
+  day files marked removed are also held because their prior verification
+  cannot be distinguished. The worker scans at most 100 segment rows and
+  attempts at most 10 readbacks per pass, persisting and wrapping its cursor
+  so later offloads are retried. Cleanup can therefore take many passes.
+  **Upgrade:** an existing enabled rule with `delete_recordings=true` may
+  now remove eligible local copies when these requirements are met; disable
+  the option before upgrading if that is not desired.
   Retention keeps a day's recordings until the day has been rendered. The
   rendered day files stay in `exports/daily/<station>/` and can be downloaded
   from the web interface. "Delete the day files after every selected
@@ -2293,8 +2304,9 @@ remaining hours and finishes it.
 "Delete the day files…" removes each hour file once that hour is verified
 on Archive.org and every private copy of it (S3, FTP) is verified by
 checksum or by reading it back; a failed or size-only copy keeps the file
-and the hour's recordings. Source-recording deletion is disabled regardless
-of archive verification. Turning either configured deletion option on, or
+and the hour's recordings. Source cleanup additionally requires a completed,
+verified day and the verified-offload checks described above; it is not
+hour-by-hour. Turning either configured deletion option on, or
 switching to hourly uploads with source deletion requested, needs the
 current password.
 
@@ -2358,7 +2370,8 @@ files, clips, segments, revisions and later additions:
   the same source are searched (scrape API, then advancedsearch; cached 6 h):
   a day already there completely is skipped and shown as "already on
   Archive.org" (day files can be deleted after such a skip only when the MD5
-  matched; source deletion is disabled); a partly present day is still uploaded with the
+  matched; source cleanup additionally requires proven coverage and verified
+  offload); a partly present day is still uploaded with the
   other items in its description and `oasa-overlaps`, unless "Skip a day when
   Archive.org already holds all but less than 10% of it" (`skip_partial`) is
   on. Clips and segments inside a day this database verified on Archive.org
@@ -2699,8 +2712,8 @@ The archive object also takes `period` (`day` or `hour`), `update_metadata`,
 are off by default.
 
 `keep_day_files` keeps the day files; otherwise they are deleted after
-verification. `delete_recordings` is retained as configuration but currently
-does not delete source recordings. Every listed destination must be configured, and with FTP
+verification. `delete_recordings` requests only the verified-offload local
+source cleanup described above. Every listed destination must be configured, and with FTP
 `size` verification only `"keep_day_files": true` without
 `delete_recordings` is accepted.
 

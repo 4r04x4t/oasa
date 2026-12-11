@@ -168,6 +168,9 @@ func (s *Server) dailyPass(ctx context.Context) error {
 	if err := s.maybeScanDailyUpdates(ctx); err != nil {
 		return err
 	}
+	if err := s.dailySourceCleanup(ctx); err != nil {
+		return err
+	}
 	return s.maybeRunIndexes(ctx)
 }
 
@@ -1004,8 +1007,8 @@ func (d dayInfo) description() string {
 // completeDays marks uploading or updating days verified once every file
 // (the latest revision of each name) is satisfied: Archive.org (when
 // chosen) verified it, or it already was there, and every selected
-// destination verified its copy. It then removes the rendered files and the
-// recordings if the rule asks for it, but only when every copy was
+// destination verified its copy. It then removes the rendered files if the
+// rule asks for it, but only when every copy was
 // verified with a checksum or by reading it back, and every skipped
 // duplicate has the same MD5 on Archive.org. A failure of a day that was
 // verified before only sets update_error.
@@ -1088,8 +1091,7 @@ func (s *Server) completeDays(ctx context.Context) error {
 				now.Format(time.RFC3339Nano), r.station, r.day); err != nil {
 				return err
 			}
-			windows, err := s.verifyDayParts(ctx, r.station, r.day)
-			if err != nil {
+			if _, err := s.verifyDayParts(ctx, r.station, r.day); err != nil {
 				return err
 			}
 			if r.lateUntil == "" && s.ArchiveUpdates.Days > 0 {
@@ -1118,13 +1120,6 @@ func (s *Server) completeDays(ctx context.Context) error {
 			if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='verified',error='',update_error='',updated_at=?
 				WHERE station_id=? AND day=?`, now.Format(time.RFC3339Nano), r.station, r.day); err != nil {
 				return err
-			}
-			if r.recordings {
-				for _, window := range windows {
-					if err := s.deleteVerifiedRecordings(ctx, r.station, window); err != nil {
-						log.Printf("daily archive: deleting the recordings of station %d day %s: %v", r.station, r.day, err)
-					}
-				}
 			}
 		}
 	}
@@ -1508,8 +1503,8 @@ func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User
 		failure(w, http.StatusInternalServerError, "The daily archive settings cannot be saved")
 		return
 	}
-	// Switching to hourly uploads while recordings are deleted after
-	// verification deletes them hour by hour: that widens deletion too.
+	// Switching an existing deletion rule to hourly uploads also requires
+	// confirmation, even though source cleanup waits for the full day.
 	if request.DeleteAfterVerify && !hadDelete || request.DeleteRecordings && !hadRecordings ||
 		request.DeleteRecordings && request.Period == "hour" && previousPeriod != "hour" && err == nil {
 		if request.Password == "" {

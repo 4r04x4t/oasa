@@ -65,7 +65,7 @@ try {
     }
     const awaiting = t("{n} segments, {bytes} awaiting verified offload").replace("{n}", "5");
     if (!(await page.locator("#retention-rows").textContent()).includes(awaiting.split("{bytes}")[0])) throw new Error("missing awaiting-copy count");
-    const dailyHelp = t("Currently disabled for safety: a rendered archive does not verify the original segment bytes. Source recordings are kept even when this option is selected.");
+    const dailyHelp = t("Requires OASA_RETENTION_DELETE=true, complete verified daily coverage and a fresh offload readback. Unproven sources stay local; remote copies and indexes remain.");
     if ((await page.locator("#daily-delete-recordings-help").textContent()) !== dailyHelp) throw new Error("incorrect daily source-deletion warning");
     if ((await page.locator("#usage-storage-action option[value='delete-oldest']").textContent()) !== t("Remove oldest verified local copies")) throw new Error("incorrect storage-cap action");
     await page.locator("#retention-details > summary").click();

@@ -285,11 +285,3 @@ func (s *Server) backfillLegacyLayout(ctx context.Context, station int64, day st
 	partStatus := map[string]string{"verified": "verified", "uploading": "rendered", "local": "rendered"}[status]
 	return true, saveRenderedPart(ctx, s.DB, station, day, "day", partStatus, l, s.clock())
 }
-
-// A verified rendered day is not a byte-identical copy of its source segments.
-func (s *Server) deleteVerifiedRecordings(ctx context.Context, station int64, window timeRange) error {
-	if !s.RetentionDelete {
-		return nil
-	}
-	return fmt.Errorf("daily source deletion is disabled: a rendered archive does not verify the original segment bytes")
-}

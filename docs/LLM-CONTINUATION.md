@@ -28,8 +28,8 @@ synthetic tests.
 ## Starting point and immediate assignment
 
 **Current safety milestone:** verified-offload age retention and storage-cap
-local removal, held legacy automatic deletion intents, and disabled daily
-source deletion are implemented in `internal/server/{retention,offload,
+local removal, held legacy automatic deletion intents, and verified-offload
+daily local-source cleanup are implemented in `internal/server/{retention,offload,
 usage_local,dailyparts,database}.go`, related tests, web settings and the
 English/Hungarian operator guides. The daily rendered-file lifecycle remains
 separate. Concurrent hydration now rechecks state after acquiring its
@@ -39,16 +39,13 @@ Hydration now verifies an existing destination and confines parent directory
 access beneath the recording root; safe publication requires Linux
 `/proc/self/fd`. Parent-swap, collision and missing-directory regressions,
 the server/FTS suites, race tests and Go 1.24 compatibility checks passed.
-Daily source cleanup remains disabled. A part can become `verified` before
-weak or failed destination copies are checked, and completed days are not
-revisited when an offload becomes available. Copy rows reflect the rule when
-each file was created, not necessarily its current destinations. Restoring
-cleanup therefore needs a bounded, fair retry mechanism and a transactional
-eligibility check of the current rule, every required destination and file,
-and segment coverage across all touched parts and days, as well as the
-verified-offload readback and crash recovery. Keep existing sources until
-that design and its race, restart and synthetic-fixture tests are complete;
-do not assume production readiness.
+Daily source cleanup checks the current rule, all latest daily files and
+selected destination records, proven contiguous segment coverage and a fresh
+byte-identical offload readback before removing a local copy. It retains the
+remote object and index. A persistent bounded cursor revisits sources when
+offloads arrive later; interrupted removals recover conservatively. Existing
+enabled `delete_recordings` rules can now act when those conditions hold.
+Do not assume production readiness.
 Newly rendered parts record `layout_proof_v1`, binding the stored layout to
 the freshly rendered audio row's ID, SHA-256 and size in the same transaction.
 Migrated and reconstructed layouts have no evidence. Storage-cap removal now
@@ -56,9 +53,8 @@ requires contiguous coverage of the candidate by proven layouts and recorded
 strong copies of every latest day file at current destination names; it
 rechecks transactionally after offload readback. Old unproven layouts are held.
 The predicate does not prove source bytes or the continued existence of daily
-copies; byte-identical offload readback remains mandatory. Next integrate an
-appropriately bounded retry design for daily source cleanup only after its
-different rule, destination and recovery requirements are met.
+copies; byte-identical offload readback remains mandatory. Review the current
+tests and operator guidance before pursuing the next independent gap.
 
 Work in `/home/ot4/oasa/`, the main checkout. Inspect the current status,
 worktree inventory, local and remote refs, PRs and diffs before changing
@@ -134,16 +130,16 @@ Observed **2026-12-11**, during local reconciliation:
   older handoff branch contained stale information and conflicting live-test
   guidance, so it was not integrated. The continuation-prompt worktree had
   uncommitted edits and was left untouched. Recheck before any action there.
-- Age retention and storage-cap removal now require a freshly read-back,
+- Age retention, storage-cap removal and opted-in daily source cleanup require a freshly read-back,
   byte-identical segment offload; the remote object and index are retained.
-  Daily source deletion is disabled because rendered audio is not equivalent
-  evidence. Legacy pending automatic deletions are held for inspection.
+  Rendered audio alone is not equivalent evidence. Legacy pending automatic
+  deletions are held for inspection.
   Manual deletion remains explicit and separate. Inspect the operator guides
   for upgrade, rollback, disk-full and egress implications.
 - Offload local removal checks the current local fingerprint and downloads
   the remote object to verify its SHA-256 before unlinking, including crash
   recovery. It also rechecks copy state, remote-deletion conflicts and active
-  protections and the applicable age or cap policy before unlinking. This
+  protections and the applicable age, cap or daily policy before unlinking. This
   adds provider egress.
 - Offload re-index reads new objects back and verifies their named SHA-256;
   pending or concurrent remote deletions prevent re-indexing. Remote deletion

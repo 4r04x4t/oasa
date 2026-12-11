@@ -1434,7 +1434,7 @@ async function loadUploads() {
         detail.textContent = files.map((f) => t("{kind}: {uploaded} uploaded, {waiting} waiting", { kind: t(uploadKindLabels[f.kind] || f.kind), uploaded: f.uploaded, waiting: f.waiting })).join("; ");
         extras.appendChild(detail);
       }
-      cell(row, u.delete_recordings ? t("source deletion requested but disabled; recordings kept") : u.delete_day_files ? t("day files deleted after verification") : t("everything kept"));
+      cell(row, u.delete_recordings ? t("local source removal requested after verified offload") : u.delete_day_files ? t("day files deleted after verification") : t("everything kept"));
       cell(row, uploadTime(u.last_upload));
       const next = cell(row, uploadTime(u.next_upload));
       if (u.next_reason) next.textContent += ` (${t(u.next_reason === "paused" ? "paused" : u.next_reason === "cap_reached" ? "usage cap reached" : "pacing")})`;

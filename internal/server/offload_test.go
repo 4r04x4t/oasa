@@ -341,7 +341,7 @@ func TestOffloadRemovalColumnsMigrateExistingDatabase(t *testing.T) {
 }
 
 func TestOffloadInterruptedAutomaticRemovalPreservesExistingFile(t *testing.T) {
-	for _, origin := range []string{"retention", "cap"} {
+	for _, origin := range []string{"retention", "cap", "daily"} {
 		t.Run(origin, func(t *testing.T) {
 			f := offloadServer(t, "s3")
 			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
@@ -365,21 +365,50 @@ func TestOffloadInterruptedAutomaticRemovalPreservesExistingFile(t *testing.T) {
 }
 
 func TestOffloadInterruptedAutomaticRemovalVerifiesMissingLocal(t *testing.T) {
+	for _, origin := range []string{"retention", "daily"} {
+		t.Run(origin, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+			passOffload(t, f.s)
+			if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing',
+				removal_origin=?,removal_previous='present' WHERE segment_id=?`, origin, id); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.finishOffloadRemovals(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != "removed" {
+				t.Fatalf("local state %q", local)
+			}
+		})
+	}
+}
+
+func TestOffloadInterruptedDailyRemovalReportsMissingCopies(t *testing.T) {
 	f := offloadServer(t, "s3")
+	ctx := context.Background()
 	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
 	passOffload(t, f.s)
+	_, _, key, _ := offloadRowState(t, f.s.DB, id)
 	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing',
-		removal_origin='retention',removal_previous='present' WHERE segment_id=?`, id); err != nil {
+		removal_origin='daily',removal_previous='present' WHERE segment_id=?`, id); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.finishOffloadRemovals(context.Background()); err != nil {
+	if err := f.s.Offload.Store.Delete(ctx, key); err != nil {
 		t.Fatal(err)
 	}
-	if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != "removed" {
-		t.Fatalf("local state %q", local)
+	if err := f.s.finishOffloadRemovals(ctx); err == nil {
+		t.Fatal("missing copies were not reported")
+	}
+	status, local, _, _ := offloadRowState(t, f.s.DB, id)
+	if status != "failed" || local == "removed" {
+		t.Fatalf("status=%s local=%s", status, local)
 	}
 }
 

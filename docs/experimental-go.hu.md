@@ -552,9 +552,9 @@ nem biztonságos útvonalat. Ne helyezzen nem megbízható bind mountot a
 felvételi fába; az OASA-val nem egyeztetett külső fájlmódosítások továbbra
 is zavart okozhatnak.
 
-A megőrzés és tárhelykorlát miatti eltávolítás az
+A megőrzési, tárhelykorlát miatti és napi helyi forráseltávolítás az
 `OASA_OFFLOAD_DELETE_REMOTE=true` mellett is megtartja a távoli objektumot
-és a szegmens indexét. A napi forrástörlés le van tiltva. Kifejezett kézi
+és a szegmens indexét. Kifejezett kézi
 felvételtörlés e beállítás mellett sorba állíthatja a távoli törlést. A
 korábbi függő automatikus távoli törlések üzemeltetői ellenőrzésre várnak.
 
@@ -2314,14 +2314,27 @@ feltöltés állomásonként választható többlet.
   másolása az FTP-kiszolgálóra (privát)”), az Archive.org mellett vagy helyett.
   Egy nap addig `uploading`, amíg az Archive.org (ha be van kapcsolva) és
   minden kiválasztott célhely igazolta a másolatát.
-- **Helyi példányok:** a napi forrásfelvétel-törlés akkor is le van tiltva,
-  ha a `delete_recordings` be van jelölve: az összeállított nap nem
-  bizonyítja az eredeti szegmensek bájtjainak meglétét. Az ellenőrzött
-  távoli másolaton alapuló megőrzés továbbra is érvényes. Az új összeállítások
-  elrendezését és hangfájlsorát egy lenyomat köti össze későbbi lefedettségi
-  ellenőrzésekhez; a régi vagy utólag rekonstruált elrendezésekből ez hiányzik.
-  Ez a metaadat nem igazolja a forrás bájtjait, és nem engedélyezi a forrás
-  törlését. A megőrzés
+- **Helyi példányok:** a `delete_recordings` helyi forráseltávolítást kér,
+  de csak `OASA_RETENTION_DELETE=true` és beállított, erősen ellenőrzött
+  távoli szegmensmásolat mellett. Minden érintett UTC-nap állapota `verified`
+  vagy `updating` kell
+  lennie, az igazolt elrendezéseknek a teljes szegmenst le kell fedniük, és
+  minden legújabb napi fájlhoz erős ellenőrzést kell nyilvántartani az
+  aktuálisan kiválasztott célhelyneveken. Eltávolítás előtt a helyi és távoli
+  forrás bájtjait hasheljük, a távoli szegmenst frissen visszaolvassuk. A
+  szegmensindex és a távoli példány megmarad. Az aktív védelmek és lejátszási
+  foglalások érvényesek; a napi másolatok nyilvántartását nem követi friss
+  távoli visszaolvasás.
+  A régi vagy utólag rekonstruált elrendezések származása nem igazolt, ezért
+  a forrás helyben marad; a `removed` állapotú nyilvános napi fájloknál is
+  így járunk el, mert a korábbi ellenőrzés nem különböztethető meg. A feldolgozó
+  menetenként legfeljebb 100 szegmenssort vizsgál és 10 visszaolvasást
+  indít, mentett, körbeforduló kurzorral, így a későbbi távoli másolatokat
+  is újra megpróbálja. A feldolgozás sok menetig tarthat.
+  **Frissítés:** egy meglévő, engedélyezett `delete_recordings=true` szabály
+  e feltételek mellett már eltávolíthat megfelelő helyi példányokat; ha ezt
+  nem kívánja, a frissítés előtt kapcsolja ki.
+  A megőrzés
   a nap összeállításáig megtartja a nap felvételeit. Az összeállított napi
   fájlok az `exports/daily/<állomás>/` könyvtárban maradnak és a webes
   felületről letölthetők. „A napi fájlok törlése, miután minden kiválasztott
@@ -2425,8 +2438,8 @@ mellett is. A felvétel nélküli órák hézagként szerepelnek; egy óránkén
 Archive.org-on igazolták, és minden privát másolatát (S3, FTP) ellenőrző
 összeggel vagy visszaolvasással igazolták; sikertelen vagy csak méret
 szerint igazolt másolat esetén a fájl és az óra felvételei megmaradnak.
-A forrásfelvételek törlése az archívum igazolásától függetlenül le van
-tiltva. Bármelyik törlési lehetőség bekapcsolásához, illetve kért
+A forrás eltávolításához emellett a teljes nap igazolása és a fent leírt
+távoli másolat-ellenőrzés is kell; ez nem óránként történik. Bármelyik törlési lehetőség bekapcsolásához, illetve kért
 forrástörlés mellett óránkénti feltöltésre váltáshoz a jelenlegi jelszó kell.
 
 #### Archive.org ütemezés és ismétlődések
@@ -2495,7 +2508,8 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   nap első feltöltése előtt az OASA megkeresi az azonos forrású elemeket
   (scrape API, utána advancedsearch; 6 órás gyorsítótár): a teljesen meglévő
   napot kihagyja, „már az Archive.org-on van” jelzéssel (a napi fájlok
-  ilyenkor csak egyező MD5 esetén törlődhetnek; a forrástörlés letiltott); a részben meglévő
+  ilyenkor csak egyező MD5 esetén törlődhetnek; a forrás eltávolításához
+  igazolt lefedettség és távoli másolat is kell); a részben meglévő
   napot a többi elemet a leírásában és az `oasa-overlaps` mezőben felsorolva
   feltölti, kivéve, ha be van kapcsolva „A nap kihagyása, ha az
   Archive.org-on 10%-nál kisebb rész kivételével már megvan” (`skip_partial`).
@@ -2857,8 +2871,8 @@ Az archive objektum a `period` (`day` vagy `hour`), `update_metadata`,
 mindegyikhez `upload` kell, és alapból ki vannak kapcsolva.
 
 A `keep_day_files` megtartja a napi fájlokat; különben igazolás után
-törlődnek. A `delete_recordings` beállítás megmarad, de jelenleg nem törli a
-forrásfelvételeket. Minden felsorolt célhelynek beállítva kell lennie, és `size`
+törlődnek. A `delete_recordings` csak a fent leírt, ellenőrzött távoli
+másolat melletti helyi forráseltávolítást kéri. Minden felsorolt célhelynek beállítva kell lennie, és `size`
 ellenőrzésű FTP-vel csak a `"keep_day_files": true` beállítás fogadható el
 `delete_recordings` nélkül.
 

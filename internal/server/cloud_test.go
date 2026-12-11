@@ -214,8 +214,11 @@ func TestVerifiedDayKeepsSourceRecordings(t *testing.T) {
 	}
 	// A verified rendered day does not prove that the source bytes survive.
 	s.RetentionDelete = true
-	if err := s.deleteVerifiedRecordings(ctx, 1, timeRange{day, day.AddDate(0, 0, 1)}); err == nil {
-		t.Fatal("source deletion did not report that it is disabled")
+	if err := s.dailySourceCleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(early); err != nil {
+		t.Fatalf("source file without an offload was removed: %v", err)
 	}
 	_ = s.DB.QueryRow(`SELECT count(*) FROM segments`).Scan(&count)
 	if count != 6 {

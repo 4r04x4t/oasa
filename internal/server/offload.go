@@ -665,7 +665,7 @@ func readCapPolicy(ctx context.Context, q rowQuerier, station int64) (capPolicyS
 }
 
 func (s *Server) startLocalRemoval(ctx context.Context, id int64, automatic *automaticRemoval) (bool, error) {
-	if automatic != nil && (automatic.candidate.id != id || automatic.reason != "retention" && automatic.reason != "cap") {
+	if automatic != nil && (automatic.candidate.id != id || automatic.reason != "retention" && automatic.reason != "cap" && automatic.reason != "daily") {
 		return false, errors.New("invalid automatic removal request")
 	}
 	if automatic != nil && automatic.reason == "cap" {
@@ -920,6 +920,18 @@ func (s *Server) completeRemoval(ctx context.Context, id int64, previous string,
 			if capChanged || policy != automatic.capPolicy {
 				return reset(nil, previous)
 			}
+		}
+		if automatic.reason == "daily" {
+			var enabled int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_rules
+				WHERE station_id=? AND enabled=1 AND delete_recordings=1`, automatic.station).Scan(&enabled); err != nil {
+				return err
+			}
+			if enabled == 0 {
+				return reset(nil, previous)
+			}
+		}
+		if automatic.reason == "cap" || automatic.reason == "daily" {
 			checker, err := newDailyCoverageChecker(ctx, tx, automatic.station)
 			if err != nil {
 				return err
@@ -1045,7 +1057,7 @@ func (s *Server) finishOffloadRemovals(ctx context.Context) error {
 	defer m.unlockRemoving()
 	var failures []error
 	for _, item := range pending {
-		automatic := item.origin == "retention" || item.origin == "cap"
+		automatic := item.origin == "retention" || item.origin == "cap" || item.origin == "daily"
 		if item.origin != "" && !automatic {
 			failures = append(failures, fmt.Errorf("segment %d has an unknown removal origin", item.id))
 			continue

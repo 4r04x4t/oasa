@@ -6,8 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Known limitations
 
-- Daily source cleanup remains disabled pending safe eligibility checks and
-  retries; `docs/LLM-CONTINUATION.md` records the remaining design work.
 - Daily destination checks use recorded verification, not fresh remote
   readbacks; old or reconstructed layouts lack coverage evidence.
 
@@ -18,13 +16,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `internal/server/offload_test.go`, `internal/server/usage_local.go`,
   `internal/server/usage_test.go`, `docs/experimental-go.md`,
   `docs/experimental-go.hu.md`, `docs/LLM-CONTINUATION.md` and this file.
-  Next: safe, bounded retry and crash recovery for daily source cleanup.
+  Daily cleanup milestone: `internal/server/dailysources.go`,
+  `internal/server/dailysources_test.go`, `internal/server/daily.go`,
+  `internal/server/dailyhours.go`, `internal/server/dailyparts.go`,
+  `internal/server/database.go`, `internal/server/offload.go`,
+  `internal/server/offload_test.go`, `internal/server/cloud_test.go`,
+  `internal/server/web/index.html`, `internal/server/web/app.js`,
+  `internal/server/testdata/ui.js`, `internal/settings/settings.go`,
+  `internal/i18n/hungarian.go`, `docs/experimental-go.md`,
+  `docs/experimental-go.hu.md`, `docs/LLM-CONTINUATION.md` and this file.
+  Next: identify the next independently verifiable safety or reliability gap.
 
 ### Added
 
 - Freshly rendered daily-part layouts record a digest tied to the audio-file
-  row, as groundwork for future coverage checks. Existing and reconstructed
-  layouts have no such evidence; no deletion behavior changes.
+  row for coverage checks. Existing and reconstructed layouts have no such
+  evidence.
 
 ### Fixed
 
@@ -44,8 +51,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Age retention and `delete-oldest` now remove only local segment copies
   after fresh verified offload readback, retaining remote objects and indexes;
   legacy automatic deletions without copy evidence are held for inspection.
-- Daily archive source deletion is disabled because a rendered archive does
-  not establish byte-identical segment copies. Day-file deletion is separate.
+- Opted-in daily source cleanup removes only fully covered local copies with
+  fresh byte-identical offload readback; it retains remote objects and indexes.
+  A persisted bounded cursor retries later offloads and interrupted removals
+  recover conservatively. Day-file deletion remains separate.
 - Retention and storage-cap UI and English/Hungarian guides explain the
   verified-copy requirement, held legacy deletions and disk-full risk.
 - Offload re-index verifies object bytes and avoids objects with conflicting

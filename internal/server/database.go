@@ -435,6 +435,10 @@ CREATE TABLE IF NOT EXISTS go_daily_archive_parts (
   FOREIGN KEY(station_id,day) REFERENCES go_daily_archive_days(station_id,day) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_go_daily_parts_status ON go_daily_archive_parts(status,station_id,day);
+CREATE TABLE IF NOT EXISTS go_daily_source_cleanup_cursor (
+  id INTEGER PRIMARY KEY CHECK(id=1), last_segment_id INTEGER NOT NULL DEFAULT 0 CHECK(last_segment_id>=0),
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS go_daily_archive_metadata (
   station_id INTEGER NOT NULL, day TEXT NOT NULL, item_id TEXT NOT NULL,
   desired_json TEXT NOT NULL DEFAULT '', desired_sha256 TEXT NOT NULL DEFAULT '', desired_at TEXT NOT NULL DEFAULT '',
