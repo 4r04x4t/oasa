@@ -50,17 +50,92 @@ Mit csinál:
 szolgáltatást; az adattár és a beállítások változatlanok maradnak. Az
 eltávolítás a felvételeket, az adatbázist és a beállításokat sosem törli,
 csak kiírja az útvonalukat. Kapcsolók: `--prefix`, `--data-dir`,
-`--config-dir`, `--user`, `--listen` (csak loopback), `--language`,
-`--binary`, `--install-deps`, `--no-start`, `--dry-run`, `--root KÖNYVTÁR`
-(telepítés egy könyvtárba felhasználó, tulajdonos és systemd változtatása
-nélkül, csomagoláshoz és tesztekhez) és `-y`.
+`--config-dir`, `--user`, `--listen` (csak loopback), `--language`, `--env-file FÁJL`, `--binary`,
+`--install-deps`, `--no-start`, `--dry-run`, `--root KÖNYVTÁR` (telepítés egy
+könyvtárba felhasználó, tulajdonos és systemd változtatása nélkül, csomagoláshoz
+és tesztekhez) és `-y`.
 
-Az első bejelentkezés után változtassa meg a jelszót a felületen, és törölje
-az `OASA_ADMIN_ID` és `OASA_ADMIN_PASSWORD` sorokat a beállításokból. A
-felület csak a szerveren érhető el; használjon SSH-alagutat
-(`ssh -L 8000:127.0.0.1:8000 szerver`) vagy HTTPS reverse proxyt (ekkor
-`OASA_SECURE_COOKIES=true`). További beállítások az `/etc/oasa/oasa.env`
-fájlba kerülnek, utána `sudo systemctl restart oasa`.
+### Hitelesítő adatok és első belépés
+
+Ha az `install.sh` üres adattárra települ `--env-file` nélkül, egyszeri
+véletlen adminisztrátort generál az `/etc/oasa/oasa.env` fájlba (`0640`
+jogosultság, `root:oasa` tulajdonos). Megtekintése:
+
+```sh
+sudo grep OASA_ADMIN /etc/oasa/oasa.env
+```
+
+A csak loopback címen figyelő webes felület másik gépről SSH-alagúton érhető
+el:
+
+```sh
+ssh -N -L 8000:127.0.0.1:8000 root@SZERVER
+```
+
+Ezután nyissa meg a `http://127.0.0.1:8000/` címet. Az első bejelentkezés után
+változtassa meg a jelszót a felületen, és törölje az `OASA_ADMIN_ID` és
+`OASA_ADMIN_PASSWORD` sorokat az `/etc/oasa/oasa.env` fájlból. További
+beállítások az `/etc/oasa/oasa.env` fájlba kerülnek, utána `sudo systemctl restart oasa`.
+
+### Saját azonosítók és kulcsok megadása telepítéskor
+
+Az `install.sh` sosem írja felül a meglévő `/etc/oasa/oasa.env` fájlt. Ha saját
+kezdeti adminisztrátorral (`OASA_ADMIN_ID` **pontosan 16 karakter**,
+`OASA_ADMIN_PASSWORD` legalább 12 bájt) és integrációs kulcsokkal szeretne
+telepíteni, használja a `--env-file sajat.env` kapcsolót (vagy hozza létre
+előre a `0640`-es `/etc/oasa/oasa.env` fájlt):
+
+```sh
+cat <<'EOF' > sajat.env
+OASA_STORAGE=/var/lib/oasa
+OASA_LISTEN=127.0.0.1:8000
+OASA_LANGUAGE=hu
+OASA_SECURE_COOKIES=false
+OASA_ADMIN_ID=<16-karakteres-id>
+OASA_ADMIN_PASSWORD=<legalabb-12-bajtos-jelszo>
+OASA_TELEGRAM_TOKEN=<bot-token>
+OASA_TELEGRAM_MODE=polling
+OASA_TELEGRAM_USERS=<telegram-user-id>
+OASA_TELEGRAM_CHATS=<telegram-chat-id>
+OASA_TELEGRAM_ADMINS=<telegram-admin-id>
+OASA_ARCHIVE_ACCESS_KEY=<ia-s3-access-key>
+OASA_ARCHIVE_SECRET_KEY=<ia-s3-secret-key>
+OASA_WORKERS_AI_ACCOUNT=<cf-account-id>
+OASA_WORKERS_AI_TOKEN=<cf-api-token>
+EOF
+sudo ./install.sh --install-deps --language hu --env-file sajat.env -y
+```
+
+Ha nem szeretné, hogy a webes felület felülírja a környezetből adott
+beállításokat, sorolja fel a kulcsokat az `OASA_LOCKED_SETTINGS` változóban
+(vesszővel elválasztva).
+
+### Cloudflare tokenek
+
+A `cf` vagy `wrangler` OAuth belépéssel nem hozható létre tartós token. A
+Workers AI vagy az R2 közvetlen bekötéséhez hozzon létre egy jogosult API
+tokent (Workers AI read/run) és R2 S3 API kulcspárt a Cloudflare vezérlőpulton
+(**R2 → Manage API tokens**), majd írja be az `/etc/oasa/oasa.env` fájlba.
+
+### HTTPS reverse proxy (Caddy)
+
+Távoli HTTPS-eléréshez és Telegram webhookokhoz tegyen reverse proxyt a
+`127.0.0.1:8000` elé, és állítsa be az `OASA_SECURE_COOKIES=true` értéket az
+`/etc/oasa/oasa.env` fájlban:
+
+```caddyfile
+example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+### Napi cím-szövegfájlok (TXT)
+
+Lemezre (`<OASA_STORAGE>/recordings/<slug>/metadata/YYYY-MM-DD.txt`) csak a
+csak-címeket rögzítő (`capture=metadata`) állomások írnak fájlt. A hangot
+rögzítő állomásoknál ugyanaz a napi TXT fájl (`csak műsorlista` vagy
+`időbélyegekkel`) igény szerint tölthető le az **Archívum → A nap címei
+szövegfájlként** részről, illetve Telegramon a `/metalog` paranccsal.
 
 Korlátok: csak Linux systemd-vel; fejlesztés közben könyvtárba telepítéssel
 és a telepített program elindításával teszteltük, valódi rendszertelepítéssel

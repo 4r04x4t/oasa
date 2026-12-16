@@ -83,3 +83,40 @@ func TestTelegramRecordingCommandQueuesOneDurableIntent(t *testing.T) {
 		t.Fatalf("inbox rows=%d err=%v", count, err)
 	}
 }
+
+func TestTelegramTestErrorHint(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDatabase(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	fakeTG := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"ok":false,"error_code":403,"description":"Forbidden: bot can't initiate conversation with a user"}`))
+	}))
+	defer fakeTG.Close()
+	client, err := telegram.NewClient("12345:abcdefghijklmnopqrstuvwxyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetLoopbackBaseURL(fakeTG.URL); err != nil {
+		t.Fatal(err)
+	}
+	alerter, err := telegram.NewAlerter(client, map[int64]bool{10: true}, map[int64]bool{10: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := New(db, "", "", false)
+	app.sessions["admin"] = session{user: User{Role: "admin"}, expires: time.Now().Add(time.Hour)}
+	app.Telegram = &TelegramControl{Client: client, Alerts: alerter}
+
+	req := httptest.NewRequest(http.MethodPost, "http://example.test/api/telegram/test", strings.NewReader(`{}`))
+	req.Header.Set("Origin", "http://example.test")
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: "admin"})
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, req)
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "send /start to the bot from each alert chat first") {
+		t.Fatalf("telegram test response=%d %s", w.Code, w.Body.String())
+	}
+}

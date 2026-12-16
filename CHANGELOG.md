@@ -4,6 +4,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## Unreleased
 
+### Added
+
+- `install.sh --env-file FILE` option to supply a pre-written `oasa.env`
+  configuration (validated for loopback `OASA_LISTEN`) instead of generating a
+  random administrator, plus a reverse-proxy hint on completion.
+- Operator documentation in `docs/experimental-go.md` and
+  `docs/experimental-go.hu.md` covering credential inspection, `--env-file`,
+  Cloudflare dashboard API/R2 tokens, a Caddy HTTPS snippet, and daily TXT
+  tracklist locations, plus `docs/vps-verification-2026-12-16.md`.
+
+### Fixed
+
+- Station creation and updates in `bypass` mode now fill default legacy
+  `transcode_codec` (`mp3`) and `bitrate` (`192k`) values when omitted, and
+  station creation defaults omitted `retention_days` to `30`, returning
+  field-specific validation errors instead of a generic message.
+- `POST /api/telegram/test` now logs the underlying Telegram rejection
+  description and suggests sending `/start` to the bot when Telegram rejects the
+  message because the chat has not initiated contact or blocked the bot.
+- Providing only one of `OASA_WORKERS_AI_ACCOUNT` or `OASA_WORKERS_AI_TOKEN`
+  at startup logs a warning and disables Workers AI instead of exiting in a
+  restart loop, while `/api/settings` validation still rejects incomplete pairs.
+
 ### Known limitations
 
 - Daily destination checks use recorded verification, not fresh remote

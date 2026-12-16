@@ -247,3 +247,50 @@ func TestDryRunShowsNoCredentials(t *testing.T) {
 		t.Fatalf("dry run: %v\n%s", err, out)
 	}
 }
+
+func TestEnvFileInstallAndValidation(t *testing.T) {
+	root := t.TempDir()
+	srcDir := t.TempDir()
+	sample := "OASA_STORAGE=/var/lib/oasa\nOASA_LISTEN=127.0.0.1:8000\nOASA_ADMIN_ID=customadminid12345\n"
+	samplePath := filepath.Join(srcDir, "custom.env")
+	if err := os.WriteFile(samplePath, []byte(sample), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v1"), "--env-file", samplePath, "-y")
+	if err != nil {
+		t.Fatalf("install --env-file: %v\n%s", err, out)
+	}
+	if strings.Contains(out, "First administrator") {
+		t.Fatalf("--env-file should not print generated administrator:\n%s", out)
+	}
+	envPath := filepath.Join(root, "etc/oasa/oasa.env")
+	got, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != sample || mode(t, envPath) != 0640 {
+		t.Fatalf("installed env mismatch: mode=%v got=%q", mode(t, envPath), string(got))
+	}
+	// Re-running with --env-file keeps existing config and warns.
+	otherPath := filepath.Join(srcDir, "other.env")
+	if err := os.WriteFile(otherPath, []byte("OASA_LISTEN=127.0.0.1:9000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v2"), "--env-file", otherPath, "-y")
+	if err != nil || !strings.Contains(out, "--env-file ignored") {
+		t.Fatalf("upgrade with --env-file: %v\n%s", err, out)
+	}
+	if after, _ := os.ReadFile(envPath); string(after) != sample {
+		t.Fatal("upgrade with --env-file overwrote existing config")
+	}
+	// Non-loopback OASA_LISTEN or missing file must be rejected.
+	badPath := filepath.Join(srcDir, "bad.env")
+	if err := os.WriteFile(badPath, []byte("OASA_LISTEN=0.0.0.0:8000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{badPath, filepath.Join(srcDir, "missing.env")} {
+		if out, err := runInstaller(t, "--root", t.TempDir(), "--binary", fakeBinary(t, "x"), "--env-file", bad, "-y"); err == nil {
+			t.Errorf("bad --env-file %s accepted:\n%s", bad, out)
+		}
+	}
+}

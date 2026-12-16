@@ -13,6 +13,7 @@ CONFIG_DIR=/etc/oasa
 SERVICE_USER=oasa
 LISTEN=127.0.0.1:8000
 LANGUAGE=en
+ENV_FILE_SRC=""
 ROOT=""
 BINARY=""
 DRY_RUN=0
@@ -35,6 +36,7 @@ Options:
   --user NAME         system user the service runs as (default oasa)
   --listen ADDR       loopback address and port (default 127.0.0.1:8000)
   --language en|hu    default interface language for a new configuration (default en)
+  --env-file FILE     install FILE as oasa.env when no configuration exists yet
   --binary FILE       install this prebuilt oasa binary instead of building
   --install-deps      install missing FFmpeg/build packages with apt, dnf or pacman
   --no-start          install, but do not enable or start the service
@@ -71,6 +73,7 @@ while [[ $# -gt 0 ]]; do
 	--user) SERVICE_USER=${2:?}; shift ;;
 	--listen) LISTEN=${2:?}; shift ;;
 	--language) LANGUAGE=${2:?}; shift ;;
+	--env-file) ENV_FILE_SRC=${2:?}; shift ;;
 	--binary) BINARY=${2:?}; shift ;;
 	--root) ROOT=${2:?}; shift ;;
 	--install-deps) INSTALL_DEPS=1 ;;
@@ -91,8 +94,26 @@ done
 [[ $SERVICE_USER =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "invalid user name: $SERVICE_USER"
 [[ $LANGUAGE == en || $LANGUAGE == hu ]] || die "--language must be en or hu"
 # The archiver itself refuses non-loopback addresses; check early.
-[[ $LISTEN =~ ^(127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|localhost|\[::1\]):[0-9]{1,5}$ ]] ||
+LISTEN_RE='^(127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|localhost|\[::1\]):[0-9]{1,5}$'
+[[ $LISTEN =~ $LISTEN_RE ]] ||
 	die "--listen must be a loopback address such as 127.0.0.1:8000 (put a reverse proxy in front for remote access)"
+
+if [[ -n $ENV_FILE_SRC && $ACTION != uninstall ]]; then
+	[[ -f $ENV_FILE_SRC && -r $ENV_FILE_SRC ]] || die "env file not found or unreadable: $ENV_FILE_SRC"
+	while IFS= read -r line || [[ -n $line ]]; do
+		line=${line%$'\r'}
+		[[ $line =~ ^[[:space:]]*(#|$) ]] && continue
+		if [[ $line =~ ^[[:space:]]*OASA_LISTEN=(.*)$ ]]; then
+			val=${BASH_REMATCH[1]}
+			val=${val#\"}
+			val=${val%\"}
+			val=${val#\'}
+			val=${val%\'}
+			[[ $val =~ $LISTEN_RE ]] ||
+				die "OASA_LISTEN in $ENV_FILE_SRC must be a loopback address such as 127.0.0.1:8000"
+		fi
+	done <"$ENV_FILE_SRC"
+fi
 
 STAGED=0
 if [[ -n $ROOT ]]; then
@@ -270,6 +291,17 @@ random_text() {
 CREDENTIALS=""
 if [[ -e $ROOT$ENV_FILE ]]; then
 	say "Keeping the existing configuration $ENV_FILE"
+	if [[ -n $ENV_FILE_SRC ]]; then
+		warn "--env-file ignored because $ENV_FILE already exists"
+	fi
+elif [[ -n $ENV_FILE_SRC ]]; then
+	say "Installing the configuration $ENV_FILE from $ENV_FILE_SRC"
+	run install -m 0640 "$ENV_FILE_SRC" "$ROOT$ENV_FILE.new"
+	owner "root:$SERVICE_USER" "$ROOT$ENV_FILE.new"
+	run mv -n "$ROOT$ENV_FILE.new" "$ROOT$ENV_FILE"
+	if [[ $DRY_RUN -eq 0 ]]; then
+		rm -f "$ROOT$ENV_FILE.new"
+	fi
 else
 	say "Creating the configuration $ENV_FILE"
 	admin_lines="# Administrator for a new, empty data store. Remove these two lines after the first login."
@@ -357,6 +389,7 @@ echo "    Interface:     http://$LISTEN/  (loopback only; from another computer 
 echo "                   e.g. ssh -L 8000:$LISTEN server, or a HTTPS reverse proxy)"
 echo "    Data:          $DATA_DIR"
 echo "    Configuration: $ENV_FILE"
+echo "    Reverse proxy: see docs/experimental-go.md (HTTPS reverse proxy / Caddy) for remote access and webhooks"
 echo "    Logs:          journalctl -u oasa.service"
 if [[ -n $CREDENTIALS ]]; then
 	read -r admin_id admin_password <<<"$CREDENTIALS"

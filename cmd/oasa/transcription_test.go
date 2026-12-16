@@ -19,8 +19,6 @@ func TestTranscriptionSettings(t *testing.T) {
 	}
 	for name, values := range map[string]map[string]string{
 		"engine":          {"OASA_TRANSCRIBE_ENGINES": "whisper,workers-ai"},
-		"account alone":   {"OASA_WORKERS_AI_ACCOUNT": "0123456789abcdef0123456789abcdef"},
-		"token alone":     {"OASA_WORKERS_AI_TOKEN": "test-token-0123456789abcdef"},
 		"bad account":     {"OASA_WORKERS_AI_ACCOUNT": "not-an-account", "OASA_WORKERS_AI_TOKEN": "test-token-0123456789abcdef"},
 		"over free":       {"OASA_WORKERS_AI_DAILY_NEURONS": "10001"},
 		"score":           {"OASA_SPEECH_MIN_SCORE": "1.5"},
@@ -29,6 +27,17 @@ func TestTranscriptionSettings(t *testing.T) {
 	} {
 		if _, err := parseTranscriptionSettings(get(values)); err == nil {
 			t.Errorf("%s accepted", name)
+		}
+	}
+	for name, values := range map[string]map[string]string{
+		"account alone": {"OASA_WORKERS_AI_ACCOUNT": "0123456789abcdef0123456789abcdef"},
+		"token alone":   {"OASA_WORKERS_AI_TOKEN": "test-token-0123456789abcdef"},
+	} {
+		got, err := parseTranscriptionSettings(get(values))
+		if err != nil {
+			t.Errorf("%s failed: %v", name, err)
+		} else if got.workersAccount != "" || got.workersToken != "" {
+			t.Errorf("%s did not clear half Workers AI pair: %+v", name, got)
 		}
 	}
 	cfg := config{whisperModel: "/models/ggml.bin"}

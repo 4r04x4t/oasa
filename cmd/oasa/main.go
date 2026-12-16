@@ -780,7 +780,13 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 	}
 	app.Settings = &server.SettingsHooks{Restart: hooks.restart, LoadError: hooks.loadError,
-		Validate: func(get func(string) string) error { _, err := settingsFrom(get); return err }}
+		Validate: func(get func(string) string) error {
+			if (strings.TrimSpace(get("OASA_WORKERS_AI_ACCOUNT")) == "") != (get("OASA_WORKERS_AI_TOKEN") == "") {
+				return errors.New("OASA_WORKERS_AI_ACCOUNT and OASA_WORKERS_AI_TOKEN must be configured together")
+			}
+			_, err := settingsFrom(get)
+			return err
+		}}
 	if hooks.previous != nil {
 		app.AdoptSessions(*hooks.previous)
 		*hooks.previous = app

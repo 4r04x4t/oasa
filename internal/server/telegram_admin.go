@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/i18n"
@@ -79,6 +80,14 @@ func (s *Server) sendTelegramTest(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if err := t.Alerts.Notify(ctx, i18n.T(s.Language, "OASA test message: alerts reach this chat.")); err != nil {
+		log.Printf("Telegram test message: %v", err)
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "can't initiate conversation") ||
+			strings.Contains(lower, "chat not found") ||
+			strings.Contains(lower, "bot was blocked") {
+			failure(w, http.StatusBadGateway, "The test message could not be delivered: send /start to the bot from each alert chat first")
+			return
+		}
 		failure(w, http.StatusBadGateway, "The test message could not be delivered")
 		return
 	}

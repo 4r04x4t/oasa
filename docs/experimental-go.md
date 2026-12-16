@@ -46,16 +46,88 @@ Running it again upgrades: the binary and unit are replaced and the service
 restarted; the data store and configuration are kept unchanged. Uninstalling
 never deletes recordings, the database or the configuration; it prints their
 paths. Options: `--prefix`, `--data-dir`, `--config-dir`, `--user`,
-`--listen` (loopback only), `--language`, `--binary`, `--install-deps`,
+`--listen` (loopback only), `--language`, `--env-file FILE`, `--binary`, `--install-deps`,
 `--no-start`, `--dry-run`, `--root DIR` (stage into a directory without user,
 ownership or systemd changes, for packaging and tests) and `-y`.
 
-After the first login, change the password in the interface and delete the
-`OASA_ADMIN_ID` and `OASA_ADMIN_PASSWORD` lines from the configuration. The
-interface is only reachable on the server itself; use an SSH tunnel
-(`ssh -L 8000:127.0.0.1:8000 server`) or a HTTPS reverse proxy (and then
-`OASA_SECURE_COOKIES=true`). Further settings go into `/etc/oasa/oasa.env`,
+### Credentials and first login
+
+When `install.sh` installs onto an empty data store without `--env-file`, it
+generates a one-time administrator account and writes it to `/etc/oasa/oasa.env`
+(mode `0640`, owned by `root:oasa`). Inspect it with:
+
+```sh
+sudo grep OASA_ADMIN /etc/oasa/oasa.env
+```
+
+Connect to the loopback-only web interface from another computer over an SSH
+tunnel:
+
+```sh
+ssh -N -L 8000:127.0.0.1:8000 root@SERVER
+```
+
+Then open `http://127.0.0.1:8000/`. After the first login, change the password
+in the interface and delete the `OASA_ADMIN_ID` and `OASA_ADMIN_PASSWORD` lines
+from `/etc/oasa/oasa.env`. Further settings go into `/etc/oasa/oasa.env`,
 followed by `sudo systemctl restart oasa`.
+
+### Supplying your own identifiers and keys at install
+
+`install.sh` never overwrites an existing `/etc/oasa/oasa.env`. To install with
+your own initial administrator (`OASA_ADMIN_ID` of **exactly 16 characters**
+and `OASA_ADMIN_PASSWORD` of at least 12 bytes) and integration keys, pass
+`--env-file my.env` (or pre-create `/etc/oasa/oasa.env` with mode `0640`):
+
+```sh
+cat <<'EOF' > my.env
+OASA_STORAGE=/var/lib/oasa
+OASA_LISTEN=127.0.0.1:8000
+OASA_LANGUAGE=en
+OASA_SECURE_COOKIES=false
+OASA_ADMIN_ID=<16-char-admin-id>
+OASA_ADMIN_PASSWORD=<12+-byte-password>
+OASA_TELEGRAM_TOKEN=<bot-token>
+OASA_TELEGRAM_MODE=polling
+OASA_TELEGRAM_USERS=<telegram-user-id>
+OASA_TELEGRAM_CHATS=<telegram-chat-id>
+OASA_TELEGRAM_ADMINS=<telegram-admin-id>
+OASA_ARCHIVE_ACCESS_KEY=<ia-s3-access-key>
+OASA_ARCHIVE_SECRET_KEY=<ia-s3-secret-key>
+OASA_WORKERS_AI_ACCOUNT=<cf-account-id>
+OASA_WORKERS_AI_TOKEN=<cf-api-token>
+EOF
+sudo ./install.sh --install-deps --env-file my.env -y
+```
+
+To prevent the web interface from overriding environment-supplied settings,
+list their keys in `OASA_LOCKED_SETTINGS` (comma-separated).
+
+### Cloudflare tokens
+
+A `cf` or `wrangler` OAuth login cannot create long-lived tokens. To connect
+Workers AI or R2 directly to OASA, create a scoped API token (Workers AI
+read/run) and R2 S3 API keys in the Cloudflare dashboard (**R2 → Manage API
+tokens**) and put them in `/etc/oasa/oasa.env`.
+
+### HTTPS reverse proxy (Caddy)
+
+For remote HTTPS access and Telegram webhooks, put a reverse proxy in front of
+`127.0.0.1:8000` and set `OASA_SECURE_COOKIES=true` in `/etc/oasa/oasa.env`:
+
+```caddyfile
+example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+### Daily title text files
+
+On disk, `<OASA_STORAGE>/recordings/<slug>/metadata/YYYY-MM-DD.txt` is written
+only for titles-only (`capture=metadata`) stations. For audio-recording
+stations, the same daily TXT file (`track list only` or `with timestamps`) is
+downloaded on demand from **Archive → Titles of the day as a text file**, or in
+Telegram with `/metalog`.
 
 Limitations: only Linux with systemd; tested by staging into a directory and
 by starting the staged binary, not by a real system installation during
