@@ -56,6 +56,16 @@ func NewClient(token string) (*Client, error) {
 // BotID is the bot's numeric ID, the part of the token before the colon.
 func (c *Client) BotID() int64 { return c.botID }
 
+// SetLoopbackBaseURL overrides the Telegram API endpoint for loopback test
+// servers only.
+func (c *Client) SetLoopbackBaseURL(baseURL string) error {
+	if !strings.HasPrefix(baseURL, "http://127.0.0.1:") && !strings.HasPrefix(baseURL, "http://[::1]:") {
+		return errors.New("test base URL must be loopback HTTP")
+	}
+	c.baseURL = baseURL
+	return nil
+}
+
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
 	if chatID == 0 || text == "" || len(text) > 4096 {
 		return errors.New("invalid Telegram message")
@@ -126,9 +136,10 @@ func (c *Client) call(ctx context.Context, method string, payload any) error {
 			return errors.New("Telegram request failed; delivery may be unknown")
 		}
 		var result struct {
-			OK         bool `json:"ok"`
-			ErrorCode  int  `json:"error_code"`
-			Parameters struct {
+			OK          bool   `json:"ok"`
+			ErrorCode   int    `json:"error_code"`
+			Description string `json:"description"`
+			Parameters  struct {
 				RetryAfter int `json:"retry_after"`
 			} `json:"parameters"`
 		}
@@ -142,6 +153,9 @@ func (c *Client) call(ctx context.Context, method string, payload any) error {
 		}
 		if resp.StatusCode != http.StatusTooManyRequests || result.ErrorCode != http.StatusTooManyRequests ||
 			!validRetryAfter(result.Parameters.RetryAfter) {
+			if result.Description != "" {
+				return fmt.Errorf("Telegram request rejected (HTTP %d): %s", resp.StatusCode, limitText(result.Description, 200))
+			}
 			return fmt.Errorf("Telegram request rejected (HTTP %d)", resp.StatusCode)
 		}
 		c.holdSends(result.Parameters.RetryAfter)

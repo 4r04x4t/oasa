@@ -33,7 +33,8 @@ func parseTranscriptionSettings(get func(string) string) (transcriptionSettings,
 	t.workersAccount = strings.TrimSpace(get("OASA_WORKERS_AI_ACCOUNT"))
 	t.workersToken = get("OASA_WORKERS_AI_TOKEN")
 	if (t.workersAccount == "") != (t.workersToken == "") {
-		return t, errors.New("OASA_WORKERS_AI_ACCOUNT and OASA_WORKERS_AI_TOKEN must be configured together")
+		log.Printf("warning: OASA_WORKERS_AI_ACCOUNT and OASA_WORKERS_AI_TOKEN must be configured together; Workers AI is turned off")
+		t.workersAccount, t.workersToken = "", ""
 	}
 	if t.workersAccount != "" {
 		if _, err := transcribe.NewWorkersAI(t.workersAccount, t.workersToken); err != nil {
