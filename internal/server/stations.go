@@ -151,20 +151,51 @@ func (request *stationSettings) normalizeUserAgent() bool {
 	return true
 }
 
-func (request *stationSettings) valid() bool {
+// fillBypassDefaults populates legacy transcode columns when recording in
+// bypass mode so an omitted codec or bitrate passes validation.
+func (request *stationSettings) fillBypassDefaults() {
+	if request.Mode == "bypass" {
+		if request.TranscodeCodec == "" {
+			request.TranscodeCodec = "mp3"
+		}
+		if request.Bitrate == "" {
+			request.Bitrate = "192k"
+		}
+	}
+}
+
+func (request *stationSettings) valid() string {
 	if !request.normalizeUserAgent() {
-		return false
+		return invalidUserAgent
 	}
 	request.Name = strings.TrimSpace(request.Name)
+	if request.Name == "" || !utf8.ValidString(request.Name) || len(request.Name) > 200 {
+		return "Invalid station name"
+	}
+	if !stationSlug.MatchString(request.Slug) {
+		return "Invalid station identifier: use letters, digits, hyphens and underscores"
+	}
+	if len(request.Description) > 2000 {
+		return "Invalid station details"
+	}
 	u, err := url.Parse(request.StreamURL)
-	_, _, encodingErr := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3")
-	return request.Name != "" && utf8.ValidString(request.Name) && len(request.Name) <= 200 &&
-		stationSlug.MatchString(request.Slug) && len(request.Description) <= 2000 &&
-		len(request.StreamURL) <= 2048 && err == nil && u.Hostname() != "" &&
-		(u.Scheme == "http" || u.Scheme == "https") && u.User == nil && u.Fragment == "" &&
-		(request.Mode == "bypass" || request.Mode == "transcode") &&
-		request.SegmentMinutes >= 1 && request.SegmentMinutes <= 60 &&
-		request.RetentionDays >= 1 && request.RetentionDays <= 365 && encodingErr == nil
+	if len(request.StreamURL) > 2048 || err != nil || u.Hostname() == "" ||
+		(u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" {
+		return "Invalid stream address: use an http or https address"
+	}
+	if request.Mode != "bypass" && request.Mode != "transcode" {
+		return "Invalid recording mode: use bypass or transcode"
+	}
+	if request.SegmentMinutes < 1 || request.SegmentMinutes > 60 {
+		return "Invalid segment length: 1 to 60 minutes"
+	}
+	if request.RetentionDays < 1 || request.RetentionDays > 365 {
+		return "Invalid retention period: 1 to 365 days"
+	}
+	if _, _, encodingErr := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3"); encodingErr != nil {
+		return "Invalid encoding settings"
+	}
+	return ""
 }
 
 func recordIntent(ctx context.Context, exec sqlExecer, id int64, desired bool) error {
@@ -237,8 +268,12 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request, user User
 		failure(w, http.StatusBadRequest, message)
 		return
 	}
-	if !request.valid() {
-		failure(w, http.StatusBadRequest, "Invalid station details")
+	request.fillBypassDefaults()
+	if request.RetentionDays == 0 {
+		request.RetentionDays = 30
+	}
+	if message := request.valid(); message != "" {
+		failure(w, http.StatusBadRequest, message)
 		return
 	}
 	if s.RetentionDelete && request.RetentionEnabled != nil && *request.RetentionEnabled &&
@@ -337,8 +372,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request, user User
 			failure(w, http.StatusBadRequest, message)
 			return
 		}
-		if !request.valid() {
-			failure(w, http.StatusBadRequest, "Invalid station details")
+		request.fillBypassDefaults()
+		if message := request.valid(); message != "" {
+			failure(w, http.StatusBadRequest, message)
 			return
 		}
 		if !s.confirmRetentionChange(w, r, id, user, request) {

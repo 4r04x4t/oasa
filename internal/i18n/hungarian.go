@@ -2333,4 +2333,13 @@ var hungarian = map[string]string{
 	"{0} must be a size such as 9GB, or empty":                                                           "A(z) {0} méret legyen, például 9GB, vagy üres",
 	"OASA_S3_RECONCILE must be true or false":                                                            "Az OASA_S3_RECONCILE értéke true vagy false lehet",
 	"Workers AI refused the token; check that it has the Workers AI permission":                          "A Workers AI visszautasította a tokent; ellenőrizze, hogy megvan-e a Workers AI jogosultsága",
+	"Invalid station name": "Érvénytelen állomásnév",
+	"Invalid station identifier: use letters, digits, hyphens and underscores":                   "Érvénytelen állomásazonosító: használjon betűket, számokat, kötőjeleket és aláhúzásokat",
+	"Invalid stream address: use an http or https address":                                       "Érvénytelen streamcím: adjon meg http vagy https címet",
+	"Invalid recording mode: use bypass or transcode":                                            "Érvénytelen rögzítési mód: a bypass vagy a transcode használható",
+	"Invalid segment length: 1 to 60 minutes":                                                    "Érvénytelen szegmenshossz: 1 és 60 perc közötti érték adható meg",
+	"Invalid retention period: 1 to 365 days":                                                    "Érvénytelen megőrzési idő: 1 és 365 nap közötti érték adható meg",
+	"Invalid encoding settings":                                                                  "Érvénytelen kódolási beállítások",
+	"The test message could not be delivered: send /start to the bot from each alert chat first": "A tesztüzenet nem kézbesíthető: először küldje el a /start parancsot a botnak minden riasztási csevegőből",
+	"OASA_WORKERS_AI_ACCOUNT and OASA_WORKERS_AI_TOKEN must be configured together":              "Az OASA_WORKERS_AI_ACCOUNT és az OASA_WORKERS_AI_TOKEN csak együtt adható meg",
 }
