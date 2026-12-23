@@ -41,10 +41,17 @@ var (
 	ignoredHosts = regexp.MustCompile(`(?i)(^|\.)(facebook\.com|twitter\.com|x\.com|instagram\.com|youtube\.com|youtu\.be|tiktok\.com|linkedin\.com|google\.com|googleapis\.com|gstatic\.com|googletagmanager\.com|google-analytics\.com|doubleclick\.net|apple\.com|spotify\.com|w3\.org|schema\.org|cloudflare\.com|jsdelivr\.net|jquery\.com|unpkg\.com|fonts\.)$`)
 )
 
+// escapedEntity is a whole HTML entity whose & is escaped, as \u0026amp; is.
+// Any other escaped & starts a parameter: \u0026region= is not the entity
+// &reg.
+var escapedEntity = regexp.MustCompile(`\\u0026(#?[0-9A-Za-z]+;)`)
+
 // unescapePage undoes the escaping commonly found around URLs in HTML
 // attributes and inline JSON/JavaScript.
 func unescapePage(text string) string {
-	text = strings.NewReplacer(`\/`, `/`, `/`, `/`, `/`, `/`, `&`, `&`, `\x2F`, `/`, `\x2f`, `/`).Replace(text)
+	text = escapedEntity.ReplaceAllString(text, `&$1`)
+	text = strings.NewReplacer(`\/`, `/`, `\u002F`, `/`, `\u002f`, `/`, `\u0026`, `&amp;`, `\u003A`, `:`, `\u003a`, `:`,
+		`\u003D`, `=`, `\u003d`, `=`, `\x2F`, `/`, `\x2f`, `/`).Replace(text)
 	return html.UnescapeString(text)
 }
 
@@ -453,18 +460,23 @@ func apiAddresses(text string) []string {
 	return out
 }
 
+// plsBody marks a PLS playlist, whose lines are key=value pairs.
+var plsBody = regexp.MustCompile(`(?im)^\s*(?:\[playlist\]|file\d+\s*=)`)
+
 // parsePlaylist reads PLS and plain M3U playlists. HLS playlists are not
 // expanded: the HLS URL itself is what the recorder should use.
 func parsePlaylist(base *url.URL, body string) []string {
 	var entries []string
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r", "\n"), "\n") {
+	body = strings.ReplaceAll(body, "\r", "\n")
+	pls := plsBody.MatchString(body)
+	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
 			continue
 		}
-		if key, value, ok := strings.Cut(line, "="); ok && strings.HasPrefix(strings.ToLower(key), "file") {
+		if key, value, ok := strings.Cut(line, "="); pls && ok && strings.HasPrefix(strings.ToLower(key), "file") {
 			line = strings.TrimSpace(value)
-		} else if ok {
+		} else if pls && ok {
 			continue
 		}
 		if u, ok := resolve(base, line); ok {

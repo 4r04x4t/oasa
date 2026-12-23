@@ -106,12 +106,19 @@ func pickLang(list []langText, language string) string {
 	return list[0].Text
 }
 
-var xmltvLayouts = []string{"20060102150405 -0700", "20060102150405 MST", "20060102150405-0700"}
+var xmltvLayouts = []string{"20060102150405 Z0700", "20060102150405Z0700", "20060102150405 Z07", "200601021504 Z0700", "200601021504Z0700"}
+
+// xmltvZones are zone names with one common meaning, in hours east of UTC.
+// Any other name (such as EST, used on two continents) is read only when it
+// belongs to the source's own zone.
+var xmltvZones = map[string]int{"UTC": 0, "GMT": 0, "WET": 0, "WEST": 1, "BST": 1, "CET": 1, "CEST": 2, "EET": 2, "EEST": 3, "MSK": 3}
 
 var xmltvLocalLayouts = []string{"20060102150405", "200601021504", "2006010215", "20060102"}
 
 // parseXMLTVTime reads "20261210060000 +0100"; without an offset the time is
-// in loc, falling back to shorter precisions.
+// in loc, falling back to shorter precisions. A zone name is looked up in loc
+// and then in xmltvZones; ok is false for an unknown one, which time.Parse
+// would silently read as UTC.
 func parseXMLTVTime(value string, loc *time.Location) (time.Time, bool) {
 	value = strings.TrimSpace(value)
 	if value == "" || len(value) > 40 {
@@ -121,6 +128,18 @@ func parseXMLTVTime(value string, loc *time.Location) (time.Time, bool) {
 		if t, err := time.Parse(layout, value); err == nil {
 			return t, true
 		}
+	}
+	for _, layout := range []string{"20060102150405 MST", "200601021504 MST"} {
+		t, err := time.ParseInLocation(layout, value, loc)
+		if err != nil {
+			continue
+		}
+		if t.Location() == loc {
+			return t, true
+		}
+		name, _ := t.Zone()
+		hours, ok := xmltvZones[name]
+		return t.Add(-time.Duration(hours) * time.Hour), ok
 	}
 	for _, layout := range xmltvLocalLayouts {
 		if t, err := time.ParseInLocation(layout, value, loc); err == nil {

@@ -2860,7 +2860,7 @@ function showEPGTestResult(data) {
   for (const warning of data.warnings || []) {
     const p = document.createElement("p");
     p.className = "warning";
-    p.textContent = t("Warning: {text}", { text: warning });
+    p.textContent = t("Warning: {text}", { text: t(warning) });
     box.appendChild(p);
   }
   if (data.channels && data.channels.length) {
@@ -2931,7 +2931,7 @@ async function loadEPGSources() {
     cell(row, source.last_success ? formatStamp(source.last_success, displayZone("UTC")) : t("Never"));
     cell(row, source.programmes).className = "num";
     let status = source.enabled ? t("Enabled") : t("Disabled");
-    if (source.last_error) status += " · " + t("Error: {error}", { error: source.last_error });
+    if (source.last_error) status += " · " + t("Error: {error}", { error: t(source.last_error) });
     if (source.tracker_state) status += " · " + t("Tag reader: {state}", { state: t(source.tracker_state) });
     cell(row, status);
     const actions = cell(row, "");

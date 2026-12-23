@@ -67,10 +67,11 @@ type epgSource struct {
 	Priority, RefreshSeconds, Failures, LastCount int
 	ETag, LastModified, ContentSHA256             string
 	LastAttempt, LastSuccess, NextDue, LastError  string
+	UpdatedAt                                     string
 }
 
 const epgSourceSelect = `SELECT s.id,s.station_id,st.name,s.kind,s.label,s.url,s.config,s.user_agent,s.enabled,s.declared,s.priority,
-	s.refresh_seconds,s.failures,s.last_count,s.etag,s.last_modified,s.content_sha256,s.last_attempt,s.last_success,s.next_due,s.last_error
+	s.refresh_seconds,s.failures,s.last_count,s.etag,s.last_modified,s.content_sha256,s.last_attempt,s.last_success,s.next_due,s.last_error,s.updated_at
 	FROM go_epg_sources s JOIN stations st ON st.id=s.station_id `
 
 func loadEPGSources(ctx context.Context, q rowQuerier, where string, args ...any) ([]epgSource, error) {
@@ -85,7 +86,7 @@ func loadEPGSources(ctx context.Context, q rowQuerier, where string, args ...any
 		var config string
 		if err := rows.Scan(&src.ID, &src.StationID, &src.Station, &src.Kind, &src.Label, &src.URL, &config, &src.UserAgent,
 			&src.Enabled, &src.Declared, &src.Priority, &src.RefreshSeconds, &src.Failures, &src.LastCount, &src.ETag,
-			&src.LastModified, &src.ContentSHA256, &src.LastAttempt, &src.LastSuccess, &src.NextDue, &src.LastError); err != nil {
+			&src.LastModified, &src.ContentSHA256, &src.LastAttempt, &src.LastSuccess, &src.NextDue, &src.LastError, &src.UpdatedAt); err != nil {
 			return nil, err
 		}
 		src.Config = json.RawMessage(config)
@@ -191,6 +192,7 @@ type refreshResult struct {
 	warnings                []string
 	programmes              []epg.Programme
 	channels                []epg.Channel
+	replaceFrom             time.Time // see storeProgrammes
 }
 
 func (s *Server) refreshDue(ctx context.Context, limit int) error {
@@ -213,31 +215,40 @@ func (s *Server) refreshDue(ctx context.Context, limit int) error {
 		}
 		result, err := s.refreshSource(ctx, src, cache, false)
 		if err == nil && !result.unchanged {
-			err = s.storeRefresh(ctx, src, result.programmes, now)
+			err = s.storeRefresh(ctx, src, result, now)
 		}
 		return s.recordRefresh(ctx, src, result, err, now)
 	})
 }
 
-// storeRefresh stores a refresh's programmes in one transaction.
-func (s *Server) storeRefresh(ctx context.Context, src epgSource, list []epg.Programme, now time.Time) error {
+// storeRefresh stores a refresh's programmes in one transaction. When the
+// source was edited or deleted since src was loaded, nothing is stored, and
+// recordRefresh changes nothing either: the source stays due as the edit left
+// it.
+func (s *Server) storeRefresh(ctx context.Context, src epgSource, result refreshResult, now time.Time) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := storeProgrammes(ctx, tx, src, list, now, false, time.Time{}); err != nil {
+	var unedited bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_epg_sources WHERE id=? AND updated_at=?)`,
+		src.ID, src.UpdatedAt).Scan(&unedited); err != nil || !unedited {
+		return err
+	}
+	if _, err := storeProgrammes(ctx, tx, src, result.programmes, now, false, result.replaceFrom); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// recordRefresh saves the outcome and schedules the next refresh.
+// recordRefresh saves the outcome and schedules the next refresh, unless the
+// source was edited since src was loaded.
 func (s *Server) recordRefresh(ctx context.Context, src epgSource, result refreshResult, cause error, now time.Time) error {
 	if cause != nil {
 		src.Failures++
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_epg_sources SET failures=?,last_error=?,last_attempt=?,next_due=? WHERE id=?`,
-			src.Failures, shortEPGError(cause), epgStamp(now), epgStamp(scheduleNext(src, false, now, s.epgDefaultRefresh())), src.ID)
+		_, err := s.DB.ExecContext(ctx, `UPDATE go_epg_sources SET failures=?,last_error=?,last_attempt=?,next_due=? WHERE id=? AND updated_at=?`,
+			src.Failures, shortEPGError(cause), epgStamp(now), epgStamp(scheduleNext(src, false, now, s.epgDefaultRefresh())), src.ID, src.UpdatedAt)
 		return err
 	}
 	src.Failures = 0
@@ -258,8 +269,8 @@ func (s *Server) recordRefresh(ctx context.Context, src epgSource, result refres
 		}
 	}
 	_, err := s.DB.ExecContext(ctx, `UPDATE go_epg_sources SET failures=0,last_error='',last_attempt=?,last_success=?,last_count=?,
-		etag=?,last_modified=?,content_sha256=?,next_due=? WHERE id=?`, epgStamp(now), epgStamp(now), count, etag, modified, sha,
-		epgStamp(scheduleNext(src, true, now, s.epgDefaultRefresh())), src.ID)
+		etag=?,last_modified=?,content_sha256=?,next_due=? WHERE id=? AND updated_at=?`, epgStamp(now), epgStamp(now), count, etag, modified, sha,
+		epgStamp(scheduleNext(src, true, now, s.epgDefaultRefresh())), src.ID, src.UpdatedAt)
 	return err
 }
 
@@ -314,6 +325,18 @@ func (s *Server) epgWindow(now time.Time, loc *time.Location) (epg.Window, []tim
 	return epg.Window{From: now.Add(-24 * time.Hour), To: today.AddDate(0, 0, daysAhead+1)}, days
 }
 
+// windowMark ends the stored content hash of a source with the window it was
+// parsed for. An unchanged document is skipped only while that window is
+// still the current one: after midnight, or with more days ahead or another
+// time zone, the same document holds programmes that were never stored.
+func windowMark(window epg.Window) string { return "@" + window.To.Format(time.RFC3339) }
+
+// repeatedMark follows the window of an undated page that was read for today
+// although it had not changed since an earlier day. The site may only be late,
+// so the next page of the day also replaces the started programmes that came
+// from it.
+const repeatedMark = "~"
+
 func (s *Server) epgFetcher() (*streamfind.Fetcher, error) {
 	if s.EPG == nil || s.EPG.Fetcher == nil {
 		return nil, errors.New("the programme guide is turned off")
@@ -348,9 +371,12 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 	} else {
 		pages = []page{{src.URL, days[0]}}
 	}
-	conditional := len(pages) == 1 && !test && src.LastSuccess != ""
+	mark := windowMark(window)
+	stored, repeated := strings.CutSuffix(src.ContentSHA256, repeatedMark)
+	conditional := len(pages) == 1 && !test && strings.HasSuffix(stored, mark)
 	hash := sha256.New()
 	var result refreshResult
+	var encodingErr error
 	var bodies [][]byte
 	for i, p := range pages {
 		opt := streamfind.FetchOptions{UserAgent: src.UserAgent, Accept: epgAccept(src.Kind)}
@@ -374,11 +400,17 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 		}
 		hash.Write(doc.Body)
 		hash.Write([]byte{0})
-		bodies = append(bodies, doc.Body)
+		text, err := epg.DecodePage(doc.Body, doc.Charset)
+		if err != nil && encodingErr == nil {
+			encodingErr = err
+			result.warnings = append(result.warnings, shortEPGError(err))
+		}
+		bodies = append(bodies, text)
 	}
-	result.sha = hex.EncodeToString(hash.Sum(nil))
-	if !test && src.LastSuccess != "" && result.sha == src.ContentSHA256 {
-		result.unchanged = true
+	content := hex.EncodeToString(hash.Sum(nil))
+	result.sha = content + mark
+	if !test && result.sha == stored {
+		result.sha, result.unchanged = src.ContentSHA256, true
 		return result, nil
 	}
 	var list []epg.Programme
@@ -401,6 +433,14 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 				return result, err
 			}
 			found, err = epg.ParseHTML(body, cfg, pages[i].day, loc)
+			if cfg.Undated() && !epg.HasDatePlaceholder(src.URL) {
+				same, readToday := strings.HasPrefix(stored, content), src.LastSuccess >= epgStamp(days[0])
+				if same && (repeated || !readToday) {
+					result.sha += repeatedMark
+				} else if !same && repeated && readToday {
+					result.replaceFrom = days[0]
+				}
+			}
 		default:
 			return result, errors.New("unknown source type")
 		}
@@ -409,7 +449,11 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 		}
 		list = append(list, found...)
 	}
-	return finishRefresh(result, src, list, window)
+	result, err = finishRefresh(result, src, list, window)
+	if encodingErr != nil && errors.Is(err, epg.ErrNoProgrammes) {
+		err = encodingErr
+	}
+	return result, err
 }
 
 func finishRefresh(result refreshResult, src epgSource, list []epg.Programme, window epg.Window) (refreshResult, error) {
@@ -571,6 +615,7 @@ func (s *Server) refreshXMLTV(ctx context.Context, src epgSource, cache *epgFetc
 		return refreshResult{}, err
 	}
 	var result refreshResult
+	mark := windowMark(window)
 	var file *os.File
 	var err error
 	if cfg.File != "" {
@@ -580,7 +625,7 @@ func (s *Server) refreshXMLTV(ctx context.Context, src epgSource, cache *epgFetc
 		if ferr != nil {
 			return result, ferr
 		}
-		entry := cache.download(ctx, fetcher, src, !test && src.LastSuccess != "")
+		entry := cache.download(ctx, fetcher, src, !test && strings.HasSuffix(src.ContentSHA256, mark))
 		if entry.err != nil {
 			return result, entry.err
 		}
@@ -617,8 +662,8 @@ func (s *Server) refreshXMLTV(ctx context.Context, src epgSource, cache *epgFetc
 	if _, err := io.Copy(hash, file); err != nil {
 		return result, err
 	}
-	result.sha = hex.EncodeToString(hash.Sum(nil))
-	if !test && src.LastSuccess != "" && result.sha == src.ContentSHA256 {
+	result.sha = hex.EncodeToString(hash.Sum(nil)) + mark
+	if !test && result.sha == src.ContentSHA256 {
 		result.unchanged = true
 		return result, nil
 	}
@@ -628,19 +673,25 @@ func (s *Server) refreshXMLTV(ctx context.Context, src epgSource, cache *epgFetc
 // storeProgrammes upserts list for src on (source, external ID) and removes
 // stale rows of this source. For announced sources only future programmes
 // inside the batch's [first start, last start] range that this refresh did
-// not touch are removed; programmes that started are never deleted. For
-// derived sources (derived=true) every row from staleFrom on that was not
-// produced again is removed. It returns how many rows were removed.
+// not touch are removed; programmes that started are never deleted. Only when
+// staleFrom is set, because the rows from then on were read from a repeated
+// page, those overlapping the batch's hours go even if they started, except
+// ones with a stored summary, translation or answer. For derived sources
+// (derived=true) every row from staleFrom on that was not produced again is
+// removed. It returns how many rows were removed.
 func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.Programme, now time.Time, derived bool, staleFrom time.Time) (int, error) {
 	pass := now.UTC().Format(time.RFC3339Nano) + "#" + fmt.Sprint(rand.Int64())
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	var first, last time.Time
+	var first, last, end time.Time
 	for i, p := range list {
 		if i == 0 || p.Start.Before(first) {
 			first = p.Start
 		}
 		if i == 0 || p.Start.After(last) {
 			last = p.Start
+		}
+		if p.End.After(end) {
+			end = p.End
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO go_epg_programmes(station_id,source_id,source_kind,source_label,priority,external_id,
 			title,subtitle,description,category,url,start_epoch,end_epoch,start_time,end_time,end_estimated,observed,first_seen,updated_at)
@@ -654,6 +705,18 @@ func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.
 			epochSeconds(p.Start), epochSeconds(p.End), p.Start.UTC().Format(time.RFC3339Nano), p.End.UTC().Format(time.RFC3339Nano),
 			p.EndEstimated, p.Observed, stamp, pass)
 		if err != nil {
+			return 0, err
+		}
+	}
+	var replaced int64
+	if !derived && !staleFrom.IsZero() {
+		result, err := tx.ExecContext(ctx, `DELETE FROM go_epg_programmes WHERE source_id=? AND start_epoch>=? AND start_epoch<?
+			AND end_epoch>? AND updated_at<>? AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.ref='programme:'||go_epg_programmes.id)`,
+			src.ID, epochSeconds(staleFrom), epochSeconds(end), epochSeconds(first), pass)
+		if err != nil {
+			return 0, err
+		}
+		if replaced, err = result.RowsAffected(); err != nil {
 			return 0, err
 		}
 	}
@@ -673,7 +736,7 @@ func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.
 		return 0, err
 	}
 	removed, err := result.RowsAffected()
-	return int(removed), err
+	return int(replaced + removed), err
 }
 
 // streamRules returns the rules and look-back of a stream or hls_id3

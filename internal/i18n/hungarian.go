@@ -817,6 +817,8 @@ var hungarian = map[string]string{
 	"The programme source cannot be deleted":                                                "A műsorújság-forrás nem törölhető",
 	"The programmes cannot be read":                                                         "Az adások nem olvashatók",
 	"The source cannot be read: {0}":                                                        "A forrás nem olvasható: {0}",
+	"no programmes were found":                                                              "nem található adás",
+	"unsupported page encoding {0}; letters outside ASCII are lost":                         "nem támogatott oldalkódolás: {0}; az ASCII-n kívüli betűk elvesznek",
 	"Too many failed password attempts; try again later":                                    "Túl sok sikertelen jelszópróbálkozás; próbálja újra később",
 	"Programmes are announced by the broadcaster or observed from stream titles and ID3 tags; recording times are arrival estimates, so add a few minutes of padding to clips. Only public addresses are read unless OASA_EPG_ALLOW_PRIVATE is set.": "Az adásokat a műsorszolgáltató hirdeti meg, vagy a stream címeiből és ID3-címkéiből figyeljük meg őket; a felvételi idők érkezési becslések, ezért a részleteknél hagyjon néhány perc ráhagyást. Csak nyilvános címek olvashatók, hacsak nincs beállítva az OASA_EPG_ALLOW_PRIVATE.",
 	"No programme guide data for this day.": "Erre a napra nincs műsorújság-adat.",

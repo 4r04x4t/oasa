@@ -1743,8 +1743,18 @@ to 20 sources. Nothing is fetched until a source is added.
 
 **Time zones:** times without an offset (clock times, floating iCalendar
 times, XMLTV without offset, JSON-LD without offset) are read in the source's
-time zone, then the station's time zone, then UTC. Days in the API, the
+time zone, then the station's time zone, then UTC. An XMLTV time may name its
+zone instead of an offset: names of that same time zone, and UTC, GMT, WET,
+WEST, BST, CET, CEST, EET, EEST and MSK are understood; a programme with
+another name is skipped rather than stored at a wrong time, so for a guide
+with names such as EST set the source's time zone. Days in the API, the
 timeline and Telegram are UTC days.
+
+**Page encodings:** web pages and calendars are read as UTF-8 or, when the
+`Content-Type` header or a `<meta>` element says so, as ISO-8859-1,
+ISO-8859-2, windows-1250, windows-1251 or windows-1252. With another encoding
+the letters outside ASCII are lost: **Test source** shows a warning, and a
+source left without any title shows it as its error.
 
 **Announced and observed times:** announced programmes are stored as the
 broadcaster published them; observed ones are marked as observed (and the
@@ -1761,11 +1771,26 @@ programmes of better sources. `GET /api/epg/programmes?all=1` lists every row.
 `OASA_EPG_REFRESH` (default 6 hours, 15m–168h) or at the source's own
 interval, at most 4 sources a minute, one request at a time. Requests are
 conditional (ETag, Last-Modified) and an unchanged body is skipped by its
-SHA-256 hash; two sources with the same XMLTV address share one download.
+SHA-256 hash, but only within the same day (in the source's time zone): the
+first refresh after midnight, or after `OASA_EPG_DAYS_AHEAD` changed, reads
+the document in full, so a calendar, weekly guide or daily page that never
+changes keeps filling the days ahead. When such a document has no programme
+left for these days, the source shows the error "no programmes were found".
+Two sources with the same XMLTV address share one download. An edit saved
+while a source is being refreshed wins: the running refresh is discarded and
+the source is read again.
 A refresh replaces only announced programmes that have not started yet and
 lie within the new data's time range; past and started programmes are never
 deleted, and an empty or failed result changes nothing (it shows as the
 source's error). Failures back off from 15 minutes, doubling up to 24 hours.
+
+An `html` source without `{date}` whose page gives clock times only is read as
+the schedule of the current day. After midnight that may still be yesterday's
+page, and its programmes are listed for today until the site changes it and
+the source is refreshed. As the only exception to the rule above, the changed
+page then also replaces the programmes that have started in the hours it
+lists, except those with a stored summary, translation or answer. Use
+`{date}` where the site offers it, or a short refresh interval.
 
 **Deleting a source** keeps its programmes (they stay listed with the
 source's name) and removes only its observations. To delete the stored

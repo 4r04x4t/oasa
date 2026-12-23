@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -780,5 +781,254 @@ func TestEPGFetchUsesConfiguredUserAgent(t *testing.T) {
 	}
 	if g.agents["/page.html"] != "Scraper/2.0 (+https://example.org)" || len(storedProgrammes(t, s.DB)) != 1 {
 		t.Fatalf("agent %q", g.agents["/page.html"])
+	}
+}
+
+// A source whose content stays the same (a recurring calendar, a daily
+// schedule page, a weekly guide) must keep filling the guide as days pass.
+func TestEPGUnchangedSourceKeepsFillingTheGuide(t *testing.T) {
+	var week []string
+	for day := 0; day < 8; day++ {
+		start := time.Duration(day)*24*time.Hour + 18*time.Hour
+		week = append(week, xmltvProgramme("Weekly guide show", start, start+time.Hour))
+	}
+	bodies := map[string]string{
+		"/cal.ics": "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261201T180000Z\r\nDTEND:20261201T190000Z\r\n" +
+			"RRULE:FREQ=DAILY\r\nSUMMARY:Calendar show\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+		"/today":     `<li><time>18:00</time><h3>Page show</h3></li><li><time>19:00</time><h3>Music</h3></li>`,
+		"/guide.xml": guideXML(week...),
+	}
+	for name, tag := range map[string]string{"same body": "", "not modified": `"v1"`} {
+		t.Run(name, func(t *testing.T) {
+			s, now := epgServer(t)
+			g := newGuideServer(t)
+			for path, body := range bodies {
+				g.set(path, body, tag)
+			}
+			createSource(t, s, `{"station_id":1,"kind":"ics","url":"`+g.URL+`/cal.ics"}`)
+			createSource(t, s, `{"station_id":1,"kind":"html","url":"`+g.URL+`/today","config":{"item":"<li>(.*?)</li>","start":"<time>(.*?)</time>","title":"<h3>(.*?)</h3>"}}`)
+			createSource(t, s, `{"station_id":1,"kind":"xmltv","url":"`+g.URL+`/guide.xml","config":{"channel":"radiox"}}`)
+			for day := 0; day < 6; day++ {
+				if day > 0 {
+					*now = now.Add(24 * time.Hour)
+				}
+				if err := s.refreshDue(context.Background(), 4); err != nil {
+					t.Fatal(err)
+				}
+				tonight := epochSeconds(utcMidnight(*now).Add(18 * time.Hour))
+				for _, title := range []string{"Calendar show", "Page show", "Weekly guide show"} {
+					if n := count(t, s, `SELECT count(*) FROM go_epg_programmes WHERE title=? AND start_epoch=?`, title, tonight); n != 1 {
+						t.Errorf("%s: %q is missing from tonight's guide", now.Format("2006-01-02"), title)
+					}
+				}
+			}
+			// More days ahead apply to the unchanged source as well.
+			s.EPG.DaysAhead = 4
+			s.DB.Exec(`UPDATE go_epg_sources SET next_due=''`)
+			if err := s.refreshDue(context.Background(), 4); err != nil {
+				t.Fatal(err)
+			}
+			if n := count(t, s, `SELECT count(*) FROM go_epg_programmes WHERE title='Calendar show' AND start_epoch=?`,
+				epochSeconds(utcMidnight(*now).AddDate(0, 0, 4).Add(18*time.Hour))); n != 1 {
+				t.Error("the new last day ahead is not filled")
+			}
+			if n := count(t, s, `SELECT count(*) FROM go_epg_sources WHERE last_error<>'' OR failures<>0`); n != 0 {
+				t.Errorf("%d sources report an error", n)
+			}
+		})
+	}
+}
+
+// The first refresh after midnight reads an undated "today" page again, which
+// is still yesterday's when the site changes it only in the morning. The next
+// page then replaces those shows in the hours it lists, even the ones that
+// have started. Started shows that were not read that way are kept.
+func TestEPGLateTodayPageReplacesRepeatedDay(t *testing.T) {
+	friday := epgDay.Add(24 * time.Hour)
+	const (
+		thursdayPage  = "00:00-06:00 Thu night,06:00-09:00 Thu breakfast,09:00-18:00 Thu music,18:00-23:00 Thu evening"
+		fridayPage    = "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-23:00 Fri party"
+		correctedPage = "00:00-05:00 Fri night,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"
+	)
+	type step struct {
+		hour int // of Friday
+		page string
+	}
+	for _, c := range []struct {
+		name, etag, prefix string
+		daysAhead, summary bool
+		steps              []step
+		want               string
+	}{
+		{name: "changed in the morning", steps: []step{{-20, thursdayPage}, {-2, thursdayPage}, {4, thursdayPage}, {10, fridayPage}, {16, fridayPage}}, want: fridayPage},
+		{name: "not modified until noon", etag: `"thursday"`, steps: []step{{-20, thursdayPage}, {1, thursdayPage}, {7, thursdayPage}, {13, fridayPage}}, want: fridayPage},
+		{name: "corrected in the afternoon", steps: []step{{-20, thursdayPage}, {4, thursdayPage}, {6, fridayPage}, {15, correctedPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"},
+		{name: "hours the new page does not list", steps: []step{{-20, thursdayPage}, {4, thursdayPage}, {10, "09:00-12:00 Fri brunch,12:00-20:00 Fri music"}},
+			want: "00:00-06:00 Thu night,06:00-09:00 Thu breakfast,09:00-12:00 Fri brunch,12:00-20:00 Fri music"},
+		{name: "changed by midnight", steps: []step{{-20, thursdayPage}, {1, fridayPage}, {9, fridayPage}, {15, correctedPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"},
+		{name: "read again for more days ahead", daysAhead: true, steps: []step{{-20, thursdayPage}, {1, fridayPage}, {9, fridayPage}, {15, correctedPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"},
+		{name: "dates on the page", prefix: "2026-12-11 ", steps: []step{{-20, fridayPage}, {4, fridayPage}, {15, correctedPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"},
+		{name: "summarized show", summary: true, steps: []step{{-20, thursdayPage}, {4, thursdayPage}, {10, fridayPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,06:00-09:00 Thu breakfast,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-23:00 Fri party"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, now := epgServer(t)
+			g := newGuideServer(t)
+			layout := "15:04"
+			if c.prefix != "" {
+				layout = "2006-01-02 15:04"
+			}
+			createSource(t, s, `{"station_id":1,"kind":"html","url":"`+g.URL+`/today","config":{"item":"<li>(.*?)</li>","start":"<b>(.*?)</b>","end":"<i>(.*?)</i>","title":"<h3>(.*?)</h3>","time_layout":"`+layout+`"}}`)
+			for i, step := range c.steps {
+				*now = friday.Add(time.Duration(step.hour) * time.Hour)
+				var page strings.Builder
+				for _, show := range strings.Split(step.page, ",") {
+					fmt.Fprintf(&page, "<li><b>%s%s</b><i>%s%s</i><h3>%s</h3></li>", c.prefix, show[:5], c.prefix, show[6:11], show[12:])
+				}
+				etag := ""
+				if step.page == thursdayPage {
+					etag = c.etag
+				}
+				g.set("/today", page.String(), etag)
+				if c.daysAhead && i == 2 {
+					s.EPG.DaysAhead = 4
+				}
+				s.DB.Exec(`UPDATE go_epg_sources SET next_due=''`)
+				if err := s.refreshDue(context.Background(), 4); err != nil {
+					t.Fatal(err)
+				}
+				if c.summary && step.hour == 4 {
+					if _, err := s.DB.Exec(`INSERT INTO go_llm_results(kind,ref,station_id,lang,provider,model,prompt_version,text,created_at)
+						SELECT 'summary','programme:'||id,1,'en','p','m','1','x','x' FROM go_epg_programmes WHERE title='Thu breakfast' AND start_epoch>?`, epochSeconds(friday)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			stored := func(from time.Time) string {
+				list, _, err := loadProgrammes(context.Background(), s.DB, 1, from, from.Add(24*time.Hour), false, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var shows []string
+				for _, p := range list {
+					shows = append(shows, p.Start.UTC().Format("15:04")+"-"+p.End.UTC().Format("15:04")+" "+p.Title)
+				}
+				return strings.Join(shows, ",")
+			}
+			if got := stored(friday); got != c.want {
+				t.Errorf("today's shows:\n got %s\nwant %s", got, c.want)
+			}
+			if got := stored(epgDay); c.prefix == "" && got != thursdayPage {
+				t.Errorf("yesterday's shows changed: %s", got)
+			}
+		})
+	}
+}
+
+// An edit saved while the old configuration is still being fetched must win:
+// the running refresh may neither store its programmes nor write back the
+// validators that the edit cleared.
+func TestEPGEditDuringRefreshIsApplied(t *testing.T) {
+	s, now := epgServer(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int32
+	guide := `<?xml version="1.0"?><tv><channel id="a"/><channel id="b"/>` +
+		`<programme start="20261210070000 +0000" stop="20261210080000 +0000" channel="a"><title>Channel A show</title></programme>` +
+		`<programme start="20261210090000 +0000" stop="20261210100000 +0000" channel="b"><title>Channel B show</title></programme></tv>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		fmt.Fprint(w, guide)
+	}))
+	defer srv.Close()
+	source := func(channel string) string {
+		return `{"station_id":1,"kind":"xmltv","url":"` + srv.URL + `/guide.xml","config":{"channel":"` + channel + `"}}`
+	}
+	id := createSource(t, s, source("a"))
+	done := make(chan error, 1)
+	go func() { done <- s.refreshDue(context.Background(), 4) }()
+	<-started
+	*now = now.Add(5 * time.Second)
+	code, out := epgCall(t, s, "admin", http.MethodPost, fmt.Sprintf("/api/epg/sources/%d", id), source("b"))
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if code != http.StatusOK {
+		t.Fatalf("update: %d %v", code, out)
+	}
+	// The next worker pass, then the Refresh button and another pass.
+	*now = now.Add(time.Minute)
+	if err := s.refreshDue(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := epgCall(t, s, "admin", http.MethodPost, fmt.Sprintf("/api/epg/sources/%d/refresh", id), "{}"); code != http.StatusAccepted {
+		t.Fatalf("refresh: %d", code)
+	}
+	*now = now.Add(time.Minute)
+	if err := s.refreshDue(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	stored := storedProgrammes(t, s.DB)
+	if _, ok := stored["Channel B show"]; !ok {
+		t.Errorf("the saved channel's programmes are not stored after %d requests: %v", requests.Load(), stored)
+	}
+	if _, ok := stored["Channel A show"]; ok {
+		t.Error("the replaced configuration's programmes were stored after the edit")
+	}
+}
+
+// Schedule pages that declare a legacy charset, in the Content-Type header or
+// in a <meta> element, keep their non-ASCII letters. One with an unknown
+// charset still gives its programmes, with a warning in the source test; when
+// nothing readable is left the error names the charset.
+func TestEPGWebPageCharsets(t *testing.T) {
+	s, _ := epgServer(t)
+	pages := map[string]struct{ contentType, body, title, lastError string }{
+		"/header-8859-2": {"text/html; charset=ISO-8859-2", "<li>12:00 <b>D\xe9li h\xedrek \xf5</b></li>", "Déli hírek ő", ""},
+		"/meta-1251": {"text/html", `<html><head><meta charset="windows-1251"></head><li>12:00 <b>` + "\xcd\xee\xe2\xee\xf1\xf2\xe8" + `</b></li>`,
+			"Новости", ""},
+		"/utf-8":           {"text/html; charset=utf-8", "<li>12:00 <b>Déli hírek</b></li>", "Déli hírek", ""},
+		"/unknown":         {"text/html; charset=iso-8859-15", "<li>12:00 <b>Caf\xe9 jazz</b></li>", "Caf jazz", ""},
+		"/unknown-nothing": {"text/html; charset=iso-8859-7", "<li>12:00 <b>\xcd\xdd\xe1</b></li>", "", "unsupported page encoding iso-8859-7; letters outside ASCII are lost"},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", pages[r.URL.Path].contentType)
+		fmt.Fprint(w, pages[r.URL.Path].body)
+	}))
+	defer srv.Close()
+	ids := map[string]int64{}
+	for path := range pages {
+		ids[path] = createSource(t, s, `{"station_id":1,"kind":"html","url":"`+srv.URL+path+
+			`","config":{"item":"<li>(.*?)</li>","start":"^(\\d\\d:\\d\\d)","title":"<b>(.*?)</b>"}}`)
+	}
+	jsonld := createSource(t, s, `{"station_id":1,"kind":"jsonld","url":"`+srv.URL+`/events"}`)
+	pages["/events"] = struct{ contentType, body, title, lastError string }{"text/html; charset=windows-1250", `<script type="application/ld+json">` +
+		`{"@type":"BroadcastEvent","name":"Esti m` + "\xfb" + `sor","startDate":"2026-12-10T18:00:00Z","endDate":"2026-12-10T19:00:00Z"}</script>`, "Esti műsor", ""}
+	ids["/events"] = jsonld
+	if err := s.refreshDue(context.Background(), len(pages)); err != nil {
+		t.Fatal(err)
+	}
+	for path, id := range ids {
+		var title string
+		s.DB.QueryRow(`SELECT title FROM go_epg_programmes WHERE source_id=?`, id).Scan(&title)
+		if _, lastError, _, _ := sourceState(t, s.DB, id); title != pages[path].title || lastError != pages[path].lastError {
+			t.Errorf("%s: stored title %q, error %q; want %q, %q", path, title, lastError, pages[path].title, pages[path].lastError)
+		}
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, fmt.Sprintf("/api/epg/sources/%d/test", ids["/unknown"]), "{}")
+	if warnings, _ := out["warnings"].([]any); code != http.StatusOK || len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]), "iso-8859-15") {
+		t.Errorf("test of an unknown charset: %d %v", code, out)
 	}
 }

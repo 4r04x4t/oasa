@@ -1851,7 +1851,17 @@ az **Állomások → Műsorújság-források** alatt kezelik; egy állomásnak l
 
 **Időzónák:** az eltolás nélküli időket (órák, lebegő iCalendar-idők, eltolás
 nélküli XMLTV és JSON-LD) a forrás időzónájában, ennek híján az állomáséban,
-végül UTC-ben értelmezi. Az API, az idővonal és a Telegram napjai UTC-napok.
+végül UTC-ben értelmezi. Az XMLTV-időben eltolás helyett zónanév is állhat:
+ennek az időzónának a nevei, valamint az UTC, GMT, WET, WEST, BST, CET, CEST,
+EET, EEST és MSK érthetők; más névvel az adás kimarad, nem pedig rossz időre
+kerül, ezért például EST-t használó műsorújságnál állítsa be a forrás
+időzónáját. Az API, az idővonal és a Telegram napjai UTC-napok.
+
+**Oldalkódolások:** a weboldalak és naptárak UTF-8-ként olvasódnak be, vagy ha
+a `Content-Type` fejléc, illetve egy `<meta>` elem azt mondja, ISO-8859-1,
+ISO-8859-2, windows-1250, windows-1251 vagy windows-1252 kódolással. Más
+kódolásnál az ASCII-n kívüli betűk elvesznek: a **Forrás tesztelése**
+figyelmeztet erre, a cím nélkül maradt forrásnál pedig ez látszik hibaként.
 
 **Meghirdetett és megfigyelt idők:** a meghirdetett adások úgy kerülnek
 tárolásra, ahogy a műsorszolgáltató közzétette őket; a megfigyelteket
@@ -1869,11 +1879,27 @@ fedi egymást. A `GET /api/epg/programmes?all=1` minden sort visszaad.
 szerint (alapból 6 óra, 15m–168h) vagy a forrás saját időközével töltődnek le,
 percenként legfeljebb 4 forrás, egyszerre egy kérés. A kérések feltételesek
 (ETag, Last-Modified), a változatlan tartalmat a SHA-256 hash alapján
-átugorja; két, azonos XMLTV-című forrás egy letöltésen osztozik. A frissítés
+átugorja, de csak ugyanazon a napon (a forrás időzónájában): az éjfél vagy az
+`OASA_EPG_DAYS_AHEAD` módosítása utáni első frissítés a teljes dokumentumot
+beolvassa, így a sosem változó naptár, heti műsorújság vagy napi oldal is
+tovább tölti a következő napokat. Ha egy ilyen dokumentumban ezekre a napokra
+már nincs adás, a forrásnál a „nem található adás” hiba látszik. Két,
+azonos XMLTV-című forrás egy letöltésen osztozik. A frissítés közben mentett
+módosítás az érvényes: a futó frissítés eredménye elvész, és a forrás újra
+beolvasásra kerül. A frissítés
 csak a még el nem kezdődött, az új adatok időtartományába eső meghirdetett
 adásokat cseréli; a múltbeli és elkezdődött adások sosem törlődnek, az üres
 vagy hibás eredmény pedig semmit sem változtat (a forrás hibájaként látszik).
 Hiba után 15 perctől duplázódó, legfeljebb 24 órás várakozás következik.
+
+A `{date}` nélküli, csak órákat megadó `html` forrás oldalát az aznapi
+műsorrendként olvassa be. Éjfél után ez még az előző napi oldal lehet: az
+adásai addig a mai naphoz tartoznak, amíg a webhely le nem cseréli az oldalt,
+és a forrás nem frissül. Az előző szabály egyetlen kivételeként a megváltozott
+oldal ilyenkor az általa felsorolt órákban a már elkezdődött adásokat is
+lecseréli, kivéve azokat, amelyekhez összefoglaló, fordítás vagy válasz van
+tárolva. Használjon `{date}`-et, ahol a webhely kínálja, vagy rövid frissítési
+időközt.
 
 **Forrás törlése:** az adásai megmaradnak (a forrás nevével listázva), csak a
 megfigyelései törlődnek. A tárolt adások törléséhez jelölje be a lehetőséget a
