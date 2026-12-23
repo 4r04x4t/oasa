@@ -165,7 +165,16 @@ func fillTrackEnds(ctx context.Context, q rowQuerier, station int64, rows []trac
 			continue
 		}
 		chainEnd := spans[k].end
-		for j := k + 1; j < len(spans) && spans[j].carried == rows[i].ID; j++ {
+		for j := k + 1; j < len(spans); j++ {
+			// A connection that ended before it saw any title says nothing
+			// about this one: it does not extend it, but a later connection
+			// may have found it still playing.
+			if spans[j].carried == 0 && (following == 0 || spans[j].end < following) {
+				continue
+			}
+			if spans[j].carried != rows[i].ID {
+				break
+			}
 			chainEnd = spans[j].end
 		}
 		switch {
