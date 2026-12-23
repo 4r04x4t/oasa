@@ -166,3 +166,19 @@ func TestSettingsPageShowsEverySpellingOfAnEnabledBoolean(t *testing.T) {
 		}
 	}
 }
+
+// The caps form ticks a box only for "true", but startup also reads yes, 1
+// and TRUE from the environment as on.
+func TestUsagePageShowsEverySpellingOfAnEnabledBoolean(t *testing.T) {
+	for spelling, want := range map[string]string{"yes": "true", "1": "true", "TRUE": "true", "no": "false"} {
+		s, _ := settingsServer(t)
+		s.Settings.Env = func(key string) string {
+			return map[string]string{"OASA_S3_RECONCILE": spelling, "OASA_DATA_CAP_RESET_DAY": "1"}[key]
+		}
+		_, out := adminCall(t, s, http.MethodGet, "/api/usage", "")
+		shown, _ := out["settings"].(map[string]any)
+		if shown["OASA_S3_RECONCILE"] != want || shown["OASA_DATA_CAP_RESET_DAY"] != "1" {
+			t.Errorf("OASA_S3_RECONCILE=%s, reset day 1: shown as %v and %v", spelling, shown["OASA_S3_RECONCILE"], shown["OASA_DATA_CAP_RESET_DAY"])
+		}
+	}
+}

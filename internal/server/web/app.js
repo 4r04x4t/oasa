@@ -2164,8 +2164,10 @@ function settingInput(item) {
 }
 
 // renderSettings draws the settings. While one of them is in use only a save
-// draws them again; the focus then stays on the same setting.
-function renderSettings(data, saved) {
+// draws them again; the focus then stays on the same setting. sent has the
+// inputs of that save with the values it sent: what was typed since then is
+// not saved yet and stays.
+function renderSettings(data, sent) {
   settingsData = data;
   const loadError = $("settings-load-error");
   loadError.hidden = !data.load_error;
@@ -2174,9 +2176,12 @@ function renderSettings(data, saved) {
   $("settings-apply").disabled = !data.can_apply;
   const groups = $("settings-groups");
   const active = groups.contains(document.activeElement) ? document.activeElement : null;
-  if (active && !saved) return;
+  if (active && !sent) return;
   const setting = active && active.closest(".setting");
   const inUse = setting && setting.querySelector("[data-key]").id;
+  const typed = !sent ? [] : Array.from(groups.querySelectorAll("[data-key]"))
+    .filter((input) => input.value !== (sent.has(input) ? sent.get(input) : input.dataset.initial))
+    .map((input) => [input.id, input.value]);
   groups.replaceChildren();
   let fieldset = null;
   let current = "";
@@ -2235,6 +2240,7 @@ function renderSettings(data, saved) {
   }
   loadTelegramPanel().catch(() => {});
   loadDestinationsPanel().catch(() => {});
+  for (const [id, value] of typed) if ($(id)) $(id).value = value;
   if (inUse && $(inUse)) $(inUse).focus({ preventScroll: true });
 }
 
@@ -2280,8 +2286,10 @@ async function loadSettings() {
 
 async function saveSettings(extra) {
   const values = {};
+  const sent = new Map();
   for (const input of $("settings-groups").querySelectorAll("[data-key]")) {
     if (input.disabled) continue;
+    sent.set(input, input.value);
     if (input.value !== input.dataset.initial) values[input.dataset.key] = input.value;
   }
   for (const box of $("settings-groups").querySelectorAll("[data-clear]")) {
@@ -2292,7 +2300,7 @@ async function saveSettings(extra) {
   await request("/api/settings", "POST", body);
   $("settings-password").value = "";
   notice(t("Settings saved. Apply them to take effect."));
-  renderSettings(await request("/api/settings"), true);
+  renderSettings(await request("/api/settings"), sent);
 }
 
 async function applySettings() {

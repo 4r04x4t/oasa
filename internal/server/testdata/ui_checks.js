@@ -150,6 +150,71 @@ const checks = {
       [await page.locator("#daily-station").inputValue(), await page.locator("#daily-enabled").isChecked()], ["1", false]);
   },
 
+  async capsSavedAgain({ page, get }) {
+    await page.locator("#usage-edit > summary").click();
+    const stored = async (key) => (await get("/api/usage")).settings[key];
+    // Enter in a field saves the form and leaves the focus in it.
+    const save = async (field) => {
+      const answered = page.waitForResponse("**/api/usage/caps");
+      const loaded = page.waitForResponse("**/api/usage");
+      await page.locator(field).press("Enter");
+      await answered;
+      await loaded;
+      await sleep(300);
+    };
+    for (const size of ["80GiB", "50GiB"]) {
+      await page.locator("#usage-storage-cap").fill(size);
+      await save("#usage-storage-cap");
+      check(`storage cap on the server after saving ${size}`, await stored("OASA_STORAGE_CAP"), size);
+    }
+    for (const action of ["stop", "warn"]) {
+      await page.locator("#usage-enforce").selectOption(action);
+      await save("#usage-password");
+      check(`action on the server after saving ${action}`, await stored("OASA_DATA_CAP_ENFORCE"), action);
+    }
+  },
+
+  async typingDuringASave({ page, get }) {
+    const opened = page.waitForResponse("**/api/settings");
+    await page.locator("#settings-details > summary").click();
+    await opened;
+    await sleep(300);
+    const recorders = page.locator("#setting-OASA_MAX_RECORDERS");
+    const address = page.locator("#setting-OASA_PUBLIC_URL");
+    let typed;
+    await page.route("**/api/settings", async (route) => {
+      if (route.request().method() === "POST") await typed;
+      return route.continue();
+    });
+    // save presses the button, runs typing while the answer is on its way and
+    // waits until the settings are drawn again.
+    const save = async (typing) => {
+      const drawn = page.waitForResponse((response) => response.url().endsWith("/api/settings") && response.request().method() === "GET");
+      let done;
+      typed = new Promise((resolve) => { done = resolve; });
+      await page.locator("#settings-form button", { hasText: "Save settings" }).click();
+      await typing();
+      done();
+      await drawn;
+      await sleep(500);
+    };
+    const stored = async () => {
+      const { settings } = await get("/api/settings");
+      return ["OASA_MAX_RECORDERS", "OASA_PUBLIC_URL"].map((key) => settings.find((item) => item.key === key).value || "");
+    };
+    await recorders.fill("8");
+    await save(async () => {
+      await recorders.fill("9");
+      await address.fill("https://typed.example");
+    });
+    check("settings on the server after the first save", await stored(), ["8", ""]);
+    check("settings typed while saving", [await recorders.inputValue(), await address.inputValue()], ["9", "https://typed.example"]);
+    await page.locator("#settings-password").fill(password);
+    await save(async () => {});
+    check("settings on the server after the second save", await stored(), ["9", "https://typed.example"]);
+    check("settings shown after the second save", [await recorders.inputValue(), await address.inputValue()], ["9", "https://typed.example"]);
+  },
+
   async stationSwitch({ page }) {
     await loadDay(page, "2026-01-01");
     await page.getByText("Alpha spoken words").first().waitFor({ state: "attached" });

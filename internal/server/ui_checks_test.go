@@ -113,6 +113,23 @@ func TestBrowserPollKeepsUnsavedFormInput(t *testing.T) {
 	runUICheck(t, app, "unsavedInput")
 }
 
+// After a save with Enter the focus stays in the caps form, which is then
+// not filled again. What was saved must still be the new starting point, so
+// that a cap can be set back.
+func TestBrowserSavedCapCanBeSetBack(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckExec(t, db, `INSERT INTO go_settings(key,value,updated_at) VALUES('OASA_STORAGE_CAP','50GiB','2026-01-01')`)
+	runUICheck(t, app, "capsSavedAgain")
+}
+
+// What is typed into a setting while a save is running is not part of that
+// save. It must stay in its field.
+func TestBrowserTypingDuringASettingsSaveIsKept(t *testing.T) {
+	app, _ := uiCheckServer(t)
+	app.Settings = &SettingsHooks{Env: func(string) string { return "" }, Validate: func(func(string) string) error { return nil }, Restart: func() {}}
+	runUICheck(t, app, "typingDuringASave")
+}
+
 // uiCheckTranscript stores two recorded seconds of Alpha on 2026-01-01 with
 // their transcript.
 func uiCheckTranscript(t *testing.T, db *sql.DB) {

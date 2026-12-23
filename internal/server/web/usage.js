@@ -235,6 +235,11 @@ $("usage-form").addEventListener("submit", async (event) => {
       body.stations.push({ station_id: id, storage_cap_bytes: cap, storage_cap_action: $("usage-station-action").value, data_cap_in_bytes: dataIn });
     }
     await request("/api/usage/caps", "POST", body);
+    // With the focus still in the form it is not filled again: what was saved
+    // is its new starting point.
+    for (const input of $("usage-form").querySelectorAll("[data-usage-key]")) {
+      if (input.dataset.usageKey in values) input.dataset.filled = values[input.dataset.usageKey];
+    }
     $("usage-password").value = "";
     delete $("usage-form").dataset.unsaved;
     notice(t("The caps are saved and apply now."));
