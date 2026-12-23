@@ -714,6 +714,18 @@ verzióval exportált dokumentum a meglévő állomás módját nem változtatja
 az új állomást pedig változatlan másolással hozza létre. A régebbi verziók az
 ilyen kulcsokat tartalmazó dokumentumot elutasítják.
 
+A csak jelszóval vagy kulccsal együtt működő beállítások anélkül kerülnek az
+exportba: a bot neve, a Telegram felhasználó-, chat-, admin- és
+riasztási azonosítói, az S3 címe és tárolója, az FTP címe és
+felhasználóneve, a biztonsági mentés célhelye, a külső átirat-API címe és
+modellje, valamint a Workers AI fiókazonosítója. Ha a titkos adatok nélküli
+dokumentumot olyan kiszolgálón importálja, ahol a hozzájuk tartozó jelszó vagy
+kulcs nincs megadva, ezek kimaradnak, minden más bekerül; kimarad az olyan
+mentett `OASA_STATIONS` is, amely ilyen S3- vagy FTP-célhelyre másol napokat (az
+állomásai úgyis benne vannak a dokumentumban). Az előnézet az értékükkel együtt
+felsorolja őket, így a jelszóval vagy kulccsal együtt megadhatók a beállítások
+oldalon; az `s3:config` visszaállítás a kiszolgálónaplóban nevezi meg őket.
+
 Az importálás előbb előnézetet mutat (a változó beállítások, állomások,
 szabályok, figyelt szerverek és állomásbeállítások), majd a jelenlegi jelszóval alkalmazható. Létrehoz és frissít;
 állomást, felvételt vagy fájlt sosem töröl, és az importált műsorforrások

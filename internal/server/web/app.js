@@ -2425,7 +2425,10 @@ function showConfigDiff(diff) {
   const list = $("config-diff");
   list.replaceChildren();
   const add = (text) => { const item = document.createElement("li"); item.textContent = text; list.appendChild(item); };
-  for (const change of diff.settings) add(t("Setting {key}: {from} → {to}", { key: change.key, from: change.from || "–", to: change.to || "•••" }));
+  for (const change of diff.settings) {
+    if (change.action === "skip") add(t("Setting {key} is not imported, because a password or key it needs is not set on this server: {value}", { key: change.key, value: change.to }));
+    else add(t("Setting {key}: {from} → {to}", { key: change.key, from: change.from || "–", to: change.to || "•••" }));
+  }
   for (const change of diff.stations) {
     if (change.action === "create") add(t("New station: {slug}", { slug: change.key }));
     else add(t("Station {slug} changes: {fields}", { slug: change.key, fields: (change.fields || []).join(", ") }));

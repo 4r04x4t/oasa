@@ -330,3 +330,33 @@ func TestConfigImportKeepsSeparateGuideFileSources(t *testing.T) {
 		t.Errorf("declared: %d sources, want 2", n)
 	}
 }
+
+// Settings that are skipped because their secret is missing are listed with
+// their value, but do not count as saved. A bot that was turned off by
+// clearing its token keeps its other settings, so those are imported.
+func TestConfigImportListsSettingsWithoutTheirSecret(t *testing.T) {
+	f := destServer(t)
+	f.s.Settings = &SettingsHooks{Validate: func(func(string) string) error { return nil }, Env: func(string) string { return "" }}
+	body := `{"document":{"oasa_config":1,"settings":{"OASA_TELEGRAM_USERS":"1001"},"stations":[]},"password":"` + adminPassword + `"}`
+	saved := func() string {
+		t.Helper()
+		values, err := storedSettings(context.Background(), f.s.DB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return values["OASA_TELEGRAM_USERS"]
+	}
+	code, out := f.call(t, "admin", http.MethodPost, "/api/config/import", body)
+	raw, _ := json.Marshal(out)
+	if code != http.StatusOK || out["restart_required"] != false || saved() != "" ||
+		!strings.Contains(string(raw), `{"action":"skip","key":"OASA_TELEGRAM_USERS","kind":"setting","to":"1001"}`) {
+		t.Fatalf("%d %s, saved %q", code, raw, saved())
+	}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_settings(key,value,updated_at) VALUES('OASA_TELEGRAM_TOKEN','','x')`); err != nil {
+		t.Fatal(err)
+	}
+	code, out = f.call(t, "admin", http.MethodPost, "/api/config/import", body)
+	if code != http.StatusOK || out["restart_required"] != true || saved() != "1001" {
+		t.Fatalf("bot turned off: %d %v, saved %q", code, out, saved())
+	}
+}

@@ -818,8 +818,14 @@ func RestoreConfigOnly(ctx context.Context, storage string, raw []byte, env func
 			result = errors.Join(result, db.Close())
 		}
 	}()
-	if _, err := ImportConfig(ctx, db, doc, false, env, validate, time.Now()); err != nil {
+	diff, err := ImportConfig(ctx, db, doc, false, env, validate, time.Now())
+	if err != nil {
 		return err
+	}
+	for _, change := range diff.Settings {
+		if change.Action == "skip" {
+			log.Printf("restore: %s is not imported, because a password or key it needs is not set on this server", change.Key)
+		}
 	}
 	snapshot, _, _, err = backup.Snapshot(ctx, db, stage)
 	if err != nil {

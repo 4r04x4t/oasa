@@ -668,6 +668,17 @@ such as one exported by an older version, leaves the mode of an existing
 station as it is and creates a new station as an unchanged copy. Older
 versions refuse a document with these keys.
 
+Settings that only work together with a password or key are exported without
+it: the bot name and the Telegram user, chat, admin and alert chat IDs, the S3
+address and bucket, the FTP address and user name, the backup destination, the
+external transcription API address and model, and the Workers AI account. When
+a document without secrets is imported on a server where that password or key
+is not set, these settings are skipped and everything else is imported; so is a
+saved `OASA_STATIONS` that copies days to such an S3 or FTP destination (its
+stations are in the document anyway). The preview lists them with their values,
+so they can be entered on the settings page together with the password or key;
+a restore with `s3:config` names them in the server log.
+
 An import is previewed first (settings, stations, rules, observed servers
 and station options that would change), then applied with the current password. It creates and updates;
 it never deletes stations, recordings or files, and imported programme
