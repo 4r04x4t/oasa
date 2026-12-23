@@ -440,3 +440,49 @@ func TestPublishedDayTranslationFollowsARetranscribedRange(t *testing.T) {
 		t.Errorf("lines=%+v", lines)
 	}
 }
+
+// With automatic transcription the planner makes one transcript per ten
+// minutes. Finished transcripts of the last days that are already translated
+// must not keep the new ones from being translated.
+func TestNewTranscriptsAreTranslatedWithContinuousTranscription(t *testing.T) {
+	s, _, _ := llmServer(t)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.DB.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`DELETE FROM go_transcript_jobs`)
+	exec(`INSERT INTO go_llm_auto(station_id,summarize_day,translate_to,summary_language,updated_at) VALUES(1,0,'en','hu','x')`)
+	clock := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return clock }
+	n := 0
+	for hour := 0; hour < 48; hour++ {
+		for i := 0; i < 6; i++ {
+			end := clock.Add(time.Duration(i+1) * 10 * time.Minute)
+			exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_done,chunks_total,created_at,updated_at,origin)
+				VALUES(?,1,?,?,'hu','local','completed',1,1,?,?,'auto')`, fmt.Sprintf("tr-%024d", n), end.Add(-10*time.Minute).Format(time.RFC3339Nano),
+				end.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+			n++
+		}
+		clock = clock.Add(time.Hour)
+		if err := s.planLLM(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		// The language model keeps up.
+		exec(`UPDATE go_llm_jobs SET status='completed' WHERE status='pending'`)
+	}
+	waiting := count(t, s, `SELECT count(*) FROM go_transcript_jobs j WHERE NOT EXISTS (SELECT 1 FROM go_llm_jobs l WHERE l.ref='job:'||j.id)`)
+	if waiting != 0 {
+		var oldest string
+		if err := s.DB.QueryRow(`SELECT min(updated_at) FROM go_transcript_jobs j WHERE NOT EXISTS (SELECT 1 FROM go_llm_jobs l WHERE l.ref='job:'||j.id)`).
+			Scan(&oldest); err != nil {
+			t.Fatal(err)
+		}
+		at, _ := time.Parse(time.RFC3339Nano, oldest)
+		t.Fatalf("%d of %d transcripts are not queued for translation; the oldest has waited %s", waiting, n, clock.Sub(at))
+	}
+	if jobs := count(t, s, `SELECT count(*) FROM go_llm_jobs`); jobs != n {
+		t.Fatalf("%d translations of %d transcripts", jobs, n)
+	}
+}
