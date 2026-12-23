@@ -604,6 +604,12 @@ restore its state without an offload destination. Cancellation also attempts
 this recovery immediately. If the local file is gone, recovery needs the
 configured destination and a successful remote check.
 
+If the recordings volume is detached for a while, segments that become due
+for removal then turn remote-only although their files are still on the
+volume. OASA looks for such files when it starts and once a day, and treats
+an unchanged one as a downloaded copy: it is checked against the remote copy
+and removed. A file that differs is left alone.
+
 Retention, storage-cap and daily local-source cleanup retain the remote
 object and its segment index even with `OASA_OFFLOAD_DELETE_REMOTE=true`.
 Explicit manual recording deletion can queue remote deletion when that

@@ -2708,3 +2708,84 @@ func TestRemoteDeletionsAreFoundByIndex(t *testing.T) {
 		}
 	}
 }
+
+// While the recordings volume is detached, segments that become due for
+// removal turn remote-only. When it is back, their local copies are removed
+// like downloaded ones, unless they differ from the remote copy.
+func TestOffloadRemovesCopiesThatReturnWithTheirVolume(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		t.Run(fmt.Sprintf("restart=%t", restart), func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+			id, path := addOffloadSegment(t, f.s, start, []byte("audio"), false)
+			changedID, changed := addOffloadSegment(t, f.s, start.Add(5*time.Minute), []byte("other"), false)
+			passOffload(t, f.s)
+			f.s.Offload.DeleteLocal = true
+			aside := f.s.Recordings + "-aside"
+			if err := os.Rename(f.s.Recordings, aside); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(f.s.Recordings, 0700); err != nil {
+				t.Fatal(err)
+			}
+			passOffload(t, f.s)
+			for _, id := range []int64{id, changedID} {
+				if status, local, _, _ := offloadRowState(t, f.s.DB, id); status != "verified" || local != "removed" {
+					t.Fatalf("segment %d without the volume: %s %s", id, status, local)
+				}
+			}
+			if err := os.Remove(f.s.Recordings); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(aside, f.s.Recordings); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(changed, []byte("OTHER"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if restart {
+				f.s.offload = offloadMemory{}
+			} else {
+				*f.now = f.now.Add(25 * time.Hour)
+			}
+			passOffload(t, f.s)
+			if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != "hydrated" || !exists(path) {
+				t.Errorf("with the volume: %s, file exists: %t", local, exists(path))
+			}
+			*f.now = f.now.Add(2 * time.Hour)
+			passOffload(t, f.s)
+			if status, local, _, message := offloadRowState(t, f.s.DB, id); status != "verified" || local != "removed" || exists(path) {
+				t.Errorf("two hours later: %s %s %q, file exists: %t", status, local, message, exists(path))
+			}
+			if code, body := rawGet(t, f.s, fmt.Sprintf("/api/timeshift/segment/%d", id), ""); code != http.StatusOK || body != "audio" {
+				t.Errorf("the segment does not play: %d %s", code, body)
+			}
+			if status, local, _, _ := offloadRowState(t, f.s.DB, changedID); status != "verified" || local != "removed" || !exists(changed) {
+				t.Errorf("a changed file: %s %s, file exists: %t", status, local, exists(changed))
+			}
+		})
+	}
+}
+
+// A pass takes back at most limit copies, because each is evicted with a
+// download of its remote copy; the next pass goes on.
+func TestOffloadTakesBackCopiesInBatches(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	for i := range 3 {
+		addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 5*i, 0, 0, time.UTC), []byte("audio"), false)
+	}
+	passOffload(t, f.s)
+	f.s.offload = offloadMemory{}
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removed'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{2, 3} {
+		if err := f.s.reclaimLocalCopies(ctx, 2); err != nil {
+			t.Fatal(err)
+		}
+		if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE local_state='hydrated'`); n != want {
+			t.Fatalf("%d copies taken back, want %d", n, want)
+		}
+	}
+}

@@ -89,6 +89,8 @@ type offloadMemory struct {
 	// lastRemoval is the last segment removeLocalCopies tried when it reached
 	// its limit.
 	lastRemoval int64
+	// lastReclaim is when reclaimLocalCopies last looked at every segment.
+	lastReclaim time.Time
 }
 
 func (s *Server) offloadMem() *offloadMemory {
@@ -339,6 +341,9 @@ func (s *Server) OffloadPass(ctx context.Context) error {
 				failures = append(failures, fmt.Errorf("re-index: %w", err))
 			}
 		}
+	}
+	if err := s.reclaimLocalCopies(ctx, 1000); err != nil {
+		failures = append(failures, fmt.Errorf("returned copies: %w", err))
 	}
 	if err := s.evictHydrated(ctx); err != nil {
 		failures = append(failures, fmt.Errorf("cache: %w", err))
@@ -1174,6 +1179,67 @@ func (s *Server) hydrationLimit() int64 {
 		return s.OffloadCache
 	}
 	return 1 << 30
+}
+
+// reclaimLocalCopies marks files of remote-only segments that are on the
+// disk after all as downloaded copies, so that evictHydrated checks and
+// removes them. They reappear when the recordings volume was detached while
+// their segments became due for removal. It looks at the start of the worker
+// and once a day. One pass takes back at most limit copies, because each
+// eviction reads the remote copy back; the next pass goes on.
+func (s *Server) reclaimLocalCopies(ctx context.Context, limit int) error {
+	m := s.offloadMem()
+	now := s.clock()
+	if !m.lastReclaim.IsZero() && now.Sub(m.lastReclaim) < 24*time.Hour {
+		return nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT o.segment_id,g.filepath,o.size_bytes,o.sha256 FROM go_segment_offloads o
+		JOIN segments g ON g.id=o.segment_id WHERE o.local_state='removed' AND o.status='verified' AND o.destination IN (?,?)`, s.offloadNames()...)
+	if err != nil {
+		return err
+	}
+	type removedCopy struct {
+		id, size    int64
+		stored, sha string
+	}
+	var list []removedCopy
+	for rows.Next() {
+		var c removedCopy
+		if err := rows.Scan(&c.id, &c.stored, &c.size, &c.sha); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	found := 0
+	for _, c := range list {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if info, err := os.Lstat(c.stored); err != nil || !info.Mode().IsRegular() || info.Size() != c.size {
+			continue
+		}
+		path, err := archive.SafePath(s.Recordings, c.stored)
+		if err != nil {
+			continue
+		}
+		// A file with other content is not a copy; it stays as it is.
+		if _, sha, _, err := fileDigests(ctx, path); err != nil || sha != c.sha {
+			continue
+		}
+		if _, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='hydrated',local_changed_at=?
+			WHERE segment_id=? AND local_state='removed'`, stamp(now), c.id); err != nil {
+			return err
+		}
+		if found++; found >= limit {
+			return nil
+		}
+	}
+	m.lastReclaim = now
+	return nil
 }
 
 // evictHydrated removes downloaded copies older than an hour, then the

@@ -648,6 +648,12 @@ célhely nélkül is helyreállíthatja az állapotát. Megszakításkor a rends
 ezt azonnal is megpróbálja. Ha a helyi fájl hiányzik, a helyreállításhoz
 beállított célhely és sikeres távoli ellenőrzés szükséges.
 
+Ha a felvételek kötete egy ideig le van választva, az ezalatt esedékessé váló
+szegmensek csak távoliak lesznek, bár a fájljuk a köteten megvan. Az OASA
+induláskor és naponta egyszer megkeresi ezeket a fájlokat, és a változatlan
+fájlt letöltött példányként kezeli: összeveti a távoli példánnyal, majd törli.
+Az eltérő fájlt nem módosítja.
+
 A megőrzési, tárhelykorlát miatti és napi helyi forráseltávolítás az
 `OASA_OFFLOAD_DELETE_REMOTE=true` mellett is megtartja a távoli objektumot
 és a szegmens indexét. Kifejezett kézi
