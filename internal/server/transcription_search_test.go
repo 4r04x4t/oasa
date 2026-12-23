@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -95,5 +97,65 @@ func TestSearchForgetsDeletedTitlesAtOnce(t *testing.T) {
 				t.Errorf("hit of a deleted title: %q, station %d %q, %s", hit.Snippet, hit.StationID, hit.StationName, hit.TimelineURL)
 			}
 		})
+	}
+}
+
+// searchPlan notes the plan of the full-text query that searchIndex runs.
+type searchPlan struct {
+	*sql.DB
+	steps []string
+}
+
+func (p *searchPlan) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	rows, err := p.DB.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent, unused int
+		var step string
+		if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+			return nil, err
+		}
+		p.steps = append(p.steps, step)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return p.DB.QueryContext(ctx, query, args...)
+}
+
+// The full-text match must run once, as the outermost loop. When SQLite starts
+// from the station or from the times, it runs once for every indexed entry of
+// the station, which takes minutes. The full-text table depends on the build
+// (sqlite_fts5 tag), so the gate runs this with both.
+func TestSearchMatchesTheTextOnce(t *testing.T) {
+	s := manageServer(t)
+	at := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	searchableTitle(t, s, "Plannedtitle", at)
+	backend, err := searchBackend(context.Background(), s.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, query := range map[string]searchQuery{
+		"all":                      {},
+		"from":                     {From: at.Add(-time.Hour)},
+		"to":                       {To: at.Add(time.Hour)},
+		"from and to":              {From: at.Add(-time.Hour), To: at.Add(time.Hour)},
+		"station":                  {Station: 1},
+		"station with from":        {Station: 1, From: at.Add(-time.Hour)},
+		"station with to":          {Station: 1, To: at.Add(time.Hour)},
+		"station with from and to": {Station: 1, From: at.Add(-time.Hour), To: at.Add(time.Hour)},
+	} {
+		query.Text = "plannedtitle"
+		plan := &searchPlan{DB: s.DB}
+		hits, err := searchIndex(context.Background(), plan, query)
+		if err != nil || len(hits) != 1 {
+			t.Fatalf("%s: %d hits, %v", name, len(hits), err)
+		}
+		if len(plan.steps) == 0 || !strings.HasPrefix(plan.steps[0], "SCAN "+backend) {
+			t.Errorf("%s: the text match is not the outermost loop: %s", name, strings.Join(plan.steps, " | "))
+		}
 	}
 }

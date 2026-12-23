@@ -425,10 +425,12 @@ func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]search
 		order = " ORDER BY " + rank + ",d.start_epoch DESC"
 	}
 	args = append(args, limit)
+	// CROSS JOIN fixes the order of the loops: starting from the station or the
+	// times, SQLite would match the text once for every entry of the station.
 	// The entries of a deleted station stay until the next cleanup; the join
 	// with its row leaves them out at once.
 	rows, err := q.QueryContext(ctx, `SELECT d.kind,d.ref,d.station_id,s.name,d.start_epoch,d.end_epoch,`+snippet+`,`+rank+`
-		FROM `+backend+` JOIN go_search_docs d ON d.id=`+backend+`.rowid JOIN stations s ON s.id=d.station_id
+		FROM `+backend+` CROSS JOIN go_search_docs d ON d.id=`+backend+`.rowid CROSS JOIN stations s ON s.id=d.station_id
 		WHERE `+strings.Join(where, " AND ")+order+` LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
