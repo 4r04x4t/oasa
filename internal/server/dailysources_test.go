@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -457,5 +460,141 @@ func TestDailyCleanupAfterRenderedDayAndLateOffload(t *testing.T) {
 		if _, err := s.Offload.Store.Get(ctx, key, &remote); err != nil || remote.Len() == 0 {
 			t.Fatalf("segment %d remote bytes=%d: %v", seg.id, remote.Len(), err)
 		}
+	}
+}
+
+type slowReadback struct {
+	Destination
+	entered, release chan struct{}
+}
+
+func (z *slowReadback) Get(ctx context.Context, key string, w io.Writer) (int64, error) {
+	close(z.entered)
+	select {
+	case <-z.release:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	return z.Destination.Get(ctx, key, w)
+}
+
+// Retention downloads every expired segment from the offload destination
+// before it removes the local copy, which takes hours for a long archive.
+// No daily rule deletes recordings here, so the daily archive of every
+// station must go on meanwhile.
+func TestDailyArchiveGoesOnWhileRetentionReadsRemoteCopies(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addOffloadSegment(t, f.s, time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC), []byte("old audio"), false)
+	passOffload(t, f.s)
+	if _, err := f.s.DB.Exec(`UPDATE stations SET retention_days=30 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := setRetentionPolicy(ctx, f.s.DB, 1, true, f.s.clock()); err != nil {
+		t.Fatal(err)
+	}
+	coverageRule(t, f.s)
+	if _, err := f.s.DB.Exec(`UPDATE go_daily_archive_rules SET delete_recordings=0`); err != nil {
+		t.Fatal(err)
+	}
+	f.s.RetentionDelete = true
+	store := &slowReadback{f.s.Offload.Store, make(chan struct{}), make(chan struct{})}
+	f.s.Offload.Store, f.s.Destinations["s3"] = store, store
+	retention := make(chan error, 1)
+	go func() { _, err := f.s.RetentionPass(ctx); retention <- err }()
+	select {
+	case <-store.entered:
+	case err := <-retention:
+		t.Fatalf("retention read nothing back: %v", err)
+	}
+	daily := make(chan error, 1)
+	go func() { daily <- f.s.dailyPass(ctx) }()
+	blocked := false
+	select {
+	case err := <-daily:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		blocked = true
+		t.Error("the daily archive pass waits for the retention pass, although no rule deletes recordings")
+	}
+	close(store.release)
+	if err := <-retention; err != nil {
+		t.Error(err)
+	}
+	if blocked {
+		if err := <-daily; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// countingReadback reports every readback and holds the first one.
+type countingReadback struct {
+	Destination
+	reads            atomic.Int32
+	entered, release chan struct{}
+}
+
+func (z *countingReadback) Get(ctx context.Context, key string, w io.Writer) (int64, error) {
+	if z.reads.Add(1) == 1 {
+		close(z.entered)
+		select {
+		case <-z.release:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	return z.Destination.Get(ctx, key, w)
+}
+
+// A storage cap and a range deletion take turns with a long retention pass
+// instead of waiting until it has read back every expired segment.
+func TestRetentionPassLetsOtherDeletionsTakeTurns(t *testing.T) {
+	const segments = 8
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	for i := range segments {
+		addOffloadSegment(t, f.s, time.Date(2026, 1, 1, 10, 5*i, 0, 0, time.UTC), []byte("old audio "+strconv.Itoa(i)), false)
+	}
+	for range segments {
+		passOffload(t, f.s)
+	}
+	if _, err := f.s.DB.Exec(`UPDATE stations SET retention_days=30 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := setRetentionPolicy(ctx, f.s.DB, 1, true, f.s.clock()); err != nil {
+		t.Fatal(err)
+	}
+	f.s.RetentionDelete = true
+	store := &countingReadback{Destination: f.s.Offload.Store, entered: make(chan struct{}), release: make(chan struct{})}
+	f.s.Offload.Store, f.s.Destinations["s3"] = store, store
+	type outcome struct {
+		pass retentionPass
+		err  error
+	}
+	retention := make(chan outcome, 1)
+	go func() { pass, err := f.s.RetentionPass(ctx); retention <- outcome{pass, err} }()
+	select {
+	case <-store.entered:
+	case result := <-retention:
+		t.Fatalf("retention read nothing back: %+v", result)
+	}
+	turn := make(chan int32, 1)
+	go func() {
+		f.s.retentionMu.Lock()
+		defer f.s.retentionMu.Unlock()
+		turn <- store.reads.Load()
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(store.release)
+	if reads := <-turn; reads >= segments {
+		t.Errorf("another deletion had to wait for all %d readbacks", reads)
+	}
+	if result := <-retention; result.err != nil || result.pass.Deleted != segments {
+		t.Errorf("retention removed %d of %d local copies: %v", result.pass.Deleted, segments, result.err)
 	}
 }

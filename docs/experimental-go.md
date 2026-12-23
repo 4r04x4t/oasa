@@ -2292,7 +2292,9 @@ uploading is an extra, per-station choice.
   day files marked removed are also held because their prior verification
   cannot be distinguished. The worker scans at most 100 segment rows and
   attempts at most 10 readbacks per pass, persisting and wrapping its cursor
-  so later offloads are retried. Cleanup can therefore take many passes.
+  so later offloads are retried. Cleanup can therefore take many passes. It
+  pauses while a retention pass reads remote copies back; rendering and
+  uploading go on.
   **Upgrade:** an existing enabled rule with `delete_recordings=true` may
   now remove eligible local copies when these requirements are met; disable
   the option before upgrading if that is not desired.

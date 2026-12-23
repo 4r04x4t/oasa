@@ -2424,7 +2424,9 @@ feltöltés állomásonként választható többlet.
   így járunk el, mert a korábbi ellenőrzés nem különböztethető meg. A feldolgozó
   menetenként legfeljebb 100 szegmenssort vizsgál és 10 visszaolvasást
   indít, mentett, körbeforduló kurzorral, így a későbbi távoli másolatokat
-  is újra megpróbálja. A feldolgozás sok menetig tarthat.
+  is újra megpróbálja. A feldolgozás sok menetig tarthat. Szünetel, amíg egy
+  megőrzési menet távoli példányokat olvas vissza; az összeállítás és a
+  feltöltés közben folytatódik.
   **Frissítés:** egy meglévő, engedélyezett `delete_recordings=true` szabály
   e feltételek mellett már eltávolíthat megfelelő helyi példányokat; ha ezt
   nem kívánja, a frissítés előtt kapcsolja ki.
