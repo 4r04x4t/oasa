@@ -694,3 +694,26 @@ func TestTranscriptionRunsJobsInParallel(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// A worker stopped while it chooses the engine of an automatic transcript
+// cannot read the budget; the job must not wait until midnight for that.
+func TestStopWhileTheEngineIsChosenDoesNotHoldTheTranscript(t *testing.T) {
+	s, origin := transcriptServer(t)
+	s.Transcribers = map[string]transcribe.Engine{"workers-ai": &fakeEngine{name: "workers-ai"}}
+	s.Transcription = &TranscriptionConfig{Order: []string{"workers-ai"}, Budget: &aibudget.Budget{DB: s.DB, Daily: 9500, Now: s.Now}, MinScore: 0.5}
+	id := createTranscript(t, s, transcriptRequest(origin, 0, 2*time.Second, "hu", "auto"))
+	if _, err := s.DB.Exec(`UPDATE go_transcript_jobs SET status='running'`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	if key, err := s.resolveAutoEngine(ctx, transcriptJob{ID: id, Engine: "auto"}); key != "" || err == nil {
+		t.Errorf("a stopped worker chose engine %q (%v)", key, err)
+	}
+	if err := s.resetInterruptedTranscripts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if status, until, reason, _, engine := jobHold(t, s, id); status != "pending" || until != "" || reason != "" || engine != "auto" {
+		t.Errorf("after the restart: %s until %q (%s), engine %s", status, until, reason, engine)
+	}
+}

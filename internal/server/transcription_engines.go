@@ -155,6 +155,11 @@ func (s *Server) resolveAutoEngine(ctx context.Context, job transcriptJob) (stri
 		chunk = transcriptChunk
 	}
 	selection := s.selectEngine(ctx, chunk)
+	if ctx.Err() != nil {
+		// The budget could not be read any more; the next start queues the job
+		// again.
+		return "", ctx.Err()
+	}
 	now := s.clock()
 	switch {
 	case selection.Engine != "":
