@@ -422,12 +422,16 @@ func FreeSpace(path string) (uint64, error) {
 	return free, err
 }
 
+// cliActor names the machine a command was run on in the audit log.
+func cliActor() string {
+	if name, err := os.Hostname(); err == nil && name != "" {
+		return "cli@" + name
+	}
+	return "cli"
+}
+
 // WriteCLIAudit appends a 'cli' audit row.
 func WriteCLIAudit(ctx context.Context, db *sql.DB, action, object string, details map[string]any) error {
-	actor := "cli"
-	if name, err := os.Hostname(); err == nil && name != "" {
-		actor = "cli@" + name
-	}
-	return writeAudit(ctx, db, time.Now(), auditEntry{ActorKind: "cli", Actor: actor, Action: action, ObjectKind: "storage",
+	return writeAudit(ctx, db, time.Now(), auditEntry{ActorKind: "cli", Actor: cliActor(), Action: action, ObjectKind: "storage",
 		ObjectID: object, Outcome: "completed", Details: details})
 }

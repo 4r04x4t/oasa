@@ -77,6 +77,16 @@ változtassa meg a jelszót a felületen, és törölje az `OASA_ADMIN_ID` és
 `OASA_ADMIN_PASSWORD` sorokat az `/etc/oasa/oasa.env` fájlból. További
 beállítások az `/etc/oasa/oasa.env` fájlba kerülnek, utána `sudo systemctl restart oasa`.
 
+Ha másnak is ad belépést rendszergazdai jog nélkül (megtekinthet, lejátszhat és
+letölthet, de semmit sem módosíthat, törölhet vagy tehet közzé), állítsa le a
+szolgáltatást, és futtassa az `oasa add-user` parancsot a szolgáltatás
+felhasználójaként az `OASA_STORAGE`, `OASA_USER_ID` (pontosan 16 karakter) és
+`OASA_USER_PASSWORD` (12–1024 bájt) környezeti változókkal. A jelszavát a
+felületen megváltoztathatja. Az `oasa remove-user` az `OASA_STORAGE` és az
+`OASA_USER_ID` változóval visszavonja a belépést; az azonosító ezután nem
+használható újra. Mindkettő bekerül a műveleti naplóba, és egyik sem
+módosít rendszergazdát.
+
 ### Saját azonosítók és kulcsok megadása telepítéskor
 
 Az `install.sh` sosem írja felül a meglévő `/etc/oasa/oasa.env` fájlt. Ha saját

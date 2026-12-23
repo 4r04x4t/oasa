@@ -1955,6 +1955,8 @@ var hungarian = map[string]string{
 	"Segments only partly inside the range are kept ({count}).": "Az időszakba csak részben eső szegmensek megmaradnak ({count}).",
 	"Start (UTC)":               "Kezdet (UTC)",
 	"Station deleted":           "Állomás törölve",
+	"User added":                "Felhasználó hozzáadva",
+	"User removed":              "Felhasználó eltávolítva",
 	"Station deletion":          "Állomás törlése",
 	"Station identifier change": "Állomásazonosító módosítása",
 	"Station renamed":           "Állomás átnevezve",

@@ -72,6 +72,15 @@ in the interface and delete the `OASA_ADMIN_ID` and `OASA_ADMIN_PASSWORD` lines
 from `/etc/oasa/oasa.env`. Further settings go into `/etc/oasa/oasa.env`,
 followed by `sudo systemctl restart oasa`.
 
+To give somebody else a login without administrator rights (they can view,
+play and download, but not change, delete or publish anything), stop the
+service and run `oasa add-user` as the service user with `OASA_STORAGE`,
+`OASA_USER_ID` (exactly 16 characters) and `OASA_USER_PASSWORD` (12 to 1024
+bytes) in the environment. They can change their password in the interface.
+`oasa remove-user` with `OASA_STORAGE` and `OASA_USER_ID` takes the login back;
+the identifier cannot be used again. Both are recorded in the audit log and
+never change an administrator.
+
 ### Supplying your own identifiers and keys at install
 
 `install.sh` never overwrites an existing `/etc/oasa/oasa.env`. To install with

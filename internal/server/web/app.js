@@ -3033,7 +3033,8 @@ function auditActionLabel(action) {
     "range.offload": t("Recordings moved to other storage"), "station.rename": t("Station renamed"), "station.delete": t("Station deleted"),
     "storage.move": t("Data directory moved"), "storage.delete_old": t("Old data directory deleted"),
     "retention.delete": t("Retention removal"), "daily.delete_recordings": t("Deleted after daily archiving"),
-    "copy.delete_remote": t("Private copy deleted"), "epg.delete_source": t("Programme source deleted"), "backup.prune": t("Old backups removed")
+    "copy.delete_remote": t("Private copy deleted"), "epg.delete_source": t("Programme source deleted"), "backup.prune": t("Old backups removed"),
+    "user.add": t("User added"), "user.remove": t("User removed")
   })[action] || action;
 }
 
