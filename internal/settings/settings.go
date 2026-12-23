@@ -322,9 +322,20 @@ func Source(saved map[string]string, env func(string) string, key string) string
 }
 
 // Clean normalizes a submitted value: surrounding space is removed, and line
-// breaks are refused by returning false.
-func Clean(value string) (string, bool) {
-	if strings.ContainsAny(value, "\r\n\x00") || len(value) > 4096 {
+// breaks and more than 4096 bytes are refused by returning false.
+func Clean(value string) (string, bool) { return clean(value, 4096) }
+
+// CleanFor is Clean for the value of key. The JSON lists of stations and
+// servers may have 256 KiB.
+func CleanFor(key, value string) (string, bool) {
+	if key == "OASA_STATIONS" || key == "OASA_SERVERS" {
+		return clean(value, 256*1024)
+	}
+	return Clean(value)
+}
+
+func clean(value string, limit int) (string, bool) {
+	if strings.ContainsAny(value, "\r\n\x00") || len(value) > limit {
 		return "", false
 	}
 	return strings.TrimSpace(value), true

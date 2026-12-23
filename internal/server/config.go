@@ -226,8 +226,8 @@ func ParseConfig(raw []byte) (ConfigDocument, error) {
 		if !ok || d.Bootstrap {
 			return doc, fmt.Errorf("unknown setting %s", key)
 		}
-		if _, valid := settings.Clean(doc.Settings[key]); !valid {
-			return doc, fmt.Errorf("invalid value for %s", key)
+		if _, valid := settings.CleanFor(key, doc.Settings[key]); !valid {
+			return doc, fmt.Errorf("%s: the value is too long or contains line breaks", key)
 		}
 	}
 	stations, err := json.Marshal(doc.Stations)
@@ -358,7 +358,7 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 	}
 	changed, skip := map[string]string{}, settingsWithoutSecret(doc, saved, env)
 	for _, key := range configKeys(doc.Settings) {
-		value, _ := settings.Clean(doc.Settings[key])
+		value, _ := settings.CleanFor(key, doc.Settings[key])
 		if settings.Locked(env, key) {
 			return diff, fmt.Errorf("%s is locked to the environment and cannot be imported", key)
 		}

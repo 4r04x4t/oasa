@@ -120,7 +120,8 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, user User)
 		Reset    []string          `json:"reset"`
 		Password string            `json:"password"`
 	}
-	if decodeJSON(w, r, &request) != nil || len(request.Values)+len(request.Reset) == 0 || len(request.Values)+len(request.Reset) > 200 {
+	// A station list may have 256 KiB, more as a string inside JSON.
+	if decodeJSONLimit(w, r, &request, 1<<20) != nil || len(request.Values)+len(request.Reset) == 0 || len(request.Values)+len(request.Reset) > 200 {
 		failure(w, http.StatusBadRequest, "Invalid settings")
 		return
 	}
@@ -141,9 +142,13 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, user User)
 	}
 	for key, value := range request.Values {
 		d, ok := settings.Find(key)
-		cleaned, valid := settings.Clean(value)
-		if !ok || d.Bootstrap || settings.Locked(env, key) || !valid {
+		cleaned, valid := settings.CleanFor(key, value)
+		if !ok || d.Bootstrap || settings.Locked(env, key) {
 			failure(w, http.StatusBadRequest, "Invalid settings")
+			return
+		}
+		if !valid {
+			jsonResponse(w, http.StatusBadRequest, map[string]string{"detail": "The value is too long or contains line breaks", "setting": key})
 			return
 		}
 		next[key] = cleaned

@@ -115,7 +115,8 @@ async function request(path, method = "GET", body) {
   try { data = await response.json(); } catch { data = {}; }
   if (!response.ok) {
     if (response.status === 401) showLogin();
-    throw new Error(data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status }));
+    const detail = data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status });
+    throw new Error(data.setting ? `${data.setting}: ${detail}` : detail);
   }
   return data;
 }

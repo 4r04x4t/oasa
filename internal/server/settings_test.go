@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -128,4 +130,46 @@ func adminCallAs(t *testing.T, s *Server, cookie, method, path, body string) (in
 	s.sessions["admin"] = s.sessions[cookie]
 	defer func() { s.sessions["admin"] = previous }()
 	return adminCall(t, s, method, path, body)
+}
+
+// A list of 20 stations with archive rules is an ordinary OASA_STATIONS
+// value. It works in the environment, so the settings page and a
+// configuration import must take it too.
+func TestSettingsAcceptLongStationList(t *testing.T) {
+	var list []StationSpec
+	for i := 0; i < 20; i++ {
+		list = append(list, StationSpec{Slug: fmt.Sprintf("station-%d", i), Name: fmt.Sprintf("Station %d", i),
+			URL: fmt.Sprintf("https://stream%d.example.org/live/station-%d.mp3", i, i), Profile: "copy", SegmentMinutes: 5, TimeZone: "Europe/Budapest",
+			Archive: &ArchiveSpec{Upload: true, ItemPrefix: fmt.Sprintf("my-station-%d", i), RightsConfirmed: true}})
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseStationSpecs(string(raw)); err != nil {
+		t.Fatalf("the list is valid in the environment: %v", err)
+	}
+	s, _ := settingsServer(t)
+	s.Settings.Validate = func(get func(string) string) error { _, err := ParseStationSpecs(get("OASA_STATIONS")); return err }
+	body, _ := json.Marshal(map[string]any{"values": map[string]string{"OASA_STATIONS": string(raw)}, "password": "correct-horse-battery"})
+	if code, out := adminCall(t, s, http.MethodPost, "/api/settings", string(body)); code != http.StatusOK {
+		t.Errorf("save %d stations (%d bytes): %d %v", len(list), len(raw), code, out)
+	}
+	doc, _ := json.Marshal(map[string]any{"oasa_config": 1, "settings": map[string]string{"OASA_STATIONS": string(raw)}, "stations": []any{}})
+	if _, err := ParseConfig(doc); err != nil {
+		t.Errorf("import %d stations (%d bytes): %v", len(list), len(raw), err)
+	}
+	// A value that is refused is named, and other settings keep the short limit.
+	for key, value := range map[string]string{"OASA_STATIONS": strings.Repeat(" ", 256*1024+1), "OASA_SERVERS": "[\n]",
+		"OASA_PUBLIC_URL": "https://" + strings.Repeat("a", 4096)} {
+		body, _ := json.Marshal(map[string]any{"values": map[string]string{key: value}, "password": "correct-horse-battery"})
+		code, out := adminCall(t, s, http.MethodPost, "/api/settings", string(body))
+		if code != http.StatusBadRequest || out["setting"] != key || out["detail"] != "The value is too long or contains line breaks" {
+			t.Errorf("%s: %d %v", key, code, out)
+		}
+		doc, _ := json.Marshal(map[string]any{"oasa_config": 1, "settings": map[string]string{key: value}, "stations": []any{}})
+		if _, err := ParseConfig(doc); err == nil || !strings.HasPrefix(err.Error(), key+": the value is too long") {
+			t.Errorf("import of %s: %v", key, err)
+		}
+	}
 }

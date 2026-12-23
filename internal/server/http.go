@@ -201,7 +201,11 @@ func failure(w http.ResponseWriter, status int, detail string) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dest any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	return decodeJSONLimit(w, r, dest, 64*1024)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dest any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(dest); err != nil {

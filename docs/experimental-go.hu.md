@@ -310,6 +310,8 @@ hiba: a worker megvárja, amíg felszabadul.
   a környezetből jön. Az `OASA_LOCKED_SETTINGS` (vesszővel elválasztott
   kulcsok) a környezethez köti a megadott beállításokat, pl. felügyelt
   telepítésekben.
+- Egy mentett érték egyetlen, legfeljebb 4096 bájtos sor; az `OASA_STATIONS`
+  és az `OASA_SERVERS` 256 KiB lehet, importált beállításokban is.
 - A környezetnek önmagában nem kell érvényesnek lennie: ha nem az, de a
   mentett értékekkel együtt igen, a worker a kettővel együtt indul. Később
   mentett, induláskor hibás értékek esetén is erre a beállításra tér vissza.
