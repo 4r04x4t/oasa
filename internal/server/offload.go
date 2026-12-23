@@ -1604,7 +1604,9 @@ func (s *Server) offloadLocation(ctx context.Context, stationID int64) (map[int6
 
 // ReindexOffloaded lists the destination day by day from fromDay to today
 // and adds index rows for offloaded segments this database does not know
-// (for example those uploaded after the restored backup was made).
+// (for example those uploaded after the restored backup was made). A known
+// segment whose upload the database missed is linked to its copy when its
+// local file is gone.
 func (s *Server) ReindexOffloaded(ctx context.Context, fromDay time.Time) (int, error) {
 	c := s.Offload
 	if c == nil || c.Store == nil {
@@ -1672,6 +1674,7 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 	}
 	var verified []verifiedObject
 	var failures []error
+	added := 0
 	for _, o := range objects {
 		info, ok := parseOffloadKey(o.Key)
 		if !ok || info.Slug != slug || o.Size <= 0 {
@@ -1684,6 +1687,15 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 			return 0, err
 		}
 		if known > 0 {
+			recovered, err := s.recoverKnown(ctx, stationID, o, info)
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			if err != nil {
+				failures = append(failures, err)
+			} else if recovered {
+				added++
+			}
 			continue
 		}
 		active, completed, err := offloadDeletionSnapshot(ctx, s.DB, o.Key)
@@ -1694,23 +1706,17 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 			failures = append(failures, errors.New("offload reindex: remote object has a pending or failed deletion"))
 			continue
 		}
-		digest := sha256.New()
-		n, err := s.Offload.Store.Get(ctx, o.Key, digest)
-		if err != nil {
+		if err := s.readBack(ctx, o, info); err != nil {
 			if ctx.Err() != nil {
 				return 0, ctx.Err()
 			}
-			failures = append(failures, fmt.Errorf("offload reindex: readback failed: %s", destination.Message(err)))
-			continue
-		}
-		if n != o.Size || hex.EncodeToString(digest.Sum(nil)) != info.SHA256 {
-			failures = append(failures, errors.New("offload reindex: remote object differs from its name or listed size"))
+			failures = append(failures, err)
 			continue
 		}
 		verified = append(verified, verifiedObject{o, info, completed})
 	}
 	if len(verified) == 0 {
-		return 0, errors.Join(failures...)
+		return added, errors.Join(failures...)
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -1718,7 +1724,6 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 	}
 	defer tx.Rollback()
 	now := s.clock()
-	added := 0
 	for _, v := range verified {
 		o, info := v.object, v.info
 		active, completed, err := offloadDeletionSnapshot(ctx, tx, o.Key)
@@ -1772,6 +1777,88 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 		return 0, err
 	}
 	return added, errors.Join(failures...)
+}
+
+// readBack downloads o and compares it with its name and listed size.
+func (s *Server) readBack(ctx context.Context, o destination.Object, info offloadKeyInfo) error {
+	digest := sha256.New()
+	n, err := s.Offload.Store.Get(ctx, o.Key, digest)
+	if err != nil {
+		return fmt.Errorf("offload reindex: readback failed: %s", destination.Message(err))
+	}
+	if n != o.Size || hex.EncodeToString(digest.Sum(nil)) != info.SHA256 {
+		return errors.New("offload reindex: remote object differs from its name or listed size")
+	}
+	return nil
+}
+
+// recoverKnown makes a known segment remote-only when o is its copy, its
+// local file is gone and the database knows of no verified upload, as after
+// the restore of a backup that was taken before the upload. It reports
+// whether it did.
+func (s *Server) recoverKnown(ctx context.Context, stationID int64, o destination.Object, info offloadKeyInfo) (bool, error) {
+	var id int64
+	var stored, endText string
+	var salvaged bool
+	err := s.DB.QueryRowContext(ctx, `SELECT g.id,g.filepath,COALESCE(g.end_time,''),v.segment_id IS NOT NULL
+		FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id LEFT JOIN go_segment_offloads f ON f.segment_id=g.id
+		WHERE g.station_id=? AND g.start_time=? AND g.status='completed' AND COALESCE(g.size_bytes,0) IN (0,?)
+		AND COALESCE(f.status,'')!='verified' AND COALESCE(f.sha256,'') IN ('',?)
+		AND NOT EXISTS (SELECT 1 FROM go_segment_offloads x WHERE x.destination=? AND x.object_key=? AND x.segment_id!=g.id)
+		ORDER BY g.id LIMIT 1`, stationID, info.Start.Format(time.RFC3339Nano), o.Size, info.SHA256, s.Offload.Destination, o.Key).
+		Scan(&id, &stored, &endText, &salvaged)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	end, ok := parseStoredTime(endText)
+	if !ok || offloadKey(info.Slug, info.Start, end.Sub(info.Start), salvaged, info.SHA256, filepath.Ext(stored)) != o.Key ||
+		!withinRoot(s.Recordings, stored) {
+		return false, nil
+	}
+	if _, err := os.Lstat(stored); !errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	active, completed, err := offloadDeletionSnapshot(ctx, s.DB, o.Key)
+	if err != nil {
+		return false, err
+	}
+	if active != 0 {
+		return false, errors.New("offload reindex: remote object has a pending or failed deletion")
+	}
+	if err := s.readBack(ctx, o, info); err != nil {
+		return false, err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	active, current, err := offloadDeletionSnapshot(ctx, tx, o.Key)
+	if err != nil {
+		return false, err
+	}
+	if active != 0 || current != completed {
+		return false, errors.New("offload reindex: remote object changed deletion state during readback")
+	}
+	now := stamp(s.clock())
+	result, err := tx.ExecContext(ctx, `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,
+		local_state,verify_grade,created_at,uploaded_at,local_changed_at)
+		SELECT id,?,?,?,?,'verified','removed','download',?,?,? FROM segments WHERE id=?
+		ON CONFLICT(segment_id) DO UPDATE SET destination=excluded.destination,object_key=excluded.object_key,
+		size_bytes=excluded.size_bytes,sha256=excluded.sha256,status='verified',local_state='removed',verify_grade='download',
+		error='',next_attempt_at='',uploaded_at=excluded.uploaded_at,local_changed_at=excluded.local_changed_at
+		WHERE status!='verified'`, s.Offload.Destination, o.Key, o.Size, info.SHA256, now, now, now, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, tx.Commit()
 }
 
 // runReindex performs a requested re-index and records its outcome.

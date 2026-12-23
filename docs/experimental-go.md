@@ -604,7 +604,9 @@ After a restore, and on request (Re-index from the destination, optionally
 from a given day at most 400 days back), OASA lists the destination day by
 day from the day of the last known upload (or two days before the restore)
 and adds index rows for segments the restored database does not know, under
-`<recordings>/<slug>/offloaded/`.
+`<recordings>/<slug>/offloaded/`. Segments that the backup lists but that
+were uploaded only after it was taken are linked to their copies when their
+local files are gone; each of them is read back and checked first.
 
 ### Configuration export and import
 

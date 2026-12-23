@@ -647,7 +647,9 @@ Visszaállítás után és kérésre (Újraindexelés a távoli tárhelyről,
 legfeljebb 400 nappal korábbi kezdőnappal) az OASA naponként listázza a
 célhelyet az utolsó ismert feltöltés napjától (vagy a visszaállítás előtti
 második naptól), és a visszaállított adatbázisból hiányzó szegmensekhez
-indexsorokat vesz fel a `<recordings>/<slug>/offloaded/` alatt.
+indexsorokat vesz fel a `<recordings>/<slug>/offloaded/` alatt. A mentésben
+szereplő, de csak utána feltöltött szegmenseket a távoli példányukhoz köti,
+ha a helyi fájljuk hiányzik; előtte mindegyiket visszaolvassa és ellenőrzi.
 
 ### Beállítások exportja és importja
 

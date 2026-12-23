@@ -1847,6 +1847,115 @@ func TestReindexOffloaded(t *testing.T) {
 	}
 }
 
+// Segments that a backup knows but that were uploaded only after it was
+// taken play again after the disk is lost and the backup is restored: their
+// verified copies are at the destination.
+func TestRestoreRecoversSegmentsUploadedAfterBackup(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	base := time.Date(2026, 3, 2, 10, 0, 0, 0, time.UTC)
+	want := map[int64]string{}
+	add := func(minutes int, data string, salvaged bool) {
+		id, _ := addOffloadSegment(t, f.s, base.Add(time.Duration(minutes)*time.Minute), []byte(data), salvaged)
+		want[id] = data
+	}
+	add(0, "queued at the backup", false)
+	if err := f.s.enqueueOffloads(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	add(5, "not queued at the backup", false)
+	add(10, "salvaged and not queued", true)
+	restored := t.TempDir()
+	if err := SnapshotDatabase(ctx, f.s.DB, filepath.Join(restored, "data.db")); err != nil {
+		t.Fatal(err)
+	}
+	passOffload(t, f.s)
+	if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE status='verified'`); n != len(want) {
+		t.Fatalf("%d segments uploaded, want %d", n, len(want))
+	}
+	// The disk is lost and the backup is restored.
+	if err := os.RemoveAll(filepath.Join(f.s.Recordings, "radio")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreFixup(ctx, restored, "s3", "backups/oasa-20260302T100700Z.sqlite.gz.enc"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDatabase(ctx, restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	f.s.DB = db
+	f.s.offload = offloadMemory{}
+	passOffload(t, f.s)
+	if value, err := getMeta(ctx, db, "reindex_pending"); err != nil || value != "0" {
+		t.Fatalf("the re-index did not finish: %q %v", value, err)
+	}
+	if value, err := getMeta(ctx, db, "reindexed_segments"); err != nil || value != fmt.Sprint(len(want)) {
+		t.Errorf("%q segments re-indexed, want %d: %v", value, len(want), err)
+	}
+	if n := count(t, f.s, `SELECT count(*) FROM segments`); n != len(want) {
+		t.Errorf("%d segments in the index, want %d", n, len(want))
+	}
+	for id, data := range want {
+		status, local, _, message := offloadRowState(t, db, id)
+		code, body := rawGet(t, f.s, fmt.Sprintf("/api/timeshift/segment/%d", id), "")
+		if code != http.StatusOK || body != data || status != "verified" || message != "" {
+			t.Errorf("segment %d (%q) is at the destination but does not play: %d, offload %s/%s %q", id, data, code, status, local, message)
+		}
+	}
+}
+
+// The re-index links a known segment to its object only when the local file
+// is gone and the object is exactly that segment.
+func TestReindexKeepsKnownSegments(t *testing.T) {
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	data := []byte("audio")
+	sum := sha256.Sum256(data)
+	key := offloadKey("radio", start, 5*time.Minute, false, hex.EncodeToString(sum[:]), ".mp3")
+	for name, c := range map[string]struct {
+		local   bool   // the local file exists
+		object  []byte // content at the destination
+		key     string
+		prepare string // extra statement
+		fails   bool
+	}{
+		"local file present": {local: true, object: data, key: key},
+		"other length":       {object: data, key: offloadKey("radio", start, 4*time.Minute, false, hex.EncodeToString(sum[:]), ".mp3")},
+		"other size":         {object: data, key: key, prepare: `UPDATE segments SET size_bytes=6`},
+		"other checksum": {object: data, key: key, prepare: `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,created_at)
+			SELECT id,'s3','segments/radio/other.mp3',5,'` + strings.Repeat("a", 64) + `','failed','x' FROM segments`},
+		"damaged object": {object: []byte("other"), key: key, fails: true},
+		"held deletion": {object: data, key: key, fails: true, prepare: `INSERT INTO go_offload_remote_deletions
+			(destination,object_key,station_id,reason,state,created_at,updated_at) VALUES('s3','` + key + `',1,'retention','pending','x','x')`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			id, path := addOffloadSegment(t, f.s, start, data, false)
+			if !c.local {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.prepare != "" {
+				if _, err := f.s.DB.Exec(c.prepare); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.s3.Put("oasa/"+c.key, c.object, "")
+			if n, err := f.s.ReindexOffloaded(context.Background(), utcMidnight(start)); n != 0 || (err != nil) != c.fails {
+				t.Fatalf("reindex: %d %v", n, err)
+			}
+			if n := count(t, f.s, `SELECT count(*) FROM segments`); n != 1 {
+				t.Fatalf("%d segments", n)
+			}
+			if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE status='verified'`); n != 0 {
+				t.Fatalf("segment %d was linked to the object", id)
+			}
+		})
+	}
+}
+
 func rawGet(t *testing.T, s *Server, path, rangeHeader string) (int, string) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "http://example.test"+path, nil)
