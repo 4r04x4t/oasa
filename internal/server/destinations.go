@@ -997,7 +997,12 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	}
 	src, message, err := s.resolveUploadSource(ctx, c.kind, c.sourceID)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return err
+		}
+		// Only this copy waits; the pass goes on with its other steps.
+		log.Printf("destination copy %s (%s): %v", c.id, c.dest, err)
+		return s.retryLater(ctx, c, "pending", &destination.Error{Message: sourceUnavailableMessage, Err: err})
 	}
 	defer src.release()
 	if c.kind == "export" && message == "" {

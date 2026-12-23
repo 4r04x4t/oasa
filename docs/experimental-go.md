@@ -2396,6 +2396,10 @@ files, clips, segments, revisions and later additions:
   over the limit, or the check fails, nothing is sent and the upload waits.
   After about an hour over the limit the file is deferred (it stays pending
   with a later attempt, still unsent) and the queue keeps checking.
+- A file whose audio cannot be prepared (a segment stored only at the offload
+  destination, while that is unreachable or has lost the object) waits alone,
+  with a message, and is tried again after 30 s doubling up to 30 min; the
+  other files and the verification go on.
 - `503 SlowDown` and `429` put the file back to pending with a backoff of
   30 s doubling up to 30 min (plus jitter, at least `Retry-After`); nothing
   is marked uncertain. A `503 … spam` answer fails the file and is never
@@ -2739,8 +2743,10 @@ checked and accepted if it is the whole file. An upload interrupted by a
 restart or a settings change becomes `uncertain`: it is verified first and
 sent again only if the copy is missing or differs (a leftover multipart upload
 is aborted). Large uploads restart from the beginning after a restart. Failed
-copies can be retried or cancelled; a copy of an unconfigured destination waits
-with an error.
+copies can be retried or cancelled. A segment that cannot be downloaded back
+from the offload destination counts as a failed attempt of its own copy and
+does not hold up the others. A copy of an unconfigured destination waits with
+an error.
 
 **Deleting remote copies.** "Delete remote copy" needs the current password.
 If no matching local file, verified Archive.org upload or strongly verified

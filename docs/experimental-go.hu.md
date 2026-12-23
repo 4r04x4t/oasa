@@ -2532,6 +2532,11 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   Kb. egy óra korlát feletti állapot után a fájl későbbre halasztódik
   (várakozó marad egy későbbi kísérlettel, továbbra is elküldés nélkül), a
   sor pedig tovább ellenőriz.
+- Az a fájl, amelynek a hangja nem készíthető elő (csak a távoli tárolás
+  célhelyén lévő szegmens, amíg a célhely nem érhető el vagy az objektum
+  hiányzik), egyedül várakozik, hibaüzenettel, és 30 másodpercről 30 percig
+  duplázódó várakozással újrapróbáljuk; a többi fájl és az ellenőrzés halad
+  tovább.
 - `503 SlowDown` és `429` esetén a fájl visszakerül várakozóba, 30
   másodpercről 30 percig duplázódó várakozással (szórással, legalább a
   `Retry-After` idejéig); semmi sem lesz bizonytalan. Az `503 … spam` válasz
@@ -2899,8 +2904,9 @@ elfogadjuk, ha a teljes fájl az. Az újraindítás vagy beállításváltás mi
 megszakadt feltöltés `uncertain` lesz: előbb ellenőrizzük, és csak hiányzó vagy
 eltérő másolatnál küldjük újra (a maradék többrészes feltöltést megszakítjuk).
 Nagy feltöltés újraindítás után elölről kezdődik. A sikertelen másolat
-újrapróbálható vagy megszakítható; a beállítatlan célhely másolata hibaüzenettel
-várakozik.
+újrapróbálható vagy megszakítható. A távoli tárolás célhelyéről vissza nem
+tölthető szegmens csak a saját másolatának sikertelen próbálkozása, a többit nem
+tartja fel. A beállítatlan célhely másolata hibaüzenettel várakozik.
 
 **Távoli másolat törlése.** A „Távoli másolat törlése” a jelenlegi jelszót
 kéri. Ha nem maradna egyező helyi fájl, igazolt Archive.org feltöltés vagy

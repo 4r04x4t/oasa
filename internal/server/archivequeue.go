@@ -67,6 +67,11 @@ const manualPause = "Paused by an administrator"
 // stayed over its upload limit (check_limit) for an hour.
 const archiveDeferredMessage = "Archive.org stayed over its upload limit for an hour; nothing was sent, and the upload is tried again later"
 
+// sourceUnavailableMessage explains a file that waits because its audio
+// could not be prepared, usually a segment stored only at the offload
+// destination.
+const sourceUnavailableMessage = "The audio is not available right now, for example because the offload destination cannot be reached; retrying"
+
 // archiveForbiddenMessage explains a 403 for one item: the keys work, but
 // may not write to it.
 const archiveForbiddenMessage = "Archive.org refused writing to this item (HTTP 403); it may belong to another account. It is not retried automatically"
@@ -520,6 +525,17 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 		"index": "go_archive_index_files"}[c.kind]
 	src, message, err := s.resolveUploadSource(ctx, c.kind, c.sourceID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, err
+		}
+		// Only this file waits: nothing was sent, so the queue goes on with
+		// the verification and, in the next pass, with the other files.
+		log.Printf("Archive.org job %s: %v", c.id, err)
+		failed := s.clock()
+		var attempts int
+		_ = s.DB.QueryRowContext(ctx, `SELECT attempts FROM `+table+` WHERE id=?`, c.id).Scan(&attempts)
+		_, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET attempts=attempts+1,next_attempt_at=?,error=?,updated_at=? WHERE id=? AND status='pending'`,
+			copyStamp(failed.Add(uploadBackoff(attempts+1, 0))), sourceUnavailableMessage, failed.Format(time.RFC3339Nano), c.id)
 		return false, err
 	}
 	defer src.release()

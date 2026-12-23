@@ -1705,6 +1705,7 @@ var hungarian = map[string]string{
 	"The Archive.org item exists and was not created by OASA for this station; nothing was added to it":                        "Az Archive.org elem létezik, de nem az OASA hozta létre ehhez az állomáshoz; semmi sem került bele",
 	"Archive.org already has a different file with this name; it is never overwritten. Upload it as a revision or skip it":     "Az Archive.org-on már van más fájl ezzel a névvel; sosem íródik felül. Töltse fel új változatként, vagy hagyja ki",
 	"Archive.org could not be checked for this item; trying again later":                                                       "Az Archive.org-ot nem sikerült ellenőrizni ehhez az elemhez; később újra próbálkozik",
+	"The audio is not available right now, for example because the offload destination cannot be reached; retrying":            "A hang most nem érhető el, például mert a távoli tárolás célhelye nem érhető el; újrapróbálás",
 	"Skipped by an administrator":                                                                                              "Rendszergazda kihagyta",
 	"The file cannot be changed in its current state":                                                                          "A fájl a jelenlegi állapotában nem módosítható",
 	"The file cannot be changed":                                                                                               "A fájl nem módosítható",
