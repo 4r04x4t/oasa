@@ -293,7 +293,7 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 			if h.Recorders == nil {
 				return i18n.T(h.Language, "The recorder is not available."), nil
 			}
-			if err := recordIntent(ctx, tx, id, update.Command == "start"); err != nil {
+			if err := recordIntents(ctx, tx, id, update.Command == "start"); err != nil {
 				return "", err
 			}
 			return i18n.T(h.Language, "The recording request has been queued durably."), nil

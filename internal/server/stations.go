@@ -223,6 +223,15 @@ func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool)
 		return err
 	}
 	defer tx.Rollback()
+	if err := recordIntents(ctx, tx, id, desired); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// recordIntents records the wish to start or stop a station and its extra
+// streams.
+func recordIntents(ctx context.Context, tx *sql.Tx, id int64, desired bool) error {
 	if err := recordIntent(ctx, tx, id, desired); err != nil {
 		return err
 	}
@@ -247,7 +256,7 @@ func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool)
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Server) createStation(w http.ResponseWriter, r *http.Request, user User) {
