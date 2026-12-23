@@ -14,15 +14,7 @@ import (
 // date, so the relay must only use "follow" or "manual". A redirect answer of
 // the worker must still not be followed or acknowledged.
 func TestCloudflareRelayUsesARedirectModeWorkerdAccepts(t *testing.T) {
-	for _, tool := range []string{"node", "bash"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not installed", tool)
-		}
-	}
-	dist := t.TempDir()
-	if out, err := exec.Command("bash", "../../deploy/serverless/build.sh", dist).CombinedOutput(); err != nil {
-		t.Fatalf("build: %v %s", err, out)
-	}
+	dist := buildRelays(t)
 	script := `
 const relay = (await import(process.argv[1])).default;
 let sent = 0, answer;

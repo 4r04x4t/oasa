@@ -24,19 +24,23 @@ const res = { status(code) { gcf = code; return this; }, set() { return this; },
 await (await load("google-cloud/index.mjs")).telegram({ method: "POST", headers, rawBody: Buffer.from(body) }, res);
 results.google = gcf;
 
-// Telegram Serverless: a stand-in "sdk" module and the config file.
+// Telegram Serverless: a stand-in "sdk" module and the config file. A
+// handler returns nothing, so the worker's answer is taken from its fetch.
 const tg = join(dist, "telegram-serverless");
 mkdirSync(join(tg, "node_modules", "sdk"), { recursive: true });
 writeFileSync(join(tg, "node_modules", "sdk", "package.json"), '{"name":"sdk","type":"module","main":"index.js"}');
-writeFileSync(join(tg, "node_modules", "sdk", "index.js"), "export const fetch = (...args) => globalThis.fetch(...args);\n");
-writeFileSync(join(tg, "lib", "config.js"), `export const WORKER_URL = ${JSON.stringify(process.env.OASA_WORKER_URL)};
+writeFileSync(join(tg, "node_modules", "sdk", "index.js"), "export const { fetch, tasks } = globalThis.telegramSDK;\n");
+writeFileSync(join(tg, "tgcloud", "lib", "config.js"), `export const WORKER_URL = ${JSON.stringify(process.env.OASA_WORKER_URL)};
 export const WEBHOOK_SECRET = ${JSON.stringify(process.env.OASA_TELEGRAM_SECRET)};
 export const WORKER_SECRET = ${JSON.stringify(process.env.OASA_TELEGRAM_WORKER_SECRET)};\n`);
+globalThis.telegramSDK = {
+  fetch: async (...args) => {
+    const response = await fetch(...args);
+    results.telegram_serverless = response.status;
+    return response;
+  },
+  tasks: { enqueue: async (name) => { throw new Error(`unexpected task ${name}`); } },
+};
 const update = JSON.parse(body);
-try {
-  await (await load("telegram-serverless/handlers/message.js")).default(update.message, { update });
-  results.telegram_serverless = 200;
-} catch (error) {
-  results.telegram_serverless = Number(String(error.message).match(/\d{3}/)?.[0] || 500);
-}
+await (await load("telegram-serverless/tgcloud/handlers/message.js")).default(update.message, { update });
 console.log(JSON.stringify(results));

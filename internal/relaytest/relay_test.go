@@ -28,12 +28,23 @@ func update(id, user int64) string {
 	return fmt.Sprintf(`{"update_id":%d,"message":{"from":{"id":%d,"is_bot":false},"chat":{"id":%d,"type":"private"},"text":"/stations"}}`, id, user, user)
 }
 
-func TestServerlessRelays(t *testing.T) {
+// buildRelays assembles the relay folders and returns their directory.
+func buildRelays(t *testing.T) string {
+	t.Helper()
 	for _, tool := range []string{"node", "bash"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not installed", tool)
 		}
 	}
+	dist := t.TempDir()
+	if out, err := exec.Command("bash", "../../deploy/serverless/build.sh", dist).CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	return dist
+}
+
+func TestServerlessRelays(t *testing.T) {
+	dist := buildRelays(t)
 	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "inbox.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -49,10 +60,6 @@ func TestServerlessRelays(t *testing.T) {
 	}
 	worker := httptest.NewTLSServer(handler)
 	defer worker.Close()
-	dist := t.TempDir()
-	if out, err := exec.Command("bash", "../../deploy/serverless/build.sh", dist).CombinedOutput(); err != nil {
-		t.Fatalf("build: %v %s", err, out)
-	}
 	run := func(secret, body string) map[string]int {
 		t.Helper()
 		cmd := exec.Command("node", "harness.mjs", dist, secret, body)

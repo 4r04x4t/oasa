@@ -296,8 +296,10 @@ módban (alapértelmezés, mint eddig) a Telegram az
 címet hívja, ami lehet ez a szerver reverse proxy mögött, a hibrid előtér vagy
 egy serverless továbbító ([deploy/serverless](../deploy/serverless/README.md):
 Cloudflare Workers, Vercel, Netlify, AWS Lambda, DigitalOcean Functions,
-Google Cloud és Telegram Serverless). A Beállítások → Telegram rész mutatja a
-bot és a webhook állapotát, regisztrálja a webhookot és tesztriasztást küld.
+Google Cloud és Telegram Serverless). A Telegram Serverless maga kezeli a botja
+webhookját, ezért az a bot nem használhat pollingot. A Beállítások → Telegram
+rész mutatja a bot és a webhook állapotát, regisztrálja a webhookot és
+tesztriasztást küld.
 
 ### Letöltés a boton keresztül
 

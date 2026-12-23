@@ -276,8 +276,9 @@ an update is confirmed to Telegram only after it was queued. With `webhook`
 reverse proxy, the hybrid frontend or a serverless relay
 ([deploy/serverless](../deploy/serverless/README.md): Cloudflare Workers,
 Vercel, Netlify, AWS Lambda, DigitalOcean Functions, Google Cloud and
-Telegram Serverless). Settings → Telegram shows the bot and webhook status,
-registers the webhook and sends a test alert.
+Telegram Serverless). Telegram Serverless manages the webhook of its
+bot, so that bot cannot use polling. Settings → Telegram shows the bot and
+webhook status, registers the webhook and sends a test alert.
 
 ### Downloads through the bot
 
