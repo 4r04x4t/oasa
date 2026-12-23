@@ -130,12 +130,13 @@ func moveStorage(ctx context.Context, cfg config, newDir string, out io.Writer) 
 		return err
 	}
 	defer func() { result = errors.Join(result, newDB.Close()) }()
-	if report.RewrittenRows, report.OutsidePrefix, err = server.RewriteStoragePaths(ctx, newDB, oldRoot, newRoot); err != nil {
+	// The configured path, not oldRoot: some stored paths have that form.
+	if report.RewrittenRows, report.OutsidePrefix, err = server.RewriteStoragePaths(ctx, newDB, cfg.storage, newRoot); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Verifying the copy (SHA-256 of every file)\n")
 	verified := 0
-	if err := server.VerifyStorageCopy(ctx, oldRoot, newRoot, newDB, func(string, int64) {
+	if err := server.VerifyStorageCopy(ctx, cfg.storage, newRoot, newDB, func(string, int64) {
 		verified++
 		if verified%500 == 0 {
 			fmt.Fprintf(out, "  verified %d files\n", verified)

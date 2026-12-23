@@ -62,10 +62,11 @@ func stationPrefixes(root, slug string) []string {
 }
 
 // rewritePrefix replaces the prefix old with new in table.column for the
-// rows matching where.
+// rows matching where. SQLite measures the prefix itself, because substr()
+// counts characters and len() bytes.
 func rewritePrefix(ctx context.Context, tx *sql.Tx, table, column, where, old, new string, args ...any) (int64, error) {
-	query := fmt.Sprintf(`UPDATE %s SET %s = ? || substr(%s, ?) WHERE substr(%s,1,?)=? AND (%s)`, table, column, column, column, where)
-	result, err := tx.ExecContext(ctx, query, append([]any{new, len(old) + 1, len(old), old}, args...)...)
+	query := fmt.Sprintf(`UPDATE %s SET %s = ? || substr(%s, length(?)+1) WHERE substr(%s,1,length(?))=? AND (%s)`, table, column, column, column, where)
+	result, err := tx.ExecContext(ctx, query, append([]any{new, old, old, old}, args...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -115,8 +116,8 @@ func (s *Server) checkSlugRename(ctx context.Context, q rowQuerier, id int64, ol
 	where := "station_id=?"
 	args := []any{id}
 	for _, prefix := range prefixes {
-		where += " AND substr(filepath,1,?)!=?"
-		args = append(args, len(prefix), prefix)
+		where += " AND substr(filepath,1,length(?))!=?"
+		args = append(args, prefix, prefix)
 	}
 	var outside int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM segments WHERE `+where, args...).Scan(&outside); err != nil {

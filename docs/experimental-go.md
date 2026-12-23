@@ -2929,7 +2929,8 @@ The data directory (`OASA_STORAGE`) is moved offline:
    environment (Docker: a one-off container with both volumes mounted). It
    needs free space for all files plus 5% and the database. It copies every
    file with fsync, snapshots the database with `VACUUM INTO`, rewrites the
-   absolute paths in the new database, checks every file by SHA-256 and runs
+   absolute paths in the new database, checks every file by SHA-256 and that
+   no path points to the old directory any more, and runs
    `PRAGMA integrity_check`. An interrupted copy resumes when run again.
 3. Set `OASA_STORAGE=/new/dir` (for example in `oasa.env`), start the
    service and check the archive.

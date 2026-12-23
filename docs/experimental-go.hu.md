@@ -3101,7 +3101,8 @@ Az adatkönyvtár (`OASA_STORAGE`) offline helyezhető át:
    mindkét kötettel). Az összes fájlnak plusz 5%-nak és az adatbázisnak
    kell hely. Minden fájlt fsync-kel másol, az adatbázisról `VACUUM INTO`
    pillanatképet készít, átírja az abszolút útvonalakat az új adatbázisban,
-   minden fájlt SHA-256-tal ellenőriz, és lefuttatja a
+   minden fájlt SHA-256-tal ellenőriz, megnézi, hogy egyetlen útvonal sem mutat
+   már a régi könyvtárra, és lefuttatja a
    `PRAGMA integrity_check`-et. Megszakadt másolás újrafuttatva folytatódik.
 3. Állítsa be: `OASA_STORAGE=/uj/konyvtar` (például az `oasa.env`-ben),
    indítsa el a szolgáltatást, és ellenőrizze az archívumot.

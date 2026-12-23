@@ -60,3 +60,27 @@ func TestIndexManifestSkipsRetentionDeletedFiles(t *testing.T) {
 		t.Fatal("missing file without a retention record was not reported")
 	}
 }
+
+// The files retention deleted are recognized when the data directory has
+// non-ASCII characters in its path.
+func TestRetentionRemovedUnderANonASCIIDirectory(t *testing.T) {
+	db, root, _ := salvageFixture(t)
+	dir := filepath.Join(root, "rádió", "run-1")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE go_retention_deletions(id INTEGER PRIMARY KEY, filepath TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO go_retention_deletions(filepath) VALUES (?),(?)`, filepath.Join(dir, "segment-0.mp3"),
+		filepath.Join(root, "rádió", "run-2", "segment-1.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := retentionRemoved(context.Background(), db, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 1 || !removed["segment-0.mp3"] {
+		t.Fatalf("removed: %v, want segment-0.mp3", removed)
+	}
+}

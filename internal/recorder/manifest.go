@@ -288,9 +288,9 @@ func segmentFailure(ctx context.Context, db *sql.DB, stationID int64, path strin
 func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]bool, error) {
 	var queries []string
 	for table, query := range map[string]string{
-		"go_retention_deletions": `SELECT filepath FROM go_retention_deletions WHERE substr(filepath,1,?)=?`,
+		"go_retention_deletions": `SELECT filepath FROM go_retention_deletions WHERE substr(filepath,1,length(?))=?`,
 		"go_segment_offloads": `SELECT s.filepath FROM go_segment_offloads o JOIN segments s ON s.id=o.segment_id
-			WHERE substr(s.filepath,1,?)=?`,
+			WHERE substr(s.filepath,1,length(?))=?`,
 	} {
 		var tables int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&tables); err != nil {
@@ -311,7 +311,7 @@ func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]b
 	for _, d := range dirs {
 		prefix := d + string(filepath.Separator)
 		for _, query := range queries {
-			rows, err := db.QueryContext(ctx, query, len(prefix), prefix)
+			rows, err := db.QueryContext(ctx, query, prefix, prefix)
 			if err != nil {
 				return nil, err
 			}

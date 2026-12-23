@@ -232,3 +232,27 @@ func TestInterruptedHourDoesNotBlockTheStation(t *testing.T) {
 		t.Fatalf("the interrupted hour still keeps the station busy: %v %v", busy, err)
 	}
 }
+
+// Identifiers can be renamed when the data directory has non-ASCII
+// characters in its path.
+func TestStationRenameUnderANonASCIIDirectory(t *testing.T) {
+	s := manageServer(t)
+	root := filepath.Join(filepath.Dir(s.Recordings), "rádió")
+	s.Recordings, s.Exports = filepath.Join(root, "recordings"), filepath.Join(root, "exports")
+	id, _ := addManagedSegment(t, s, 1, "radio", "run-1", "segment-a.mp3", manageNow.Add(-time.Hour))
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"radio-one"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	drainOps(t, s)
+	if status, _, message := opState(t, s, out["op_id"].(string)); status != "completed" {
+		t.Fatalf("job: %s %q", status, message)
+	}
+	var stored string
+	if err := s.DB.QueryRow(`SELECT filepath FROM segments WHERE id=?`, id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(s.Recordings, "radio-one", "run-1", "segment-a.mp3"); stored != want || !exists(want) {
+		t.Errorf("the recording is stored as %s, want %s", stored, want)
+	}
+}

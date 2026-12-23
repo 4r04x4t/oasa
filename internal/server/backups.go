@@ -732,9 +732,10 @@ func RestoreFixup(ctx context.Context, storage, dest, key string) error {
 	if err != nil {
 		return err
 	}
+	prefix := recordings + string(filepath.Separator)
 	var outside int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT filepath FROM segments ORDER BY id DESC LIMIT 20)
-		WHERE substr(filepath,1,?)!=?`, len(recordings)+1, recordings+string(filepath.Separator)).Scan(&outside); err == nil && outside > 0 {
+		WHERE substr(filepath,1,length(?))!=?`, prefix, prefix).Scan(&outside); err == nil && outside > 0 {
 		log.Printf("restore: recordings of the restored database are outside %s; use the same OASA_STORAGE path as before", recordings)
 	}
 	return nil
