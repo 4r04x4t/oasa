@@ -115,6 +115,7 @@ func TestTrackerKeepsReadingWhenTheDatabaseFails(t *testing.T) {
 	if err := tracker.readOnce(context.Background()); err == nil || !strings.Contains(err.Error(), "EOF") {
 		t.Fatalf("the connection should end with the stream, not the database: %v", err)
 	}
+	tracker.Observer.Flush(context.Background()) // a track list line waits for a quick change
 	if err := log.Sync(true); err != nil {
 		t.Fatal(err)
 	}

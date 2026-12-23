@@ -188,6 +188,13 @@ func OpenTextLog(dir, station, stream, format string) (*TextLog, error) {
 // Dir is the directory of the log files.
 func (l *TextLog) Dir() string { return l.dir }
 
+// tracklist reports whether the log is written in the track list format.
+func (l *TextLog) tracklist() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.format == FormatTracklist
+}
+
 // Append writes e to the file of its UTC day when the format includes it.
 func (l *TextLog) Append(e LogEntry) error {
 	l.mu.Lock()
@@ -202,7 +209,9 @@ func (l *TextLog) Append(e LogEntry) error {
 	if !e.Ignored {
 		if e.NoTitle {
 			l.open = nil
-		} else if !e.Flap {
+		} else {
+			// Flapping titles count too: the title that comes back after a
+			// short interruption is the one playing.
 			entry := e
 			l.open = &entry
 		}

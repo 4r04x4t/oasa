@@ -1259,8 +1259,9 @@ sosem küldött címet). A szöveg a tárolt előadóból és címből képzett
 `Előadó - Cím`, ha a cím szétválasztható volt, így a sorrend-beállítás
 érvényesül; egyébként a nyers szöveg. A letöltések ugyanígy készülnek. Az a
 sor, amelyet ugyanannak a dalnak egy másik változata még lecserélhet
-(nagybetűs változat, vagy `auto` esetén bármely cím), kb. 6 másodperccel
-később íródik ki, így a fájl mindig megegyezik az adatbázisból készített
+(nagybetűs változat, vagy `auto` esetén bármely cím), valamint a műsorlista
+minden sora kb. 6 másodperccel később íródik ki, így a fájl mindig megegyezik
+az adatbázisból készített
 letöltéssel. A műsorlista formátum
 soronként egy `Előadó - Cím` sort ír, üres bejegyzés, villogás és egymás
 utáni ismétlés nélkül (a 3 másodpercnél rövidebb szünet után visszatérő cím

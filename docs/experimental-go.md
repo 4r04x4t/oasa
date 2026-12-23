@@ -1188,8 +1188,9 @@ station that has never sent one). The text is `Artist - Title` from the
 stored artist and title when the title could be split, so the order setting
 applies, otherwise the raw text; downloads are rendered the same way. A line
 that another version of the same song may still replace (a version in
-capitals, or any title under `auto`) is written about 6 seconds late, so the
-file always equals the download rendered from the database. The track
+capitals, or any title under `auto`), and every line of a track list, is
+written about 6 seconds late, so the file always equals the download rendered
+from the database. The track
 list format writes one `Artist - Title` per line, without blanks, flapping or
 consecutive repeats (a title that comes back after a blank of less than 3
 seconds is the same play). A file created after midnight starts with a

@@ -300,3 +300,57 @@ func TestTextLogSyncsNewDirectories(t *testing.T) {
 		t.Fatalf("%d directories not fsynced", pending)
 	}
 }
+
+// writeInterruptedTitle stores and logs A at 23:55, an interruption at
+// 23:56:00, A again one second later and another title after midnight.
+func writeInterruptedTitle(t *testing.T, format, interruption string) (*Observer, string) {
+	t.Helper()
+	dir := t.TempDir()
+	log, err := OpenTextLog(dir, "Test", "https://radio.example/live", format)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	o := observer(t, dynamicsDB(t), log, OrderArtistTitle)
+	for _, step := range []struct{ at, raw string }{
+		{"2026-12-10T23:55:00Z", "Artist - Long Song"},
+		{"2026-12-10T23:56:00Z", interruption},
+		{"2026-12-10T23:56:01Z", "Artist - Long Song"},
+		{"2026-12-11T00:03:00Z", "Other - Next"},
+	} {
+		at, err := time.Parse(time.RFC3339, step.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := o.Observe(context.Background(), Observation{At: at, Raw: step.raw, Source: SourceICY}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.Flush(context.Background())
+	return o, dir
+}
+
+// The title that came back after a short interruption is the one playing at
+// midnight, not the interruption.
+func TestTitleFileNamesTheReturnedTitleAtMidnight(t *testing.T) {
+	for _, interruption := range []string{"Radio Jingle", ""} {
+		_, dir := writeInterruptedTitle(t, FormatTimestamps, interruption)
+		data, err := os.ReadFile(filepath.Join(dir, "2026-12-11.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "# Playing at 2026-12-11T00:00:00Z: Artist - Long Song (since ") {
+			t.Errorf("interruption %q: the file of the next day is\n%s", interruption, data)
+		}
+	}
+}
+
+// A track list file leaves the interruption out, as the download rendered
+// from the database does.
+func TestTrackListFileLeavesFlappingTitlesOut(t *testing.T) {
+	o, dir := writeInterruptedTitle(t, FormatTracklist, "Radio Jingle")
+	file := fileBody(t, dir, "2026-12-10") + fileBody(t, dir, "2026-12-11")
+	if rendered := renderedBody(t, o, FormatTracklist); file != rendered {
+		t.Errorf("the file has %q, the download %q", file, rendered)
+	}
+}

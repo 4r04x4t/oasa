@@ -125,7 +125,8 @@ type Observer struct {
 	// has to be widened to.
 	widen time.Time
 	// held is the text line of the latest entry while another version of
-	// the same song may still replace it (see mergeSong).
+	// the same song may still replace it (see mergeSong), or while a track
+	// list may still have to leave it out as flapping.
 	held *heldLine
 	// learned is the order "auto" learned from the last pair of versions;
 	// "" until one arrives.
@@ -140,8 +141,8 @@ type heldLine struct {
 	timer  *time.Timer
 }
 
-// holdTime is how long a text line that another version of the same song
-// may still change is kept back: a little longer than sameSongWindow.
+// holdTime is how long a text line that the next title may still change or
+// drop is kept back: a little longer than sameSongWindow (and flapWindow).
 const holdTime = sameSongWindow + time.Second
 
 // Begin starts a connection whose coverage row is coverageID: the latest
@@ -417,8 +418,9 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 		// Lines stay in order: a held line is written before the next one.
 		o.flushHeldLocked()
 		line := LogEntry{At: at, Raw: entry.display(), NoTitle: noTitle, Flap: flap, Ignored: ignored}
-		if !noTitle && !ignored && (upperCase(raw) || o.Rules.Order == OrderAuto) {
-			// Another version of this song may still replace it.
+		if !noTitle && !ignored && (upperCase(raw) || o.Rules.Order == OrderAuto || o.Log.tracklist()) {
+			// Another version of this song may still replace it, or the title
+			// before it come back at once: a track list leaves it out then.
 			o.holdLocked(line, entry)
 		} else {
 			o.appendLocked(line)
