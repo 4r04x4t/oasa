@@ -205,8 +205,9 @@ func ParsePlaylist(base *url.URL, body []byte) (MediaPlaylist, error) {
 // KiB), parses a packed-audio ID3 tag or the ID3 stream of an MPEG-TS
 // segment, and stores TPE1/TIT2 as track titles when StoreTracks is set.
 // OnFrame receives the configured frame's value when it changes.
-// Observation times are when a segment was first seen (the recording clock;
-// EXT-X-PROGRAM-DATE-TIME is ignored).
+// A title's time is its segment's EXT-X-PROGRAM-DATE-TIME if that is less than
+// 10 minutes old and not in the future. Otherwise, and for OnFrame, it is when
+// the segment was first seen (the recording clock).
 type HLSTracker struct {
 	DB          *sql.DB
 	Station     int64
