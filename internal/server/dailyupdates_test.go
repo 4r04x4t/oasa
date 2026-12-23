@@ -1047,3 +1047,67 @@ func TestDayFileRevisionsAreSerialised(t *testing.T) {
 		t.Fatalf("revisions: %d", n)
 	}
 }
+
+// An hour whose rendering is cut off by a restart is rendered again, so the
+// hourly day can finish.
+func TestInterruptedHourIsRenderedAgainAfterRestart(t *testing.T) {
+	s, _, day := hourlyFixture(t)
+	partStatus := func(part string) string {
+		var status string
+		_ = s.DB.QueryRow(`SELECT status FROM go_daily_archive_parts WHERE station_id=1 AND day='2026-03-01' AND part=?`, part).Scan(&status)
+		return status
+	}
+	// The process stops while ffmpeg renders hour 00.
+	dir := t.TempDir()
+	started, slow, real := filepath.Join(dir, "started"), filepath.Join(dir, "ffmpeg"), s.FFmpeg
+	if err := os.WriteFile(slow, []byte("#!/bin/sh\n: > '"+started+"'\nexec sleep 60\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.FFmpeg = slow
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = s.dailyPass(ctx)
+	}()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatal("rendering did not start")
+		}
+	}
+	stop()
+	<-stopped
+	t.Logf("hour 00 after the stop: %s", partStatus("h00"))
+
+	// The service starts again; one pass renders the rest of the day.
+	s.FFmpeg = real
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	ctx, stop = context.WithCancel(context.Background())
+	finished := make(chan error, 1)
+	go func() { finished <- s.RunDailyArchive(ctx, time.Hour) }()
+	for deadline := time.Now().Add(2 * time.Minute); partStatus("h23") != "empty" && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	stop()
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if status := partStatus("h23"); status != "empty" {
+		t.Fatalf("the pass after the restart did not reach hour 23: %q", status)
+	}
+	if status := partStatus("h00"); status != "rendered" && status != "verified" {
+		t.Errorf("hour 00 is %q after the restart", status)
+	}
+	// The first round uploads the hours and finishes the day, the second
+	// uploads the notes.
+	uploadAll(t, s)
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Errorf("the day is stuck: %s (%s)", status, message)
+	}
+}
