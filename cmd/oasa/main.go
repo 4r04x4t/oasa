@@ -29,6 +29,7 @@ import (
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	oasalimits "onlineaudiostreamarchiver/internal/limits"
+	"onlineaudiostreamarchiver/internal/llm"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
 	oasasettings "onlineaudiostreamarchiver/internal/settings"
@@ -451,6 +452,11 @@ func checkStartup(c config) error {
 		if _, err := transcribe.NewOpenAICompatible(c.transcribeURL, c.transcribeKey, c.transcribeModel); err != nil {
 			return errors.New("OASA_TRANSCRIBE_API_URL must be an HTTPS address without credentials or query, OASA_TRANSCRIBE_API_KEY " +
 				"8 to 512 characters without spaces and OASA_TRANSCRIBE_API_MODEL at most 128 characters")
+		}
+	}
+	if t := c.transcription; t.workersAccount != "" {
+		if _, err := llm.NewWorkersAI(t.workersAccount, t.workersToken, c.llm.workersModel, c.llm.translateModel, nil); err != nil {
+			return errors.New("OASA_LLM_MODEL_WORKERS_AI and OASA_LLM_TRANSLATE_MODEL_WORKERS_AI must be Workers AI model names, which start with @")
 		}
 	}
 	if c.archiveAccess != "" {
