@@ -385,7 +385,7 @@ function decisionText(decision) {
   // The format chosen in the station form, named as it is there.
   if (decision === "legacy flac") return t("FLAC (lossless)");
   const chosen = /^legacy (\w+) (\d+)k$/.exec(decision);
-  if (chosen) return `${codecName(chosen[1])} ${chosen[2]} kbit/s`;
+  if (chosen) return `${chosen[1] === "opus" ? "Opus" : codecName(chosen[1])} ${chosen[2]} kbit/s`;
   return decision === "copy" ? t("bit-identical copy") : t(decision);
 }
 
