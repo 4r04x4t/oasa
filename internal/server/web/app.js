@@ -821,8 +821,21 @@ function updateClipFields() {
     : format === "flac" ? t("FLAC of a lossy stream is several times larger than the original and adds no quality.") : "";
 }
 
-async function loadClips() {
-  const data = await request("/api/exports");
+// clipPage is the shown page of the clip table, newest clips first.
+let clipPage = 1;
+
+async function loadClips(page = clipPage) {
+  clipPage = page;
+  const data = await request(`/api/exports?page=${page}`);
+  if (page !== clipPage) return; // Another page was opened meanwhile.
+  const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+  if (page > pages) return loadClips(pages);
+  const before = (page - 1) * data.page_size;
+  $("clip-pages").hidden = pages === 1;
+  const shown = t("Clips {from}–{to} of {total}", { from: before + 1, to: before + data.jobs.length, total: data.total });
+  if ($("clip-range").textContent !== shown) $("clip-range").textContent = shown;
+  $("clip-newer").disabled = page === 1;
+  $("clip-older").disabled = page === pages;
   const rows = $("clip-rows");
   const available = [];
   const preserveRows = rows.contains(document.activeElement);
@@ -2512,9 +2525,12 @@ $("clip-form").addEventListener("submit", async (event) => {
     if (!$("clip-bitrate-field").hidden && $("clip-bitrate").value) clip.bitrate = $("clip-bitrate").value;
     await request("/api/exports/slice", "POST", clip);
     notice(t("The clip has been queued for processing."));
-    await loadClips();
+    await loadClips(1);
   } catch (err) { notice(err.message); }
 });
+
+$("clip-newer").addEventListener("click", () => { loadClips(clipPage - 1).catch((err) => notice(err.message)); });
+$("clip-older").addEventListener("click", () => { loadClips(clipPage + 1).catch((err) => notice(err.message)); });
 
 $("clip-format").addEventListener("change", updateClipFields);
 for (const id of ["clip-start", "clip-end"]) {
@@ -2652,7 +2668,7 @@ async function clipProgramme(p) {
   try { data = await response.json(); } catch { data = {}; }
   if (response.ok) {
     notice(t("The clip has been queued for processing."));
-    await loadClips();
+    await loadClips(1);
     return;
   }
   if (response.status === 401) showLogin();

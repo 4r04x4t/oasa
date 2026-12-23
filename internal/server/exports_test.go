@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestQueuedExportAndAuthenticatedDownload(t *testing.T) {
@@ -176,5 +178,56 @@ func TestQueuedExportAndAuthenticatedDownload(t *testing.T) {
 	}
 	if err := db.QueryRow("SELECT status FROM export_jobs WHERE id=?", job.ID).Scan(&status); err != nil || status != "failed" {
 		t.Fatalf("mismatched export status=%s err=%v", status, err)
+	}
+}
+
+// Every clip must be reachable from the clip list: the newest 100 come
+// first, the answer says how many there are, and page=N returns the rest.
+func TestClipListReachesClipsBeyondTheNewestHundred(t *testing.T) {
+	env := newClipTestEnv(t)
+	const clips = 103
+	for i := 0; i < clips; i++ {
+		// All clips are made in the same second: the order must still be fixed.
+		at := clipBase.Format(time.RFC3339Nano)
+		if _, err := env.db.Exec(`INSERT INTO export_jobs(id,station_id,start_time,end_time,status,created_at,output_path) VALUES(?,1,?,?,'completed',?,'x.mp3')`,
+			fmt.Sprintf("go-%03d", i), at, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := env.db.Exec(`INSERT INTO export_jobs(id,station_id,start_time,end_time,status,created_at) VALUES('go-gone',1,'x','x','deleted','2026-02-01')`); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for page, first := range map[string]string{"": "go-102", "?page=1": "go-102", "?page=2": "go-002", "?page=3": ""} {
+		w := env.call(http.MethodGet, "/api/exports"+page, "", "admin")
+		var out struct {
+			Jobs []struct {
+				ID string `json:"id"`
+			} `json:"jobs"`
+			Total    int `json:"total"`
+			PageSize int `json:"page_size"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("page %q: %d %v", page, w.Code, err)
+		}
+		if out.Total != clips || out.PageSize != 100 {
+			t.Errorf("page %q: total %d of %d, pages of %d: the list does not say that it is cut", page, out.Total, clips, out.PageSize)
+		}
+		if got := append(out.Jobs, struct {
+			ID string `json:"id"`
+		}{})[0].ID; got != first {
+			t.Errorf("page %q starts with %q, not %q", page, got, first)
+		}
+		for _, job := range out.Jobs {
+			seen[job.ID] = true
+		}
+	}
+	if len(seen) != clips {
+		t.Errorf("%d of %d clips can be listed", len(seen), clips)
+	}
+	for _, page := range []string{"0", "-1", "x", "1.5", "99999999999999999999"} {
+		if w := env.call(http.MethodGet, "/api/exports?page="+page, "", "admin"); w.Code != http.StatusBadRequest {
+			t.Errorf("page=%s: %d", page, w.Code)
+		}
 	}
 }

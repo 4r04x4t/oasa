@@ -692,6 +692,12 @@ checked with FFmpeg n9.1 only (each span is cut with output-side `-ss/-t`
 and stream copy, because the concat demuxer ignores in- and outpoints when
 copying Ogg and FLAC).
 
+The clip table shows the newest 100 clips of all stations; with more, "Older
+clips" and "Newer clips" turn the pages. The clip selectors for publishing
+and for private copies offer the finished clips of the shown page.
+`GET /api/exports?page=N` returns one page with `page`, `page_size` and
+`total`.
+
 Cost guidance: Original is the cheapest and smallest; Opus 96k is a good,
 transparent default for speech and music; FLAC of a lossy stream is several
 times larger than the original and adds no quality.

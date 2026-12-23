@@ -199,11 +199,32 @@ func (s *Server) exportOptions(w http.ResponseWriter, _ *http.Request) {
 	jsonResponse(w, http.StatusOK, map[string]any{"formats": formats})
 }
 
+const (
+	exportPageSize = 100
+	maxExportPage  = 1_000_000
+)
+
+// listExports serves GET /api/exports: the clips of all stations, newest
+// first, in pages of exportPageSize (page=1 without a parameter).
 func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
+	page := 1
+	if value := r.URL.Query().Get("page"); value != "" {
+		var err error
+		if page, err = strconv.Atoi(value); err != nil || page < 1 || page > maxExportPage {
+			failure(w, http.StatusBadRequest, "Invalid page")
+			return
+		}
+	}
+	var total int
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM export_jobs WHERE status!='deleted'`).Scan(&total); err != nil {
+		failure(w, http.StatusInternalServerError, "The export list cannot be read")
+		return
+	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT e.id,e.station_id,COALESCE(e.title,''),e.start_time,e.end_time,COALESCE(e.format,''),
 		COALESCE(e.bitrate,''),COALESCE(o.channels,'keep'),COALESCE(o.sample_rate,0),COALESCE(e.output_path,''),
 		COALESCE(e.output_filename,''),COALESCE(e.file_size,0),e.status,COALESCE(e.error_msg,''),e.created_at
-		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id WHERE e.status!='deleted' ORDER BY e.created_at DESC LIMIT 100`)
+		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id WHERE e.status!='deleted'
+		ORDER BY e.created_at DESC,e.id DESC LIMIT ? OFFSET ?`, exportPageSize, (page-1)*exportPageSize)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
@@ -235,7 +256,7 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs})
+	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs, "page": page, "page_size": exportPageSize, "total": total})
 }
 
 func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
