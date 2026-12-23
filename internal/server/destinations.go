@@ -818,7 +818,7 @@ func (s *Server) destinationUploadAction(w http.ResponseWriter, r *http.Request,
 // uploads become uncertain and are verified before anything is sent again.
 func (s *Server) RunDestinationUploads(ctx context.Context) error {
 	stamp := s.clock().Format(time.RFC3339Nano)
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uncertain',
+	if err := s.execRetry(ctx, `UPDATE go_destination_uploads SET status='uncertain',
 		error='The upload was interrupted; waiting for verification',next_attempt_at='',updated_at=? WHERE status='uploading'`, stamp); err != nil {
 		return err
 	}

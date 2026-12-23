@@ -117,11 +117,19 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 	if d.Inbox == nil || d.Inbox.DB == nil || d.Handler == nil || d.Sender == nil || d.FileLimit < 0 || d.FileLimit > MaxFileBytes {
 		return errors.New("invalid Telegram dispatcher configuration")
 	}
-	if err := d.recover(ctx); err != nil {
-		return err
-	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+	// Nothing is sent before a crash's leftovers are settled.
+	for err := d.recover(ctx); err != nil; err = d.recover(ctx) {
+		if ctx.Err() == nil {
+			log.Printf("Telegram dispatcher: %v; trying again", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
 	for {
 		if err := d.process(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("Telegram dispatcher: %v", err)

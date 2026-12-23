@@ -286,13 +286,13 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	}
 	now := s.clock()
 	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
+		if err := s.execRetry(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
 			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`,
 			copyStamp(now), now.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`); err != nil {
+	if err := s.execRetry(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`); err != nil {
 		return err
 	}
 	ticker := time.NewTicker(5 * time.Second)

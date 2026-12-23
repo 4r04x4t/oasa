@@ -1061,19 +1061,13 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	pending := make(map[string]bool, len(workersToRun))
 	for _, w := range workersToRun {
 		pending[w.name] = true
-		go func() { exits <- workerExit{name: w.name, err: w.run()} }()
+		go func() { exits <- workerExit{name: w.name, err: keepRunning(workerCtx, w)} }()
 	}
 	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(listener) }()
 	select {
 	case <-ctx.Done():
-	case exit := <-exits:
-		delete(pending, exit.name)
-		result = exit.err
-		if result == nil {
-			result = fmt.Errorf("background queue %s stopped unexpectedly", exit.name)
-		}
 	case result = <-serveErrors:
 		if errors.Is(result, http.ErrServerClosed) {
 			result = nil

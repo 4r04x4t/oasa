@@ -92,7 +92,7 @@ func (s *Server) RunBackups(ctx context.Context, notifier LivenessNotifier) erro
 		return nil
 	}
 	now := s.clock()
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_backups SET status='failed',error='interrupted',updated_at=? WHERE status='running'`,
+	if err := s.execRetry(ctx, `UPDATE go_backups SET status='failed',error='interrupted',updated_at=? WHERE status='running'`,
 		now.UTC().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}

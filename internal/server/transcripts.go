@@ -335,11 +335,10 @@ func (s *Server) RunTranscripts(ctx context.Context) error {
 
 // resetInterruptedTranscripts handles jobs left running by a crash or kill.
 func (s *Server) resetInterruptedTranscripts(ctx context.Context) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET
+	return s.execRetry(ctx, `UPDATE go_transcript_jobs SET
 		status=CASE WHEN engine IN ('local','workers-ai','auto') THEN 'pending' ELSE 'interrupted' END,
 		error=CASE WHEN engine IN ('local','workers-ai','auto') THEN '' ELSE 'The worker restarted; resuming sends the audio to the provider again' END,
 		updated_at=? WHERE status='running'`, time.Now().UTC().Format(time.RFC3339Nano))
-	return err
 }
 
 // processTranscript claims the oldest pending job whose hold has ended and

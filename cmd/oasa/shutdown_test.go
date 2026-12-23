@@ -36,3 +36,21 @@ func TestAwaitWorkersReportsSlowWorkers(t *testing.T) {
 		t.Fatalf("after all exits: slow %v, err %v, pending %v", slow, err, pending)
 	}
 }
+
+// A worker that returns before the run ends is started again, whether it
+// failed or not; its error at the end of the run is passed on.
+func TestKeepRunningRestartsAWorker(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runs := 0
+	err := keepRunning(ctx, worker{name: "test", run: func() error {
+		if runs++; runs == 1 {
+			return errors.New("first write failed")
+		}
+		cancel()
+		return errors.New("last error")
+	}})
+	if runs != 2 || err == nil || err.Error() != "last error" {
+		t.Fatalf("%d runs, error %v", runs, err)
+	}
+}

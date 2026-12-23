@@ -294,7 +294,7 @@ func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, id string) 
 // RunExports processes one durable queue at a time. Call once per database;
 // shutdown cancels FFmpeg and leaves the job pending for restart.
 func (s *Server) RunExports(ctx context.Context) error {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE export_jobs SET status='pending' WHERE id LIKE 'go-%' AND status='running'`); err != nil {
+	if err := s.execRetry(ctx, `UPDATE export_jobs SET status='pending' WHERE id LIKE 'go-%' AND status='running'`); err != nil {
 		return err
 	}
 	// OASA_EXPORT_WORKERS loops claim jobs atomically.

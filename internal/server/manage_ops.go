@@ -156,7 +156,7 @@ func insertOp(ctx context.Context, tx *sql.Tx, now time.Time, op manageOp, detai
 // RunManagement runs the management jobs. Jobs interrupted by a restart
 // are resumed from their last finished phase.
 func (s *Server) RunManagement(ctx context.Context) error {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_manage_ops SET status='pending' WHERE status='running'`); err != nil {
+	if err := s.execRetry(ctx, `UPDATE go_manage_ops SET status='pending' WHERE status='running'`); err != nil {
 		return err
 	}
 	poll := s.managePoll

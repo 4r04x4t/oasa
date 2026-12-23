@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"sort"
 	"time"
 )
@@ -21,6 +22,40 @@ const (
 type worker struct {
 	name string
 	run  func() error
+}
+
+// A worker that ended early runs again after firstPause, doubled up to
+// mostPause each time it ends early again.
+const (
+	firstPause = time.Second
+	mostPause  = time.Minute
+)
+
+// keepRunning runs w until ctx ends. A worker that returns earlier, such as
+// a queue whose first write failed, is logged and started again: it must
+// never end the run, which would stop every recording.
+func keepRunning(ctx context.Context, w worker) error {
+	pause := firstPause
+	for {
+		started := time.Now()
+		err := w.run()
+		if ctx.Err() != nil {
+			return err
+		}
+		if err == nil {
+			err = errors.New("stopped unexpectedly")
+		}
+		if time.Since(started) > mostPause {
+			pause = firstPause
+		}
+		log.Printf("background worker %s: %v; starting it again in %s", w.name, err, pause)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, mostPause)
+	}
 }
 
 // workerExit is the end of a worker.
