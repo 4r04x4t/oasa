@@ -512,7 +512,7 @@ func TestLinkOrCopyRefusesDifferentExistingTarget(t *testing.T) {
 }
 
 func TestStationRenameMovesFoldersAndResumes(t *testing.T) {
-	for _, crashAfter := range []string{"", "maintenance", "wait", "recordings-dir"} {
+	for _, crashAfter := range []string{"", "maintenance", "wait", "renaming", "recordings-dir"} {
 		t.Run("after "+crashAfter, func(t *testing.T) {
 			s := manageServer(t)
 			rec := &fakeRecorder{state: "recording"}
@@ -537,7 +537,7 @@ func TestStationRenameMovesFoldersAndResumes(t *testing.T) {
 				// The state a crash right after that phase leaves behind.
 				s.DB.Exec(`INSERT INTO go_station_maintenance(station_id,op_id,since) VALUES(1,?,'x')`, op)
 				s.DB.Exec(`UPDATE go_manage_ops SET status='running',phase=? WHERE id=?`, crashAfter, op)
-				if crashAfter == "recordings-dir" {
+				if crashAfter == "renaming" || crashAfter == "recordings-dir" {
 					if err := os.Rename(filepath.Join(s.Recordings, "radio"), filepath.Join(s.Recordings, "radio-one")); err != nil {
 						t.Fatal(err)
 					}

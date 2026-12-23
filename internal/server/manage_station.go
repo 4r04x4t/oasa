@@ -316,7 +316,18 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 		}
 	}
 	if op.Phase == "wait" {
+		// Saved before the first folder moves: from here on the station may be
+		// half renamed, so it stays in maintenance until the job is done.
+		if err := s.setPhase(ctx, op, "renaming"); err != nil {
+			return err
+		}
+	}
+	if op.Phase == "renaming" {
 		if err := renameFolder(s.Recordings, p.OldSlug, p.NewSlug); err != nil {
+			if _, statErr := os.Lstat(filepath.Join(s.Recordings, p.OldSlug)); statErr == nil {
+				// Nothing was moved: the station may record again.
+				return errors.Join(err, s.setPhase(ctx, op, "wait"))
+			}
 			return err
 		}
 		if err := s.setPhase(ctx, op, "recordings-dir"); err != nil {
@@ -348,7 +359,9 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 		}
 		rewritten := map[string]int64{}
 		if current == p.OldSlug {
-			if _, err := s.checkSlugRename(ctx, tx, station, p.OldSlug, p.NewSlug, false); err != nil {
+			if status, err := s.checkSlugRename(ctx, tx, station, p.OldSlug, p.NewSlug, false); status == http.StatusInternalServerError {
+				return err
+			} else if err != nil {
 				return failOp(err.Error())
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE stations SET slug=? WHERE id=?`, p.NewSlug, station); err != nil {

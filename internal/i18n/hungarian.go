@@ -1947,6 +1947,7 @@ var hungarian = map[string]string{
 	"recordings":                                 "felvételek",
 	"Recordings deleted":                         "Felvételek törölve",
 	"recordings folder renamed":                  "felvételek mappája átnevezve",
+	"renaming the station folder":                "az állomás mappájának átnevezése",
 	"Recordings moved to another station":        "Felvételek áthelyezve másik állomáshoz",
 	"Recordings moved to other storage":          "Felvételek áthelyezve másik tárhelyre",
 	"refused":                                    "elutasítva",

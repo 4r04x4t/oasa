@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/mattn/go-sqlite3"
 )
 
 // Archive management jobs. Everything that touches files or deletes
@@ -35,6 +37,9 @@ type opProgress struct {
 	// TitleLogDay is the day a range-offload goes on with when it queues the
 	// copies of the title logs.
 	TitleLogDay string `json:"title_log_day,omitempty"`
+	// DatabaseRetries counts the attempts that failed because the database could
+	// not be used.
+	DatabaseRetries int `json:"database_retries,omitempty"`
 }
 
 type manageOp struct {
@@ -85,6 +90,30 @@ type retryLater struct{ after time.Duration }
 func (r retryLater) Error() string { return "retry later" }
 
 func retryIn(d time.Duration) error { return retryLater{d} }
+
+// databaseRetries bounds the attempts of a job while the database cannot be
+// used: an hour, one every 10 seconds.
+const databaseRetries = 360
+
+// retryDatabase keeps a job pending after a database lock, a full disk or an
+// I/O error, which a later attempt may not meet; other errors stay as they are.
+func retryDatabase(op *manageOp, err error) error {
+	var sqliteErr sqlite3.Error
+	if !errors.As(err, &sqliteErr) {
+		return err
+	}
+	switch sqliteErr.Code {
+	case sqlite3.ErrBusy, sqlite3.ErrLocked, sqlite3.ErrFull, sqlite3.ErrIoErr:
+	default:
+		return err
+	}
+	if op.Progress.DatabaseRetries++; op.Progress.DatabaseRetries > databaseRetries {
+		op.Progress.DatabaseRetries = 0
+		return err
+	}
+	log.Printf("archive management %s (%s): %v; trying again", op.ID, op.Kind, err)
+	return retryIn(10 * time.Second)
+}
 
 // opFailure is a final failure with a short operator message (no paths).
 type opFailure struct{ message string }
@@ -338,6 +367,9 @@ func (s *Server) runOpLocked(ctx context.Context, id string) error {
 		runErr = s.opStationDelete(ctx, &op)
 	default:
 		runErr = failOp("Unknown operation")
+	}
+	if ctx.Err() == nil {
+		runErr = retryDatabase(&op, runErr)
 	}
 	done := context.WithoutCancel(ctx)
 	now := s.clock()

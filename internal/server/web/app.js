@@ -3019,6 +3019,7 @@ function opStatusLabel(status) {
 function opPhaseLabel(phase) {
   return ({
     "": "", maintenance: t("waiting for running work"), wait: t("waiting for running work"), segments: t("recordings"), metadata: t("track history"),
+    renaming: t("renaming the station folder"),
     "recordings-dir": t("recordings folder renamed"), "daily-dir": t("daily archive folder renamed"), children: t("extra streams deleted"),
     clips: t("clips deleted"), "archive-history": t("upload history recorded"), index: t("index deleted"), files: t("files deleted"),
     local: t("local files deleted"), remote: t("waiting for Archive.org"), queue: t("queueing copies"), upload: t("waiting for copies"),

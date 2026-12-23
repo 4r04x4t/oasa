@@ -3,10 +3,16 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mattn/go-sqlite3"
 )
 
 // refuseStatus makes every update of table to the given status fail, as a
@@ -123,5 +129,158 @@ func TestFinishedUploadsSurviveAFailedStatusWrite(t *testing.T) {
 	}
 	if status != "verified" || len(archive.uploads) != 1 {
 		t.Errorf("the file sent to Archive.org is %s after %d uploads", status, len(archive.uploads))
+	}
+}
+
+// lockingRecorder calls stopped when it has stopped.
+type lockingRecorder struct {
+	fakeRecorder
+	stopped func()
+}
+
+func (r *lockingRecorder) Stop(ctx context.Context, id int64) error {
+	defer r.stopped()
+	return r.fakeRecorder.Stop(ctx, id)
+}
+
+// Another writer holds the database longer than the busy timeout, just when
+// the rename saves that the recorder stopped. The job must go on by itself.
+func TestStationRenameSurvivesALockedDatabase(t *testing.T) {
+	ctx := context.Background()
+	s := manageServer(t)
+	now := manageNow
+	s.Now = func() time.Time { return now }
+	addManagedSegment(t, s, 1, "radio", "run-1", "segment-a.mp3", manageNow.Add(-time.Hour))
+	open := func(timeout string) *sql.DB {
+		db, err := sql.Open("sqlite3", "file:"+filepath.Join(filepath.Dir(s.Recordings), "data.db")+"?_foreign_keys=on&_txlock=immediate&_busy_timeout="+timeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	other := open("5000")
+	// The usual timeout is 5 seconds.
+	s.DB = open("1000")
+	released := make(chan struct{})
+	rec := &lockingRecorder{fakeRecorder{state: "recording"}, func() {
+		tx, err := other.Begin()
+		if err != nil {
+			t.Error(err)
+			close(released)
+			return
+		}
+		go func() {
+			defer close(released)
+			time.Sleep(1500 * time.Millisecond)
+			_ = tx.Rollback()
+		}()
+	}}
+	s.Recorders = rec
+	if err := s.setRecordingIntent(ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"radio-new"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	op := out["op_id"].(string)
+	_ = s.managementPass(ctx)
+	<-released
+	for i := 0; i < 5; i++ {
+		now = now.Add(time.Minute)
+		if err := s.managementPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.reconcileRecorderIntents(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if status, phase, message := opState(t, s, op); status != "completed" || rec.state != "recording" || rec.stops != 1 {
+		t.Fatalf("after the lock: job %s (%s) %q, recorder %s after %d stops", status, phase, message, rec.state, rec.stops)
+	}
+}
+
+// A job waits an hour for the database and then fails, so that a lasting
+// error is seen; other errors end it at once.
+func TestJobsRetryDatabaseErrorsForAnHour(t *testing.T) {
+	op := &manageOp{ID: "op-1", Kind: "station-rename"}
+	for name, err := range map[string]error{"constraint": sqlite3.Error{Code: sqlite3.ErrConstraint}, "final": failOp("no"), "file": os.ErrPermission} {
+		if got := retryDatabase(op, err); got != err {
+			t.Errorf("%s: %v is tried again", name, err)
+		}
+	}
+	if retryDatabase(op, nil) != nil || op.Progress.DatabaseRetries != 0 {
+		t.Error("a step without a database error was counted")
+	}
+	for _, code := range []sqlite3.ErrNo{sqlite3.ErrBusy, sqlite3.ErrLocked, sqlite3.ErrFull, sqlite3.ErrIoErr} {
+		failure := fmt.Errorf("wrapped: %w", sqlite3.Error{Code: code})
+		// The attempts before the last one.
+		op.Progress.DatabaseRetries = databaseRetries - 1
+		var later retryLater
+		if err := retryDatabase(op, failure); !errors.As(err, &later) || later.after*databaseRetries != time.Hour {
+			t.Errorf("code %d within the hour: %v after %s", code, err, later.after)
+		}
+		if err := retryDatabase(op, failure); err != failure || op.Progress.DatabaseRetries != 0 {
+			t.Errorf("code %d after an hour: %v with %d attempts counted", code, err, op.Progress.DatabaseRetries)
+		}
+	}
+}
+
+// The recordings folder has moved, but that could not be saved. The station
+// must not record under the old identifier then, and Retry must finish the
+// rename.
+func TestStationRenameThatMovedTheFolderKeepsTheMaintenance(t *testing.T) {
+	ctx := context.Background()
+	s := manageServer(t)
+	addManagedSegment(t, s, 1, "radio", "run-1", "segment-a.mp3", manageNow.Add(-time.Hour))
+	rec := &folderRecorder{fakeRecorder: fakeRecorder{state: "recording"}, folder: filepath.Join(s.Recordings, "radio")}
+	s.Recorders = rec
+	if err := s.setRecordingIntent(ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"radio-new"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	op := out["op_id"].(string)
+	if _, err := s.DB.Exec(`CREATE TRIGGER refuse_phase BEFORE UPDATE ON go_manage_ops WHEN NEW.phase='recordings-dir' AND OLD.phase!=NEW.phase
+		BEGIN SELECT RAISE(ABORT,'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.managementPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.reconcileRecorderIntents(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !exists(filepath.Join(s.Recordings, "radio-new")) || exists(filepath.Join(s.Recordings, "radio")) {
+		t.Fatal("the folder was not renamed")
+	}
+	if status, phase, message := opState(t, s, op); status != "failed" || phase != "renaming" || rec.state != "stopped" {
+		t.Fatalf("half renamed: job %s (%s) %q, recorder %s", status, phase, message, rec.state)
+	}
+	if code, _ := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ops/"+op+"/cancel", `{}`); code != http.StatusConflict {
+		t.Errorf("cancel of a half renamed station: %d", code)
+	}
+	if _, err := s.DB.Exec(`DROP TRIGGER refuse_phase`); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ops/"+op+"/retry", `{}`); code != http.StatusOK {
+		t.Fatalf("retry: %d %v", code, out)
+	}
+	drainOps(t, s)
+	rec.folder = filepath.Join(s.Recordings, "radio-new")
+	if err := s.reconcileRecorderIntents(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	if err := s.DB.QueryRow(`SELECT filepath FROM segments WHERE station_id=1`).Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, message := opState(t, s, op); status != "completed" || !exists(path) || rec.state != "recording" || rec.broken {
+		t.Fatalf("retry: %s %q, recorder %s, recording at %s: %v", status, message, rec.state, path, exists(path))
 	}
 }
