@@ -110,7 +110,8 @@ async function loadTranscriptionStatus() {
   }
   const queue = data.queue || {};
   items.push(t("Queue: {pending} waiting, {running} running, {budget} waiting for the daily budget, {busy} waiting for a busy provider.",
-    { pending: queue.pending || 0, running: queue.running || 0, budget: queue.held_daily_budget || 0, busy: queue.held_rate_limited || 0 }));
+    { pending: (queue.pending || 0) + (queue.held_unavailable || 0), running: queue.running || 0, budget: queue.held_daily_budget || 0,
+      busy: queue.held_rate_limited || 0 }));
   if (configured.length === 0) items.push(t("Transcription is not configured."));
   const list = $("transcription-status");
   list.replaceChildren(...items.map((text) => { const li = document.createElement("li"); li.textContent = text; return li; }));

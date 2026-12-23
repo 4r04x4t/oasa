@@ -435,7 +435,7 @@ func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine,
 		}
 		lines, sent, err := s.transcribeChunk(ctx, engine, workDir, spans, job.Language)
 		if err != nil {
-			return s.chunkFailure(ctx, reserved, sent, err)
+			return s.chunkFailure(ctx, job, reserved, sent, err)
 		}
 		lines = transcribe.Clamp(lines, chunkEnd.Sub(chunkStart))
 		if err := s.commitChunk(ctx, job.ID, job.StationID, chunk, chunkStart, lines); err != nil {

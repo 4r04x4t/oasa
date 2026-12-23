@@ -2046,7 +2046,12 @@ vagy „kapacitás túllépve” válasz nem számít bele; a feladat vár
 folytatódik. Az a rész sem számít bele, amelyet a Workers AI nem dolgozott fel:
 elutasította a tokent vagy a modellt, nem jött létre kapcsolat, vagy a hangot
 nem lehetett előkészíteni. Az ilyen feladat az ok megadásával hibára fut, és
-adminisztrátor folytathatja. Ha a Cloudflare jelzi, hogy az ingyenes keret elfogyott, az OASA
+adminisztrátor folytathatja. Az automatikus átírás által sorba állított feladat
+nem fut hibára, ha a tokent vagy a modellt utasították el, vagy nem jött létre
+kapcsolat: visszakerül a sorba, és az automatikus feladatok 10 percig (elutasítás
+után egy óráig) a sorrend következő motorját használják vagy várnak
+(`unavailable`). Ugyanez érvényes, ha a fizetős API nem érhető el. Ha a
+Cloudflare jelzi, hogy az ingyenes keret elfogyott, az OASA
 az aznapi keretet kimerültnek tekinti. A visszatérítések és helyesbítések
 arra az UTC-napra kerülnek, amelyre a Neuronokat lefoglalta, így egy éjfél
 után befejeződő kérés nem szabadít fel keretet az új napon. A hang 16 kHz mono 32 kbit/s MP3

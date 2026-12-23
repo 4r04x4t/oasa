@@ -1935,7 +1935,12 @@ answer is not counted; the job waits (`rate_limited`, the provider's
 Retry-After or 10 minutes) and continues. A part that Workers AI did not
 process is not counted either: the token or the model was refused, no
 connection was made, or the audio could not be prepared. Such a job fails with
-the reason and an administrator resumes it. If Cloudflare reports the free
+the reason and an administrator resumes it. A job that automatic transcription
+queued does not fail when the token or the model was refused or no connection
+was made: it goes back to the queue, and for 10 minutes (an hour after a
+refusal) automatic jobs use the next engine in the order or wait
+(`unavailable`). The same applies when the paid API cannot be reached. If
+Cloudflare reports the free
 allocation as used up, OASA treats the day as exhausted. Refunds and
 corrections go back to the UTC day the Neurons were booked on, so a request
 that finishes after midnight cannot free up the new day's budget. The audio is sent as

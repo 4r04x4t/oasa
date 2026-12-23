@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"time"
 
@@ -38,6 +39,8 @@ const holdLayout = "2006-01-02T15:04:05Z"
 type holdError struct {
 	until  time.Time
 	reason string
+	// message is what the engine reported; only for "unavailable".
+	message string
 }
 
 func (e *holdError) Error() string {
@@ -72,13 +75,37 @@ func (s *Server) budgetLeft(ctx context.Context, engine string, audio time.Durat
 }
 
 // selectEngine chooses the engine of an automatic job: the first engine in
-// the configured order that is available and has budget. The paid API is
-// never chosen unless the administrator listed and enabled it.
-func (s *Server) selectEngine(ctx context.Context, chunk time.Duration) transcribe.Selection {
+// the configured order that is available, not in paused and has budget. The
+// paid API is never chosen unless the administrator listed and enabled it.
+func (s *Server) selectEngine(ctx context.Context, chunk time.Duration, paused map[string]*holdError) transcribe.Selection {
 	cfg := s.transcriptionConfig()
 	return transcribe.Select(cfg.Order, s.Transcribers, cfg.PaidAuto, func(key string) bool {
-		return s.budgetLeft(ctx, key, chunk)
+		return paused[key] == nil && s.budgetLeft(ctx, key, chunk)
 	})
+}
+
+// pauseEngine keeps automatic jobs away from an engine that refused a request
+// or could not be reached, so they do not all run into the same problem.
+func (s *Server) pauseEngine(engine string, pause *holdError) {
+	s.enginePauseMu.Lock()
+	defer s.enginePauseMu.Unlock()
+	if s.enginePauses == nil {
+		s.enginePauses = map[string]*holdError{}
+	}
+	s.enginePauses[engine] = pause
+}
+
+// pausedEngines returns the engines that are paused now.
+func (s *Server) pausedEngines() map[string]*holdError {
+	s.enginePauseMu.Lock()
+	defer s.enginePauseMu.Unlock()
+	paused := map[string]*holdError{}
+	for engine, pause := range s.enginePauses {
+		if s.clock().Before(pause.until) {
+			paused[engine] = pause
+		}
+	}
+	return paused
 }
 
 // engineModel is the model an engine reports, or "".
@@ -111,10 +138,11 @@ func (s *Server) reserveChunk(ctx context.Context, engine string, audio time.Dur
 }
 
 // chunkFailure converts the error of a chunk: a busy provider or a used-up free
-// allocation holds the job. The reservation is returned when the provider did
+// allocation holds the job, and so does a provider that did not process a chunk
+// of automatic transcription. The reservation is returned when the provider did
 // not process the chunk; after any other failure of a sent chunk it is kept,
 // because the audio may have been processed.
-func (s *Server) chunkFailure(ctx context.Context, reserved aibudget.Reservation, sent bool, err error) error {
+func (s *Server) chunkFailure(ctx context.Context, job transcriptJob, reserved aibudget.Reservation, sent bool, err error) error {
 	budget := s.workersBudget()
 	var busy *transcribe.RetryLaterError
 	var unprocessed *transcribe.UnprocessedError
@@ -134,18 +162,35 @@ func (s *Server) chunkFailure(ctx context.Context, reserved aibudget.Reservation
 		if budget != nil {
 			_ = budget.Refund(context.WithoutCancel(ctx), reserved)
 		}
+		if unprocessed != nil && job.Origin == "auto" {
+			hold := &holdError{until: s.clock().Add(unprocessed.After), reason: "unavailable", message: unprocessed.Message}
+			s.pauseEngine(job.Engine, hold)
+			log.Printf("transcript %s: %v; automatic transcripts leave %s out until %s", job.ID, err, job.Engine, hold.until.Format(time.RFC3339))
+			return hold
+		}
 	}
 	return err
 }
 
-// holdTranscript returns a running job to the queue until the hold ends.
+// holdTranscript returns a running job to the queue until the hold ends. A job
+// that has no part from an unavailable engine yet chooses its engine again
+// instead, because the next one in the order may be free.
 func (s *Server) holdTranscript(ctx context.Context, id string, hold *holdError) error {
 	message := "Waiting for the daily Workers AI budget (resets at 00:00 UTC)"
 	if hold.reason == "rate_limited" {
 		message = "The provider is busy; the transcript continues later"
 	}
+	now := s.clock().Format(time.RFC3339Nano)
+	if hold.reason == "unavailable" {
+		message = hold.message
+		result, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='pending',engine='auto',model='',error=?,updated_at=?
+			WHERE id=? AND chunks_done=0 AND engine<>'auto'`, message, now, id)
+		if err != nil || oneRow(result, nil) {
+			return err
+		}
+	}
 	_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='pending',hold_until=?,hold_reason=?,error=?,updated_at=?
-		WHERE id=?`, hold.until.UTC().Format(holdLayout), hold.reason, message, s.clock().Format(time.RFC3339Nano), id)
+		WHERE id=?`, hold.until.UTC().Format(holdLayout), hold.reason, message, now, id)
 	return err
 }
 
@@ -156,7 +201,8 @@ func (s *Server) resolveAutoEngine(ctx context.Context, job transcriptJob) (stri
 	if chunk <= 0 {
 		chunk = transcriptChunk
 	}
-	selection := s.selectEngine(ctx, chunk)
+	paused := s.pausedEngines()
+	selection := s.selectEngine(ctx, chunk, paused)
 	now := s.clock()
 	switch {
 	case selection.Engine != "":
@@ -164,7 +210,13 @@ func (s *Server) resolveAutoEngine(ctx context.Context, job transcriptJob) (stri
 			selection.Engine, engineModel(s.Transcribers[selection.Engine]), now.Format(time.RFC3339Nano), job.ID)
 		return selection.Engine, err
 	case selection.WaitBudget:
-		return "", s.holdTranscript(ctx, job.ID, &holdError{until: aibudget.NextReset(now), reason: "daily_budget"})
+		hold := &holdError{until: aibudget.NextReset(now), reason: "daily_budget"}
+		for _, pause := range paused {
+			if hold.reason == "daily_budget" || pause.until.Before(hold.until) {
+				hold = pause
+			}
+		}
+		return "", s.holdTranscript(ctx, job.ID, hold)
 	default:
 		_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='failed',error='No transcription engine is available',updated_at=?
 			WHERE id=?`, now.Format(time.RFC3339Nano), job.ID)

@@ -87,6 +87,10 @@ type Server struct {
 	// Transcription holds the automatic-selection, budget, parallelism and
 	// speech detection settings; nil means the defaults.
 	Transcription *TranscriptionConfig
+	// enginePauses are the engines that automatic jobs leave out for now (see
+	// pauseEngine).
+	enginePauseMu sync.Mutex
+	enginePauses  map[string]*holdError
 	// LLM holds the language model providers for summaries and
 	// translations; nil means none are configured.
 	LLM *LLMConfig

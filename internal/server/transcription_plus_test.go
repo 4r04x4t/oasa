@@ -1033,3 +1033,124 @@ func TestWorkersAIModelRefusal3041IsNotRetried(t *testing.T) {
 		t.Errorf("job %s, held until %s (%s)", status, until, reason)
 	}
 }
+
+// automaticJobs queues n jobs of automatic transcription of 2 seconds each.
+func automaticJobs(t *testing.T, s *Server, origin time.Time, n int) {
+	t.Helper()
+	for range n {
+		if _, err := insertTranscriptJob(context.Background(), s.DB, 1, origin, origin.Add(2*time.Second), "hu", "auto", "", "auto", 2*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Automatic jobs are never queued again for the same time, so a short network
+// outage must not fail them: they wait and continue. There are more jobs than
+// the budget holds, so the budget cannot be what stops them.
+func TestAutomaticTranscriptsSurviveAnOutage(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	for name, order := range map[string][]string{"workers-ai": {"workers-ai"}, "then the paid API": {"workers-ai", "cloud"}} {
+		t.Run(name, func(t *testing.T) {
+			s, origin := transcriptServer(t)
+			clock := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
+			s.Now = func() time.Time { return clock }
+			fake, engine := newFakeWorkers(t)
+			working := engine.BaseURL
+			engine.BaseURL = down.URL
+			s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine,
+				"cloud": &transcribe.OpenAICompatible{Endpoint: down.URL, Key: "test-key", Model: "m"}}
+			// The budget holds two 2-second parts of 1.56 Neurons a day.
+			s.Transcription = &TranscriptionConfig{Order: order, PaidAuto: true, Budget: &aibudget.Budget{DB: s.DB, Daily: 4, Now: s.Now}, MinScore: 0.5}
+			automaticJobs(t, s, origin, 6)
+			run := func(times int, step time.Duration) {
+				t.Helper()
+				for range times {
+					if err := s.processTranscript(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					clock = clock.Add(step)
+				}
+			}
+			run(12, 2*time.Second)
+			if waiting := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='pending' AND hold_reason='unavailable'
+				AND error LIKE '%cannot be reached; no audio was sent' AND hold_until<='2026-01-01T13:11:00Z'`); waiting != 6 {
+				t.Errorf("%d of 6 jobs wait for the end of the outage", waiting)
+			}
+			engine.BaseURL = working
+			clock = clock.Add(11 * time.Minute)
+			run(3, time.Second)
+			if done := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='completed' AND engine='workers-ai'`); done != 2 {
+				t.Errorf("%d jobs completed on the day of the outage, the budget holds 2", done)
+			}
+			for range 3 {
+				clock = clock.AddDate(0, 0, 1)
+				run(4, time.Second)
+			}
+			if done := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='completed'`); done != 6 || fake.count() != 6 {
+				t.Errorf("%d of 6 jobs completed with %d requests", done, fake.count())
+			}
+		})
+	}
+}
+
+// After a refused token automatic jobs take the next engine in the order;
+// without one they wait with the reason, and one request an hour tries again.
+func TestAutomaticTranscriptsAfterARefusedToken(t *testing.T) {
+	setup := func(t *testing.T, order ...string) (*Server, *time.Time, *int) {
+		t.Helper()
+		s, origin := transcriptServer(t)
+		clock := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
+		s.Now = func() time.Time { return clock }
+		url, calls := workersErrorServer(t, http.StatusUnauthorized, `{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}`)
+		_, engine := newFakeWorkers(t)
+		engine.BaseURL = url
+		s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine, "local": &fakeEngine{name: "local"}}
+		s.Transcription = &TranscriptionConfig{Order: order, Budget: &aibudget.Budget{DB: s.DB, Daily: 4, Now: s.Now}, MinScore: 0.5}
+		automaticJobs(t, s, origin, 6)
+		return s, &clock, calls
+	}
+	run := func(t *testing.T, s *Server, times int) {
+		t.Helper()
+		for range times {
+			if err := s.processTranscript(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Run("next engine", func(t *testing.T) {
+		s, _, calls := setup(t, "workers-ai", "local")
+		run(t, s, 7)
+		if done := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='completed' AND engine='local'`); done != 6 || *calls != 1 {
+			t.Errorf("%d of 6 jobs were done by the local engine, %d requests were refused", done, *calls)
+		}
+	})
+	t.Run("no other engine", func(t *testing.T) {
+		s, clock, calls := setup(t, "workers-ai")
+		run(t, s, 8)
+		*clock = clock.Add(59 * time.Minute)
+		run(t, s, 8)
+		waiting := `SELECT count(*) FROM go_transcript_jobs WHERE status='pending' AND hold_reason='unavailable' AND error LIKE 'Workers AI refused the token (HTTP 401%'`
+		if held := count(t, s, waiting); held != 6 || *calls != 1 {
+			t.Errorf("%d of 6 jobs wait with the reason, %d requests in the first hour", held, *calls)
+		}
+		*clock = clock.Add(2 * time.Minute)
+		run(t, s, 8)
+		if held := count(t, s, waiting); held != 6 || *calls != 2 {
+			t.Errorf("%d of 6 jobs wait with the reason, %d requests after an hour", held, *calls)
+		}
+	})
+	t.Run("in the middle of a job", func(t *testing.T) {
+		s, clock, _ := setup(t, "workers-ai", "local")
+		if _, err := s.DB.Exec(`DELETE FROM go_transcript_jobs WHERE rowid<>(SELECT min(rowid) FROM go_transcript_jobs);
+			UPDATE go_transcript_jobs SET engine='workers-ai',end_time='2026-01-01T12:00:04Z',chunks_done=1,chunks_total=2`); err != nil {
+			t.Fatal(err)
+		}
+		run(t, s, 2)
+		// The finished part stays, and the job continues with the same engine.
+		if held := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='pending' AND engine='workers-ai' AND chunks_done=1 AND hold_until=?`,
+			clock.Add(time.Hour).Format(holdLayout)); held != 1 {
+			t.Error("the job with a finished part does not wait")
+		}
+	})
+}
