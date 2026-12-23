@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -484,5 +485,66 @@ func TestNewTranscriptsAreTranslatedWithContinuousTranscription(t *testing.T) {
 	}
 	if jobs := count(t, s, `SELECT count(*) FROM go_llm_jobs`); jobs != n {
 		t.Fatalf("%d translations of %d transcripts", jobs, n)
+	}
+}
+
+// A database whose search index is FTS5 (made by the Docker image or
+// install.sh) must keep working with a binary built without the sqlite_fts5
+// tag: the index falls back to FTS4 and backups succeed. The virtual table
+// is written into the schema directly, because this binary cannot create it.
+func TestFTS5DatabaseWorksWithoutFTS5Module(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := OpenDatabase(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var modules int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_module_list WHERE name='fts5'`).Scan(&modules); err != nil {
+		t.Fatal(err)
+	}
+	if modules != 0 {
+		db.Close()
+		t.Skip("this binary has FTS5")
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`DROP TABLE ` + searchFTS4,
+		`PRAGMA writable_schema=ON`,
+		`INSERT INTO sqlite_master(type,name,tbl_name,rootpage,sql) VALUES('table','` + searchFTS5 + `','` + searchFTS5 + `',0,
+			'CREATE VIRTUAL TABLE ` + searchFTS5 + ` USING fts5(text, tokenize=''unicode61 remove_diacritics 2'')')`,
+		`PRAGMA writable_schema=OFF`,
+		`UPDATE go_search_state SET value='` + searchFTS5 + `' WHERE key='backend'`,
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	conn.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = OpenDatabase(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if backend, err := searchBackend(ctx, db); err != nil || backend != searchFTS4 {
+		t.Errorf("search backend without the FTS5 module: %s %v", backend, err)
+	}
+	if _, err := searchIndex(ctx, db, searchQuery{Text: "hírek", Limit: 5}); err != nil {
+		t.Errorf("search: %v", err)
+	}
+	s := New(db, filepath.Join(dir, "recordings"), filepath.Join(dir, "exports"), false)
+	s.Storage = dir
+	fakeDestinations(t, s, "download")
+	s.Backups = &BackupConfig{Store: s.Destinations["s3"], Destination: "s3", Interval: time.Hour, Keep: 2, Key: testBackupKey}
+	id, err := s.BackupNow(ctx, "test")
+	if status, _, message := backupStatus(t, db, id); err != nil || status != "verified" {
+		t.Errorf("backup: %s %q %v", status, message, err)
 	}
 }
