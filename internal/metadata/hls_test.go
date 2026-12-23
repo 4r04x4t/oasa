@@ -264,6 +264,9 @@ func TestHLSTitlesContinueAfterMediaSequenceRestart(t *testing.T) {
 		if !strings.HasSuffix(address, ".m3u8") {
 			segments[address]++
 			title := "Before restart"
+			if strings.Contains(address, "/old49") {
+				title = "Long before"
+			}
 			if strings.Contains(address, "/new") {
 				title = "After restart"
 			}
@@ -274,8 +277,12 @@ func TestHLSTitlesContinueAfterMediaSequenceRestart(t *testing.T) {
 		switch {
 		case polls == 4:
 			first = 5002 // a stale copy: one segment behind
-		case polls > 6:
-			first, name = polls-7, "new"
+		case polls == 6, polls == 7:
+			first = 4990 // an outdated copy, older than the whole playlist, twice
+		case polls == 9:
+			first = 4995 // another one, on its own
+		case polls > 10:
+			first, name = polls-11, "new"
 		}
 		var b strings.Builder
 		fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-TARGETDURATION:0.001\n#EXT-X-MEDIA-SEQUENCE:%d\n", first)
@@ -293,6 +300,11 @@ func TestHLSTitlesContinueAfterMediaSequenceRestart(t *testing.T) {
 	rows := storedRows(t, db)
 	if len(rows) != 2 || rows[1].raw != "Artist - After restart" {
 		t.Errorf("after %d playlists (%v) the stored titles are %+v", polls, err, rows)
+	}
+	// The first new segment is read although the restart is certain only one
+	// playlist later.
+	if segments["https://radio.example/new2.aac"] != 1 {
+		t.Errorf("the newest segment at the restart was read %d times", segments["https://radio.example/new2.aac"])
 	}
 	for address, n := range segments {
 		if n > 1 {

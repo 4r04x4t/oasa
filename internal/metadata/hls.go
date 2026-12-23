@@ -381,6 +381,9 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 	// Only the newest segment of the first playlist is read; older ones
 	// were played before the tracker started.
 	last := p.Sequence + int64(len(p.Segments)) - 2
+	// restart is the newest number of a playlist that may have started a new
+	// numbering, -1 when there is none.
+	restart := int64(-1)
 	lastFrame, haveFrame := "", false
 	lastTrack := ""
 	var lastRangeAt time.Time
@@ -431,10 +434,17 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 		}
 		firstPlaylist = false
 		// A newest number well below the last one read is an encoder that
-		// numbers its segments from the start again, not a slow edge server's
-		// older copy: reading goes on at its newest segment, as at connect.
-		if newest := p.Sequence + int64(len(p.Segments)) - 1; newest < last-max(int64(len(p.Segments)), 3) {
-			last = newest - 1
+		// numbers its segments from the start again, or an edge server's
+		// outdated copy. Only a new numbering goes on in the next playlists:
+		// reading then starts at the newest segment of the first one, as at
+		// connect.
+		switch newest := p.Sequence + int64(len(p.Segments)) - 1; {
+		case newest >= last-max(int64(len(p.Segments)), 3):
+			restart = -1
+		case restart < 0 || newest < restart:
+			restart = newest
+		case newest > restart:
+			last, restart = restart-1, -1
 		}
 		for i, segment := range p.Segments {
 			sequence := p.Sequence + int64(i)
