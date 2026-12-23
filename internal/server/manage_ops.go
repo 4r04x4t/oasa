@@ -32,6 +32,9 @@ type opProgress struct {
 	Partial   int   `json:"partial"`
 	Missing   int   `json:"missing"`
 	Skipped   int   `json:"skipped,omitempty"`
+	// TitleLogDay is the day a range-offload goes on with when it queues the
+	// copies of the title logs.
+	TitleLogDay string `json:"title_log_day,omitempty"`
 }
 
 type manageOp struct {

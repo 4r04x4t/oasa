@@ -1968,6 +1968,7 @@ var hungarian = map[string]string{
 	"The station deletion is queued.":                                "Az állomás törlése sorba állítva.",
 	"The station is under maintenance.":                              "Az állomás karbantartás alatt áll.",
 	"The target station already has {count} segments in this range.": "A célállomásnak már van {count} szegmense ebben az időszakban.",
+	"Title logs of finished days in the range: {count}.":             "Az időszak lezárult napjainak címnaplói: {count}.",
 	"Time (UTC)":    "Idő (UTC)",
 	"track history": "műsorváltozások",
 	"Track history rows in the range: {count}.": "Műsorváltozás-sorok az időszakban: {count}.",

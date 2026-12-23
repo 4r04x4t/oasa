@@ -3095,6 +3095,7 @@ function describePreview(data, action) {
   if ((data.archived_days || []).length) parts.push(t("Archived days that will be out of date: {days}.", { days: data.archived_days.join(", ") }));
   if (action === "reassign" && data.target_overlap) parts.push(t("The target station already has {count} segments in this range.", { count: data.target_overlap }));
   if (data.metadata_rows) parts.push(t("Track history rows in the range: {count}.", { count: data.metadata_rows }));
+  if (data.title_logs) parts.push(t("Title logs of finished days in the range: {count}.", { count: data.title_logs }));
   if (data.under_maintenance) parts.push(t("The station is under maintenance."));
   return parts.join(" ");
 }
@@ -3106,7 +3107,8 @@ async function previewRange() {
   const data = await request("/api/manage/preview", "POST", { ...body, kind });
   $("manage-preview-result").textContent = describePreview(data, action);
   managePreviewKey = JSON.stringify({ action, body });
-  $("manage-submit").disabled = !(data.candidates > 0 || (action === "delete" && body.include_metadata && data.metadata_rows > 0));
+  $("manage-submit").disabled = !(data.candidates > 0 || data.title_logs > 0 ||
+    (action === "delete" && body.include_metadata && data.metadata_rows > 0));
   $("manage-submit").dataset.count = String(data.candidates);
   $("manage-submit").dataset.size = formatBytes(data.candidate_bytes);
 }

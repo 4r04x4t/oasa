@@ -99,6 +99,14 @@ func (s *Server) previewRange(ctx context.Context, kind string, station, target 
 	if err != nil {
 		return nil, err
 	}
+	titleLogs := 0
+	if kind == "range-offload" {
+		logs, err := s.titleLogs(ctx, station, start, end)
+		if err != nil {
+			return nil, err
+		}
+		titleLogs = len(logs)
+	}
 	_, maintenance, err := underMaintenance(ctx, s.DB, station)
 	if err != nil {
 		return nil, err
@@ -106,7 +114,8 @@ func (s *Server) previewRange(ctx context.Context, kind string, station, target 
 	return map[string]any{"kind": kind, "station_id": station, "start": start.Format(time.RFC3339), "end": end.Format(time.RFC3339),
 		"candidates": plan.Count, "candidate_bytes": plan.Bytes, "protected": plan.Protected, "protected_bytes": plan.ProtectedBytes,
 		"protected_by": plan.ProtectedBy, "partial": plan.Partial, "missing_files": plan.Missing, "skipped": plan.Skipped,
-		"target_overlap": overlap, "archived_days": days, "metadata_rows": metadataRows, "under_maintenance": maintenance}, nil
+		"target_overlap": overlap, "archived_days": days, "metadata_rows": metadataRows, "title_logs": titleLogs,
+		"under_maintenance": maintenance}, nil
 }
 
 // archivedDays lists the daily archive days of a range that are already
@@ -649,10 +658,17 @@ func (s *Server) opRangeOffload(ctx context.Context, op *manageOp) error {
 	op.Progress.Total = plan.Count
 	op.Progress.Protected, op.Progress.Partial, op.Progress.Missing = plan.Protected, plan.Partial, plan.Missing
 	if op.Phase == "queue" {
-		queued := 0
-		if _, err := s.queueTitleLogOffload(ctx, op.StationID, start, end); err != nil {
+		from := start
+		if day, err := time.Parse(dayLayout, op.Progress.TitleLogDay); err == nil {
+			from = day
+		}
+		next, err := s.queueTitleLogOffload(ctx, op.StationID, from, end)
+		op.Progress.TitleLogDay = next.Format(dayLayout)
+		full := errors.Is(err, errCopyQueueFull)
+		if err != nil && !full {
 			return err
 		}
+		queued := 0
 		for _, cand := range plan.Candidates {
 			if queued >= 50 || ctx.Err() != nil {
 				break
@@ -665,9 +681,12 @@ func (s *Server) opRangeOffload(ctx context.Context, op *manageOp) error {
 				queued++
 			}
 		}
-		if queued > 0 {
+		if queued > 0 || next.Before(end) {
 			_ = s.saveProgress(ctx, op)
 			s.WakeOffload()
+			if queued == 0 && full {
+				return retryIn(30 * time.Second)
+			}
 			return retryIn(0)
 		}
 		if err := s.setPhase(ctx, op, "upload"); err != nil {

@@ -2911,12 +2911,14 @@ not an offload target.
 
 The title logs of the range's finished days
 (`<recordings>/<slug>/metadata/YYYY-MM-DD.txt`) are copied too, as
-`metadata/<slug>/<YYYY>/<day>.txt`, through the destination copy queue. An
-unchanged log is not copied twice; a log that changed (for example after a
-range was deleted or moved) is copied again over the same name. Local title
-logs are not automatically removed by offload or retention. Titles-only
-stations with a daily archive rule also send their day's `-titles.txt` and
-metadata files to the rule's destinations.
+`metadata/<slug>/<YYYY>/<day>.txt`, through the destination copy queue; a range
+with title logs but no segments (a titles-only station) can be moved too. The
+job is done when all of them are queued; when the copy queue is full, it waits
+for free places. An unchanged log is not copied twice; a log that changed (for
+example after a range was deleted or moved) is copied again over the same
+name. Local title logs are not automatically removed by offload or retention.
+Titles-only stations with a daily archive rule also send their day's
+`-titles.txt` and metadata files to the rule's destinations.
 
 ### Moving the data directory
 

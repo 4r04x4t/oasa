@@ -3080,7 +3080,10 @@ igény szerint letöltődnek. Az Archive.org nem kiszervezési cél.
 
 Az időszak lezárult napjainak címnaplói
 (`<recordings>/<slug>/metadata/ÉÉÉÉ-HH-NN.txt`) is átmásolódnak
-`metadata/<slug>/<ÉÉÉÉ>/<nap>.txt` néven, a célhelyi másolási soron át. A
+`metadata/<slug>/<ÉÉÉÉ>/<nap>.txt` néven, a célhelyi másolási soron át; olyan
+időszak is áthelyezhető, amelyben csak címnaplók vannak, szegmensek nincsenek
+(csak címeket gyűjtő állomás). A feladat akkor fejeződik be, amikor mindegyik
+a sorba került; ha a másolási sor megtelt, megvárja, amíg hely szabadul fel. A
 változatlan naplót nem másoljuk kétszer; a megváltozott naplót (például egy
 időszak törlése vagy áthelyezése után) ugyanazon a néven újra átmásoljuk. A
 helyi címnaplókat sem a kiszervezés, sem a megőrzés nem törli automatikusan. A napi
