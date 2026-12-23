@@ -45,7 +45,7 @@ function renderTranscriptPane() {
   }
   transcriptPane.lines.forEach((line, index) => {
     const item = document.createElement("li");
-    const start = Date.parse(line.start);
+    const start = OasaTime.firstMs(line.start);
     const seek = button(OasaTime.wall(start, zone).slice(11, 19), () => {
       playAt(new Date(start).toISOString()).catch((err) => notice(err.message));
     });
@@ -231,7 +231,7 @@ async function openSearchHit(hit, play) {
   }
   $("day").value = utcDay(Date.parse(hit.start_time));
   await loadTimeline();
-  const ms = Date.parse(hit.start_time);
+  const ms = OasaTime.firstMs(hit.start_time);
   setInstantInput($("play-time"), ms);
   if (timeline) timeline.setCursor(ms);
   $("archive-heading").scrollIntoView({ block: "start" });

@@ -40,6 +40,12 @@ assert.equal(T.toUTC("2026-03-01T14:00:00.250", "Europe/Budapest").iso, "2026-03
 const ms = at("2026-03-01T13:00:00.123Z");
 assert.equal(T.toUTC(T.wall(ms, "Europe/Budapest"), "Europe/Budapest").iso, "2026-03-01T13:00:00.123Z");
 assert.equal(T.wall(at("2026-03-01T23:30:00Z"), "Pacific/Kiritimati"), "2026-03-02T13:30:00.000");
+// A recorded time has nanoseconds; the milliseconds before it have no audio.
+assert.equal(T.firstMs("2026-03-01T13:00:00.123456789Z"), ms + 1);
+assert.equal(T.firstMs("2026-03-01T13:00:00.123000001Z"), ms + 1);
+assert.equal(T.firstMs("2026-03-01T14:00:00.123+01:00"), ms);
+assert.equal(T.firstMs("2026-03-01T13:00:00.1230Z"), ms);
+assert.equal(T.firstMs("2026-03-01T13:00:00Z"), ms - 123);
 assert.equal(T.stamp(at("2026-03-01T13:00:05Z"), "Europe/Budapest", true), "2026-03-01 14:00:05 UTC+01:00");
 assert.equal(T.stamp(at("2026-03-01T13:00:05Z"), "UTC", true), "2026-03-01 13:00:05 UTC");
 assert.equal(T.range(at("2026-10-25T00:58:00Z"), at("2026-10-25T01:03:00Z"), "Europe/Budapest"),

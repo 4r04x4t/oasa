@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Play** beside a segment or a title starts playback. It only filled in the
+  playback start before, and **Play back** had to be pressed as well.
+- Playing or clipping from the very start of a recording no longer answers "No
+  audio at this time": the page asked for up to a millisecond before the audio.
 - Station creation and updates in `bypass` mode now fill default legacy
   `transcode_codec` (`mp3`) and `bitrate` (`192k`) values when omitted, and
   station creation defaults omitted `retention_days` to `30`, returning

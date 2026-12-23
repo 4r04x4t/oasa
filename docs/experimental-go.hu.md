@@ -829,6 +829,8 @@ Kiválasztott nappal az **Idővonal betöltése** után az Archívum részben eg
 napsáv jelenik meg a szegmenslista fölött (a lista most a **Szegmenslista**
 alá van összecsukva). A sávot maga az oldal rajzolja SVG-ként, külső
 könyvtár nélkül.
+A szegmensek és a címek melletti **Lejátszás** gomb azonnal elindítja a
+lejátszást, mintha a sávon arra az időpontra kattintanál.
 
 Amit mutat:
 
@@ -881,7 +883,8 @@ nézetnyit lép.
 
 A kijelölés kitölti a részlet kezdetét és végét, valamint a lejátszás
 kezdetét. Az átirat tartományát is kitölti, ha legfeljebb 4 órás, egész
-másodpercekre kiterjesztve (az átiratmezők egész másodpercet fogadnak); a
+másodpercekre kiterjesztve (az átiratmezők egész másodpercet fogadnak), de a
+felvétel szélén túl nem; a
 hosszabb kijelölés ezt nem változtatja, és ezt jelzi is. A részlet idejének
 kézi módosítása vagy a címlista Kezdet/Vég gombja a sávon is áthelyezi a
 kijelölést. A kimaradáson átnyúló vagy 12 óránál hosszabb kijelölés a sávon

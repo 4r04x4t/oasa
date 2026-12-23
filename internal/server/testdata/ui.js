@@ -253,6 +253,23 @@ try {
     await page.getByLabel(t("Playback start"), { exact: true }).fill("2026-01-01T01:00:00.500");
     await page.getByRole("button", { name: t("Play back"), exact: true }).click();
     await page.waitForFunction(() => document.getElementById("playing-track").textContent.includes("First"), null, { timeout: 5000 });
+    // Play in the segment and title lists starts playback by itself. Playback
+    // never gets from one of these places to the next on its own: the third
+    // segment comes after a gap.
+    const plays = async (what, act, segment, title) => {
+      await act();
+      await page.waitForFunction(([src, text]) => {
+        const audio = document.getElementById("audio");
+        return audio.currentSrc.endsWith(src) && !audio.paused && document.getElementById("playing-track").textContent.includes(text);
+      }, [`/api/timeshift/segment/${segment}`, title], { timeout: 5000 }).catch(() => { throw new Error(`${what} did not start segment ${segment}`); });
+    };
+    const playIn = (row) => row.getByRole("button", { name: t("Play"), exact: true }).click();
+    await page.locator("#segments-details").evaluate((details) => { details.open = true; });
+    await plays("Play of a segment", () => playIn(page.locator("#segment-rows tr").filter({ hasText: t("Salvaged") })), 3, "");
+    await plays("Play of a title", () => playIn(page.locator("#track-rows tr").filter({ hasText: "First" })), 1, "First");
+    if (await wallOf("#play-time") !== "2026-01-01T01:00:00.100") throw new Error(`time of the played title: ${await page.locator("#play-time").inputValue()}`);
+    // A title that began while nothing was recorded plays from the next recording.
+    await plays("Play in a gap", () => page.evaluate(() => { playFrom(Date.parse("2026-01-01T00:00:04.500Z")); }), 3, "");
     // A shared link with a day and a moment.
     await page.goto(`${process.argv[2]}/?station=1&date=2026-01-01&t=2026-01-01T00:00:01Z`);
     await page.locator("#tl").waitFor();

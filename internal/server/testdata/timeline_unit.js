@@ -74,6 +74,19 @@ assert.equal(H.nextRecorded(data.bands, 150), 200);
 assert.equal(H.nextRecorded(data.bands, 50), 50);
 assert.equal(H.nextRecorded(data.bands, 300), null);
 
+// A recording starts at a fraction of a millisecond; the time given for it
+// must not lie before its audio, and its edge must not count as a gap.
+{
+  const precise = H.normalize({ window: { start: "2026-12-09T12:00:00Z", end: "2026-12-09T13:00:00Z" }, now: "2026-12-09T14:00:00Z",
+    bands: [{ start: "2026-12-09T12:00:20.123456789Z", end: "2026-12-09T12:05:20.987654321Z", kind: "recorded" }],
+    gaps: [{ start: "2026-12-09T12:00:00Z", end: "2026-12-09T12:00:20.123456789Z" }, { start: "2026-12-09T12:05:20.987654321Z", end: "2026-12-09T13:00:00Z" }] });
+  const first = at("2026-12-09T12:00:20.124Z");
+  const last = at("2026-12-09T12:05:20.987Z");
+  assert.equal(H.nextRecorded(precise.bands, at("2026-12-09T12:00:05Z")), first);
+  assert.equal(H.snapTime(first - 500, precise.gaps.map((gap) => gap.end), 1000), first);
+  assert.equal(H.rangeHasGap(precise.gaps, first, last), false);
+}
+
 // (9) rangeHasGap is half-open.
 assert.equal(H.rangeHasGap(data.gaps, 0, 100), false);
 assert.equal(H.rangeHasGap(data.gaps, 0, 101), true);
@@ -105,6 +118,10 @@ assert.equal(H.rangeHasGap(data.gaps, 199, 250), true);
 assert.deepEqual(H.transcriptRange(at("2026-01-01T00:00:00.500Z"), at("2026-01-01T00:00:03.500Z")),
   { start: at("2026-01-01T00:00:00Z"), end: at("2026-01-01T00:00:04Z") });
 assert.deepEqual(H.transcriptRange(2000, 3000), { start: 2000, end: 3000 });
+// An edge at a gap is rounded into the recording; a gap elsewhere is ignored.
+assert.deepEqual(H.transcriptRange(20124, 59900, [{ start: 0, end: 20124 }, { start: 59900, end: 90000 }]), { start: 21000, end: 59000 });
+assert.deepEqual(H.transcriptRange(20124, 59900, [{ start: 0, end: 19000 }, { start: 60000, end: 90000 }]), { start: 20000, end: 60000 });
+assert.deepEqual(H.transcriptRange(20000, 60000, [{ start: 0, end: 20000 }, { start: 60000, end: 90000 }]), { start: 20000, end: 60000 });
 
 // (12) keyStep per zoom.
 assert.equal(H.keyStep(24 * HOUR), 5 * MIN);

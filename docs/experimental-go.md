@@ -775,6 +775,8 @@ contains these fields.
 After **Load timeline** with a day selected, the Archive section shows a day
 bar above the segment list (which is now collapsed under **Segment list**).
 It is drawn by the page itself as SVG, without external libraries.
+**Play** beside a segment or a title starts playback at once, like a click on
+the bar at that moment.
 
 What it shows:
 
@@ -826,7 +828,8 @@ overview strip shows the whole day; clicking it moves the view.
 
 A selection fills the clip start and end and the playback start. It also
 fills the transcript range when it is at most 4 hours long, widened to whole
-seconds (the transcript fields take whole seconds); a longer selection leaves
+seconds (the transcript fields take whole seconds) but not beyond the edge of
+a recording; a longer selection leaves
 the transcript range unchanged and says so. Changing the clip times by hand
 or with the title list's Start/End buttons moves the selection on the bar. A
 selection that crosses a gap or is longer than 12 hours is allowed on the
