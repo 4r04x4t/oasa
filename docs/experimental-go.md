@@ -3235,7 +3235,9 @@ this purpose either.
 
 A 128 kbit/s stream is about 1.38 GB/day/station, 96 kbit/s about
 1.04 GB/day, excluding container and metadata overhead. Leave room for
-exports, WAL, temporary files and backups; size the network and transcoding
+exports, WAL, temporary files and backups. Temporary copies that a killed
+process leaves (downloads, tagging, FLAC rewriting, a database restore) are
+removed at the next start. Size the network and transcoding
 CPU per station. The authenticated `/api/health` reports database and media
 tool checks, free space on Linux, and the segment-based recording status
 described above; this does not prove gap-free or audibly correct recording

@@ -5,7 +5,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -415,5 +417,87 @@ func TestArchiveUpdateSettings(t *testing.T) {
 	t.Setenv("OASA_ARCHIVE_MIN_KBPS", "8")
 	if c, err = settings(); err != nil || c.archiveUpdateDays != 0 || c.archiveDailyFileCap != 4500 || c.archiveMinKbps != 8 {
 		t.Fatalf("explicit: %v", err)
+	}
+}
+
+// A process that is killed leaves the temporary copies it was writing: a
+// downloaded segment, a rewritten FLAC segment, a tagged day file, and the
+// decrypted backup of a restore. The next start removes them and nothing else.
+func TestStartRemovesTemporaryCopiesOfAKilledProcess(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed", tool)
+		}
+	}
+	storage := t.TempDir()
+	db, err := server.OpenDatabase(context.Background(), storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,auto_start,created_at) VALUES(1,'Test','test','https://invalid.example',0,'2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stale := []string{
+		"recordings/test/run-1/.hydrate-0123456789abcdef",
+		"recordings/test/offloaded/2026/03/01/.hydrate-0123456789abcdef",
+		"recordings/test/run-1/.final-123456.flac",
+		"exports/daily/test/.tag-123456.flac",
+		".restore-0123456789abcdef.db",
+		".restore-0123456789abcdef.enc",
+	}
+	kept := []string{"recordings/test/run-1/segment-000000000.flac", "recordings/test/run-1/run.json", "exports/daily/test/test-20260301.flac", "notes.db"}
+	old := time.Now().Add(-72 * time.Hour)
+	for _, name := range append(append([]string{}, stale...), kept...) {
+		path := filepath.Join(storage, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg := config{storage: storage, ffmpeg: "ffmpeg", ffprobe: "ffprobe", encoderEffort: "5", autoStart: true,
+		adminID: "TEST-IDENTITY-01", adminPassword: "test-passphrase-long"}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, listener, runHooks{}) }()
+	resp, err := (&http.Client{Timeout: 60 * time.Second}).Get("http://" + listener.Addr().String() + "/api/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	left := func() (names []string) {
+		for _, name := range stale {
+			if _, err := os.Lstat(filepath.Join(storage, name)); err == nil {
+				names = append(names, name)
+			}
+		}
+		return names
+	}
+	for deadline := time.Now().Add(15 * time.Second); len(left()) > 0 && time.Now().Before(deadline); {
+		time.Sleep(100 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+	for _, name := range left() {
+		t.Errorf("left after a restart: %s", name)
+	}
+	for _, name := range kept {
+		if _, err := os.Stat(filepath.Join(storage, name)); err != nil {
+			t.Errorf("a file that is not temporary is gone: %v", err)
+		}
 	}
 }

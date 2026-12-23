@@ -3421,7 +3421,9 @@ API-t ehhez sem szabad nyilvánossá tenni.
 
 128 kbit/s folyam közel 1,38 GB/nap/adó, 96 kbit/s közel 1,04 GB/nap,
 a konténer- és metaadat-többlet nélkül. Hagyjon helyet az exportoknak,
-WAL-nak, átmeneti fájloknak és a mentésnek; a hálózatot és transzkódolási
+WAL-nak, átmeneti fájloknak és a mentésnek. A kilőtt folyamat után maradt
+átmeneti másolatokat (letöltés, címkézés, FLAC-újraírás, adatbázis-visszaállítás)
+a következő indulás törli. A hálózatot és transzkódolási
 CPU-t adónként méretezze. Az autentikált `/api/health` adatbázis- és
 médiaeszköz-ellenőrzést, Linuxon szabad helyet, valamint a fent leírt
 szegmensalapú rögzítési állapotot jelzi; ez sem igazolja a hézagmentes

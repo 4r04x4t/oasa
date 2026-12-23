@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -718,6 +719,40 @@ type runHooks struct {
 	restarting func() bool
 }
 
+// staleTemporaryFiles match, below the storage directory, the temporary
+// copies that only their creator removes, so a killed process leaves them.
+var staleTemporaryFiles = []string{
+	".restore-*.db*", ".restore-*.enc", // a database backup being restored
+	"recordings/*/.hydrate-*", "recordings/*/run-*/.hydrate-*", "recordings/*/offloaded/*/*/*/.hydrate-*", // a segment being downloaded
+	"recordings/*/run-*/.final-*.flac", // a finished FLAC segment being rewritten
+	"exports/daily/*/.tag-*",           // a day file being tagged
+}
+
+// removeStaleTemporaryFiles removes what a killed process left behind. It
+// must run under the storage lock and before the recorders and workers: a
+// file in use cannot be told by its age, because a download sets the
+// segment's original time on it.
+func removeStaleTemporaryFiles(storage string) {
+	removed := 0
+	for _, pattern := range staleTemporaryFiles {
+		names, _ := fs.Glob(os.DirFS(storage), pattern)
+		for _, name := range names {
+			path := filepath.Join(storage, name)
+			if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if err := os.Remove(path); err != nil {
+				log.Printf("removing a temporary file of an interrupted run: %v", err)
+				continue
+			}
+			removed++
+		}
+	}
+	if removed > 0 {
+		log.Printf("removed %d temporary files of an interrupted run", removed)
+	}
+}
+
 func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks) (result error) {
 	addr, ok := listener.Addr().(*net.TCPAddr)
 	if !ok || !addr.IP.IsLoopback() {
@@ -752,6 +787,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			return err
 		}
 	}
+	removeStaleTemporaryFiles(cfg.storage)
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	manager := recorder.NewManager(workerCtx, db, recordings, cfg.ffmpeg, cfg.ffprobe)
