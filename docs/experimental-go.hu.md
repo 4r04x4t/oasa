@@ -287,7 +287,8 @@ futása közben hibával leáll, a hiba a naplóba kerül, és a munkás 1 máso
 mentett értékekkel az indulás valaha sikertelen, a worker csak a
 környezettel indul, és az oldal, valamint a szervernapló megmutatja az okát.
 Ha induláskor egy másik program zárolva tartja az adatbázist, az nem ilyen
-hiba: a worker megvárja, amíg felszabadul.
+hiba: a worker megvárja, amíg felszabadul. Ha viszont az adatkönyvtárat
+egy másik futó OASA használja, a második példány hibával leáll.
 
 - A 🔒 jelű beállításokhoz (figyelési cím, biztonságos sütik,
   programútvonalak, törlés, privát hálózati stream-keresés, külső átírás,

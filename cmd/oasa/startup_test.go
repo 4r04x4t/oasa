@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/http/cookiejar"
@@ -192,6 +193,35 @@ func TestLockedDatabaseAtStartupKeepsTheSavedSettings(t *testing.T) {
 				t.Fatalf("max_recorders is %v, the saved value is 3; load error: %v", got, out["load_error"])
 			}
 		})
+	}
+}
+
+// Another worker keeps the data directory for as long as it runs, so a second
+// one ends with an error. It must not wait like for a locked database: it
+// would look active without serving, and take the directory over later.
+func TestSecondWorkerOnTheSameStorageEnds(t *testing.T) {
+	w := startWorker(t, t.TempDir(), nil)
+	t.Setenv("OASA_LISTEN", freePort(t))
+	envCfg, err := settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, envCfg) }()
+	select {
+	case err := <-done:
+		cancel()
+		if !errors.Is(err, server.ErrStorageInUse) {
+			t.Errorf("the second worker ended with %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		cancel()
+		<-done
+		t.Error("the second worker waits for the data directory of the first")
+	}
+	if code, _ := w.call(http.MethodGet, "/api/auth/me", ""); code != http.StatusOK {
+		t.Errorf("the first worker does not answer: %d", code)
 	}
 }
 

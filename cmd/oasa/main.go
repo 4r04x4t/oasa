@@ -766,6 +766,8 @@ func serve(ctx context.Context, envCfg config) error {
 			}
 			log.Printf("applying the saved settings")
 			startupError = nil
+		case errors.Is(err, server.ErrStorageInUse):
+			return err // with other settings the storage is in use as well
 		case server.DatabaseBusy(err):
 			// The settings are not at fault: start again with the same ones.
 			log.Printf("starting: %v; trying again", err)

@@ -266,7 +266,9 @@ error while OASA runs is logged and started again after a pause of 1 second
 up to 1 minute; recording is not interrupted. If saved values ever fail at
 startup, the worker starts with the environment alone, and the page and the
 server log show why. A database that another program keeps locked at startup
-is not such a failure: the worker waits until it is free.
+is not such a failure: the worker waits until it is free. A data
+directory that another running OASA uses is different: the second one ends with
+an error.
 
 - Settings marked 🔒 (listen address, secure cookies, program paths,
   deletion, private-network stream finding, external transcription, all

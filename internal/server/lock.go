@@ -9,8 +9,12 @@ import (
 	"path/filepath"
 )
 
+// ErrStorageInUse means that another process manages the storage.
+var ErrStorageInUse = errors.New("storage is already in use or cannot be locked")
+
 // AcquireLock prevents two oasa processes from managing the same storage.
 // The SQLite lock is released automatically if the process exits.
+// A held lock is not DatabaseBusy: its owner keeps it for as long as it runs.
 func AcquireLock(storage string) (*sql.DB, error) {
 	dir, err := filepath.Abs(storage)
 	if err != nil {
@@ -35,7 +39,7 @@ func AcquireLock(storage string) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec("BEGIN EXCLUSIVE"); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("storage is already in use or cannot be locked: %w", err)
+		return nil, fmt.Errorf("%w: %v", ErrStorageInUse, err)
 	}
 	return db, nil
 }
