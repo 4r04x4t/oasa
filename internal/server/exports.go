@@ -460,6 +460,8 @@ func (s *Server) failExport(id string, cause error) error {
 // paths; anything unexpected points to the server log.
 func exportFailure(err error) string {
 	switch {
+	case errors.Is(err, errHydrateSpace):
+		return msgHydrateSpace
 	case errors.Is(err, errHydrate):
 		return "Remote audio could not be downloaded"
 	case errors.Is(err, archive.ErrMixedSources):

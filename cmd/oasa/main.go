@@ -1010,6 +1010,13 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		for _, id := range ids {
 			if err := manager.Start(id); err != nil {
 				log.Printf("station %d could not start: %v", id, err)
+				if errors.Is(err, recorder.ErrCapReached) || errors.Is(err, recorder.ErrCapacity) {
+					// Refused only for now: with a saved start request it
+					// is tried again until there is room.
+					if err := server.KeepRecordingIntent(ctx, db, id); err != nil {
+						log.Printf("station %d: the start request could not be saved: %v", id, err)
+					}
+				}
 			}
 		}
 	}
@@ -1055,7 +1062,9 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	if app.Backups != nil {
 		workersToRun = append(workersToRun, worker{"backups", func() error { return app.RunBackups(workerCtx, alerts) }})
 	}
-	if app.Offload != nil {
+	// Segments stored only at a destination are downloaded for playback and jobs
+	// as long as it is configured; this worker also removes those copies again.
+	if app.Offload != nil || len(app.Destinations) > 0 {
 		workersToRun = append(workersToRun, worker{"offload", func() error { return app.RunOffload(workerCtx, alerts) }})
 	}
 	workersToRun = append(workersToRun, worker{"usage", func() error { return app.RunUsage(workerCtx, alerts) }})
@@ -1150,6 +1159,7 @@ func configureBackups(app *server.Server, cfg config) {
 		app.Backups = &server.BackupConfig{Store: s, Destination: cfg.backupDestination, Interval: cfg.backupInterval,
 			Keep: cfg.backupKeep, Key: cfg.backupKey, OnShutdown: cfg.backupOnShutdown, Err: err}
 	}
+	app.OffloadCache = cfg.offloadCache
 	if cfg.offloadDestination != "" {
 		s, err := store(cfg.offloadDestination)
 		if err != nil {

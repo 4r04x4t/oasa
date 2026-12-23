@@ -599,8 +599,13 @@ beállításváltozások; távoli tárolással a mentés utáni felvételek az
 Az újraindexelés minden új távoli szegmenst visszaolvas, és ellenőrzi a
 SHA-256 értékét és méretét, mielőtt csak távoli sort hozna létre. Ez
 szolgáltatói kimenő forgalommal jár; a hiányzó, sérült vagy törléssel
-ütköző objektumot jelzi, és nem indexeli. Távoli törlést sem végez, amíg
-egy indexelt szegmens az objektumra hivatkozik.
+ütköző objektumot jelzi, és nem indexeli. A sérült és a törléssel ütköző
+objektumok számát a Biztonsági mentés és távoli tárolás rész, a nevüket a
+szervernapló mutatja; miattuk az újraindexelés nem ismétlődik, ezért a
+javításuk után kérjen újat. Hálózati, szolgáltatói vagy adatbázishiba után a
+teljes időszakot növekvő várakozással (1 perctől 1 óráig) próbálja újra.
+Távoli törlést sem végez, amíg egy indexelt szegmens az objektumra
+hivatkozik.
 
 Kézi visszaállítás: állítsa le az OASA-t, tegye félre a `data.db`,
 `data.db-wal` és `data.db-shm` fájlokat, és indítsa el egyszer
@@ -629,6 +634,11 @@ rögzített szegmensek kerülnek fel, hacsak nem `OASA_OFFLOAD_BACKFILL=true`,
 amely az egész archívumot feltölti – ez sokáig tarthat és kérésköltséggel
 jár.
 
+Ha másik célhelyet állít be, az új szegmensek oda kerülnek. A régi célhelyre
+váró szegmensek helyi példánya megmarad, a felület az „Az … célhely nincs
+beállítva” üzenetet mutatja, és a feltöltés a régi beállítások visszatérése
+után folytatódik. A sorban álló távoli törlések ugyanígy várnak.
+
 `OASA_OFFLOAD_DELETE_LOCAL=true` esetén (tartós tárhely nélküli
 szerverekhez) az ellenőrzött helyi példány a szegmens vége után
 `OASA_OFFLOAD_LOCAL_KEEP` idővel törlődik, összeomlásbiztos lépésekben, a
@@ -647,9 +657,15 @@ részlet, napi archívum, átirat és Archive.org- vagy privát feltöltés elő
 az eredeti helyükre töltődnek vissza, eredeti ellenőrzőösszeggel és
 módosítási idővel, egyszerre legfeljebb kettő. A böngészőt sosem irányítja a
 tárolóhoz. A letöltött példányok egy óra után vagy az `OASA_OFFLOAD_CACHE`
-túllépésekor törlődnek. A régi hang lejátszása és exportálása ezért
-adatforgalmi és kérésköltséggel jár a szolgáltatónál; sok lejátszáshoz
-ingyenes kimenő forgalmú szolgáltató ajánlott. Az OASA-n kívül törölt
+túllépésekor törlődnek, a távoli tárolás kikapcsolása után is, amíg van
+beállított célhely. Egy részletnek vagy napi fájlnak egyszerre kell
+minden szegmense, ezért futás közben túllépheti ezt a korlátot. „Nincs elég
+szabad lemezterület a távoli hang letöltéséhez” hibával, letöltés nélkül leáll,
+ha a szegmensek nem férnek el a lemezen, vagy ha meghaladják az
+`OASA_OFFLOAD_CACHE` értékét, és `OASA_DISK_MIN_FREE` alatti szabad helyet
+hagynának; szabadítson fel helyet, és próbálja újra. A régi hang lejátszása
+és exportálása ezért adatforgalmi és kérésköltséggel jár a szolgáltatónál;
+sok lejátszáshoz ingyenes kimenő forgalmú szolgáltató ajánlott. Az OASA-n kívül törölt
 objektum csak távoli szegmense a visszaállításig lejátszhatatlan.
 Linuxon a visszatöltés a felvételi gyökérre korlátozza a könyvtárhozzáférést;
 az ellenőrzött példány felülírás nélküli közzétételéhez `/proc/self/fd`
@@ -662,6 +678,12 @@ célhely nélkül is helyreállíthatja az állapotát. Megszakításkor a rends
 ezt azonnal is megpróbálja. Ha a helyi fájl hiányzik, a helyreállításhoz
 beállított célhely és sikeres távoli ellenőrzés szükséges.
 
+Ha a felvételek kötete egy ideig le van választva, az ezalatt esedékessé váló
+szegmensek csak távoliak lesznek, bár a fájljuk a köteten megvan. Az OASA
+induláskor és naponta egyszer megkeresi ezeket a fájlokat, és a változatlan
+fájlt letöltött példányként kezeli: összeveti a távoli példánnyal, majd törli.
+Az eltérő fájlt nem módosítja.
+
 A megőrzési, tárhelykorlát miatti és napi helyi forráseltávolítás az
 `OASA_OFFLOAD_DELETE_REMOTE=true` mellett is megtartja a távoli objektumot
 és a szegmens indexét. Kifejezett kézi
@@ -672,7 +694,15 @@ Visszaállítás után és kérésre (Újraindexelés a távoli tárhelyről,
 legfeljebb 400 nappal korábbi kezdőnappal) az OASA naponként listázza a
 célhelyet az utolsó ismert feltöltés napjától (vagy a visszaállítás előtti
 második naptól), és a visszaállított adatbázisból hiányzó szegmensekhez
-indexsorokat vesz fel a `<recordings>/<slug>/offloaded/` alatt.
+indexsorokat vesz fel a `<recordings>/<slug>/offloaded/` alatt. A mentésben
+szereplő, de csak utána feltöltött szegmenseket a távoli példányukhoz köti,
+ha a helyi fájljuk hiányzik; előtte mindegyiket visszaolvassa és ellenőrzi.
+
+Az adminisztrátor által törölt felvételek újraindexeléskor nem térnek
+vissza, bár a távoli példányuk `OASA_OFFLOAD_DELETE_REMOTE` nélkül megmarad;
+az újraindexelés nem vonja vissza a törlést. A törlés előtti mentésből
+visszaállított adatbázis nem tud a törlésről, ezért továbbra is tartalmazza
+ezeket a felvételeket.
 
 ### Beállítások exportja és importja
 
@@ -3134,10 +3164,11 @@ vissza; kétség esetén előbb készítsen mentést.
 - **Állomások:** a név azonnal; az azonosító (és vele a `recordings/<az>`,
   `exports/daily/<az>` és `exports/index/<az>` mappanév) feladatként. A
   feladat először megvárja, amíg az állomás fájljait használó futó munkák
-  (részlet, átirat, feltöltés, éppen készülő nap vagy óra) befejeződnek; ez
-  órákig is tarthat, és az állomás közben tovább rögzít. Ezután az állomás
-  rögzítése rövid időre leáll, és a feladat végén újraindul. Ha a várakozás
-  6 óránál tovább tart, a feladat sikertelen lesz, és semmi sem változik. Nem
+  (részlet, átirat, feltöltés, éppen készülő nap vagy óra, távoli hang
+  letöltése) befejeződnek; ez órákig is tarthat, és az állomás közben tovább
+  rögzít. Ezután az állomás rögzítése rövid időre leáll, és a feladat végén
+  újraindul. Ha a várakozás 6 óránál tovább tart, a feladat sikertelen lesz, és
+  semmi sem változik. Nem
   módosítható az azonosító az `OASA_STATIONS`-ban megadott állomásoknál (ott
   módosítsa), foglalt vagy már létező mappájú azonosítóra, és ha az állomás
   egyes felvételei a mappáján kívül vannak (régi elrendezés). A kiegészítő
@@ -3438,7 +3469,10 @@ első percekben magasabbnak látszik.
 
 Az elutasított indítás az állomásnál látszik („Nem indult el: elérte a
 rögzítési kapacitás korlátját”), és a tartós indítási kérés 30
-másodpercenként újrapróbálja, így a kapacitás felszabadulásakor elindul. A
+másodpercenként újrapróbálja, így a kapacitás felszabadulásakor elindul. Az
+az állomás, amelynél csak az „Indítás szerverindításkor” van bejelölve, akkor
+kap ilyen kérést, ha induláskor egy korlát elutasítja; onnantól a szerverrel
+együtt indul, amíg le nem állítja, akkor is, ha a jelölést közben törli. A
 futó felvételt korlát miatt sosem állítjuk le, és a futó rögzítő
 újracsatlakozását sem korlátozzuk. A CPU-érték mért, nem előrejelzett: a még
 csatlakozó rögzítők mellett induló újabb rögzítő egy ideig a korlát fölé
@@ -3707,8 +3741,9 @@ jelszót kér; a korlát emeléséhez vagy törléséhez nem kell.
 
 **Helyi tárhely.** Az `OASA_STORAGE_CAP` (pl. `50GiB`) az `OASA_STORAGE`
 alatti összes adatot korlátozza; egy állomásnak saját korlátja is lehet. A
-méretet az adatkönyvtár 10 percenkénti (korlát közelében percenkénti)
-bejárása és a bejárás óta indexelt szegmensek mérete adja, típusonként
+méretet az adatkönyvtár 10 percenkénti (korlát közelében percenkénti, és
+művelet futtatása előtt mindig megismételt) bejárása és a bejárás óta
+indexelt helyi szegmensek mérete adja, típusonként
 kimutatva: felvételek, címnaplók, részletek és exportok, napi fájlok és
 indexek, biztonsági mentések, Műsorújság, adatbázis és egyéb fájlok. 100%-nál
 lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállítása):
@@ -3716,7 +3751,9 @@ lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállít�
 - `stop` (alapértelmezés): az új felvételeket és részleteket a rendszer
   elutasítja, a korlát fölötti rögzítők szabályosan leállnak; semmi sem
   törlődik. A rögzítési szándék megmarad, így amint lesz hely, vagy a
-  korlátot megemelik, újraindulnak.
+  korlátot megemelik, újraindulnak. Az az állomás, amelynél csak az „Indítás
+  szerverindításkor” volt bejelölve, ekkor mentett indítási kérést kap, így
+  az is újraindul; ha azt szeretné, hogy ne induljon el, állítsa le kézzel.
 - `delete-oldest`: a legrégebbi megfelelő helyi szegmensek eltávolítása a
   távoli másolat visszaellenőrzése után, amíg a használat a korlát 99%-a alá
   nem csökken. A távoli példány és az index megmarad. Az
@@ -3740,7 +3777,16 @@ lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállít�
 - `offload`: a legrégebbi szegmensek a távoli tárolás célhelyére kerülnek a
   sorba (lásd [Szegmensek távoli tárolása](#szegmensek-távoli-tárolása)), és
   helyi példányuk akkor törlődik, amikor ott ellenőrzőösszeggel igazolták őket.
-  Beállított távoli tárolás nélkül `stop`-ként viselkedik.
+  A rögzítés folytatódik, amíg kerülnek újabb szegmensek a sorba, illetve a
+  korlát 105%-áig addig is, amíg a sorban álló feltöltések elég helyet fognak
+  felszabadítani. A célhely korlátja miatt visszatartott vagy háromszor
+  meghiúsult feltöltés nem számít bele. Egyébként, és beállított távoli
+  tárolás nélkül, `stop`-ként viselkedik.
+
+Induláskor a `delete-oldest` és az `offload` nem szabadít fel helyet a
+rögzítők indítása előtt, mert a másolatok visszaolvasása sokáig tarthat: ezt
+az első ellenőrzés végzi el közvetlenül az indulás után, és leállítja a
+rögzítőket, ha nem tud elég helyet felszabadítani.
 
 Az `OASA_DISK_MIN_FREE` továbbra is külön szabadhely-védelem.
 
@@ -3766,7 +3812,8 @@ előtagon kívüli objektumokat nem látja.
 
 Minden feltöltés előtt a sor ellenőrzi, hogy a teljes feltöltés (egy PUT,
 vagy 128 MiB fölött a többrészes hívások) és az ellenőrzése belefér-e minden
-korlátba; elküldés előtt minden kérést külön is ellenőriz. A korlátot átlépő
+korlátba; elküldés előtt minden kérést külön is ellenőriz. A futó és a legutóbbi
+ellenőrzés óta befejezett feltöltések is beleszámítanak. A korlátot átlépő
 munka visszatartásra kerül, nem hibásra: a másolatok és a távoli tárolás
 feltöltései „Visszatartva: egy használati korlát elérve” állapotban
 várakoznak (kísérletnek nem számít), és 5 percenként újra ellenőrződnek, így

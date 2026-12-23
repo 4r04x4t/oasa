@@ -288,6 +288,8 @@ func dayFailure(err error) string {
 		return "Rendering the day failed; details are in the server log"
 	case errors.Is(err, errRecordingsMissing):
 		return msgRecordingsMissing
+	case errors.Is(err, errHydrateSpace):
+		return msgHydrateSpace
 	case errors.Is(err, errCopyQueueFull):
 		return "The upload queue is full"
 	}

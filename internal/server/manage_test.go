@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/destination"
 )
 
 var manageNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -815,5 +818,94 @@ func TestReassignMovesLocalSegmentsAfterManyRemoteOnlyOnes(t *testing.T) {
 	}
 	if op.Progress.Skipped != remote {
 		t.Errorf("%d segments reported as skipped, not %d", op.Progress.Skipped, remote)
+	}
+}
+
+// heldGetStore holds every download until resume is closed.
+type heldGetStore struct {
+	destination.Store
+	resume chan struct{}
+}
+
+func (s *heldGetStore) Get(ctx context.Context, key string, w io.Writer) (int64, error) {
+	select {
+	case <-s.resume:
+		return s.Store.Get(ctx, key, w)
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+// playDuringStationJob plays three segments that are stored only at the
+// offload destination (two downloads run at a time, the third waits for a
+// slot), queues a station job meanwhile, and lets everything finish.
+func playDuringStationJob(t *testing.T, path, body string) (*Server, []int64) {
+	t.Helper()
+	s := offloadServer(t, "s3").s
+	var ids []int64
+	for i := range 3 {
+		id, _ := addOffloadSegment(t, s, time.Date(2026, 3, 2, 1, 5*i, 0, 0, time.UTC), []byte(strings.Repeat("a", 1000+i)), false)
+		ids = append(ids, id)
+	}
+	s.Offload.DeleteLocal = true
+	passOffload(t, s)
+	for _, id := range ids {
+		if _, local, _, _ := offloadRowState(t, s.DB, id); local != "removed" {
+			t.Fatalf("segment %d is %s", id, local)
+		}
+	}
+	store := &heldGetStore{Store: s.Offload.Store, resume: make(chan struct{})}
+	s.Offload.Store = store
+	done := make(chan int, len(ids))
+	for _, id := range ids {
+		go func() {
+			code, _ := rawGet(t, s, "/api/timeshift/segment/"+stationIDText(id), "")
+			done <- code
+		}()
+	}
+	waitForDownloads(t, s, len(ids))
+	time.Sleep(200 * time.Millisecond) // the third waits for a slot now
+	code, out := epgCall(t, s, "admin", http.MethodPost, path, body)
+	if code != http.StatusAccepted {
+		t.Fatalf("%s: %d %v", path, code, out)
+	}
+	if err := s.managementPass(context.Background()); err != nil {
+		t.Error(err)
+	}
+	close(store.resume)
+	for range ids {
+		if code := <-done; code != http.StatusOK {
+			t.Errorf("playback: %d", code)
+		}
+	}
+	drainOps(t, s)
+	if status, phase, message := opState(t, s, out["op_id"].(string)); status != "completed" {
+		t.Fatalf("%s: %s/%s %q", path, status, phase, message)
+	}
+	if exists(filepath.Join(s.Recordings, "radio")) {
+		files, _ := filepath.Glob(filepath.Join(s.Recordings, "radio", "*", "*"))
+		t.Errorf("the old folder is back with %v", files)
+	}
+	return s, ids
+}
+
+// A station deletion waits for running downloads for playback, so they do not
+// bring the station's folder back.
+func TestStationDeleteWaitsForPlaybackDownloads(t *testing.T) {
+	playDuringStationJob(t, "/api/stations/1/delete", `{"password":"`+adminPassword+`","confirm_slug":"radio"}`)
+}
+
+// So does an identifier rename; it leaves no file the cache cleanup does not
+// know.
+func TestStationRenameWaitsForPlaybackDownloads(t *testing.T) {
+	s, ids := playDuringStationJob(t, "/api/stations/1/rename", `{"slug":"radio-one"}`)
+	for _, id := range ids {
+		var path string
+		if err := s.DB.QueryRow(`SELECT filepath FROM segments WHERE id=?`, id).Scan(&path); err != nil {
+			t.Fatal(err)
+		}
+		if _, local, _, _ := offloadRowState(t, s.DB, id); local != "hydrated" || !exists(path) {
+			t.Errorf("segment %d is recorded as %s, but its file exists: %v", id, local, exists(path))
+		}
 	}
 }

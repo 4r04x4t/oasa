@@ -657,7 +657,7 @@ func (s *Server) backupsStatus(w http.ResponseWriter, r *http.Request, user User
 	}
 	o["remote_deletions"] = deletions
 	restore := map[string]any{}
-	for _, key := range []string{"restored_from", "restored_at", "reindex_pending", "reindexed_segments"} {
+	for _, key := range []string{"restored_from", "restored_at", "reindex_pending", "reindexed_segments", "reindex_skipped"} {
 		value, err := getMeta(ctx, s.DB, key)
 		if err != nil {
 			fail(err)
@@ -666,7 +666,7 @@ func (s *Server) backupsStatus(w http.ResponseWriter, r *http.Request, user User
 		switch key {
 		case "reindex_pending":
 			restore[key] = value == "1"
-		case "reindexed_segments":
+		case "reindexed_segments", "reindex_skipped":
 			n := 0
 			fmt.Sscan(value, &n)
 			restore[key] = n
@@ -720,7 +720,8 @@ func RestoreFixup(ctx context.Context, storage, dest, key string) error {
 		WHERE status IN ('awaiting_confirmation','pending','running')`, restoreCancelledMessage, text); err != nil {
 		return err
 	}
-	for k, v := range map[string]string{"restored_from": dest + ":" + key, "restored_at": stamp(now), "reindex_pending": "1", "reindex_from_day": ""} {
+	for k, v := range map[string]string{"restored_from": dest + ":" + key, "restored_at": stamp(now), "reindex_pending": "1", "reindex_from_day": "",
+		"reindex_attempts": "0", "reindex_next_at": ""} {
 		if err := setMeta(ctx, tx, k, v, now); err != nil {
 			return err
 		}

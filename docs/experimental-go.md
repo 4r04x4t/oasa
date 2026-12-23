@@ -557,7 +557,11 @@ recommended.
 
 Re-index reads each new remote segment back and checks its SHA-256 and size
 before adding a remote-only row. This uses provider egress; missing, corrupt
-or deletion-conflicted objects are reported and not indexed. A remote
+or deletion-conflicted objects are reported and not indexed. Corrupt and
+deletion-conflicted objects are counted under Backups and offload and named
+in the server log; they do not keep the re-index running, so request a new
+one after repairing them. After a network, provider or database error the
+whole range is tried again with back-off (1 minute to 1 hour). A remote
 deletion is also refused while any indexed offload references that object.
 
 Manual restore: stop OASA, move `data.db`, `data.db-wal` and `data.db-shm`
@@ -586,6 +590,11 @@ changed before the upload is marked failed. Only segments recorded after
 offload was turned on are copied unless `OASA_OFFLOAD_BACKFILL=true`, which
 uploads the whole archive and can take long and cost requests.
 
+If you change the destination, new segments go to the new one. Segments still
+waiting for the old destination keep their local copies and show "The
+destination … is not configured"; they are uploaded when its settings are
+back. Queued remote deletions wait in the same way.
+
 With `OASA_OFFLOAD_DELETE_LOCAL=true` (for servers without lasting storage)
 a verified local copy is deleted `OASA_OFFLOAD_LOCAL_KEEP` after the end of
 the segment, through a crash-safe sequence that checks the remote copy
@@ -603,7 +612,13 @@ Playback, clips, daily archives, transcripts and Archive.org or private
 uploads download them back to their original path first, with their
 original checksum and modification time, at most two at a time. The browser
 is never sent to the bucket. Downloaded copies are removed after an hour or
-when they exceed `OASA_OFFLOAD_CACHE`. Playback and exports of old audio
+when they exceed `OASA_OFFLOAD_CACHE`, also after offload was turned off, as
+long as a destination is configured. A clip or day file needs all its
+segments at once, so it may exceed that limit while it runs. It fails with
+"Not enough free disk space for the remote audio" before downloading
+anything when the segments do not fit on the disk, or when they exceed
+`OASA_OFFLOAD_CACHE` and would leave less than `OASA_DISK_MIN_FREE`; free
+some space and retry it. Playback and exports of old audio
 therefore cost egress and requests at the provider; prefer a provider with
 free egress if you play old audio a lot. An object deleted outside OASA
 makes its remote-only segment unplayable until the object is restored.
@@ -617,6 +632,12 @@ restore its state without an offload destination. Cancellation also attempts
 this recovery immediately. If the local file is gone, recovery needs the
 configured destination and a successful remote check.
 
+If the recordings volume is detached for a while, segments that become due
+for removal then turn remote-only although their files are still on the
+volume. OASA looks for such files when it starts and once a day, and treats
+an unchanged one as a downloaded copy: it is checked against the remote copy
+and removed. A file that differs is left alone.
+
 Retention, storage-cap and daily local-source cleanup retain the remote
 object and its segment index even with `OASA_OFFLOAD_DELETE_REMOTE=true`.
 Explicit manual recording deletion can queue remote deletion when that
@@ -627,7 +648,14 @@ After a restore, and on request (Re-index from the destination, optionally
 from a given day at most 400 days back), OASA lists the destination day by
 day from the day of the last known upload (or two days before the restore)
 and adds index rows for segments the restored database does not know, under
-`<recordings>/<slug>/offloaded/`.
+`<recordings>/<slug>/offloaded/`. Segments that the backup lists but that
+were uploaded only after it was taken are linked to their copies when their
+local files are gone; each of them is read back and checked first.
+
+Recordings that an administrator deleted do not come back with a re-index,
+although their remote copies are kept without `OASA_OFFLOAD_DELETE_REMOTE`;
+a re-index cannot undo a deletion. A database restored from a backup made
+before the deletion does not know about it and still lists the recordings.
 
 ### Configuration export and import
 
@@ -2967,9 +2995,10 @@ make a backup first if in doubt.
 - **Stations:** the name at once; the identifier (and with it the folder
   name `recordings/<id>`, `exports/daily/<id>` and `exports/index/<id>`) as
   a job. The job first waits until running work on the station's files has
-  finished (a clip, a transcript, an upload, a day or hour being rendered);
-  that can take hours, and the station keeps recording meanwhile. Then the
-  station stops recording for a moment and starts again when the job is done.
+  finished (a clip, a transcript, an upload, a day or hour being rendered, a
+  download of offloaded audio); that can take hours, and the station keeps
+  recording meanwhile. Then the station stops recording for a moment and starts
+  again when the job is done.
   After 6 hours of waiting the job fails and nothing is renamed.
   Identifier changes are refused for stations declared in
   `OASA_STATIONS` (change them there), for an identifier already in use or
@@ -3250,7 +3279,10 @@ A new recorder start is refused when a limit is reached:
 
 A refused start is shown on the station ("Not started: the recorder capacity
 limit is reached") and retried every 30 seconds through its durable start
-request, so it starts once capacity is free. Running recordings are never
+request, so it starts once capacity is free. A station that only has "Start
+when the server starts" gets such a request when a limit or a cap refuses it
+at startup; from then on it starts with the server until you stop it, also if
+you clear that box. Running recordings are never
 stopped because of a limit, and reconnects of a running recorder are not
 limited. The CPU figure is measured, not predicted: a recorder that starts
 while others are still connecting can push the total above the limit for a
@@ -3509,8 +3541,9 @@ also needs the password; raising or removing the cap does not.
 
 **Local storage.** `OASA_STORAGE_CAP` (e.g. `50GiB`) caps everything under
 `OASA_STORAGE`; a station can have its own cap. The size is measured by a
-walk of the data directory every 10 minutes (every minute near a cap), plus
-the sizes of segments indexed since the walk, and is reported per kind:
+walk of the data directory every 10 minutes (every minute near a cap, and
+always before an action runs), plus the sizes of the local segments indexed
+since the walk, and is reported per kind:
 recordings, title logs, clips and exports, day files and indexes, backups,
 programme guide, database and other files. At 100% the action
 (`OASA_STORAGE_CAP_ACTION`, or the station's own) runs:
@@ -3518,6 +3551,9 @@ programme guide, database and other files. At 100% the action
 - `stop` (default): new recordings and clips are refused and the recorders
   over the cap are stopped cleanly; nothing is deleted. Their recording
   intent stays, so they start again once there is room or the cap is raised.
+  A station that only had "Start when the server starts" gets a saved start
+  request then, so it starts again too; stop it by hand if it should stay
+  off.
 - `delete-oldest`: oldest eligible local segment copies are removed after
   offload readback until use is below 99% of the cap. Remote copies and
   indexes remain. It needs `OASA_RETENTION_DELETE=true`. Everything
@@ -3537,8 +3573,16 @@ programme guide, database and other files. At 100% the action
   not enough was freed, it also behaves like `stop`.
 - `offload`: the oldest segments are queued for the offload destination (see
   [Segment offload](#segment-offload)) and their local copies are removed once
-  verified there by checksum. Without a configured offload destination it
-  behaves like `stop`.
+  verified there by checksum. Recording continues while segments are being
+  queued and, up to 105% of the cap, while the uploads that are queued will
+  free enough space. Uploads that are held by a cap of the destination or
+  failed three times do not count. Otherwise, and without a configured
+  offload destination, it behaves like `stop`.
+
+At startup `delete-oldest` and `offload` do not free space before the
+recorders start, because reading copies back can take long: the first check
+does that directly after the start, and stops the recorders if it cannot free
+enough.
 
 `OASA_DISK_MIN_FREE` stays the separate free-space guard.
 
@@ -3561,7 +3605,8 @@ itself counts as class A. Objects outside the prefix are not seen.
 
 Before every upload the queue checks that the whole upload (one PUT, or the
 multipart calls above 128 MiB) and its check fit every cap; each request is
-checked again before it is sent. Work that would pass a cap is held, not
+checked again before it is sent. Uploads that are running or finished since
+the last check are counted. Work that would pass a cap is held, not
 failed: copies and offload uploads wait with "Held: a usage cap is
 reached" (no attempt is counted) and are checked again every 5 minutes, so
 raising a cap lets them continue, and the reset next month does too. The

@@ -86,6 +86,11 @@ type offloadMemory struct {
 		lastFail string
 	}
 	skip map[int64]bool
+	// lastRemoval is the last segment removeLocalCopies tried when it reached
+	// its limit.
+	lastRemoval int64
+	// lastReclaim is when reclaimLocalCopies last looked at every segment.
+	lastReclaim time.Time
 }
 
 func (s *Server) offloadMem() *offloadMemory {
@@ -160,6 +165,17 @@ func (s *Server) offloadStore(name string) destination.Store {
 		return s.Destinations[name]
 	}
 	return nil
+}
+
+// offloadNames is the SQL list of destinations that have an offload store.
+func (s *Server) offloadNames() []any {
+	names := []any{"-", "-"}
+	for i, name := range destinationNames {
+		if s.offloadStore(name) != nil {
+			names[i] = name
+		}
+	}
+	return names
 }
 
 // offloadKey is the object name of an offloaded segment. It carries what a
@@ -309,7 +325,7 @@ func (s *Server) OffloadPass(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("upload: %w", err))
 		}
 		if c.DeleteLocal {
-			if err := s.removeLocalCopies(ctx); err != nil {
+			if err := s.removeLocalCopies(ctx, 1000); err != nil {
 				failures = append(failures, fmt.Errorf("local removal: %w", err))
 			}
 		}
@@ -325,6 +341,9 @@ func (s *Server) OffloadPass(ctx context.Context) error {
 				failures = append(failures, fmt.Errorf("re-index: %w", err))
 			}
 		}
+	}
+	if err := s.reclaimLocalCopies(ctx, 1000); err != nil {
+		failures = append(failures, fmt.Errorf("returned copies: %w", err))
 	}
 	if err := s.evictHydrated(ctx); err != nil {
 		failures = append(failures, fmt.Errorf("cache: %w", err))
@@ -401,24 +420,13 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 		if m.skip[cand.id] || !cand.okStart || !cand.okE || !cand.end.After(cand.start) {
 			continue
 		}
-		insert := func(key, sha string, size int64, status, message string) error {
-			result, err := s.DB.ExecContext(ctx, `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,error,created_at)
-				VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, cand.id, c.Destination, key, size, sha, status, message, stamp(now))
-			if err != nil {
-				return err
-			}
-			if n, _ := result.RowsAffected(); n == 0 {
-				// Another segment has the same object name; keep it local.
-				m.skip[cand.id] = true
-				log.Printf("offload: segment %d has the same object name as another segment; it stays local", cand.id)
-			}
-			return nil
-		}
+		// A segment that was moved or deleted, or whose station is being
+		// changed, since the list was read is looked at again in a later pass.
 		fail := func() error {
-			if moved, err := s.segmentMoved(ctx, cand.id, cand.stored); err != nil || moved {
-				return err
-			}
-			return insert(fmt.Sprintf("failed/%d", cand.id), "", 0, "failed", msgLocalChanged)
+			_, err := s.DB.ExecContext(ctx, `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,error,created_at)
+				SELECT g.id,?,?,0,'','failed',?,? FROM segments g WHERE g.id=? AND g.filepath=? AND `+stationActive("g.station_id")+`
+				ON CONFLICT DO NOTHING`, c.Destination, fmt.Sprintf("failed/%d", cand.id), msgLocalChanged, stamp(now), cand.id, cand.stored)
+			return err
 		}
 		path, err := archive.SafePath(s.Recordings, cand.stored)
 		if err != nil {
@@ -450,8 +458,15 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 			m.skip[cand.id] = true
 			continue
 		}
-		if err := insert(key, sha, size, "pending", ""); err != nil {
+		result, err := s.DB.ExecContext(ctx, `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,error,created_at)
+			VALUES(?,?,?,?,?,'pending','',?) ON CONFLICT DO NOTHING`, cand.id, c.Destination, key, size, sha, stamp(now))
+		if err != nil {
 			return err
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			// Another segment has the same object name; keep it local.
+			m.skip[cand.id] = true
+			log.Printf("offload: segment %d has the same object name as another segment; it stays local", cand.id)
 		}
 		queued++
 	}
@@ -477,14 +492,21 @@ func backoff(attempts int) time.Duration {
 }
 
 // uploadPending uploads and verifies due rows; network errors retry with
-// back-off forever, local changes fail the row.
+// back-off forever, local changes fail the row. Rows of a destination that
+// is not configured keep waiting for it and say so.
 func (s *Server) uploadPending(ctx context.Context, batch int) error {
+	configured := s.offloadNames()
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET error='The destination '||destination||' is not configured'
+		WHERE status='pending' AND destination NOT IN (?,?)
+		AND error!='The destination '||destination||' is not configured'`, configured...); err != nil {
+		return err
+	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT o.segment_id,o.destination,o.object_key,o.sha256,o.size_bytes,o.attempts,g.filepath,
 		COALESCE(f.size_bytes,-1),COALESCE(f.mtime_ns,0),v.segment_id IS NOT NULL
 		FROM go_segment_offloads o JOIN segments g ON g.id=o.segment_id
 		LEFT JOIN go_finalized_segments f ON f.segment_id=g.id LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
-		WHERE o.status='pending' AND (o.next_attempt_at='' OR o.next_attempt_at<=?) AND `+stationActive("g.station_id")+`
-		ORDER BY o.next_attempt_at,o.segment_id LIMIT ?`, stamp(s.clock()), batch)
+		WHERE o.status='pending' AND o.destination IN (?,?) AND (o.next_attempt_at='' OR o.next_attempt_at<=?) AND `+stationActive("g.station_id")+`
+		ORDER BY o.next_attempt_at,o.segment_id LIMIT ?`, append(configured, stamp(s.clock()), batch)...)
 	if err != nil {
 		return err
 	}
@@ -512,28 +534,17 @@ func (s *Server) uploadPending(ctx context.Context, batch int) error {
 	return errors.Join(failures...)
 }
 
-// segmentMoved reports whether a segment's file was moved after its path was
-// read: the path changed, or its station is in maintenance (an identifier
-// rename moves the folder first and rewrites the paths afterwards). A file
-// that is missing then is not lost, and the next pass uses the new path.
-func (s *Server) segmentMoved(ctx context.Context, id int64, stored string) (bool, error) {
-	var same int
-	err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM segments g WHERE g.id=? AND g.filepath=? AND `+stationActive("g.station_id"),
-		id, stored).Scan(&same)
-	return same == 0, err
-}
-
 func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 	store := s.offloadStore(r.dest)
 	if store == nil {
 		return nil
 	}
+	// A segment that was moved or deleted, or whose station is being changed,
+	// since the row was read stays pending for a later pass.
 	fail := func(message string) error {
-		if moved, err := s.segmentMoved(ctx, r.id, r.stored); err != nil || moved {
-			return err
-		}
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET status='failed',error=? WHERE segment_id=? AND status='pending'`,
-			message, r.id)
+		_, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET status='failed',error=? WHERE segment_id=? AND status='pending'
+			AND EXISTS (SELECT 1 FROM segments g WHERE g.id=segment_id AND g.filepath=? AND `+stationActive("g.station_id")+`)`,
+			message, r.id, r.stored)
 		return err
 	}
 	path, err := archive.SafePath(s.Recordings, r.stored)
@@ -560,7 +571,8 @@ func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 	if held != "" {
 		return s.holdOffload(ctx, r)
 	}
-	defer release()
+	uploaded := false
+	defer func() { release(uploaded) }()
 	receipt, err := store.Put(ctx, r.key, path, want, noParts)
 	grade := ""
 	if err == nil {
@@ -589,57 +601,77 @@ func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 		s.offloadMem().state.Unlock()
 		return errors.Join(err, dbErr)
 	}
+	uploaded = true
 	_, err = s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET status='verified',verify_grade=?,uploaded_at=?,error='',next_attempt_at=''
 		WHERE segment_id=?`, grade, stamp(now), r.id)
 	return err
 }
 
 // removeLocalCopies removes verified local copies older than LocalKeep that
-// nothing protects and nobody uses.
-func (s *Server) removeLocalCopies(ctx context.Context) error {
+// nothing protects and nobody uses. One pass tries at most limit removals,
+// because each reads the remote copy back; the next pass goes on after the
+// last one tried.
+func (s *Server) removeLocalCopies(ctx context.Context, limit int) error {
 	c := s.Offload
 	now := s.clock()
+	m := s.offloadMem()
 	rows, err := s.DB.QueryContext(ctx, `SELECT o.segment_id,g.station_id,g.start_time,COALESCE(g.end_time,'')
 		FROM go_segment_offloads o JOIN segments g ON g.id=o.segment_id
 		WHERE o.status='verified' AND o.local_state='present' AND o.verify_grade IN ('checksum','download')
-		ORDER BY o.segment_id LIMIT 1000`)
+		AND o.destination IN (?,?)
+		ORDER BY o.segment_id<=?,o.segment_id`, append(s.offloadNames(), m.lastRemoval)...)
 	if err != nil {
 		return err
 	}
-	byStation := map[int64][]retentionCandidate{}
+	m.lastRemoval = 0
+	type localCopy struct {
+		station int64
+		cand    retentionCandidate
+	}
+	var list []localCopy
 	for rows.Next() {
-		var cand retentionCandidate
-		var station int64
+		var item localCopy
 		var startText, endText string
-		if err := rows.Scan(&cand.id, &station, &startText, &endText); err != nil {
+		if err := rows.Scan(&item.cand.id, &item.station, &startText, &endText); err != nil {
 			rows.Close()
 			return err
 		}
 		var okS, okE bool
-		cand.start, okS = parseStoredTime(startText)
-		cand.end, okE = parseStoredTime(endText)
-		if !okS || !okE || !cand.end.Before(now.Add(-c.LocalKeep)) {
+		item.cand.start, okS = parseStoredTime(startText)
+		item.cand.end, okE = parseStoredTime(endText)
+		if !okS || !okE || !item.cand.end.Before(now.Add(-c.LocalKeep)) {
 			continue
 		}
-		byStation[station] = append(byStation[station], cand)
+		list = append(list, item)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	var failures []error
-	for station, list := range byStation {
-		protections, err := loadProtections(ctx, s.DB, station, now)
-		if err != nil {
-			failures = append(failures, err)
+	stations := map[int64]*retentionProtections{} // nil: unknown, everything is kept
+	tried := 0
+	for _, item := range list {
+		if ctx.Err() != nil {
+			return errors.Join(append(failures, ctx.Err())...)
+		}
+		protections, ok := stations[item.station]
+		if !ok {
+			if p, err := loadProtections(ctx, s.DB, item.station, now); err != nil {
+				failures = append(failures, err)
+			} else {
+				protections = &p
+			}
+			stations[item.station] = protections
+		}
+		if protections == nil || protections.protects(item.cand) {
 			continue
 		}
-		for _, cand := range list {
-			if protections.protects(cand) {
-				continue
-			}
-			if err := s.removeLocal(ctx, cand.id); err != nil {
-				failures = append(failures, fmt.Errorf("segment %d: %w", cand.id, err))
-			}
+		if err := s.removeLocal(ctx, item.cand.id); err != nil {
+			failures = append(failures, fmt.Errorf("segment %d: %w", item.cand.id, err))
+		}
+		if tried++; tried >= limit {
+			m.lastRemoval = item.cand.id
+			break
 		}
 	}
 	return errors.Join(failures...)
@@ -860,10 +892,15 @@ func (s *Server) completeRemoval(ctx context.Context, id int64, previous string,
 	}
 	if errors.Is(pathErr, fs.ErrNotExist) {
 		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-		if err != nil || !withinRoot(s.Recordings, filepath.Join(parent, filepath.Base(path))) {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			// The folder is gone too, as after a restore into an empty
+			// directory: there is no local copy, so only the remote one counts.
+		case err != nil || !withinRoot(s.Recordings, filepath.Join(parent, filepath.Base(path))):
 			return fmt.Errorf("segment %d: local parent directory is unavailable", id)
+		default:
+			path = filepath.Join(parent, filepath.Base(path))
 		}
-		path = filepath.Join(parent, filepath.Base(path))
 	}
 	store := s.offloadStore(dest)
 	if store == nil {
@@ -1131,6 +1168,80 @@ func (s *Server) recoverInterruptedRemoval(ctx context.Context, id int64) error 
 	return s.completeRemoval(ctx, id, previous, nil, true, nil)
 }
 
+// hydrationLimit is OASA_OFFLOAD_CACHE. It also applies while offload is off,
+// because remote-only segments are downloaded as long as their destination
+// is configured.
+func (s *Server) hydrationLimit() int64 {
+	if s.Offload != nil && s.Offload.CacheBytes > 0 {
+		return s.Offload.CacheBytes
+	}
+	if s.OffloadCache > 0 {
+		return s.OffloadCache
+	}
+	return 1 << 30
+}
+
+// reclaimLocalCopies marks files of remote-only segments that are on the
+// disk after all as downloaded copies, so that evictHydrated checks and
+// removes them. They reappear when the recordings volume was detached while
+// their segments became due for removal. It looks at the start of the worker
+// and once a day. One pass takes back at most limit copies, because each
+// eviction reads the remote copy back; the next pass goes on.
+func (s *Server) reclaimLocalCopies(ctx context.Context, limit int) error {
+	m := s.offloadMem()
+	now := s.clock()
+	if !m.lastReclaim.IsZero() && now.Sub(m.lastReclaim) < 24*time.Hour {
+		return nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT o.segment_id,g.filepath,o.size_bytes,o.sha256 FROM go_segment_offloads o
+		JOIN segments g ON g.id=o.segment_id WHERE o.local_state='removed' AND o.status='verified' AND o.destination IN (?,?)`, s.offloadNames()...)
+	if err != nil {
+		return err
+	}
+	type removedCopy struct {
+		id, size    int64
+		stored, sha string
+	}
+	var list []removedCopy
+	for rows.Next() {
+		var c removedCopy
+		if err := rows.Scan(&c.id, &c.stored, &c.size, &c.sha); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, c)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	found := 0
+	for _, c := range list {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if info, err := os.Lstat(c.stored); err != nil || !info.Mode().IsRegular() || info.Size() != c.size {
+			continue
+		}
+		path, err := archive.SafePath(s.Recordings, c.stored)
+		if err != nil {
+			continue
+		}
+		// A file with other content is not a copy; it stays as it is.
+		if _, sha, _, err := fileDigests(ctx, path); err != nil || sha != c.sha {
+			continue
+		}
+		if _, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET local_state='hydrated',local_changed_at=?
+			WHERE segment_id=? AND local_state='removed'`, stamp(now), c.id); err != nil {
+			return err
+		}
+		if found++; found >= limit {
+			return nil
+		}
+	}
+	m.lastReclaim = now
+	return nil
+}
+
 // evictHydrated removes downloaded copies older than an hour, then the
 // oldest ones while the cache exceeds its limit.
 func (s *Server) evictHydrated(ctx context.Context) error {
@@ -1160,10 +1271,7 @@ func (s *Server) evictHydrated(ctx context.Context) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	limit := int64(1 << 30)
-	if s.Offload != nil && s.Offload.CacheBytes > 0 {
-		limit = s.Offload.CacheBytes
-	}
+	limit := s.hydrationLimit()
 	now := s.clock()
 	var failures []error
 	for _, c := range list {
@@ -1194,7 +1302,7 @@ func (s *Server) evictHydrated(ctx context.Context) error {
 // Legacy automatic deletions are held for inspection, not retried.
 func (s *Server) deleteRemoteTombstones(ctx context.Context) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,destination,object_key,attempts,updated_at FROM go_offload_remote_deletions
-		WHERE state='pending' AND reason NOT IN ('retention','cap','daily') ORDER BY id LIMIT 50`)
+		WHERE state='pending' AND destination IN (?,?) AND reason NOT IN ('retention','cap','daily') ORDER BY id LIMIT 50`, s.offloadNames()...)
 	if err != nil {
 		return err
 	}
@@ -1270,6 +1378,10 @@ func (s *Server) materialize(ctx context.Context, segs []archive.Segment) (func(
 		}
 	}
 	release := s.pin(ids)
+	if err := s.checkHydrationSpace(ctx, ids); err != nil {
+		release()
+		return nil, err
+	}
 	for _, id := range ids {
 		if err := s.hydrate(ctx, id); err != nil {
 			release()
@@ -1277,6 +1389,40 @@ func (s *Server) materialize(ctx context.Context, segs []archive.Segment) (func(
 		}
 	}
 	return release, nil
+}
+
+// checkHydrationSpace refuses to download the missing segments of ids when
+// they do not fit on the volume. More than OASA_OFFLOAD_CACHE must also leave
+// the minimum of free space to the recorders.
+func (s *Server) checkHydrationSpace(ctx context.Context, ids []int64) error {
+	var missing int64
+	for _, id := range ids {
+		h, ok, err := s.hydrateState(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !ok || h.status != "verified" {
+			continue
+		}
+		if _, err := os.Stat(h.stored); err != nil {
+			missing += h.size
+		}
+	}
+	if missing <= 0 {
+		return nil
+	}
+	free, total, err := s.diskFree(s.Recordings)
+	if err != nil || total == 0 {
+		return nil
+	}
+	need := uint64(missing)
+	if missing > s.hydrationLimit() {
+		need += s.MinFree.threshold(total)
+	}
+	if free < need {
+		return fmt.Errorf("%w: %w (%d bytes to download, %d bytes free)", errHydrate, errHydrateSpace, missing, free)
+	}
+	return nil
 }
 
 // materializeSpans is materialize for the segments of spans.
@@ -1342,7 +1488,12 @@ func (s *Server) hydrateState(ctx context.Context, id int64) (hydrateRow, bool, 
 	return h, err == nil, err
 }
 
-var errHydrate = errors.New("the segment could not be downloaded from the offload destination")
+var (
+	errHydrate      = errors.New("the segment could not be downloaded from the offload destination")
+	errHydrateSpace = errors.New("not enough free disk space")
+)
+
+const msgHydrateSpace = "Not enough free disk space for the remote audio"
 
 func (s *Server) hydrate(ctx context.Context, id int64) error {
 	m := s.offloadMem()
@@ -1389,12 +1540,12 @@ func (s *Server) hydrate(ctx context.Context, id int64) error {
 			switch h.state {
 			case "present", "hydrated":
 				if _, statErr := os.Stat(h.stored); statErr != nil && h.status == "verified" {
-					err = s.download(ctx, id, h)
+					err = s.download(ctx, id)
 				}
 			case "removing":
 				retry = true
 			default:
-				err = s.download(ctx, id, h)
+				err = s.download(ctx, id)
 			}
 		}
 		m.hydrateMu.Lock()
@@ -1409,7 +1560,30 @@ func (s *Server) hydrate(ctx context.Context, id int64) error {
 	return errHydrate
 }
 
-func (s *Server) download(ctx context.Context, id int64, h hydrateRow) error {
+// hydratingStation reports whether a segment of the station is being
+// downloaded or waits for a download slot.
+func (s *Server) hydratingStation(ctx context.Context, station int64) (bool, error) {
+	m := s.offloadMem()
+	m.hydrateMu.Lock()
+	ids := make([]int64, 0, len(m.hydrating))
+	for id := range m.hydrating {
+		ids = append(ids, id)
+	}
+	m.hydrateMu.Unlock()
+	for _, id := range ids {
+		var owner int64
+		err := s.DB.QueryRowContext(ctx, `SELECT station_id FROM segments WHERE id=?`, id).Scan(&owner)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		if err == nil && owner == station {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Server) download(ctx context.Context, id int64) error {
 	m := s.offloadMem()
 	select {
 	case m.slots <- struct{}{}:
@@ -1417,15 +1591,25 @@ func (s *Server) download(ctx context.Context, id int64, h hydrateRow) error {
 		return ctx.Err()
 	}
 	defer func() { <-m.slots }()
+	// The segment may have been deleted or moved while this waited; its old
+	// folder must not come back.
+	h, ok, err := s.hydrateState(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: the segment was deleted", errHydrate)
+	}
 	store := s.offloadStore(h.dest)
 	if store == nil {
 		return fmt.Errorf("%w: the destination %s is not configured", errHydrate, h.dest)
 	}
 	path := filepath.Clean(h.stored)
-	if !filepath.IsAbs(path) || !withinRoot(s.Recordings, path) {
+	recordings, ok := rootOf(s.Recordings, path)
+	if !filepath.IsAbs(path) || !ok {
 		return fmt.Errorf("%w: the segment path is outside the recordings directory", errHydrate)
 	}
-	root, parent, dirFile, dir, base, err := hydrationDirectory(s.Recordings, path)
+	root, parent, dirFile, dir, base, err := hydrationDirectory(recordings, path)
 	if err != nil {
 		return fmt.Errorf("%w: opening the local destination: %v", errHydrate, err)
 	}
@@ -1575,9 +1759,39 @@ func (s *Server) offloadLocation(ctx context.Context, stationID int64) (map[int6
 	return result, rows.Err()
 }
 
+// Results for one object that a repeated re-index would only meet again.
+var (
+	errReindexDeletion = errors.New("offload reindex: remote object has a pending or failed deletion")
+	errReindexDamaged  = errors.New("offload reindex: remote object differs from its name or listed size")
+)
+
+// skippedObjects counts the unusable objects in err. ok is false when err
+// holds anything else, such as a network failure.
+func skippedObjects(err error) (n int, ok bool) {
+	if err == errReindexDeletion || err == errReindexDamaged {
+		return 1, true
+	}
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			m, ok := skippedObjects(inner)
+			if !ok {
+				return 0, false
+			}
+			n += m
+		}
+		return n, true
+	case interface{ Unwrap() error }:
+		return skippedObjects(e.Unwrap())
+	}
+	return 0, false
+}
+
 // ReindexOffloaded lists the destination day by day from fromDay to today
 // and adds index rows for offloaded segments this database does not know
-// (for example those uploaded after the restored backup was made).
+// (for example those uploaded after the restored backup was made). A known
+// segment whose upload the database missed is linked to its copy when its
+// local file is gone.
 func (s *Server) ReindexOffloaded(ctx context.Context, fromDay time.Time) (int, error) {
 	c := s.Offload
 	if c == nil || c.Store == nil {
@@ -1645,18 +1859,26 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 	}
 	var verified []verifiedObject
 	var failures []error
+	added := 0
 	for _, o := range objects {
 		info, ok := parseOffloadKey(o.Key)
 		if !ok || info.Slug != slug || o.Size <= 0 {
 			continue
 		}
-		start := info.Start.Format(time.RFC3339Nano)
-		var known int
-		if err := s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_segment_offloads WHERE destination=? AND object_key=?)+
-			(SELECT count(*) FROM segments WHERE station_id=? AND start_time=?)`, s.Offload.Destination, o.Key, stationID, start).Scan(&known); err != nil {
+		known, err := s.reindexKnown(ctx, s.DB, o.Key, stationID, info.Start.Format(time.RFC3339Nano))
+		if err != nil {
 			return 0, err
 		}
 		if known > 0 {
+			recovered, err := s.recoverKnown(ctx, stationID, o, info)
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			if err != nil {
+				failures = append(failures, err)
+			} else if recovered {
+				added++
+			}
 			continue
 		}
 		active, completed, err := offloadDeletionSnapshot(ctx, s.DB, o.Key)
@@ -1664,26 +1886,20 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 			return 0, err
 		}
 		if active != 0 {
-			failures = append(failures, errors.New("offload reindex: remote object has a pending or failed deletion"))
+			failures = append(failures, fmt.Errorf("%s: %w", o.Key, errReindexDeletion))
 			continue
 		}
-		digest := sha256.New()
-		n, err := s.Offload.Store.Get(ctx, o.Key, digest)
-		if err != nil {
+		if err := s.readBack(ctx, o, info); err != nil {
 			if ctx.Err() != nil {
 				return 0, ctx.Err()
 			}
-			failures = append(failures, fmt.Errorf("offload reindex: readback failed: %s", destination.Message(err)))
-			continue
-		}
-		if n != o.Size || hex.EncodeToString(digest.Sum(nil)) != info.SHA256 {
-			failures = append(failures, errors.New("offload reindex: remote object differs from its name or listed size"))
+			failures = append(failures, err)
 			continue
 		}
 		verified = append(verified, verifiedObject{o, info, completed})
 	}
 	if len(verified) == 0 {
-		return 0, errors.Join(failures...)
+		return added, errors.Join(failures...)
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -1691,7 +1907,6 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 	}
 	defer tx.Rollback()
 	now := s.clock()
-	added := 0
 	for _, v := range verified {
 		o, info := v.object, v.info
 		active, completed, err := offloadDeletionSnapshot(ctx, tx, o.Key)
@@ -1703,9 +1918,8 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 			continue
 		}
 		start := info.Start.Format(time.RFC3339Nano)
-		var known int
-		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_segment_offloads WHERE destination=? AND object_key=?)+
-			(SELECT count(*) FROM segments WHERE station_id=? AND start_time=?)`, s.Offload.Destination, o.Key, stationID, start).Scan(&known); err != nil {
+		known, err := s.reindexKnown(ctx, tx, o.Key, stationID, start)
+		if err != nil {
 			return 0, err
 		}
 		if known > 0 {
@@ -1747,13 +1961,120 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 	return added, errors.Join(failures...)
 }
 
-// runReindex performs a requested re-index and records its outcome.
+// reindexKnown counts what keeps an object out of the re-index: its offload
+// row, a segment with the same start, or its deletion by an administrator
+// who kept the remote copy.
+func (s *Server) reindexKnown(ctx context.Context, q rowQuerier, key string, stationID int64, start string) (int, error) {
+	var known int
+	err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_segment_offloads WHERE destination=? AND object_key=?)+
+		(SELECT count(*) FROM segments WHERE station_id=? AND start_time=?)+
+		(SELECT count(*) FROM go_offload_remote_deletions WHERE object_key=? AND state='kept' AND reason NOT IN ('retention','cap','daily'))`,
+		s.Offload.Destination, key, stationID, start, key).Scan(&known)
+	return known, err
+}
+
+// readBack downloads o and compares it with its name and listed size.
+func (s *Server) readBack(ctx context.Context, o destination.Object, info offloadKeyInfo) error {
+	digest := sha256.New()
+	n, err := s.Offload.Store.Get(ctx, o.Key, digest)
+	if err != nil {
+		return fmt.Errorf("offload reindex: readback failed: %s", destination.Message(err))
+	}
+	if n != o.Size || hex.EncodeToString(digest.Sum(nil)) != info.SHA256 {
+		return fmt.Errorf("%s: %w", o.Key, errReindexDamaged)
+	}
+	return nil
+}
+
+// recoverKnown makes a known segment remote-only when o is its copy, its
+// local file is gone and the database knows of no verified upload, as after
+// the restore of a backup that was taken before the upload. It reports
+// whether it did.
+func (s *Server) recoverKnown(ctx context.Context, stationID int64, o destination.Object, info offloadKeyInfo) (bool, error) {
+	var id int64
+	var stored, endText string
+	var salvaged bool
+	err := s.DB.QueryRowContext(ctx, `SELECT g.id,g.filepath,COALESCE(g.end_time,''),v.segment_id IS NOT NULL
+		FROM segments g LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id LEFT JOIN go_segment_offloads f ON f.segment_id=g.id
+		WHERE g.station_id=? AND g.start_time=? AND g.status='completed' AND COALESCE(g.size_bytes,0) IN (0,?)
+		AND COALESCE(f.status,'')!='verified' AND COALESCE(f.sha256,'') IN ('',?)
+		AND NOT EXISTS (SELECT 1 FROM go_segment_offloads x WHERE x.destination=? AND x.object_key=? AND x.segment_id!=g.id)
+		ORDER BY g.id LIMIT 1`, stationID, info.Start.Format(time.RFC3339Nano), o.Size, info.SHA256, s.Offload.Destination, o.Key).
+		Scan(&id, &stored, &endText, &salvaged)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	end, ok := parseStoredTime(endText)
+	if !ok || offloadKey(info.Slug, info.Start, end.Sub(info.Start), salvaged, info.SHA256, filepath.Ext(stored)) != o.Key ||
+		!withinRoot(s.Recordings, stored) {
+		return false, nil
+	}
+	if _, err := os.Lstat(stored); !errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	active, completed, err := offloadDeletionSnapshot(ctx, s.DB, o.Key)
+	if err != nil {
+		return false, err
+	}
+	if active != 0 {
+		return false, fmt.Errorf("%s: %w", o.Key, errReindexDeletion)
+	}
+	if err := s.readBack(ctx, o, info); err != nil {
+		return false, err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	active, current, err := offloadDeletionSnapshot(ctx, tx, o.Key)
+	if err != nil {
+		return false, err
+	}
+	if active != 0 || current != completed {
+		return false, errors.New("offload reindex: remote object changed deletion state during readback")
+	}
+	now := stamp(s.clock())
+	result, err := tx.ExecContext(ctx, `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,
+		local_state,verify_grade,created_at,uploaded_at,local_changed_at)
+		SELECT id,?,?,?,?,'verified','removed','download',?,?,? FROM segments WHERE id=?
+		ON CONFLICT(segment_id) DO UPDATE SET destination=excluded.destination,object_key=excluded.object_key,
+		size_bytes=excluded.size_bytes,sha256=excluded.sha256,status='verified',local_state='removed',verify_grade='download',
+		error='',next_attempt_at='',uploaded_at=excluded.uploaded_at,local_changed_at=excluded.local_changed_at
+		WHERE status!='verified'`, s.Offload.Destination, o.Key, o.Size, info.SHA256, now, now, now, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, tx.Commit()
+}
+
+// runReindex performs a requested re-index and records its outcome. Objects
+// that cannot be used are counted and do not keep it pending; after any
+// other failure it is tried again with back-off.
 func (s *Server) runReindex(ctx context.Context) error {
 	now := s.clock()
-	from := now.AddDate(0, 0, -2)
-	if value, err := getMeta(ctx, s.DB, "reindex_from_day"); err != nil {
+	if next, err := getMeta(ctx, s.DB, "reindex_next_at"); err != nil {
 		return err
-	} else if day, err := time.Parse(dayLayout, value); err == nil {
+	} else if t, ok := parseStamp(next); ok && now.Before(t) {
+		return nil
+	}
+	from := now.AddDate(0, 0, -2)
+	request, err := getMeta(ctx, s.DB, "reindex_request")
+	if err != nil {
+		return err
+	}
+	requested, err := getMeta(ctx, s.DB, "reindex_from_day")
+	if err != nil {
+		return err
+	}
+	if day, err := time.Parse(dayLayout, requested); err == nil {
 		from = day
 	} else {
 		var last string
@@ -1770,18 +2091,69 @@ func (s *Server) runReindex(ctx context.Context) error {
 		}
 	}
 	n, err := s.ReindexOffloaded(ctx, from)
+	skipped := 0
+	if err != nil {
+		var ok bool
+		if skipped, ok = skippedObjects(err); !ok {
+			if ctx.Err() != nil {
+				return err
+			}
+			return errors.Join(err, s.delayReindex(ctx, request, from))
+		}
+		log.Printf("offload: re-index: %d objects skipped: %v", skipped, err)
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	for key, value := range map[string]string{"reindex_pending": "0", "reindex_from_day": "", "reindexed_segments": strconv.Itoa(n)} {
-		if err := setMeta(ctx, s.DB, key, value, now); err != nil {
+	defer tx.Rollback()
+	results := map[string]string{"reindexed_segments": strconv.Itoa(n), "reindex_skipped": strconv.Itoa(skipped)}
+	if current, err := getMeta(ctx, tx, "reindex_request"); err != nil {
+		return err
+	} else if current == request {
+		// Otherwise another re-index was requested meanwhile; it runs next.
+		results["reindex_pending"], results["reindex_from_day"] = "0", ""
+		results["reindex_attempts"], results["reindex_next_at"] = "0", ""
+	}
+	for key, value := range results {
+		if err := setMeta(ctx, tx, key, value, now); err != nil {
 			return err
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	if n > 0 {
 		log.Printf("offload: %d segments re-indexed from the destination", n)
 	}
 	return nil
+}
+
+// delayReindex postpones the failed re-index of request. It keeps the first
+// day, which would otherwise move with the uploads and re-indexed segments
+// of the meantime. When another re-index was requested meanwhile, it changes
+// nothing, so that one runs next.
+func (s *Server) delayReindex(ctx context.Context, request string, from time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if current, err := getMeta(ctx, tx, "reindex_request"); err != nil || current != request {
+		return err
+	}
+	value, err := getMeta(ctx, tx, "reindex_attempts")
+	if err != nil {
+		return err
+	}
+	attempts, _ := strconv.Atoi(value)
+	now := s.clock()
+	if err := errors.Join(setMeta(ctx, tx, "reindex_from_day", from.UTC().Format(dayLayout), now),
+		setMeta(ctx, tx, "reindex_attempts", strconv.Itoa(attempts+1), now),
+		setMeta(ctx, tx, "reindex_next_at", stamp(now.Add(backoff(attempts))), now)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // offloadStatusView is the cached offload state for health and the API.
@@ -1943,11 +2315,18 @@ func (s *Server) requestReindex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tx, err := s.DB.BeginTx(r.Context(), nil)
+	// The token tells a running re-index that this one was requested meanwhile.
+	token, err := randomID(8)
+	var tx *sql.Tx
+	if err == nil {
+		tx, err = s.DB.BeginTx(r.Context(), nil)
+	}
 	if err == nil {
 		defer tx.Rollback()
 		now := s.clock()
-		err = errors.Join(setMeta(r.Context(), tx, "reindex_pending", "1", now), setMeta(r.Context(), tx, "reindex_from_day", request.FromDay, now))
+		err = errors.Join(setMeta(r.Context(), tx, "reindex_pending", "1", now), setMeta(r.Context(), tx, "reindex_from_day", request.FromDay, now),
+			setMeta(r.Context(), tx, "reindex_attempts", "0", now), setMeta(r.Context(), tx, "reindex_next_at", "", now),
+			setMeta(r.Context(), tx, "reindex_request", token, now))
 		if err == nil {
 			err = tx.Commit()
 		}

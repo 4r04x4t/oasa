@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"log"
@@ -459,8 +458,9 @@ func (s *Server) usageWarnings(admin bool) []capMeter {
 }
 
 // usageReport answers /usage in Telegram: the totals for everyone, the
-// stations and destinations for admins.
-func (h *TelegramCommands) usageReport(ctx context.Context, tx *sql.Tx, admin bool) (string, error) {
+// stations and destinations for admins. It reads through the database pool,
+// so the dispatcher runs it through Prepare, outside its write transaction.
+func (h *TelegramCommands) usageReport(ctx context.Context, admin bool) (string, error) {
 	lang := h.Language
 	s := h.App
 	if s == nil || s.Usage == nil {
