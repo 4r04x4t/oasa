@@ -242,6 +242,20 @@ func (s *Server) lastEligibleDay(now time.Time) time.Time {
 	return time.Date(cutoff.Year(), cutoff.Month(), cutoff.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
 }
 
+// nextUnscheduledDay is the earliest day from first on that has no entry
+// yet: the day after the latest one, or a day left out because the rule's
+// first day was moved back later.
+func nextUnscheduledDay(ctx context.Context, q rowQuerier, station int64, first time.Time) (time.Time, error) {
+	var day string
+	if err := q.QueryRowContext(ctx, `SELECT min(n.day) FROM (SELECT ?2 AS day UNION ALL
+		SELECT date(day,'+1 day') FROM go_daily_archive_days WHERE station_id=?1 AND day>=?2) n
+		WHERE NOT EXISTS (SELECT 1 FROM go_daily_archive_days d WHERE d.station_id=?1 AND d.day=n.day)`,
+		station, first.Format(dayLayout)).Scan(&day); err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(dayLayout, day)
+}
+
 func (s *Server) scheduleDays(ctx context.Context) error {
 	rules, err := s.dailyRules(ctx, s.DB)
 	if err != nil {
@@ -257,16 +271,14 @@ func (s *Server) scheduleDays(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		var latest sql.NullString
-		if err := s.DB.QueryRowContext(ctx, `SELECT max(day) FROM go_daily_archive_days WHERE station_id=?`, rule.StationID).Scan(&latest); err != nil {
-			return err
-		}
-		if latest.Valid {
-			if day, err := time.Parse(dayLayout, latest.String); err == nil && !day.Before(first) {
-				first = day.AddDate(0, 0, 1)
+		for n := 0; n < maxScheduledDays; n++ {
+			day, err := nextUnscheduledDay(ctx, s.DB, rule.StationID, first)
+			if err != nil {
+				return err
 			}
-		}
-		for day, n := first, 0; !day.After(last) && n < maxScheduledDays; day, n = day.AddDate(0, 0, 1), n+1 {
+			if day.After(last) {
+				break
+			}
 			stamp := now.Format(time.RFC3339Nano)
 			if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at)
 				VALUES(?,?,'pending',?,?) ON CONFLICT(station_id,day) DO NOTHING`, rule.StationID, day.Format(dayLayout), stamp, stamp); err != nil {
@@ -1242,17 +1254,20 @@ func dailyProtectFrom(ctx context.Context, q rowQuerier, station int64) (time.Ti
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	var open, latest sql.NullString
-	if err := q.QueryRowContext(ctx, `SELECT min(CASE WHEN status IN ('pending','rendering','failed','hourly') THEN day END),max(day)
-		FROM go_daily_archive_days WHERE station_id=?`, station).Scan(&open, &latest); err != nil {
-		return time.Time{}, false, err
-	}
-	from, err := time.Parse(dayLayout, first)
+	start, err := time.Parse(dayLayout, first)
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	switch {
-	case open.Valid:
+	from, err := nextUnscheduledDay(ctx, q, station, start)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	var open sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT min(CASE WHEN status IN ('pending','rendering','failed','hourly') THEN day END)
+		FROM go_daily_archive_days WHERE station_id=?`, station).Scan(&open); err != nil {
+		return time.Time{}, false, err
+	}
+	if open.Valid && open.String < from.Format(dayLayout) {
 		from, err = time.Parse(dayLayout, open.String)
 		var status string
 		if err == nil && q.QueryRowContext(ctx, `SELECT status FROM go_daily_archive_days WHERE station_id=? AND day=?`, station, open.String).
@@ -1279,12 +1294,6 @@ func dailyProtectFrom(ctx context.Context, q rowQuerier, station int64) (time.Ti
 				hour++
 			}
 			from = from.Add(time.Duration(hour) * time.Hour)
-		}
-	case latest.Valid:
-		var day time.Time
-		day, err = time.Parse(dayLayout, latest.String)
-		if day.AddDate(0, 0, 1).After(from) {
-			from = day.AddDate(0, 0, 1)
 		}
 	}
 	return from, true, err

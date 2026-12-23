@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -566,5 +568,132 @@ func TestArchivedDaysListIncludesOldFailedDay(t *testing.T) {
 	}
 	if len(days) != 102 || fmt.Sprint(open) != "["+failed+" "+hourly+"]" {
 		t.Errorf("%d days listed, open days %v", len(days), open)
+	}
+}
+
+// Moving a rule's first day back schedules the older days too.
+func TestEarlierFirstDaySchedulesOlderDays(t *testing.T) {
+	s, _ := dailyFixture(t)
+	ctx := context.Background()
+	s.Now = func() time.Time { return time.Date(2026, 3, 6, 3, 0, 0, 0, time.UTC) }
+	for _, first := range []string{"2026-03-05", "2026-03-01"} {
+		if code, body := adminPost(t, s, "/api/daily-archive/rules",
+			`{"station_id":1,"enabled":true,"upload":false,"format":"original","first_day":"`+first+`"}`); code != http.StatusOK {
+			t.Fatalf("save %s: %d %s", first, code, body)
+		}
+		if err := s.dailyPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var days int
+	var status string
+	_ = s.DB.QueryRow(`SELECT count(*) FROM go_daily_archive_days WHERE station_id=1`).Scan(&days)
+	_ = s.DB.QueryRow(`SELECT status FROM go_daily_archive_days WHERE station_id=1 AND day='2026-03-01'`).Scan(&status)
+	if days != 5 || status != "local" {
+		t.Errorf("first day 2026-03-01: %d of 5 days scheduled, 2026-03-01 (with recordings) is %q, want \"local\"", days, status)
+	}
+}
+
+// The same for a rule with hourly uploads, 31 days per pass, and the
+// recordings of the days still to be scheduled are kept meanwhile.
+func TestEarlierFirstDayOfAnHourlyRuleIsWorkedThrough(t *testing.T) {
+	s, _, day := hourlyFixture(t)
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`DELETE FROM segments; UPDATE go_daily_archive_rules SET first_day='2026-03-01'`); err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return day.Add(3 * time.Hour) }
+	if err := s.scheduleHours(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_days SET status='verified'; UPDATE go_daily_archive_rules SET first_day='2026-01-20'`); err != nil {
+		t.Fatal(err)
+	}
+	for pass, want := range []int{1, 32, 41, 41} {
+		if n := count(t, s, `SELECT count(*) FROM go_daily_archive_days WHERE station_id=1`); n != want {
+			t.Fatalf("after %d passes %d days are scheduled, want %d", pass, n, want)
+		}
+		from, ok, err := dailyProtectFrom(ctx, s.DB, 1)
+		if next := day.AddDate(0, 0, []int{-40, -9, 1, 1}[pass]); err != nil || !ok || !from.Equal(next) {
+			t.Fatalf("after %d passes recordings are kept from %v (%v %v), want %v", pass, from, ok, err, next)
+		}
+		if err := s.scheduleHours(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`UPDATE go_daily_archive_days SET status='verified'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Earlier versions ignored a first day that was moved back. The update does
+// not publish those older days by itself: the first day of an uploading rule
+// becomes the one that was really used, once.
+func TestUpdateDoesNotPublishDaysBeforeTheScheduledOnes(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	open := func() *sql.DB {
+		t.Helper()
+		db, err := OpenDatabase(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	firstDays := func(db *sql.DB) string {
+		t.Helper()
+		var days string
+		if err := db.QueryRow(`SELECT group_concat(first_day) FROM (SELECT first_day FROM go_daily_archive_rules ORDER BY station_id)`).Scan(&days); err != nil {
+			t.Fatal(err)
+		}
+		return days
+	}
+	db := open()
+	for station, rule := range []struct {
+		upload bool
+		first  string
+		days   []string
+	}{
+		{true, "2026-03-01", []string{"2026-03-05", "2026-03-06"}},                             // moved back
+		{true, "2026-03-01", []string{"2026-03-01", "2026-03-02", "2026-03-05", "2026-03-06"}}, // forward and back
+		{true, "2026-03-01", []string{"2026-03-01", "2026-03-02"}},
+		{true, "2026-03-09", []string{"2026-03-05"}},
+		{true, "2026-03-01", nil},
+		{false, "2026-03-01", []string{"2026-03-05"}}, // nothing is published
+	} {
+		id := station + 1
+		if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(?,?,?,'https://r.example/','x')`,
+			id, "R"+strconv.Itoa(id), "r"+strconv.Itoa(id)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+			VALUES(?,1,?,'radio','original',?,'x','x')`, id, rule.upload, rule.first); err != nil {
+			t.Fatal(err)
+		}
+		for _, day := range rule.days {
+			if _, err := db.Exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(?,?,'verified','x','x')`, id, day); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A database of an earlier version has no such mark.
+	if _, err := db.Exec(`DELETE FROM go_offload_meta`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	db = open()
+	const aligned = "2026-03-05,2026-03-05,2026-03-01,2026-03-09,2026-03-01,2026-03-01"
+	if got := firstDays(db); got != aligned {
+		t.Errorf("first days after the update: %s, want %s", got, aligned)
+	}
+	// An earlier day set from now on is kept over later starts.
+	if _, err := db.Exec(`UPDATE go_daily_archive_rules SET first_day='2026-02-01'`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	db = open()
+	defer db.Close()
+	if got := firstDays(db); strings.Count(got, "2026-02-01") != 6 {
+		t.Errorf("first days after another start: %s", got)
 	}
 }

@@ -2362,7 +2362,9 @@ feltöltés állomásonként választható többlet.
   (`OASA_ARCHIVE_DAILY_GRACE`, alapértelmezés `2h`, legfeljebb `48h`), így a
   késő szegmensek és a helyreállítás már lezárultak. Egy menetben legfeljebb
   31 nap kerül ütemezésre a szabály „Első nap (UTC)” értékétől; a lemaradást
-  napról napra dolgozza fel.
+  napról napra dolgozza fel. Az első nap korábbra állításakor a kimaradt
+  régebbi napok is archiválásra kerülnek (feltöltő szabálynál fel is
+  töltődnek); a felvételeik addig megmaradnak.
 - **Fájl:** a nap szegmensei időrendben FLAC-ba (a rögzített hang
   veszteségmentes kódolása) vagy változatlan kodekkel („original”) kerülnek
   egymás után; utóbbinál a napi határokon és az átfedő szegmensek között a

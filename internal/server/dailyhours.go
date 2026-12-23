@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -55,16 +54,14 @@ func (s *Server) scheduleHours(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		var latest sql.NullString
-		if err := s.DB.QueryRowContext(ctx, `SELECT max(day) FROM go_daily_archive_days WHERE station_id=?`, rule.StationID).Scan(&latest); err != nil {
-			return err
-		}
-		if latest.Valid {
-			if day, err := time.Parse(dayLayout, latest.String); err == nil && !day.Before(first) {
-				first = day.AddDate(0, 0, 1)
+		for n := 0; n < maxScheduledDays; n++ {
+			day, err := nextUnscheduledDay(ctx, s.DB, rule.StationID, first)
+			if err != nil {
+				return err
 			}
-		}
-		for day, n := first, 0; !day.Add(time.Hour+s.hourGrace()).After(now) && n < maxScheduledDays; day, n = day.AddDate(0, 0, 1), n+1 {
+			if day.Add(time.Hour + s.hourGrace()).After(now) {
+				break
+			}
 			stamp := now.Format(time.RFC3339Nano)
 			item := rule.ItemPrefix + "-" + day.Format("20060102")
 			if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at)

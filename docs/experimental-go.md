@@ -2233,7 +2233,9 @@ uploading is an extra, per-station choice.
 - **When:** a day is processed once it has ended and a grace period has passed
   (`OASA_ARCHIVE_DAILY_GRACE`, default `2h`, at most `48h`), so late segments
   and recovery are complete. At most 31 days are scheduled per pass, from the
-  rule's "First day (UTC)" on; a backlog is worked through day by day.
+  rule's "First day (UTC)" on; a backlog is worked through day by day. Moving
+  the first day back also archives the older days that were left out (and
+  uploads them, if the rule uploads); their recordings are kept until then.
 - **File:** the day's segments are joined in time order into FLAC (lossless
   encoding of the recorded audio) or the recorded codec unchanged ("original";
   cuts at day boundaries and between overlapping segments are then at frame
