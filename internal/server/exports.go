@@ -500,7 +500,8 @@ func storedExportOptions(format, bitrate, channels string, sampleRate int, sourc
 
 // addExportCopies adds each clip's private copies and whether the clip is
 // still stored here. A verified copy of a clip whose file was lost is shown
-// like that of a moved clip, so it can be restored.
+// like that of a moved clip, so it can be restored. The page restores from the
+// first copy, so one that could not be restored comes last.
 func (s *Server) addExportCopies(ctx context.Context, jobs []map[string]any) error {
 	if len(jobs) == 0 {
 		return nil
@@ -516,7 +517,7 @@ func (s *Server) addExportCopies(ctx context.Context, jobs []map[string]any) err
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT u.id,u.source_id,u.destination,u.status,u.local_state,COALESCE(e.output_path,'')
 		FROM go_destination_uploads u JOIN export_jobs e ON e.id=u.source_id WHERE u.source_kind='export' AND u.status NOT IN ('superseded')
-		AND u.source_id IN (?`+strings.Repeat(",?", len(args)-1)+`) ORDER BY u.created_at`, args...)
+		AND u.source_id IN (?`+strings.Repeat(",?", len(args)-1)+`) ORDER BY u.status='verified' AND u.error!='',u.created_at`, args...)
 	if err != nil {
 		return err
 	}

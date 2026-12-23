@@ -1004,3 +1004,120 @@ func TestMovedClipStaysLocalUntilOtherCopyIsDone(t *testing.T) {
 		t.Errorf("the move is %s %s %q", status, local, message)
 	}
 }
+
+// A restored clip is here for all of its copies, whichever of them it came
+// from: it can be downloaded and shared, and nothing keeps restoring.
+func TestRestoredClipWithTwoCopiesIsStoredHere(t *testing.T) {
+	send := func(t *testing.T, f *destFixture, dest string, move bool) string {
+		t.Helper()
+		body := `{"destination":"` + dest + `"}`
+		if move {
+			body = `{"destination":"` + dest + `","move":true,"password":"` + adminPassword + `"}`
+		}
+		code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", body)
+		if code != http.StatusAccepted {
+			t.Fatalf("send to %s: %d %v", dest, code, out)
+		}
+		return out["id"].(string)
+	}
+	restore := func(t *testing.T, f *destFixture, id string) {
+		t.Helper()
+		if code, out := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/restore", `{}`); code != http.StatusAccepted {
+			t.Fatalf("restore: %d %v", code, out)
+		}
+		*f.now = f.now.Add(10 * time.Minute)
+		f.pass(t)
+	}
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, f *destFixture)
+	}{
+		{"a plain and a moved copy", func(t *testing.T, f *destFixture) {
+			plain := send(t, f, "s3", false)
+			f.pass(t)
+			send(t, f, "ftp", true)
+			f.pass(t)
+			restore(t, f, plain)
+		}},
+		{"two plain copies, one of them missing", func(t *testing.T, f *destFixture) {
+			missing, other := send(t, f, "s3", false), send(t, f, "ftp", false)
+			f.pass(t)
+			f.pass(t)
+			if err := f.s.Destinations["s3"].Delete(context.Background(), f.clipKey); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(f.s.Exports, "go-clip1.mp3")); err != nil {
+				t.Fatal(err)
+			}
+			restore(t, f, missing)
+			if _, _, _, message := copyState(t, f.s.DB, missing); message != "The copy was not found" {
+				t.Fatalf("restore of the missing copy: %q", message)
+			}
+			// The page now offers the other copy.
+			_, out := f.call(t, "admin", http.MethodGet, "/api/exports", "")
+			if offered := out["jobs"].([]any)[0].(map[string]any)["copies"].([]any)[0].(map[string]any); offered["id"] != other ||
+				offered["local_state"] != "removed" {
+				t.Errorf("after the failed restore the page offers %v", offered)
+			}
+			restore(t, f, other)
+			if _, _, _, message := copyState(t, f.s.DB, missing); message != "The copy was not found" {
+				t.Errorf("the missing copy no longer says so: %q", message)
+			}
+		}},
+		{"a copy left as removed by an earlier version", func(t *testing.T, f *destFixture) {
+			first, second := send(t, f, "s3", true), send(t, f, "ftp", true)
+			f.pass(t)
+			f.pass(t)
+			restore(t, f, first)
+			if _, err := f.s.DB.Exec(`UPDATE go_destination_uploads SET local_state='removed',delete_local=1 WHERE id=?`, second); err != nil {
+				t.Fatal(err)
+			}
+			restore(t, f, second)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := destServer(t)
+			c.setup(t, f)
+			// Nothing removes the clip again.
+			f.pass(t)
+			if data, err := os.ReadFile(filepath.Join(f.s.Exports, "go-clip1.mp3")); err != nil || !bytes.Equal(data, f.clip) {
+				t.Fatalf("the clip was not restored: %v", err)
+			}
+			if n := count(t, f.s, `SELECT count(*) FROM go_destination_uploads WHERE local_state!='kept' OR delete_local!=0`); n != 0 {
+				t.Errorf("%d copies still say that the clip is not here", n)
+			}
+			_, out := f.call(t, "admin", http.MethodGet, "/api/exports", "")
+			if job := out["jobs"].([]any)[0].(map[string]any); job["stored_locally"] != true {
+				t.Errorf("the restored clip is listed as %v", job)
+			}
+			if code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/share", `{"ttl_seconds":3600}`); code != http.StatusCreated {
+				t.Errorf("share of the restored clip: %d %v", code, out)
+			}
+		})
+	}
+}
+
+// A different file at the clip's place is never replaced by a restore.
+func TestRestoreKeepsAnotherFileAtTheClipsPlace(t *testing.T) {
+	f := destServer(t)
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3","move":true,"password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("move: %d %v", code, out)
+	}
+	id := out["id"].(string)
+	f.pass(t)
+	path := filepath.Join(f.s.Exports, "go-clip1.mp3")
+	if err := os.WriteFile(path, []byte("another file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/restore", `{}`); code != http.StatusAccepted {
+		t.Fatalf("restore: %d", code)
+	}
+	f.pass(t)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "another file" {
+		t.Fatalf("the other file was replaced: %q %v", data, err)
+	}
+	if _, local, _, message := copyState(t, f.s.DB, id); local != "restoring" || message != "A file already exists at the clip's place" {
+		t.Errorf("the restore is %s %q", local, message)
+	}
+}

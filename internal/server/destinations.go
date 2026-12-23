@@ -1370,13 +1370,21 @@ func (s *Server) restoreLocalCopy(ctx context.Context, c copyRow) error {
 		return s.setCopy(ctx, c.id, "verified", "local_state='removed',error=?", "The copy differs from the original; it was not restored")
 	}
 	if _, err := os.Stat(target); err == nil {
-		return later("A file already exists at the clip's place")
-	}
-	if err := os.Rename(temp, target); err != nil {
+		// The clip itself may be back already, restored from another copy.
+		if _, sum, _, err := uploadFingerprint(ctx, target); err != nil || sum != c.sha {
+			return later("A file already exists at the clip's place")
+		}
+	} else if err := os.Rename(temp, target); err != nil {
 		return later("The clip cannot be written here")
 	}
 	log.Printf("destination copy %s (%s): the clip was restored", c.id, c.dest)
-	return s.setCopy(ctx, c.id, "verified", "local_state='kept',delete_local=0,error=''")
+	// The clip is here again for all of its copies, not only for this one.
+	if _, err := s.DB.ExecContext(context.WithoutCancel(ctx), `UPDATE go_destination_uploads SET local_state='kept',delete_local=0,
+		error=CASE WHEN local_state='restoring' THEN '' ELSE error END,updated_at=? WHERE source_kind='export' AND source_id=?
+		AND local_state IN ('removed','restoring')`, s.clock().Format(time.RFC3339Nano), c.sourceID); err != nil {
+		return fmt.Errorf("save the restored clip %s: %w", c.sourceID, err)
+	}
+	return nil
 }
 
 // dailyCopy is a destination copy of a daily file, as shown in the daily
