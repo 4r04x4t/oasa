@@ -60,3 +60,46 @@ func TestCredentialChangeRevokesOtherSessions(t *testing.T) {
 		t.Fatalf("new credentials=%d", w.Code)
 	}
 }
+
+// A user added with oasa add-user changes the password in the interface. The
+// administrator can still take the login back with the identifier given then,
+// and the audit log shows the change.
+func TestRemoveUserAfterAChangeOfTheLoginDetails(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDatabase(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := Bootstrap(ctx, db, "TEST-IDENTITY-01", "test-passphrase-long"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddViewer(ctx, db, "TEST-LISTENER-01", "listener-passphrase"); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, "", "", false)
+	login := func(password string) *httptest.ResponseRecorder {
+		return rawCall(s, http.MethodPost, "/api/auth/login", `{"identifier":"TEST-LISTENER-01","password":"`+password+`"}`, "")
+	}
+	token := login("listener-passphrase").Result().Cookies()[0].Value
+	change := `{"current_password":"listener-passphrase","new_identifier":"LISTENER-CHOSEN1","new_password":"another-passphrase"}`
+	if w := rawCall(s, http.MethodPost, "/api/auth/credentials", change, token); w.Code != http.StatusForbidden {
+		t.Errorf("another identifier: %d %s", w.Code, w.Body)
+	}
+	change = strings.Replace(change, "LISTENER-CHOSEN1", "TEST-LISTENER-01", 1)
+	if w := rawCall(s, http.MethodPost, "/api/auth/credentials", change, token); w.Code != http.StatusOK {
+		t.Fatalf("another password: %d %s", w.Code, w.Body)
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_audit_log WHERE action='user.credentials' AND actor='TEST-LISTENER-01' AND object_id='TEST-LISTENER-01'`); n != 1 {
+		t.Errorf("%d audit entries of the change", n)
+	}
+	if w := login("another-passphrase"); w.Code != http.StatusOK {
+		t.Fatalf("login with the new password: %d", w.Code)
+	}
+	if err := RemoveUser(ctx, db, "TEST-LISTENER-01"); err != nil {
+		t.Fatal(err)
+	}
+	if w := login("another-passphrase"); w.Code != http.StatusUnauthorized {
+		t.Errorf("login after the removal: %d", w.Code)
+	}
+}

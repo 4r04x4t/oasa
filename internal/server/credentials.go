@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"unicode"
@@ -27,6 +28,11 @@ func (s *Server) changeCredentials(w http.ResponseWriter, r *http.Request, user 
 	if utf8.RuneCountInString(request.NewIdentifier) != 16 || strings.IndexFunc(request.NewIdentifier, unicode.IsControl) >= 0 ||
 		len(request.NewPassword) < 12 || request.NewPassword == request.CurrentPassword {
 		failure(w, http.StatusBadRequest, "The new identifier or password is invalid")
+		return
+	}
+	if user.Role != "admin" && request.NewIdentifier != user.Identifier {
+		// oasa remove-user finds the user by the identifier given with add-user.
+		failure(w, http.StatusForbidden, "Only an administrator can change an identifier; you can change your password")
 		return
 	}
 	// The current password is checked with the same failure counting as
@@ -93,6 +99,11 @@ func (s *Server) changeCredentials(w http.ResponseWriter, r *http.Request, user 
 		}
 	}
 	s.mu.Unlock()
+	kind, actor := actorOf(user)
+	if err := writeAudit(r.Context(), s.DB, s.clock(), auditEntry{ActorKind: kind, Actor: actor, Action: "user.credentials", ObjectKind: "user",
+		ObjectID: request.NewIdentifier, Outcome: "completed"}); err != nil {
+		log.Printf("audit log: %v", err)
+	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", HttpOnly: true, Secure: s.Secure, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "changed"})
 }

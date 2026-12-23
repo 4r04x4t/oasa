@@ -82,13 +82,18 @@ func TestViewerCanLogOutAndChangeOwnCredentials(t *testing.T) {
 	}
 	second := login("viewer-passphrase-long")
 	token = second.Result().Cookies()[0].Value
+	// The administrator takes the login back by the identifier, so it stays.
 	change := `{"current_password":"viewer-passphrase-long","new_identifier":"viewer-identity2","new_password":"another-passphrase-long"}`
+	if w := rawCall(s, http.MethodPost, "/api/auth/credentials", change, token); w.Code != http.StatusForbidden {
+		t.Fatalf("viewer identifier change: %d %s", w.Code, w.Body)
+	}
+	change = strings.Replace(change, "viewer-identity2", "viewer-identity1", 1)
 	if w := rawCall(s, http.MethodPost, "/api/auth/credentials", change, token); w.Code != http.StatusOK {
 		t.Fatalf("viewer credential change: %d %s", w.Code, w.Body)
 	}
 	var identifier, role string
 	if err := s.DB.QueryRow(`SELECT identifier,role FROM users WHERE id=?`, viewer.ID).Scan(&identifier, &role); err != nil ||
-		identifier != "viewer-identity2" || role != "viewer" {
+		identifier != "viewer-identity1" || role != "viewer" {
 		t.Fatalf("stored user: %s %s %v", identifier, role, err)
 	}
 	if w := login("viewer-passphrase-long"); w.Code != http.StatusUnauthorized {

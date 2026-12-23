@@ -2154,6 +2154,9 @@ function showSettingsFor(user) {
   $("backup-details").hidden = !admin;
   $("manage-section").hidden = !admin;
   $("manage-from-timeline").hidden = !admin;
+  // Other users keep the identifier that the administrator gave them.
+  $("new-identifier-field").hidden = !admin;
+  $("new-identifier").value = admin || !user ? "" : user.identifier;
   if (admin) loadSettings().catch(() => {});
 }
 
@@ -3232,7 +3235,7 @@ function auditActionLabel(action) {
     "storage.move": t("Data directory moved"), "storage.delete_old": t("Old data directory deleted"),
     "retention.delete": t("Retention removal"), "daily.delete_recordings": t("Deleted after daily archiving"),
     "copy.delete_remote": t("Private copy deleted"), "epg.delete_source": t("Programme source deleted"), "backup.prune": t("Old backups removed"),
-    "user.add": t("User added"), "user.remove": t("User removed")
+    "user.add": t("User added"), "user.remove": t("User removed"), "user.credentials": t("Login details changed")
   })[action] || action;
 }
 

@@ -98,7 +98,7 @@ letölthet, de semmit sem módosíthat, törölhet vagy tehet közzé), állíts
 szolgáltatást, és futtassa az `oasa add-user` parancsot a szolgáltatás
 felhasználójaként az `OASA_STORAGE`, `OASA_USER_ID` (pontosan 16 karakter) és
 `OASA_USER_PASSWORD` (12–1024 bájt) környezeti változókkal. A jelszavát a
-felületen megváltoztathatja. Az `oasa remove-user` az `OASA_STORAGE` és az
+felületen megváltoztathatja, az azonosítóját nem. Az `oasa remove-user` az `OASA_STORAGE` és az
 `OASA_USER_ID` változóval visszavonja a belépést; az azonosító ezután nem
 használható újra. Mindkettő bekerül a műveleti naplóba, és egyik sem
 módosít rendszergazdát.
