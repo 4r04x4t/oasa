@@ -573,13 +573,14 @@ vizsgálatig leáll. A közzétételhez a tárolón hard link támogatás szüks
 ennek hiányában a visszaállítás fájlcsere nélkül meghiúsul. A célhelyet a
 környezetben kell beállítani (`OASA_S3_*` vagy `OASA_FTP_*`), és az
 `OASA_BACKUP_KEY`-nek is a környezetben kell lennie, mert a mentett
-beállítások a visszaállítás előtt nem érhetők el. A mentést visszafejti,
-`PRAGMA integrity_check`-kel
-ellenőrzi és a helyére teszi; a saját mentési sorát ellenőrzöttnek jelöli,
-felvesz egy „visszaállítva” sort, és sorba állítja a távoli tároló
-újraindexelését. A csak beállításokat visszaállító import elkülönített
-ideiglenes adatbázisba kerül, majd meglévő adatbázis felülírása nélkül
-jelenik meg.
+beállítások a visszaállítás előtt nem érhetők el. A mentést az adattár egy
+ideiglenes könyvtárában visszafejti és `PRAGMA integrity_check`-kel
+ellenőrzi; a saját mentési sorát ellenőrzöttnek jelöli, felvesz egy
+„visszaállítva” sort, és sorba állítja a távoli tároló újraindexelését. Csak
+ezt a kész adatbázist teszi a helyére, így az előtte megszakadt visszaállítás
+a következő induláskor elölről kezdődik. A csak beállításokat visszaállító
+import elkülönített ideiglenes adatbázisba kerül, majd meglévő adatbázis
+felülírása nélkül jelenik meg.
 
 Ha a célhelyen nincs mentés, a naplóba írja, hogy nem talált mentést, és új
 adatbázissal indul. Minden más hibát (hálózat, rossz kulcs, sérült fájl)

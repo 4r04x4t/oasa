@@ -1281,6 +1281,7 @@ func restoreIfNeeded(ctx context.Context, cfg config) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	server.CleanRestoreStages(cfg.storage)
 	missing, err := backup.DatabaseMissing(cfg.storage)
 	if err != nil {
 		return fmt.Errorf("restore refused: %w", err)
@@ -1316,11 +1317,8 @@ func restoreIfNeeded(ctx context.Context, cfg config) (result error) {
 			}
 		} else {
 			var restored string
-			restored, err = backup.Restore(ctx, store, key, cfg.storage, os.Getenv("OASA_BACKUP_KEY"))
+			restored, err = server.RestoreDatabase(ctx, store, dest, key, cfg.storage, os.Getenv("OASA_BACKUP_KEY"))
 			if err == nil {
-				if err := server.RestoreFixup(ctx, cfg.storage, dest, restored); err != nil {
-					return fmt.Errorf("restore: %w", err)
-				}
 				log.Printf("restore: database restored from %s:%s", dest, restored)
 				return nil
 			}

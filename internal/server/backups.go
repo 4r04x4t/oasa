@@ -689,13 +689,14 @@ const restoreCancelledMessage = "Cancelled by a database restore; start it again
 // RestoreFixup records a restore in the restored database: the backup's own
 // row becomes verified, a restored row is added and a re-index of the
 // offload destination is requested. Unfinished management jobs of the
-// snapshot are cancelled.
-func RestoreFixup(ctx context.Context, storage, dest, key string) error {
-	db, err := OpenDatabase(ctx, storage)
+// snapshot are cancelled. dir holds the database, which may still be staged;
+// storage is the data directory it is for.
+func RestoreFixup(ctx context.Context, dir, storage, dest, key string) (result error) {
+	db, err := OpenDatabase(ctx, dir)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { result = errors.Join(result, db.Close()) }()
 	now := time.Now()
 	text := now.UTC().Format(time.RFC3339Nano)
 	tx, err := db.BeginTx(ctx, nil)
@@ -738,6 +739,43 @@ func RestoreFixup(ctx context.Context, storage, dest, key string) error {
 		log.Printf("restore: recordings of the restored database are outside %s; use the same OASA_STORAGE path as before", recordings)
 	}
 	return nil
+}
+
+// restoreStagePrefix names the directories in which a restored database is
+// prepared.
+const restoreStagePrefix = ".db-restore-"
+
+// CleanRestoreStages removes what interrupted restores left in storage. The
+// caller holds the process lock.
+func CleanRestoreStages(storage string) {
+	entries, _ := os.ReadDir(storage)
+	for _, entry := range entries {
+		if entry.IsDir() && strings.HasPrefix(entry.Name(), restoreStagePrefix) {
+			if err := os.RemoveAll(filepath.Join(storage, entry.Name())); err != nil {
+				log.Printf("restore: %v", err)
+			}
+		}
+	}
+}
+
+// RestoreDatabase restores the backup key (the newest when key is "") of the
+// destination dest into storage and returns its key. RestoreFixup corrects
+// the database in a staging directory and only the finished one is
+// published, so an interrupted restore starts again at the next start
+// instead of leaving a database that was never corrected.
+func RestoreDatabase(ctx context.Context, store destination.Store, dest, key, storage, passphrase string) (string, error) {
+	stage, err := os.MkdirTemp(storage, restoreStagePrefix)
+	if err != nil {
+		return "", err
+	}
+	defer CleanRestoreStages(storage)
+	if key, err = backup.Restore(ctx, store, key, stage, passphrase); err != nil {
+		return "", err
+	}
+	if err := RestoreFixup(ctx, stage, storage, dest, key); err != nil {
+		return "", err
+	}
+	return key, publishRestored(filepath.Join(stage, "data.db"), storage)
 }
 
 // RestoreConfigOnly imports a configuration export into a new database.
@@ -795,7 +833,17 @@ func RestoreConfigOnly(ctx context.Context, storage string, raw []byte, env func
 	if err := backup.ValidateDatabase(ctx, snapshot); err != nil {
 		return err
 	}
-	file, err := os.Open(snapshot)
+	return publishRestored(snapshot, storage)
+}
+
+// publishRestored moves a finished database into place as the database of
+// storage. It never replaces one.
+func publishRestored(staged, storage string) error {
+	// A write-ahead log would hold changes that are not in the file yet.
+	if _, err := os.Lstat(staged + "-wal"); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(errors.New("the restored database was not closed completely"), err)
+	}
+	file, err := os.Open(staged)
 	if err != nil {
 		return err
 	}
@@ -807,11 +855,11 @@ func RestoreConfigOnly(ctx context.Context, storage string, raw []byte, env func
 	} else if !missing {
 		return backup.ErrDatabaseExists
 	}
-	if err := backup.PublishRestoredDatabase(snapshot, filepath.Join(storage, "data.db")); err != nil {
+	if err := backup.PublishRestoredDatabase(staged, filepath.Join(storage, "data.db")); err != nil {
 		return err
 	}
 	if err := syncDirectory(storage); err != nil {
-		return fmt.Errorf("configuration database published but directory sync failed: %w", err)
+		return fmt.Errorf("restored database published but directory sync failed: %w", err)
 	}
 	return nil
 }

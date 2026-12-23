@@ -248,7 +248,7 @@ func TestRestoreFixup(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if err := RestoreFixup(context.Background(), dir, "s3", key); err != nil {
+	if err := RestoreFixup(context.Background(), dir, dir, "s3", key); err != nil {
 		t.Fatal(err)
 	}
 	db, _ = OpenDatabase(context.Background(), dir)

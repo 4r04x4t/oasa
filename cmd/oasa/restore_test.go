@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -54,6 +55,8 @@ func uploadBackup(t *testing.T, store destination.Store) string {
 		t.Fatal(err)
 	}
 	db.Exec(`INSERT INTO stations(name,slug,stream_url,created_at) VALUES('Restored Radio','restored','https://r.example/','x')`)
+	db.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,status,created_at) VALUES(1,'a.mp3',?,'2026-12-01T00:00:00Z','completed','x')`,
+		filepath.Join(os.Getenv("OASA_STORAGE"), "recordings/restored/run-1/a.mp3"))
 	db.Close()
 	raw, _ := os.ReadFile(filepath.Join(dir, "data.db"))
 	var sealed bytes.Buffer
@@ -281,5 +284,87 @@ func TestConfigCommand(t *testing.T) {
 	}
 	if err := configCommand(context.Background(), config{storage: target}, []string{"export", "--everything"}, &out); err == nil {
 		t.Fatal("bad flag accepted")
+	}
+}
+
+// stopOnceRestored is a context that is cancelled (as by SIGTERM) as soon as
+// a restored database is in the storage directory or in a staging directory
+// in it.
+type stopOnceRestored struct {
+	context.Context
+	storage string
+	done    chan struct{}
+}
+
+func (c stopOnceRestored) restored() bool {
+	for _, dir := range []string{"", ".db-restore-*"} {
+		if found, _ := filepath.Glob(filepath.Join(c.storage, dir, "data.db")); len(found) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (c stopOnceRestored) Done() <-chan struct{} {
+	if c.restored() {
+		return c.done
+	}
+	return nil
+}
+
+func (c stopOnceRestored) Err() error {
+	if c.restored() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A stop before the restored database is corrected must not skip the
+// correction: a next start that finds a database restores nothing, and
+// without the correction no re-index of later segments is ever requested and
+// the management jobs of the snapshot go on.
+func TestInterruptedRestoreIsCompletedAtTheNextStart(t *testing.T) {
+	_, store, storage := restoreEnv(t)
+	key := uploadBackup(t, store)
+	cfg, err := settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	close(stopped)
+	if err := restoreIfNeeded(stopOnceRestored{context.Background(), storage, stopped}, cfg); err == nil {
+		t.Fatal("the interrupted restore reported success")
+	}
+	// What a killed process leaves behind.
+	stage := filepath.Join(storage, ".db-restore-123")
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "data.db"), []byte("unfinished"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	if err := restoreIfNeeded(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	db, err := server.OpenDatabase(context.Background(), storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var station, from, pending string
+	_ = db.QueryRow(`SELECT name FROM stations`).Scan(&station)
+	_ = db.QueryRow(`SELECT value FROM go_offload_meta WHERE key='restored_from'`).Scan(&from)
+	_ = db.QueryRow(`SELECT value FROM go_offload_meta WHERE key='reindex_pending'`).Scan(&pending)
+	if station != "Restored Radio" || from != "s3:"+key || pending != "1" {
+		t.Errorf("after the second start: station=%q restored_from=%q reindex_pending=%q: the restore was never completed", station, from, pending)
+	}
+	if left, _ := filepath.Glob(filepath.Join(storage, ".*restore-*")); len(left) != 0 {
+		t.Errorf("staging files were left: %v", left)
+	}
+	if strings.Contains(logged.String(), "are outside") {
+		t.Errorf("the recordings are in the storage directory: %s", logged.String())
 	}
 }

@@ -533,11 +533,14 @@ start for inspection. Publication requires hard-link support in the storage
 directory; otherwise restore fails without replacing a file. The destination
 must be configured in the environment (`OASA_S3_*` or `OASA_FTP_*`), and
 `OASA_BACKUP_KEY` must be in the environment too, because saved settings are
-not available before the restore. The backup is decrypted, checked with `PRAGMA integrity_check`
-and moved into place; its own backup row is marked verified, a "restored"
-row is added and a re-index of the offload destination is queued. A
-configuration-only restore is imported into an isolated staging database and
-published without overwriting an existing database.
+not available before the restore. The backup is decrypted and checked with
+`PRAGMA integrity_check` in a staging directory of the data store; its own
+backup row is marked verified, a "restored" row is added and a re-index of
+the offload destination is queued. Only this finished database is moved into
+place, so a restore that is interrupted before then starts again from the
+beginning at the next start. A configuration-only restore is imported into an
+isolated staging database and published without overwriting an existing
+database.
 
 If the destination holds no backup, OASA logs "no backup found" and starts
 with a new database. Any other failure (network, wrong key, damaged file)
