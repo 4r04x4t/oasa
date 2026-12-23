@@ -694,3 +694,41 @@ func TestTranscriptionRunsJobsInParallel(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// A newer transcript of the same range takes precedence only for the parts
+// it has transcribed. While it runs, waits or after it failed, the finished
+// older transcript stays visible for the rest.
+func TestDayTranscriptKeepsOlderLinesAnUnfinishedJobHasNotReached(t *testing.T) {
+	for _, status := range []string{"running", "pending", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			s, _, origin := llmServer(t)
+			day := origin.Truncate(24 * time.Hour)
+			// The finished job of 12:00-13:00 also has a line at 12:30.
+			if _, err := s.DB.Exec(`INSERT INTO go_transcript_lines(job_id,seq,start_epoch,end_epoch,text) VALUES(?,2,?,?,'old line at 12:30')`,
+				llmTestJob, epochSeconds(origin.Add(30*time.Minute)), epochSeconds(origin.Add(30*time.Minute+time.Second))); err != nil {
+				t.Fatal(err)
+			}
+			// The newer job has done the first of six 10-minute parts.
+			if _, err := s.DB.Exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_done,chunks_total,created_at,updated_at)
+				VALUES('tr-newer',1,?,?,'hu','workers-ai',?,1,6,'2026-01-02','2026-01-02')`, origin.Format(time.RFC3339Nano),
+				origin.Add(time.Hour).Format(time.RFC3339Nano), status); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DB.Exec(`INSERT INTO go_transcript_lines(job_id,seq,start_epoch,end_epoch,text) VALUES('tr-newer',0,?,?,'new line at 12:01')`,
+				epochSeconds(origin.Add(time.Minute)), epochSeconds(origin.Add(time.Minute+time.Second))); err != nil {
+				t.Fatal(err)
+			}
+			lines, err := dayTranscript(context.Background(), s.DB, 1, day, day.AddDate(0, 0, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := map[string]bool{}
+			for _, line := range lines {
+				found[line.Text] = true
+			}
+			if !found["new line at 12:01"] || !found["old line at 12:30"] {
+				t.Errorf("a %s job with 1 of 6 parts hides the finished transcript: %+v", status, lines)
+			}
+		})
+	}
+}

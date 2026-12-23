@@ -395,6 +395,11 @@ func (s *Server) processTranscript(ctx context.Context) error {
 	return err
 }
 
+// chunkLength is the length of the parts of a job; the last one can be shorter.
+func chunkLength(start, end time.Time, chunks int) time.Duration {
+	return time.Duration(math.Ceil(float64(end.Sub(start)) / float64(chunks)))
+}
+
 func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine, job transcriptJob) error {
 	start, err1 := time.Parse(time.RFC3339Nano, job.StartTime)
 	end, err2 := time.Parse(time.RFC3339Nano, job.EndTime)
@@ -406,7 +411,7 @@ func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine,
 		return err
 	}
 	for chunk := job.ChunksDone; chunk < job.ChunksTotal; chunk++ {
-		size := time.Duration(math.Ceil(float64(end.Sub(start)) / float64(job.ChunksTotal)))
+		size := chunkLength(start, end, job.ChunksTotal)
 		chunkStart := start.Add(time.Duration(chunk) * size)
 		chunkEnd := chunkStart.Add(size)
 		if chunkEnd.After(end) {

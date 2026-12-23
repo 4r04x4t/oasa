@@ -2127,8 +2127,8 @@ beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezér
   motor nem adja meg: a Workers AI és az OpenAI-kompatibilis API megadja, a
   whisper.cpp nem).
 - Naponként: a `GET /api/transcription/day?station_id=&date=ÉÉÉÉ-HH-NN` az
-  összes feladat sorait adja összefésülve (átfedésnél a legújabb feladat
-  nyer); `&download=1&format=txt|text|srt|vtt|json` esetén fájl, amelynek
+  összes feladat sorait adja összefésülve (átfedésnél a legújabb feladat nyer,
+  a be nem fejezett csak a már elkészült részeire); `&download=1&format=txt|text|srt|vtt|json` esetén fájl, amelynek
   feliratidői a napi archív fájlbeli pozíciók, amely kihagyja a felvétel
   nélküli időt (a felvétel nélküli időben elhangzott sorok kimaradnak az
   SRT- és WebVTT-fájlból; ha a napról nincs felvétel, az idők 00:00 UTC-től

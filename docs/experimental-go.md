@@ -2009,7 +2009,8 @@ music can be misjudged, so tune the thresholds on your stations.
   none; Workers AI and the OpenAI-compatible API report it, whisper.cpp does
   not).
 - Per day: `GET /api/transcription/day?station_id=&date=YYYY-MM-DD` returns
-  the merged lines of all jobs (where jobs overlap, the newest wins); with
+  the merged lines of all jobs (where jobs overlap, the newest wins, an
+  unfinished one only for the parts it has done); with
   `&download=1&format=txt|text|srt|vtt|json` it is a file whose subtitle times
   are positions in the daily archive file, which leaves out unrecorded time
   (lines spoken while nothing was recorded are left out of SRT and WebVTT;

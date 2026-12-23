@@ -54,9 +54,11 @@ func writeTranscript(w http.ResponseWriter, name, format string, lines []transcr
 // dayTranscript merges the transcript lines of a station that start in
 // [start, end), from every job overlapping the range. Where jobs overlap
 // (for example a manual and an automatic transcript of the same time), the
-// most recent job wins for the time it covers.
+// most recent job wins for the time it covers. A job that is not completed
+// covers only its finished parts, so it never hides an older transcript of the
+// rest of its range.
 func dayTranscript(ctx context.Context, q sqlQuerier, station int64, start, end time.Time) ([]transcribe.TimedLine, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id,start_time,end_time FROM go_transcript_jobs WHERE station_id=?
+	rows, err := q.QueryContext(ctx, `SELECT id,start_time,end_time,status,chunks_done,chunks_total FROM go_transcript_jobs WHERE station_id=?
 		AND EXISTS (SELECT 1 FROM go_transcript_lines l WHERE l.job_id=go_transcript_jobs.id AND l.start_epoch>=? AND l.start_epoch<?)
 		ORDER BY created_at DESC,id`, station, epochSeconds(start), epochSeconds(end))
 	if err != nil {
@@ -69,13 +71,17 @@ func dayTranscript(ctx context.Context, q sqlQuerier, station int64, start, end 
 	var jobs []job
 	for rows.Next() {
 		var j job
-		var from, to string
-		if err := rows.Scan(&j.id, &from, &to); err != nil {
+		var from, to, status string
+		var done, total int
+		if err := rows.Scan(&j.id, &from, &to, &status, &done, &total); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		j.from, _ = time.Parse(time.RFC3339Nano, from)
 		j.to, _ = time.Parse(time.RFC3339Nano, to)
+		if status != "completed" && done < total {
+			j.to = j.from.Add(time.Duration(done) * chunkLength(j.from, j.to, total))
+		}
 		jobs = append(jobs, j)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
