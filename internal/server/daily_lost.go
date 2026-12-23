@@ -111,7 +111,18 @@ func (s *Server) rebuildDayFile(ctx context.Context, db queryExecer, station int
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return false, err
 	}
-	if err := writeSynced(path, body); err != nil {
+	// The next Retry would take what a full disk or a kill leaves of a file
+	// for a changed one, so it gets its name only when it is complete.
+	random, err := randomID(8)
+	if err != nil {
+		return false, err
+	}
+	temp := filepath.Join(filepath.Dir(path), ".day-"+random)
+	defer os.Remove(temp)
+	if err := writeSynced(temp, body); err != nil {
+		return false, err
+	}
+	if err := os.Link(temp, path); err != nil {
 		return false, err
 	}
 	sum := sha256.Sum256(body)

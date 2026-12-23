@@ -156,10 +156,11 @@ func TestHourWithLostRecordingsIsUploadedOnRetry(t *testing.T) {
 	}
 }
 
-// The audio of a day is on Archive.org, but the notes and metadata files were
-// lost with the disk before their upload. Retry makes them again from the
-// database.
-func TestRetryRebuildsLostTextsOfUploadedDay(t *testing.T) {
+// lostTextsDay is a day whose audio is on Archive.org, but whose notes and
+// metadata files were lost with the disk before their upload. It also returns
+// the content of these files.
+func lostTextsDay(t *testing.T) (*Server, map[string]string) {
+	t.Helper()
 	ctx := context.Background()
 	s, _ := dailyFixture(t)
 	s.ArchiveIndexes = true
@@ -200,6 +201,12 @@ func TestRetryRebuildsLostTextsOfUploadedDay(t *testing.T) {
 	if status, message := dayStatus(t, s, "2026-03-01"); status != "failed" {
 		t.Fatalf("day %s (%s), files %s", status, message, fileStates(t, s))
 	}
+	return s, content
+}
+
+// Retry makes the lost text files of a day again from the database.
+func TestRetryRebuildsLostTextsOfUploadedDay(t *testing.T) {
+	s, content := lostTextsDay(t)
 	retryTestDay(t, s)
 	for name, want := range content {
 		if data, err := os.ReadFile(filepath.Join(s.Exports, "daily", "test", name)); err != nil || string(data) != want {
