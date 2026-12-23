@@ -476,6 +476,19 @@ func (s *Server) uploadsOverview(ctx context.Context, q rowQuerier, admin bool) 
 	if err != nil {
 		return nil, err
 	}
+	if !admin {
+		// An error message can name hosts and paths, and the target of a private
+		// copy is its remote key.
+		for i := range failures {
+			f := &failures[i]
+			if f.Retry {
+				f.Error = ""
+			}
+			if f.Kind == "copy" {
+				f.Target, _, _ = strings.Cut(f.Target, ":")
+			}
+		}
+	}
 	recent, err := recentArchiveItems(ctx, q, 10)
 	if err != nil {
 		return nil, err

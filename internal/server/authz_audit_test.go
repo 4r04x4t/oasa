@@ -321,7 +321,7 @@ func TestDailyArchiveAndArchiveJobsHideDetailsFromViewers(t *testing.T) {
 		`INSERT INTO go_daily_archive_files(id,station_id,day,kind,item_id,filename,path,sha256,size_bytes,title,description,status,error,created_at,updated_at)
 			VALUES('f1',1,'2026-03-01','audio','','radio-2026-03-01.flac','radio-2026-03-01.flac','aa',1,'t','d','failed','file.internal.example: refused','x','x')`,
 		`INSERT INTO go_destination_uploads(id,destination,source_kind,source_id,station_id,day,remote_key,path,status,error,created_at,updated_at)
-			VALUES('up1','s3','daily','f1',1,'2026-03-01','k','/p','failed','copy.internal.example: access denied','x','x')`,
+			VALUES('up1','s3','daily','f1',1,'2026-03-01','private-prefix/k','/p','failed','copy.internal.example: access denied','x','x')`,
 		`INSERT INTO go_archive_jobs(id,export_id,item_id,filename,title,description,status,error,created_at,updated_at)
 			VALUES('job1','go-clip1','item','clip.mp3','t','d','failed','job.internal.example: denied','x','x')`,
 	} {
@@ -336,7 +336,8 @@ func TestDailyArchiveAndArchiveJobsHideDetailsFromViewers(t *testing.T) {
 	for path, details := range map[string][]string{
 		"/api/daily-archive": {label, "copy.internal.example", "file.internal.example", "day.internal.example", "update.internal.example",
 			"part.internal.example", "metadata.internal.example"},
-		"/api/archiveorg/jobs": {"job.internal.example"},
+		"/api/archiveorg/jobs":  {"job.internal.example"},
+		"/api/uploads/overview": {label, "file.internal.example", "copy.internal.example", "job.internal.example", "private-prefix"},
 	} {
 		code, out := f.call(t, "admin", http.MethodGet, path, "")
 		text := fmt.Sprint(out)
