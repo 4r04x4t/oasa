@@ -1321,7 +1321,9 @@ the status titles are not stored for it.
 
 **Collect titles only** creates a metadata-only station (capture "metadata",
 started at once and on every start of OASA) on the mount's listen address,
-linked with the title source "status". It never opens the audio: its titles
+linked with the title source "status". Its identifier comes from the mount's
+name, with a number added when another station has it. It never opens the
+audio: its titles
 come from the status page and also go to its plain-text title log. When the
 status has no title (the mount has none, is missing from the page, or the page
 cannot be read), it reads the stream for its titles, discarding the audio as

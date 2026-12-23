@@ -1401,7 +1401,9 @@ tárolódnak hozzá.
 
 A **Csak a címek gyűjtése** csak metaadatos állomást hoz létre („metadata”
 rögzítési mód, azonnal és az OASA minden indulásakor elindul) a csatolási pont
-hallgatási címével, „status” címforrással kapcsolva. Sosem nyitja meg a hangot:
+hallgatási címével, „status” címforrással kapcsolva. Azonosítója a csatolási
+pont nevéből készül, számmal kiegészítve, ha már más állomásé. Sosem nyitja
+meg a hangot:
 a címei az állapotoldalról jönnek, és a szöveges címnaplóba is bekerülnek. Ha
 az állapotoldalon nincs cím (a csatolási pontnak nincs, hiányzik az oldalról,
 vagy az oldal nem olvasható), a streamből olvassa a címeket, a hangot érkezéskor

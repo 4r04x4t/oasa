@@ -262,8 +262,8 @@ function observerMountRow(m, hours) {
       actions.appendChild(button(t("Collect titles only"), async () => {
         const name = m.name || m.mount;
         if (!confirm(t("Create a station that only collects the titles of {name} from the status page, without opening the audio?", { name }))) return;
-        await request(`/api/observer/mounts/${m.id}/collect-titles`, "POST", { name, slug: slugFrom(name) + "-titles" });
-        notice(t("Title-only station created."));
+        const created = await request(`/api/observer/mounts/${m.id}/collect-titles`, "POST", { name, slug: slugFrom(name) + "-titles" });
+        notice(t("Title-only station created with the identifier {slug}.", { slug: created.slug }));
         if (typeof loadStations === "function") await loadStations();
         await loadObserverMounts(observerSelected);
       }));
