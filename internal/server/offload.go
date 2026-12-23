@@ -881,10 +881,15 @@ func (s *Server) completeRemoval(ctx context.Context, id int64, previous string,
 	}
 	if errors.Is(pathErr, fs.ErrNotExist) {
 		parent, err := filepath.EvalSymlinks(filepath.Dir(path))
-		if err != nil || !withinRoot(s.Recordings, filepath.Join(parent, filepath.Base(path))) {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			// The folder is gone too, as after a restore into an empty
+			// directory: there is no local copy, so only the remote one counts.
+		case err != nil || !withinRoot(s.Recordings, filepath.Join(parent, filepath.Base(path))):
 			return fmt.Errorf("segment %d: local parent directory is unavailable", id)
+		default:
+			path = filepath.Join(parent, filepath.Base(path))
 		}
-		path = filepath.Join(parent, filepath.Base(path))
 	}
 	store := s.offloadStore(dest)
 	if store == nil {

@@ -1241,6 +1241,49 @@ func TestOffloadRemovalRecoversAfterFileUnlinked(t *testing.T) {
 	}
 }
 
+// Segments that the backup lists as verified and still present locally stay
+// playable after a restore into an empty directory, also once the worker
+// removes their (missing) local copies.
+func TestRestoredSegmentsPlayAfterLocalRemoval(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	f.s.Offload.DeleteLocal = true
+	data := "audio of the last hour"
+	id, path := addOffloadSegment(t, f.s, f.now.Add(-20*time.Minute), []byte(data), false)
+	passOffload(t, f.s)
+	if status, local, _, _ := offloadRowState(t, f.s.DB, id); status != "verified" || local != "present" {
+		t.Fatalf("at the backup: %s %s", status, local)
+	}
+	// The disk is lost, and with it the folder of the run.
+	if err := os.RemoveAll(filepath.Dir(filepath.Dir(path))); err != nil {
+		t.Fatal(err)
+	}
+	*f.now = f.now.Add(2 * time.Hour)
+	play := func(name string) {
+		t.Helper()
+		passOffload(t, f.s)
+		if status, local, _, _ := offloadRowState(t, f.s.DB, id); status != "verified" || local != "removed" {
+			t.Errorf("%s: %s %s", name, status, local)
+		}
+		if code, body := rawGet(t, f.s, fmt.Sprintf("/api/timeshift/segment/%d", id), ""); code != http.StatusOK || body != data {
+			t.Errorf("%s: the segment does not play although its copy is at the destination: %d %s", name, code, body)
+		}
+	}
+	play("after the removal")
+	// A row that an earlier version left in 'removing' recovers at the start
+	// of the worker.
+	if err := os.RemoveAll(filepath.Dir(filepath.Dir(path))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET local_state='removing',removal_previous='present' WHERE segment_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.finishOffloadRemovals(ctx); err != nil {
+		t.Fatal(err)
+	}
+	play("after an interrupted removal")
+}
+
 func TestOffloadRemovalReportsBothCopiesMissing(t *testing.T) {
 	f := offloadServer(t, "s3")
 	ctx := context.Background()
