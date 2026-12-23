@@ -77,6 +77,16 @@ változtassa meg a jelszót a felületen, és törölje az `OASA_ADMIN_ID` és
 `OASA_ADMIN_PASSWORD` sorokat az `/etc/oasa/oasa.env` fájlból. További
 beállítások az `/etc/oasa/oasa.env` fájlba kerülnek, utána `sudo systemctl restart oasa`.
 
+Ha másnak is ad belépést rendszergazdai jog nélkül (megtekinthet, lejátszhat és
+letölthet, de semmit sem módosíthat, törölhet vagy tehet közzé), állítsa le a
+szolgáltatást, és futtassa az `oasa add-user` parancsot a szolgáltatás
+felhasználójaként az `OASA_STORAGE`, `OASA_USER_ID` (pontosan 16 karakter) és
+`OASA_USER_PASSWORD` (12–1024 bájt) környezeti változókkal. A jelszavát a
+felületen megváltoztathatja. Az `oasa remove-user` az `OASA_STORAGE` és az
+`OASA_USER_ID` változóval visszavonja a belépést; az azonosító ezután nem
+használható újra. Mindkettő bekerül a műveleti naplóba, és egyik sem
+módosít rendszergazdát.
+
 ### Saját azonosítók és kulcsok megadása telepítéskor
 
 Az `install.sh` sosem írja felül a meglévő `/etc/oasa/oasa.env` fájlt. Ha saját
@@ -1111,7 +1121,11 @@ A kiegészítő stream külön állomássorként tárolódik (`<azonosító>-<c�
 az API-ban `slug`, más, egyedi mappanevet választ betűkből, számjegyekből,
 `-` és `_` jelekből), a fő állomáshoz kapcsolva, saját rögzítővel,
 idővonallal, metaadatokkal, profillal, napi archívum-szabállyal és
-megőrzéssel. Hozzáadáskor a fő állomás szegmenshosszát, megőrzését és
+megőrzéssel. A címke 1–40 betű (ékezetes is), számjegy, szóköz vagy
+`. _ ( ) + / -` jel lehet, és betűvel vagy számjeggyel kezdődik; a mappanévbe
+csak az ASCII betűi és számjegyei kerülnek, ezért az ilyen nélküli címkéhez,
+valamint akkor, ha a mappanév már foglalt, külön mappanevet kell megadni.
+Hozzáadáskor a fő állomás szegmenshosszát, megőrzését és
 leírását veszi át. A fő állomás indítása vagy leállítása a kiegészítő
 streameket is indítja vagy leállítja (a rögzítés közben hozzáadott stream
 azonnal indul); minden stream külön is indítható és leállítható. Kiegészítő
@@ -1786,8 +1800,9 @@ A lejátszások számlálása:
   kapcsoló, alapból bekapcsolva). A „(Live)”, „(Remix)” és hasonlók a cím
   részei maradnak, mert más felvételek.
 - Az üres és a „no title” bejegyzések lezárják az előző műsorszámot, és nem
-  számítanak. A lejátszás a tárolt hossza végén is véget ér (például a
-  címkapcsolat kimaradásánál).
+  számítanak. A lejátszás a tárolt hossza végén is véget ér, a címkapcsolat
+  kimaradásánál pedig ott, ahol a címet utoljára igazoltuk. A kapcsolat
+  rögzítése előtt tárolt címek a következő címig tartanak.
 - A statisztikának saját kizárási listája van (`track_stats_ignore`), amelyet
   csak a statisztika panel szerkeszt, és amely megmarad, amikor az
   `OASA_STATIONS` egy deklarált állomás címbeállításait visszaállítja. Az
@@ -2875,6 +2890,12 @@ adminoké.
   kihagyott fájlú nap felvételei sosem törlődnek automatikusan, a kihagyott
   privát másolat pedig sikertelen marad (így sosem enged helyi törlést), de
   kikerül a listából.
+  Amíg nincs beállítva Archive.org-kulcs, a még várakozó (sorban álló vagy
+  elküldött, de nem igazolt) feltöltések is megjelennek itt, és kihagyhatók,
+  mert különben megakadályozzák a részletük, a napjuk és az állomásuk
+  törlését. A már elküldött fájl ettől még megjelenhet az Archive.org-on.
+  Beállított kulcsokkal a sor maga zárja le őket: az elküldött fájl 24 órán
+  belül igazolt vagy sikertelen lesz.
 
 Az állomáslista ugyanezt jelvényként mutatja, például „Archive.org · naponta”
 vagy „S3 + Archive.org · óránként”, és minden állomásnál és kiegészítő
@@ -3030,7 +3051,12 @@ törlés mégis” megerősítés is kell. Sikertelen vagy bizonytalan másolatn
 ez mindig szükséges, mert a távoli tartalom nem ismert. A helyi fájlt ehhez hash-eli; hiányzó
 ujjlenyomat vagy csak méret szerinti ellenőrzés nem bizonyít másik példányt.
 A törlést küldés előtt elmentjük, így összeomlás után is befejeződik;
-a már nem létező másolat töröltnek számít.
+a már nem létező másolat töröltnek számít. Ha a célhely véglegesen megtagadja a
+törlést (például a kulcsnak nincs törlési joga), a másolat az okkal együtt
+sikertelen lesz; a Mégse feladja a még várakozó törlést, például a beállításokból
+eltávolított célhelynél. Hogy az ilyen másolat megvan-e még, nem tudható. Ha ez
+egy részlet egyetlen példánya, az OASA újra megkeresi, és ha megvan,
+visszaállítható.
 
 **Megőrzés.** A függőben lévő, sikertelen, bizonytalan, törlés alatt álló
 vagy ismeretlen állapotú privát másolathoz tartozó szegmenst a megőrzés
@@ -3106,8 +3132,12 @@ vissza; kétség esetén előbb készítsen mentést.
   (ugyanazon ütemezett soron, mint a Frissítés) ott is frissül. Üres cím
   visszaállítja a generált címet. A régi elemazonosítók nem változnak.
 - **Állomások:** a név azonnal; az azonosító (és vele a `recordings/<az>`,
-  `exports/daily/<az>` és `exports/index/<az>` mappanév) feladatként. Az
-  állomás rögzítése rövid időre leáll, és a feladat végén újraindul. Nem
+  `exports/daily/<az>` és `exports/index/<az>` mappanév) feladatként. A
+  feladat először megvárja, amíg az állomás fájljait használó futó munkák
+  (részlet, átirat, feltöltés, éppen készülő nap vagy óra) befejeződnek; ez
+  órákig is tarthat, és az állomás közben tovább rögzít. Ezután az állomás
+  rögzítése rövid időre leáll, és a feladat végén újraindul. Ha a várakozás
+  6 óránál tovább tart, a feladat sikertelen lesz, és semmi sem változik. Nem
   módosítható az azonosító az `OASA_STATIONS`-ban megadott állomásoknál (ott
   módosítsa), foglalt vagy már létező mappájú azonosítóra, és ha az állomás
   egyes felvételei a mappáján kívül vannak (régi elrendezés). A kiegészítő
@@ -3164,9 +3194,10 @@ Az Állomás → Törlés megmutatja, mi törlődik (felvételek, részletek, na
 átiratok, műsorváltozások, közzétett szegmensek, másolatok), és a jelszó
 mellett az állomás azonosítójának újbóli beírását kéri. Kiegészítő
 streamekkel rendelkező állomás csak azokkal együtt törölhető
-(jelölőnégyzet). Az `OASA_STATIONS`-ban megadott és a befejezetlen
-feltöltésű állomások nem törölhetők. A feladat leállítja az állomást,
-megvárja, amíg semmi sem használja a fájljait, törli a részleteit, a
+(jelölőnégyzet); az azokkal együtt törlődő adatokat is felsorolja. Az
+`OASA_STATIONS`-ban megadott és a befejezetlen feltöltésű állomások nem
+törölhetők. A feladat megvárja, amíg semmi sem használja az állomás fájljait,
+leállítja a rögzítését, törli a részleteit, a
 műveleti naplóba írja Archive.org- és privátmásolat-előzményeit, törli az
 indexsorait, átnevezi, majd eltávolítja a mappáit, végül törli az állomás
 sorát mindennel együtt, ami hozzá tartozik. Az Archive.org-on és a privát
@@ -3185,6 +3216,9 @@ közzétételi és lezárási sorok követik. „A műsorváltozások is…”
 bejelölésével a címek és lefedettségük pontosan az áthelyezett időszakokra
 költöznek. A már archivált napok, részletek és átiratok nem változnak; az
 előnézet felsorolja az elavult napokat, ezeknél használja az Újra gombot.
+Azok a szegmensek, amelyek helyi példányát a kiszervezés már törölte, nem
+helyezhetők át: a régi állomásnál maradnak, és a feladatok táblázata
+kihagyottként számolja őket.
 
 ### Felvételek áthelyezése másik tárhelyre
 
@@ -3198,7 +3232,10 @@ igény szerint letöltődnek. Az Archive.org nem kiszervezési cél.
 
 Az időszak lezárult napjainak címnaplói
 (`<recordings>/<slug>/metadata/ÉÉÉÉ-HH-NN.txt`) is átmásolódnak
-`metadata/<slug>/<ÉÉÉÉ>/<nap>.txt` néven, a célhelyi másolási soron át. A
+`metadata/<slug>/<ÉÉÉÉ>/<nap>.txt` néven, a célhelyi másolási soron át; olyan
+időszak is áthelyezhető, amelyben csak címnaplók vannak, szegmensek nincsenek
+(csak címeket gyűjtő állomás). A feladat akkor fejeződik be, amikor mindegyik
+a sorba került; ha a másolási sor megtelt, megvárja, amíg hely szabadul fel. A
 változatlan naplót nem másoljuk kétszer; a megváltozott naplót (például egy
 időszak törlése vagy áthelyezése után) ugyanazon a néven újra átmásoljuk. A
 helyi címnaplókat sem a kiszervezés, sem a megőrzés nem törli automatikusan. A napi
@@ -3216,7 +3253,8 @@ Az adatkönyvtár (`OASA_STORAGE`) offline helyezhető át:
    mindkét kötettel). Az összes fájlnak plusz 5%-nak és az adatbázisnak
    kell hely. Minden fájlt fsync-kel másol, az adatbázisról `VACUUM INTO`
    pillanatképet készít, átírja az abszolút útvonalakat az új adatbázisban,
-   minden fájlt SHA-256-tal ellenőriz, és lefuttatja a
+   minden fájlt SHA-256-tal ellenőriz, megnézi, hogy egyetlen útvonal sem mutat
+   már a régi könyvtárra, és lefuttatja a
    `PRAGMA integrity_check`-et. Megszakadt másolás újrafuttatva folytatódik.
 3. Állítsa be: `OASA_STORAGE=/uj/konyvtar` (például az `oasa.env`-ben),
    indítsa el a szolgáltatást, és ellenőrizze az archívumot.
@@ -3236,9 +3274,16 @@ táblázata) haladásjelzéssel, a sikerteleneknél Újra, a fájlokat még nem
 módosítóknál Mégse gombbal. Minden feladat rögzíti a befejezett fázist;
 összeomlás vagy újraindítás után onnan folytatódik, és egy lépés
 megismétlése ártalmatlan. Az azonosító módosítása és az állomás törlése
-**karbantartásba** teszi az állomást: rögzítése leáll, és minden háttérfolyamat
-kihagyja, amíg a feladat be nem fejeződik (vagy még a módosítások előtt meg
-nem hiúsul).
+**karbantartásba** teszi az állomást: minden háttérfolyamat kihagyja, amíg a
+feladat be nem fejeződik (vagy még a módosítások előtt meg nem hiúsul).
+Az állomás tovább rögzít, amíg a feladat a futó munkákra vár, a vele együtt
+törölt kiegészítő streamek munkáira is; csak átnevezéskor az utolsó lépés
+idejére, törléskor az első fájl törlése előtt áll le. Ha a feladatot ez előtt
+megszakítják vagy meghiúsul, az állomás tovább rögzít, az Újra pedig ismét
+megvárja a munkákat és leállítja a rögzítést. Ha az átnevezés egy mappa
+áthelyezése után hiúsul meg, az állomás karbantartásban marad, amíg az Újra be
+nem fejezi. Amíg az adatbázis zárolt vagy betelt a lemeze, a feladat 10
+másodpercenként újra próbálkozik, és csak egy óra után hiúsul meg.
 
 A műveleti napló (Archívumkezelés → Műveleti napló, `GET /api/audit`)
 rögzíti, ki kérte és ki erősítette meg az egyes műveleteket és hogyan

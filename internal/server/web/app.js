@@ -1446,7 +1446,7 @@ async function loadDestinations() {
         await loadDestinations();
       });
       if (copy.status === "failed") actions.append(act(t("Retry"), "retry"), " ");
-      if (copy.status === "pending" || copy.status === "failed") actions.append(act(t("Cancel"), "cancel"), " ");
+      if (["pending", "failed", "deleting"].includes(copy.status)) actions.append(act(t("Cancel"), "cancel"), " ");
       if (copy.status === "verified" && copy.local_state === "removed" && copy.source.startsWith("export:")) {
         actions.append(act(t("Restore"), "restore"), " ");
       }
@@ -3172,7 +3172,8 @@ function opStatusLabel(status) {
 
 function opPhaseLabel(phase) {
   return ({
-    "": "", maintenance: t("stopping the station"), wait: t("waiting for running work"), segments: t("recordings"), metadata: t("track history"),
+    "": "", maintenance: t("waiting for running work"), wait: t("waiting for running work"), segments: t("recordings"), metadata: t("track history"),
+    renaming: t("renaming the station folder"),
     "recordings-dir": t("recordings folder renamed"), "daily-dir": t("daily archive folder renamed"), children: t("extra streams deleted"),
     clips: t("clips deleted"), "archive-history": t("upload history recorded"), index: t("index deleted"), files: t("files deleted"),
     local: t("local files deleted"), remote: t("waiting for Archive.org"), queue: t("queueing copies"), upload: t("waiting for copies"),
@@ -3187,7 +3188,8 @@ function auditActionLabel(action) {
     "range.offload": t("Recordings moved to other storage"), "station.rename": t("Station renamed"), "station.delete": t("Station deleted"),
     "storage.move": t("Data directory moved"), "storage.delete_old": t("Old data directory deleted"),
     "retention.delete": t("Retention removal"), "daily.delete_recordings": t("Deleted after daily archiving"),
-    "copy.delete_remote": t("Private copy deleted"), "epg.delete_source": t("Programme source deleted"), "backup.prune": t("Old backups removed")
+    "copy.delete_remote": t("Private copy deleted"), "epg.delete_source": t("Programme source deleted"), "backup.prune": t("Old backups removed"),
+    "user.add": t("User added"), "user.remove": t("User removed")
   })[action] || action;
 }
 
@@ -3249,6 +3251,7 @@ function describePreview(data, action) {
   if ((data.archived_days || []).length) parts.push(t("Archived days that will be out of date: {days}.", { days: data.archived_days.join(", ") }));
   if (action === "reassign" && data.target_overlap) parts.push(t("The target station already has {count} segments in this range.", { count: data.target_overlap }));
   if (data.metadata_rows) parts.push(t("Track history rows in the range: {count}.", { count: data.metadata_rows }));
+  if (data.title_logs) parts.push(t("Title logs of finished days in the range: {count}.", { count: data.title_logs }));
   if (data.under_maintenance) parts.push(t("The station is under maintenance."));
   return parts.join(" ");
 }
@@ -3260,7 +3263,8 @@ async function previewRange() {
   const data = await request("/api/manage/preview", "POST", { ...body, kind });
   $("manage-preview-result").textContent = describePreview(data, action);
   managePreviewKey = JSON.stringify({ action, body });
-  $("manage-submit").disabled = !(data.candidates > 0 || (action === "delete" && body.include_metadata && data.metadata_rows > 0));
+  $("manage-submit").disabled = !(data.candidates > 0 || data.title_logs > 0 ||
+    (action === "delete" && body.include_metadata && data.metadata_rows > 0));
   $("manage-submit").dataset.count = String(data.candidates);
   $("manage-submit").dataset.size = formatBytes(data.candidate_bytes);
 }
@@ -3289,6 +3293,7 @@ function describeOp(op) {
   let text = p.total ? t("{done} of {total}", { done: p.done || 0, total: p.total }) : "";
   if (p.bytes) text += (text ? ", " : "") + formatBytes(p.bytes);
   if (p.protected) text += (text ? ", " : "") + t("{count} kept", { count: p.protected });
+  if (p.skipped) text += (text ? ", " : "") + t("{n} skipped", { n: p.skipped });
   return text;
 }
 
@@ -3451,10 +3456,13 @@ async function deleteStation(station) {
   let message = t("Delete {name} with {segments} recordings ({size}), {clips} clips, {days} daily archive days and {metadata} track history rows? This cannot be undone.",
     { name: preview.name, segments: preview.segments, size: formatBytes(preview.segment_bytes), clips: preview.clips, days: preview.daily_days,
       metadata: preview.metadata_rows });
-  if (preview.published_segments || preview.remote_copies || preview.offloaded_segments) {
+  if ([preview, ...streams].some((s) => s.published_segments || s.remote_copies || s.offloaded_segments)) {
     message += " " + t("Copies on Archive.org and in private storage are kept.");
   }
-  if (streams.length) message += " " + t("Extra streams: {list}.", { list: streams.map((s) => s.name).join(", ") });
+  if (streams.length) message += " " + t("Extra streams: {list}.", { list: streams.map((s) =>
+    t("{name} with {segments} recordings ({size}), {clips} clips, {days} daily archive days and {metadata} track history rows",
+      { name: s.name, segments: s.segments, size: formatBytes(s.segment_bytes), clips: s.clips, days: s.daily_days, metadata: s.metadata_rows })
+  ).join("; ") });
   const answer = await confirmDestructive({ message, typed: preview.slug, typedLabel: t("Type the station identifier to confirm"),
     extra: streams.length ? t("Also delete its extra streams") : "", password: "always", okLabel: t("Delete") });
   if (!answer) return;

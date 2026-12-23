@@ -1731,3 +1731,76 @@ func TestFinishOffloadRemovalsUsesCurrentRemovalMetadata(t *testing.T) {
 		t.Fatal("automatic recovery contacted the remote store")
 	}
 }
+
+// heldPutStore stores the first object and then waits for release.
+type heldPutStore struct {
+	destination.Store
+	stored, release chan struct{}
+	puts            int
+}
+
+func (s *heldPutStore) Put(ctx context.Context, key, path string, want destination.Fingerprint, on func(destination.MultipartState) error) (destination.Receipt, error) {
+	receipt, err := s.Store.Put(ctx, key, path, want, on)
+	if s.puts++; s.puts == 1 {
+		close(s.stored)
+		<-s.release
+	}
+	return receipt, err
+}
+
+// An identifier rename moves the station's folder while the offload worker is
+// in the middle of a batch. The audio is intact, so nothing may be marked
+// "changed or missing" for good.
+func TestStationRenameDuringAnOffloadBatchKeepsTheBatch(t *testing.T) {
+	ctx := context.Background()
+	f := offloadServer(t, "s3")
+	held := &heldPutStore{Store: f.s.Destinations["s3"], stored: make(chan struct{}), release: make(chan struct{})}
+	f.s.Offload.Store = held
+	var ids []int64
+	for i := 0; i < 5; i++ {
+		id, _ := addOffloadSegment(t, f.s, f.now.Add(time.Duration(i*5-60)*time.Minute), fmt.Appendf(nil, "audio %d", i), false)
+		ids = append(ids, id)
+	}
+	batch := make(chan error, 1)
+	go func() { batch <- f.s.OffloadPass(ctx) }()
+	<-held.stored
+	code, out := f.call(t, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"radio-new"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	op := out["op_id"].(string)
+	managed := make(chan error, 1)
+	go func() { managed <- f.s.managementPass(ctx) }()
+	// The rename either finishes now or waits for the upload.
+	select {
+	case err := <-managed:
+		managed <- err
+	case <-time.After(3 * time.Second):
+	}
+	close(held.release)
+	if err := <-batch; err != nil {
+		t.Logf("batch: %v", err)
+	}
+	if err := <-managed; err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		*f.now = f.now.Add(2 * time.Hour)
+		if err := f.s.managementPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		passOffload(t, f.s)
+	}
+	if status, _, message := opState(t, f.s, op); status != "completed" {
+		t.Fatalf("rename: %s %q", status, message)
+	}
+	for _, id := range ids {
+		var path string
+		if err := f.s.DB.QueryRow(`SELECT filepath FROM segments WHERE id=?`, id).Scan(&path); err != nil {
+			t.Fatal(err)
+		}
+		if status, _, _, message := offloadRowState(t, f.s.DB, id); status != "verified" {
+			t.Errorf("segment %d (file present: %v) is %s: %q", id, exists(path), status, message)
+		}
+	}
+}

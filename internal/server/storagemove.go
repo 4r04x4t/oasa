@@ -165,11 +165,20 @@ func SnapshotDatabase(ctx context.Context, oldDB *sql.DB, newPath string) error 
 	return nil
 }
 
-// rootPrefixes are the forms of a directory as stored paths may use it.
+// rootPrefixes are the forms of a directory as stored paths may use it: as
+// configured, absolute, and with symbolic links resolved (always the last).
 func rootPrefixes(root string) []string {
 	var out []string
 	seen := map[string]bool{}
-	for _, f := range []func(string) (string, error){filepath.Abs, filepath.EvalSymlinks} {
+	configured := func(path string) (string, error) { return filepath.Clean(path), nil }
+	resolved := func(path string) (string, error) {
+		path, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		return filepath.EvalSymlinks(path)
+	}
+	for _, f := range []func(string) (string, error){configured, filepath.Abs, resolved} {
 		if p, err := f(root); err == nil {
 			p = strings.TrimSuffix(p, string(filepath.Separator)) + string(filepath.Separator)
 			if !seen[p] {
@@ -190,7 +199,8 @@ var movedPathColumns = []struct{ table, column string }{
 
 // RewriteStoragePaths rewrites absolute paths under oldRoot to newRoot in
 // one transaction and counts the rows outside oldRoot, which are left as
-// they are.
+// they are. oldRoot is the directory as it was configured, because some
+// paths are stored in that form.
 func RewriteStoragePaths(ctx context.Context, db *sql.DB, oldRoot, newRoot string) (map[string]int64, map[string]int64, error) {
 	rewritten, outside := map[string]int64{}, map[string]int64{}
 	newPrefix := rootPrefixes(newRoot)
@@ -218,8 +228,8 @@ func RewriteStoragePaths(ctx context.Context, db *sql.DB, oldRoot, newRoot strin
 			rewritten[c.table] += n
 		}
 		var n int64
-		if err := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE COALESCE(%s,'')!='' AND substr(%s,1,?)!=?`,
-			c.table, c.column, c.column), len(target), target).Scan(&n); err != nil {
+		if err := tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT count(*) FROM %s WHERE COALESCE(%s,'')!='' AND substr(%s,1,length(?))!=?`,
+			c.table, c.column, c.column), target, target).Scan(&n); err != nil {
 			return nil, nil, err
 		}
 		if n > 0 {
@@ -245,17 +255,19 @@ func fileSHA256(path string) ([32]byte, error) {
 }
 
 // VerifyStorageCopy checks the copy: every file has the same SHA-256, the
-// new database passes integrity_check, and every completed segment of the
-// new database exists under newRoot with its indexed size.
+// new database passes integrity_check and has no path below oldRoot (as
+// configured) left, and every completed segment of the new database exists
+// under newRoot with its indexed size.
 func VerifyStorageCopy(ctx context.Context, oldRoot, newRoot string, db *sql.DB, progress func(path string, bytes int64)) error {
-	err := walkStorage(oldRoot, func(rel string, info fs.FileInfo) error {
+	olds := rootPrefixes(oldRoot)
+	err := walkStorage(olds[len(olds)-1], func(rel string, info fs.FileInfo) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if info.IsDir() {
 			return nil
 		}
-		a, err := fileSHA256(filepath.Join(oldRoot, rel))
+		a, err := fileSHA256(filepath.Join(olds[len(olds)-1], rel))
 		if err != nil {
 			return err
 		}
@@ -281,6 +293,11 @@ func VerifyStorageCopy(ctx context.Context, oldRoot, newRoot string, db *sql.DB,
 	if check != "ok" {
 		return fmt.Errorf("database integrity check: %s", check)
 	}
+	for _, c := range movedPathColumns {
+		if err := noPathUnder(ctx, db, c.table, c.column, olds); err != nil {
+			return err
+		}
+	}
 	prefixes := rootPrefixes(newRoot)
 	target := prefixes[len(prefixes)-1]
 	rows, err := db.QueryContext(ctx, `SELECT g.filepath,COALESCE(g.size_bytes,0) FROM segments g
@@ -305,6 +322,32 @@ func VerifyStorageCopy(ctx context.Context, oldRoot, newRoot string, db *sql.DB,
 		}
 		if size > 0 && info.Size() != size {
 			return fmt.Errorf("recording %s has another size in the copy", filepath.Base(path))
+		}
+	}
+	return rows.Err()
+}
+
+// noPathUnder fails when a stored path starts with one of the prefixes. The
+// paths are compared here and not by SQLite, so that this check does not
+// share an error with the rewrite.
+func noPathUnder(ctx context.Context, db *sql.DB, table, column string, prefixes []string) error {
+	if exists, err := tableExists(ctx, db, table); err != nil || !exists {
+		return err
+	}
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`SELECT COALESCE(%s,'') FROM %s`, column, table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return err
+		}
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(path, prefix) {
+				return fmt.Errorf("a path of %s in the new database still points to the old directory", table)
+			}
 		}
 	}
 	return rows.Err()
@@ -379,12 +422,16 @@ func FreeSpace(path string) (uint64, error) {
 	return free, err
 }
 
+// cliActor names the machine a command was run on in the audit log.
+func cliActor() string {
+	if name, err := os.Hostname(); err == nil && name != "" {
+		return "cli@" + name
+	}
+	return "cli"
+}
+
 // WriteCLIAudit appends a 'cli' audit row.
 func WriteCLIAudit(ctx context.Context, db *sql.DB, action, object string, details map[string]any) error {
-	actor := "cli"
-	if name, err := os.Hostname(); err == nil && name != "" {
-		actor = "cli@" + name
-	}
-	return writeAudit(ctx, db, time.Now(), auditEntry{ActorKind: "cli", Actor: actor, Action: action, ObjectKind: "storage",
+	return writeAudit(ctx, db, time.Now(), auditEntry{ActorKind: "cli", Actor: cliActor(), Action: action, ObjectKind: "storage",
 		ObjectID: object, Outcome: "completed", Details: details})
 }

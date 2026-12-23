@@ -775,6 +775,22 @@ func (s *Server) destinationUploadAction(w http.ResponseWriter, r *http.Request,
 			updated_at=? WHERE id=? AND status='failed'`, stamp, c.id)
 		changed(result, err, "pending")
 	case "cancel":
+		if c.status == "deleting" {
+			status, set := givenUpDeletion(c)
+			result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET `+set+`,error='Cancelled',updated_at=?
+				WHERE id=? AND status='deleting'`, stamp, c.id)
+			if err == nil {
+				if n, _ := result.RowsAffected(); n == 1 {
+					kind, actor := actorOf(user)
+					if auditErr := writeAudit(ctx, s.DB, now, auditEntry{ActorKind: kind, Actor: actor, Action: "copy.delete_remote",
+						ObjectKind: "copy", ObjectID: c.id, Outcome: "cancelled", Details: map[string]any{"destination": c.dest}}); auditErr != nil {
+						log.Printf("audit log: %v", auditErr)
+					}
+				}
+			}
+			changed(result, err, status)
+			return
+		}
 		result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='failed',error='Cancelled',updated_at=?
 			WHERE id=? AND status IN ('pending','failed')`, stamp, c.id)
 		changed(result, err, "failed")
@@ -817,11 +833,6 @@ func (s *Server) destinationUploadAction(w http.ResponseWriter, r *http.Request,
 // RunDestinationUploads works the copy queue until ctx ends. Interrupted
 // uploads become uncertain and are verified before anything is sent again.
 func (s *Server) RunDestinationUploads(ctx context.Context) error {
-	stamp := s.clock().Format(time.RFC3339Nano)
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uncertain',
-		error='The upload was interrupted; waiting for verification',next_attempt_at='',updated_at=? WHERE status='uploading'`, stamp); err != nil {
-		return err
-	}
 	if s.Exports != "" {
 		temps, _ := filepath.Glob(filepath.Join(s.Exports, ".restore-*"))
 		for _, temp := range temps {
@@ -856,6 +867,13 @@ func (s *Server) configuredList() []any {
 // destinationPass does one step of each kind of queue work.
 func (s *Server) destinationPass(ctx context.Context) error {
 	now := s.clock()
+	// A pass waits for all its uploads, so a copy still 'uploading' here was
+	// interrupted, or its last status write failed: it is verified first.
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uncertain',
+		error='The upload was interrupted; waiting for verification',next_attempt_at='',updated_at=? WHERE status='uploading'`,
+		now.Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
 	configured := s.configuredList()
 	if _, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET error='The destination '||destination||' is not configured'
 		WHERE status IN ('pending','uncertain','deleting') AND destination NOT IN (?,?)
@@ -1078,6 +1096,10 @@ func (s *Server) verifyDestinationCopy(ctx context.Context, c copyRow) error {
 		return s.setCopy(ctx, c.id, "uncertain", "status='pending',error=''")
 	}
 	grade, ok, err := destination.Verify(ctx, d, c.key, c.fingerprint(), c.etag)
+	if ctx.Err() != nil {
+		// The worker is stopping; the check is repeated at the next start.
+		return nil
+	}
 	if err != nil {
 		log.Printf("destination copy %s (%s) verification: %v", c.id, c.dest, err)
 		return s.setCopy(ctx, c.id, "uncertain", "error=?,next_attempt_at=?", destination.Message(err), copyStamp(s.clock().Add(time.Minute)))
@@ -1089,10 +1111,33 @@ func (s *Server) verifyDestinationCopy(ctx context.Context, c copyRow) error {
 	return s.retryLater(ctx, c, "uncertain", &destination.Error{Message: "The copy is missing or differs; it will be sent again"})
 }
 
+// givenUpDeletion is the state of a copy whose remote deletion was cancelled
+// or refused. Whether the object still exists is not known, so the copy is
+// 'failed': nothing local is deleted because of it, and nothing is sent again
+// by itself. When it is the only copy of a clip it is 'uncertain' instead: it
+// is looked up again and, if it is still there, can be restored.
+func givenUpDeletion(c copyRow) (status, set string) {
+	if c.local == "removed" {
+		return "uncertain", "status='uncertain',next_attempt_at=''"
+	}
+	return "failed", "status='failed'"
+}
+
 func (s *Server) finishRemoteDelete(ctx context.Context, c copyRow) error {
 	d := s.Destinations[c.dest]
 	if err := d.Delete(ctx, c.key); err != nil {
 		log.Printf("destination copy %s (%s) deletion: %v", c.id, c.dest, err)
+		if destination.Permanent(err) {
+			// Trying again cannot help; an endless deletion would keep the
+			// clip and the station from being deleted.
+			_, set := givenUpDeletion(c)
+			if err := s.setCopy(ctx, c.id, "deleting", set+",error=?", destination.Message(err)); err != nil {
+				return err
+			}
+			return writeAudit(context.WithoutCancel(ctx), s.DB, s.clock(), auditEntry{ActorKind: "system", Actor: "worker",
+				Action: "copy.delete_remote", ObjectKind: "copy", ObjectID: c.id, Outcome: "failed",
+				Details: map[string]any{"destination": c.dest, "error": destination.Message(err)}})
+		}
 		return s.setCopy(ctx, c.id, "deleting", "error=?,next_attempt_at=?", destination.Message(err), copyStamp(s.clock().Add(time.Minute)))
 	}
 	stamp := s.clock().Format(time.RFC3339Nano)

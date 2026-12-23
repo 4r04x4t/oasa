@@ -414,10 +414,15 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 			}
 			return nil
 		}
-		failKey := fmt.Sprintf("failed/%d", cand.id)
+		fail := func() error {
+			if moved, err := s.segmentMoved(ctx, cand.id, cand.stored); err != nil || moved {
+				return err
+			}
+			return insert(fmt.Sprintf("failed/%d", cand.id), "", 0, "failed", msgLocalChanged)
+		}
 		path, err := archive.SafePath(s.Recordings, cand.stored)
 		if err != nil {
-			if err := insert(failKey, "", 0, "failed", msgLocalChanged); err != nil {
+			if err := fail(); err != nil {
 				return err
 			}
 			continue
@@ -425,7 +430,7 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 		info, err := os.Stat(path)
 		if err != nil || (!cand.salvaged && (info.Size() != cand.fSize || info.ModTime().UnixNano() != cand.fMtime)) ||
 			(cand.salvaged && cand.size > 0 && info.Size() != cand.size) {
-			if err := insert(failKey, "", 0, "failed", msgLocalChanged); err != nil {
+			if err := fail(); err != nil {
 				return err
 			}
 			continue
@@ -435,7 +440,7 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := insert(failKey, "", 0, "failed", msgLocalChanged); err != nil {
+			if err := fail(); err != nil {
 				return err
 			}
 			continue
@@ -507,12 +512,26 @@ func (s *Server) uploadPending(ctx context.Context, batch int) error {
 	return errors.Join(failures...)
 }
 
+// segmentMoved reports whether a segment's file was moved after its path was
+// read: the path changed, or its station is in maintenance (an identifier
+// rename moves the folder first and rewrites the paths afterwards). A file
+// that is missing then is not lost, and the next pass uses the new path.
+func (s *Server) segmentMoved(ctx context.Context, id int64, stored string) (bool, error) {
+	var same int
+	err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM segments g WHERE g.id=? AND g.filepath=? AND `+stationActive("g.station_id"),
+		id, stored).Scan(&same)
+	return same == 0, err
+}
+
 func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 	store := s.offloadStore(r.dest)
 	if store == nil {
 		return nil
 	}
 	fail := func(message string) error {
+		if moved, err := s.segmentMoved(ctx, r.id, r.stored); err != nil || moved {
+			return err
+		}
 		_, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET status='failed',error=? WHERE segment_id=? AND status='pending'`,
 			message, r.id)
 		return err

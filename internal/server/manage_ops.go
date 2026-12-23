@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/mattn/go-sqlite3"
 )
 
 // Archive management jobs. Everything that touches files or deletes
@@ -32,6 +34,12 @@ type opProgress struct {
 	Partial   int   `json:"partial"`
 	Missing   int   `json:"missing"`
 	Skipped   int   `json:"skipped,omitempty"`
+	// TitleLogDay is the day a range-offload goes on with when it queues the
+	// copies of the title logs.
+	TitleLogDay string `json:"title_log_day,omitempty"`
+	// DatabaseRetries counts the attempts that failed because the database could
+	// not be used.
+	DatabaseRetries int `json:"database_retries,omitempty"`
 }
 
 type manageOp struct {
@@ -82,6 +90,30 @@ type retryLater struct{ after time.Duration }
 func (r retryLater) Error() string { return "retry later" }
 
 func retryIn(d time.Duration) error { return retryLater{d} }
+
+// databaseRetries bounds the attempts of a job while the database cannot be
+// used: an hour, one every 10 seconds.
+const databaseRetries = 360
+
+// retryDatabase keeps a job pending after a database lock, a full disk or an
+// I/O error, which a later attempt may not meet; other errors stay as they are.
+func retryDatabase(op *manageOp, err error) error {
+	var sqliteErr sqlite3.Error
+	if !errors.As(err, &sqliteErr) {
+		return err
+	}
+	switch sqliteErr.Code {
+	case sqlite3.ErrBusy, sqlite3.ErrLocked, sqlite3.ErrFull, sqlite3.ErrIoErr:
+	default:
+		return err
+	}
+	if op.Progress.DatabaseRetries++; op.Progress.DatabaseRetries > databaseRetries {
+		op.Progress.DatabaseRetries = 0
+		return err
+	}
+	log.Printf("archive management %s (%s): %v; trying again", op.ID, op.Kind, err)
+	return retryIn(10 * time.Second)
+}
 
 // opFailure is a final failure with a short operator message (no paths).
 type opFailure struct{ message string }
@@ -156,9 +188,6 @@ func insertOp(ctx context.Context, tx *sql.Tx, now time.Time, op manageOp, detai
 // RunManagement runs the management jobs. Jobs interrupted by a restart
 // are resumed from their last finished phase.
 func (s *Server) RunManagement(ctx context.Context) error {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_manage_ops SET status='pending' WHERE status='running'`); err != nil {
-		return err
-	}
 	poll := s.managePoll
 	if poll <= 0 {
 		poll = 2 * time.Second
@@ -274,6 +303,12 @@ var errNotCancellable = errors.New("the operation cannot be cancelled")
 func (s *Server) runNextOp(ctx context.Context) (bool, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	// Every job runs under opMu, so a job still 'running' here was interrupted
+	// by a restart, or its last status write failed; it goes on from its last
+	// finished phase.
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_manage_ops SET status='pending' WHERE status='running'`); err != nil {
+		return false, err
+	}
 	var id string
 	err := s.DB.QueryRowContext(ctx, `SELECT id FROM go_manage_ops WHERE status='pending' AND not_before<=?
 		ORDER BY not_before,created_at,id LIMIT 1`, stamp(s.clock())).Scan(&id)
@@ -332,6 +367,9 @@ func (s *Server) runOpLocked(ctx context.Context, id string) error {
 		runErr = s.opStationDelete(ctx, &op)
 	default:
 		runErr = failOp("Unknown operation")
+	}
+	if ctx.Err() == nil {
+		runErr = retryDatabase(&op, runErr)
 	}
 	done := context.WithoutCancel(ctx)
 	now := s.clock()
@@ -424,24 +462,32 @@ func leaveMaintenance(ctx context.Context, exec sqlExecer, station int64) error 
 }
 
 // stationBusy reports whether background work still uses the station's
-// files: a running clip, a day being rendered, a running transcript, or an
-// upload in progress.
+// files: a running clip, a day or an hour being rendered, a running
+// transcript, or an upload in progress. A queued deletion of a private copy
+// uses only the remote key, and the copy worker skips stations in
+// maintenance, so waiting for one would never end.
 func (s *Server) stationBusy(ctx context.Context, station int64) (bool, error) {
 	var busy int
 	err := s.DB.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM export_jobs WHERE station_id=?1 AND status='running') +
 		(SELECT count(*) FROM go_daily_archive_days WHERE station_id=?1 AND status='rendering') +
+		(SELECT count(*) FROM go_daily_archive_parts WHERE station_id=?1 AND status='rendering') +
 		(SELECT count(*) FROM go_transcript_jobs WHERE station_id=?1 AND status='running') +
 		(SELECT count(*) FROM go_archive_segment_jobs j JOIN segments g ON g.id=j.segment_id WHERE g.station_id=?1 AND j.status='uploading') +
 		(SELECT count(*) FROM go_archive_jobs j JOIN export_jobs e ON e.id=j.export_id WHERE e.station_id=?1 AND j.status='uploading') +
 		(SELECT count(*) FROM go_daily_archive_files WHERE station_id=?1 AND status='uploading') +
-		(SELECT count(*) FROM go_destination_uploads WHERE station_id=?1 AND status IN ('uploading','deleting'))`, station).Scan(&busy)
+		(SELECT count(*) FROM go_destination_uploads WHERE station_id=?1 AND status='uploading')`, station).Scan(&busy)
 	return busy > 0, err
 }
 
-// quiesceStation stops the station's recorder and waits until nothing uses
-// its files. It fails after 6 hours of waiting.
+// quiesceStation waits until nothing uses the station's files and then stops
+// its recorder. The recorder stops last, because the work can take hours and
+// the audio of that time cannot be recorded again; no new work starts while
+// the station is in maintenance.
 func (s *Server) quiesceStation(ctx context.Context, op *manageOp, station int64) error {
+	if err := s.waitStationIdle(ctx, station); err != nil {
+		return err
+	}
 	if s.Recorders != nil {
 		state, _, _ := s.Recorders.Snapshot(station)
 		if state != "stopped" && state != "failed" && state != "unavailable" && state != "" {
@@ -456,6 +502,14 @@ func (s *Server) quiesceStation(ctx context.Context, op *manageOp, station int64
 			}
 		}
 	}
+	// Work claimed at the moment maintenance began may show only now.
+	return s.waitStationIdle(ctx, station)
+}
+
+// waitStationIdle retries the job until nothing uses the station's files. It
+// fails after 6 hours of maintenance; a retried job enters maintenance again
+// and has the full time again.
+func (s *Server) waitStationIdle(ctx context.Context, station int64) error {
 	busy, err := s.stationBusy(ctx, station)
 	if err != nil {
 		return err
@@ -463,7 +517,11 @@ func (s *Server) quiesceStation(ctx context.Context, op *manageOp, station int64
 	if !busy {
 		return nil
 	}
-	if created, ok := parseStamp(op.CreatedAt); ok && s.clock().Sub(created) > 6*time.Hour {
+	var since string
+	if err := s.DB.QueryRowContext(ctx, `SELECT since FROM go_station_maintenance WHERE station_id=?`, station).Scan(&since); err != nil {
+		return err
+	}
+	if start, ok := parseStamp(since); ok && s.clock().Sub(start) > 6*time.Hour {
 		if err := leaveMaintenance(ctx, s.DB, station); err != nil {
 			return err
 		}

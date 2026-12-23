@@ -69,6 +69,16 @@ func parseStoredTime(value string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// livenessQuery reads every station with its newest indexed segment. Every
+// open page asks for it every 10 seconds, so it must not read all segments
+// of a station (idx_segments_station gives the newest one directly).
+const livenessQuery = `SELECT s.id,s.name,s.segment_minutes,i.desired,
+	(SELECT g.created_at FROM segments g WHERE g.station_id=s.id
+		AND g.id NOT IN (SELECT segment_id FROM go_salvaged_segments) ORDER BY g.id DESC LIMIT 1),
+	COALESCE(o.capture,'audio'),(SELECT max(c.end_epoch) FROM go_metadata_coverage c WHERE c.station_id=s.id)
+	FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
+	LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.id`
+
 // RecordingLiveness evaluates every station. A station is expected to record
 // when its durable intent is to record or, without an intent, when this
 // process has a recorder for it that has not been stopped. The newest indexed
@@ -78,12 +88,7 @@ func parseStoredTime(value string) (time.Time, bool) {
 // station, so downtime of the process itself is not reported here.
 func (s *Server) RecordingLiveness(ctx context.Context) ([]StationLiveness, error) {
 	now := s.clock()
-	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,s.name,s.segment_minutes,i.desired,
-		(SELECT g.created_at FROM segments g WHERE g.station_id=s.id
-			AND g.id NOT IN (SELECT segment_id FROM go_salvaged_segments) ORDER BY g.id DESC LIMIT 1),
-		COALESCE(o.capture,'audio'),(SELECT max(c.end_epoch) FROM go_metadata_coverage c WHERE c.station_id=s.id)
-		FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
-		LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.id`)
+	rows, err := s.DB.QueryContext(ctx, livenessQuery)
 	if err != nil {
 		return nil, err
 	}

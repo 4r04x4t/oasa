@@ -312,3 +312,43 @@ func TestRecordingLivenessIgnoresSalvagedSegments(t *testing.T) {
 		t.Fatalf("recorded segment not counted: %+v", got[1])
 	}
 }
+
+// Every open page asks for the health report every 10 seconds, so finding a
+// station's newest segment must not sort all segments the station ever
+// recorded; databases of earlier releases get the index too.
+func TestLivenessDoesNotSortEverySegment(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	db, err := OpenDatabase(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP INDEX IF EXISTS idx_segments_station`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err = OpenDatabase(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`EXPLAIN QUERY PLAN ` + livenessQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent, unused int
+		var step string
+		if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(step, "TEMP B-TREE") {
+			t.Errorf("the liveness check sorts all segments of a station: %s", step)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}

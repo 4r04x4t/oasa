@@ -398,3 +398,78 @@ func TestTrackExportNamesFormatsAndCleansOldRows(t *testing.T) {
 		t.Fatalf("tracklist without a day: %d", w.Code)
 	}
 }
+
+// A title that two connections confirmed as still playing keeps its real end
+// when a connection between them dropped before it showed any title.
+func TestTitleEndSurvivesAReconnectWithoutTitles(t *testing.T) {
+	s := userAgentServer(t)
+	if _, err := s.DB.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'Test','test','https://radio.example/live','x')`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	start := time.Date(2026, 12, 9, 23, 50, 0, 0, time.UTC)
+	s.Now = func() time.Time { return start.Add(3 * time.Hour) }
+	o := &metadata.Observer{DB: s.DB, Station: 1}
+	connect := func(from, to time.Duration, titles ...string) {
+		t.Helper()
+		id, err := metadata.StartCoverage(ctx, s.DB, 1, start.Add(from))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := o.Begin(ctx, id, start.Add(from)); err != nil {
+			t.Fatal(err)
+		}
+		for i, title := range titles {
+			// The first title at once, the next one an hour after the start.
+			at := start.Add(from)
+			if i > 0 {
+				at = start.Add(time.Hour)
+			}
+			if _, _, err := o.Observe(ctx, metadata.Observation{At: at, Raw: title, Source: metadata.SourceICY}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := metadata.ExtendCoverage(ctx, s.DB, id, start.Add(to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect(0, 5*time.Minute, "Artist - Long Mix")
+	connect(5*time.Minute+time.Second, 5*time.Minute+2*time.Second) // dropped before a title
+	connect(5*time.Minute+4*time.Second, 65*time.Minute, "Artist - Long Mix", "Next - Song")
+
+	var out struct {
+		Tracks []struct {
+			Raw string `json:"raw_text"`
+			End string `json:"end_time"`
+		} `json:"tracks"`
+	}
+	w := getRaw(t, s, "/api/timeshift/tracks/export?station_id=1&format=json")
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Tracks) != 2 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	if out.Tracks[0].End != "2026-12-10T00:50:00Z" {
+		t.Errorf("%q ends at %s, but it played until 2026-12-10T00:50:00Z", out.Tracks[0].Raw, out.Tracks[0].End)
+	}
+	log := getRaw(t, s, "/api/stations/1/metadata-log?date=2026-12-10").Body.String()
+	if !strings.Contains(log, "# Playing at 2026-12-10T00:00:00Z: Artist - Long Mix") {
+		t.Errorf("the title on air at midnight is missing:\n%s", log)
+	}
+}
+
+// A connection that dropped without a title does not bridge a real gap: a
+// title no later connection confirmed still ends where it was last verified.
+func TestTitleEndStopsAtAGapWithoutConfirmation(t *testing.T) {
+	s := userAgentServer(t)
+	if _, err := s.DB.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'Test','test','https://radio.example/live','x');
+		INSERT INTO metadata_logs(id,station_id,raw_text,timestamp,timestamp_epoch,created_at) VALUES(1,1,'A - One','x',1000,'x'),(2,1,'B - Two','x',5000,'x');
+		INSERT INTO go_metadata_coverage(station_id,start_epoch,end_epoch) VALUES(1,1000,1100),(1,1200,1201),(1,5000,5100)`); err != nil {
+		t.Fatal(err)
+	}
+	rows := []trackRow{{ID: 1, Epoch: 1000, Raw: "A - One"}, {ID: 2, Epoch: 5000, Raw: "B - Two"}}
+	if err := fillTrackEnds(context.Background(), s.DB, 1, rows, epochTime(9000)); err != nil {
+		t.Fatal(err)
+	}
+	if rows[0].End != 1100 {
+		t.Errorf("the title ends at %v, want 1100", rows[0].End)
+	}
+}

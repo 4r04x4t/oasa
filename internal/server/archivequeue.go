@@ -240,8 +240,9 @@ func (s *Server) pauseArchiveQueueRequest(w http.ResponseWriter, r *http.Request
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "paused"})
 }
 
-// archiveJobAction retries a failed or unverified clip upload, or skips a
-// job in conflict: POST /api/archiveorg/jobs/{id}/retry|skip.
+// archiveJobAction retries a failed or unverified clip upload, or skips a job
+// in conflict or, without keys, one that waits: POST
+// /api/archiveorg/jobs/{id}/retry|skip.
 func (s *Server) archiveJobAction(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/archiveorg/jobs/"), "/")
 	if len(parts) != 2 || !safeJobID.MatchString(parts[0]) {
@@ -254,7 +255,8 @@ func (s *Server) archiveJobAction(w http.ResponseWriter, r *http.Request) {
 		statement = `UPDATE %s SET status='pending',attempts=0,next_attempt_at='',next_check_at='',staged_at='',error='',updated_at=?
 			WHERE id=? AND status IN ('failed','conflict')`
 	case "skip":
-		statement = `UPDATE %s SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=? AND status IN ('failed','conflict','pending')`
+		statement = `UPDATE %s SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=? AND status IN (` +
+			s.skippableStates(`'failed','conflict','pending'`) + `)`
 	default:
 		http.NotFound(w, r)
 		return
@@ -284,17 +286,6 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	if s.Archive == nil {
 		return errors.New("Archive.org is not configured")
 	}
-	now := s.clock()
-	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
-			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`,
-			copyStamp(now), now.Format(time.RFC3339Nano)); err != nil {
-			return err
-		}
-	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`); err != nil {
-		return err
-	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -312,11 +303,31 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	}
 }
 
+// resetInterruptedArchiveWork settles what an earlier pass or process left in
+// progress: after a crash, or when the last status write failed. Interrupted
+// uploads are verified before anything is sent again.
+func (s *Server) resetInterruptedArchiveWork(ctx context.Context) error {
+	now := s.clock()
+	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
+			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`,
+			copyStamp(now), now.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`)
+	return err
+}
+
 // processArchiveUpload uploads at most one file, or, when nothing could be
 // uploaded now, verifies staged files.
 func (s *Server) processArchiveUpload(ctx context.Context) error {
 	if s.Archive == nil {
 		return errors.New("Archive.org is not configured")
+	}
+	// One worker does all Archive.org writes, so nothing is in progress now.
+	if err := s.resetInterruptedArchiveWork(ctx); err != nil {
+		return err
 	}
 	worked, err := s.uploadNextArchiveFile(ctx)
 	if err != nil || worked {

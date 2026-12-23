@@ -24,8 +24,9 @@ const (
 	// version changes when normalisation changes (including SplitHook and
 	// NoTitleHook), so cached days are rebuilt. 2: NFC for every plane.
 	// 3: metadata-dynamics columns (artist/title split, no_title, ignored,
-	// durations) and the title order.
-	version = "3"
+	// durations) and the title order. 4: plays end at gaps in the title
+	// connection.
+	version = "4"
 )
 
 // ErrInvalidIgnore is returned for an ignore list that is too long or has a

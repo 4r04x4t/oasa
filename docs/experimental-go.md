@@ -72,6 +72,15 @@ in the interface and delete the `OASA_ADMIN_ID` and `OASA_ADMIN_PASSWORD` lines
 from `/etc/oasa/oasa.env`. Further settings go into `/etc/oasa/oasa.env`,
 followed by `sudo systemctl restart oasa`.
 
+To give somebody else a login without administrator rights (they can view,
+play and download, but not change, delete or publish anything), stop the
+service and run `oasa add-user` as the service user with `OASA_STORAGE`,
+`OASA_USER_ID` (exactly 16 characters) and `OASA_USER_PASSWORD` (12 to 1024
+bytes) in the environment. They can change their password in the interface.
+`oasa remove-user` with `OASA_STORAGE` and `OASA_USER_ID` takes the login back;
+the identifier cannot be used again. Both are recorded in the audit log and
+never change an administrator.
+
 ### Supplying your own identifiers and keys at install
 
 `install.sh` never overwrites an existing `/etc/oasa/oasa.env`. To install with
@@ -1044,8 +1053,11 @@ add one, and the stream finder's results offer "Add as extra stream".
 An extra stream is stored as its own station row (`<slug>-<label>`, named
 "Station (label)"; the optional "Extra stream folder name" field, `slug` in
 the API, chooses another unique folder name of letters, digits, `-` and `_`),
-linked to the main station, with its own recorder,
-timeline, metadata, profile, daily archive rule and retention. It copies the
+linked to the main station, with its own recorder, timeline, metadata, profile,
+daily archive rule and retention. A label has 1 to 40 letters (also accented
+ones), digits, spaces or `. _ ( ) + / -`, starting with a letter or digit; the
+folder name keeps its ASCII letters and digits, so a label without any, or one
+whose folder name is taken, needs its own folder name. The stream copies the
 main station's segment length, retention and description when added. Starting
 or stopping the main station starts or stops its extra streams too (a stream
 added while the station records starts immediately); each stream can still be
@@ -1687,8 +1699,9 @@ How plays are counted:
   default on). "(Live)", "(Remix)" and similar stay part of the title,
   because they are different recordings.
 - Blanks and "no title" entries end the previous track and are not counted.
-  A play also ends when its stored duration ends (for example at a gap in
-  the title connection).
+  A play also ends when its stored duration ends, and at a gap in the title
+  connection: there, when the title was last verified. Titles stored before
+  OASA recorded the connection last until the next one.
 - The statistics have their own ignore list (`track_stats_ignore`), edited
   only in the statistics panel and kept when `OASA_STATIONS` resets the
   title options of a declared station. Titles matching the station's title
@@ -2718,6 +2731,11 @@ provider's answer) are kept for admins.
   deletes local data; a day with a skipped file never deletes its recordings
   automatically, and a skipped private copy stays failed (so it never allows
   a local deletion) but leaves the list.
+  While no Archive.org keys are set, uploads that still wait (queued, or sent
+  but not yet verified) are listed as well and can be skipped, because they
+  otherwise keep their clip, day and station from being deleted. A file that
+  was already sent may still appear on Archive.org. With keys the queue
+  settles them itself: a sent file is verified or fails within 24 hours.
 
 The station list shows the same information as a badge, for example
 "Archive.org · daily" or "S3 + Archive.org · hourly", and every station and
@@ -2867,7 +2885,12 @@ confirmation because their remote content is unknown. Local files are hashed
 for this check; missing fingerprints and
 size-only verification do not prove another copy. The
 deletion is saved before it is sent, so it finishes after a crash; a copy
-that is already gone counts as deleted.
+that is already gone counts as deleted. When the destination refuses the
+deletion for good (for example a key without the right to delete), the copy
+becomes failed with the reason; Cancel gives up a deletion that is still
+waiting, for example for a destination that was removed from the settings.
+Whether such a copy still exists is unknown. When it is the only copy of a
+clip, OASA looks for it again and, if it is there, it can be restored.
 
 **Retention.** A segment with a pending, failed, uncertain, deleting or
 otherwise unrecognized private-copy state is kept by retention. A copy
@@ -2943,8 +2966,12 @@ make a backup first if in doubt.
   identifiers are not renamed.
 - **Stations:** the name at once; the identifier (and with it the folder
   name `recordings/<id>`, `exports/daily/<id>` and `exports/index/<id>`) as
-  a job. The station stops recording for a moment and starts again when the
-  job is done. Identifier changes are refused for stations declared in
+  a job. The job first waits until running work on the station's files has
+  finished (a clip, a transcript, an upload, a day or hour being rendered);
+  that can take hours, and the station keeps recording meanwhile. Then the
+  station stops recording for a moment and starts again when the job is done.
+  After 6 hours of waiting the job fails and nothing is renamed.
+  Identifier changes are refused for stations declared in
   `OASA_STATIONS` (change them there), for an identifier already in use or
   whose folder exists, and when some recordings of the station are stored
   outside its folder (older layouts). Extra streams keep their identifiers.
@@ -2994,13 +3021,14 @@ make a backup first if in doubt.
 Station → Delete shows what will be removed (recordings, clips, days,
 transcripts, track history, published segments, copies) and needs the
 password plus the station identifier typed again. A station with extra
-streams can be deleted only together with them (checkbox). Stations
-declared in `OASA_STATIONS` and stations with unfinished uploads are
-refused. The job stops the station, waits until nothing uses its files,
-deletes its clips, records its Archive.org and private copy history in the
-audit log, deletes its index rows, renames and then removes its folders, and
-finally deletes the station row with everything that belongs to it. Copies
-on Archive.org and in private storage are not deleted.
+streams can be deleted only together with them (checkbox); what goes with each
+of them is listed too. Stations declared in `OASA_STATIONS` and stations with
+unfinished uploads are refused. The job waits until nothing uses the
+station's files, stops its recording, deletes its clips, records its
+Archive.org and private copy history in the audit log, deletes its index
+rows, renames and then removes its folders, and finally deletes the station
+row with everything that belongs to it. Copies on Archive.org and in private
+storage are not deleted.
 
 ### Moving recordings to another station
 
@@ -3014,6 +3042,8 @@ IDs are kept, so publication and finalization rows follow. With "Also move
 the track history", the titles and their coverage move for exactly the moved
 time spans. Already archived days, clips and transcripts are not changed;
 the preview lists the days that are now out of date, use Retry on them.
+Segments whose local copy offload has removed cannot be moved: they stay with
+the old station, and the jobs table counts them as skipped.
 
 ### Moving recordings to other storage
 
@@ -3027,12 +3057,14 @@ not an offload target.
 
 The title logs of the range's finished days
 (`<recordings>/<slug>/metadata/YYYY-MM-DD.txt`) are copied too, as
-`metadata/<slug>/<YYYY>/<day>.txt`, through the destination copy queue. An
-unchanged log is not copied twice; a log that changed (for example after a
-range was deleted or moved) is copied again over the same name. Local title
-logs are not automatically removed by offload or retention. Titles-only
-stations with a daily archive rule also send their day's `-titles.txt` and
-metadata files to the rule's destinations.
+`metadata/<slug>/<YYYY>/<day>.txt`, through the destination copy queue; a range
+with title logs but no segments (a titles-only station) can be moved too. The
+job is done when all of them are queued; when the copy queue is full, it waits
+for free places. An unchanged log is not copied twice; a log that changed (for
+example after a range was deleted or moved) is copied again over the same
+name. Local title logs are not automatically removed by offload or retention.
+Titles-only stations with a daily archive rule also send their day's
+`-titles.txt` and metadata files to the rule's destinations.
 
 ### Moving the data directory
 
@@ -3043,7 +3075,8 @@ The data directory (`OASA_STORAGE`) is moved offline:
    environment (Docker: a one-off container with both volumes mounted). It
    needs free space for all files plus 5% and the database. It copies every
    file with fsync, snapshots the database with `VACUUM INTO`, rewrites the
-   absolute paths in the new database, checks every file by SHA-256 and runs
+   absolute paths in the new database, checks every file by SHA-256 and that
+   no path points to the old directory any more, and runs
    `PRAGMA integrity_check`. An interrupted copy resumes when run again.
 3. Set `OASA_STORAGE=/new/dir` (for example in `oasa.env`), start the
    service and check the archive.
@@ -3063,8 +3096,15 @@ progress, Retry for failed jobs and Cancel for jobs that have not started
 changing files. Each job records the phase it finished; after a crash or
 restart it continues from there, and repeating a step is harmless. Renaming
 an identifier and deleting a station put the station in **maintenance**:
-its recording stops and every background worker skips it until the job is
-done (or fails before changing anything).
+every background worker skips it until the job is done (or fails before
+changing anything). The station keeps recording while the job waits for
+running work, also for that of extra streams deleted with it; it stops only
+for the last step of a rename and before the first file of a deletion goes. A
+job that is cancelled or fails before that leaves the station recording, and
+Retry waits and stops it again. A rename that fails after a folder has moved
+keeps the station in maintenance until Retry finishes it. While the database
+is locked or its disk is full, a job tries again every 10 seconds and fails
+only after an hour.
 
 The audit log (Archive management → Audit log, `GET /api/audit`) records who
 asked for and confirmed each action and how it ended, plus automatic

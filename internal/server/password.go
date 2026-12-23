@@ -53,6 +53,15 @@ func Bootstrap(ctx context.Context, db *sql.DB, identifier, password string) err
 	if utf8.RuneCountInString(identifier) != 16 || len(password) < 12 || len(password) > 1024 {
 		return errors.New("first administrator requires a 16-character identifier and password of at least 12 bytes")
 	}
+	if err := insertUser(ctx, tx, identifier, password, "admin"); err != nil {
+		return fmt.Errorf("create administrator: %w", err)
+	}
+	return tx.Commit()
+}
+
+// insertUser adds a user who can log in; the caller has checked the
+// identifier and the password.
+func insertUser(ctx context.Context, tx *sql.Tx, identifier, password, role string) error {
 	saltBytes := make([]byte, 16)
 	if _, err := rand.Read(saltBytes); err != nil {
 		return err
@@ -63,18 +72,16 @@ func Bootstrap(ctx context.Context, db *sql.DB, identifier, password string) err
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO users (identifier,password_hash,salt,role,created_at)
-		VALUES (?,?,?,'admin',?)`, identifier, hash, salt, time.Now().UTC().Format(time.RFC3339Nano))
+		VALUES (?,?,?,?,?)`, identifier, hash, salt, role, time.Now().UTC().Format(time.RFC3339Nano))
 	if err != nil {
-		return fmt.Errorf("create administrator: %w", err)
+		return err
 	}
 	id, err := result.LastInsertId()
 	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO go_approved_users(user_id) VALUES(?)", id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	_, err = tx.ExecContext(ctx, "INSERT INTO go_approved_users(user_id) VALUES(?)", id)
+	return err
 }
 
 type User struct {

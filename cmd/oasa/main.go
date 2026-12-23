@@ -609,9 +609,11 @@ func main() {
 		err = moveStorage(ctx, cfg, os.Args[2], os.Stdout)
 	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "delete-old-storage" {
 		err = deleteOldStorage(context.Background(), cfg, os.Args[2], os.Stdin, os.Stdout)
+	} else if err == nil && len(os.Args) == 2 && (os.Args[1] == "add-user" || os.Args[1] == "remove-user") {
+		err = userCommand(context.Background(), cfg, os.Args[1], os.Stdout)
 	} else if err == nil && len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "migrate-user" {
-			err = errors.New("usage: oasa [migrate-user | repair-flac [--apply] | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
+			err = errors.New("usage: oasa [migrate-user | add-user | remove-user | repair-flac [--apply] | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
 		} else {
 			err = migrateUser(cfg)
 			if err == nil {

@@ -163,7 +163,7 @@ func (s *Server) rangeAction(w http.ResponseWriter, r *http.Request, user User, 
 		failure(w, http.StatusInternalServerError, "The preview cannot be prepared")
 		return
 	}
-	if preview["candidates"] == 0 && !(kind == "range-delete" && request.IncludeMetadata && preview["metadata_rows"] != 0) {
+	if preview["candidates"] == 0 && preview["title_logs"] == 0 && !(kind == "range-delete" && request.IncludeMetadata && preview["metadata_rows"] != 0) {
 		preview["detail"] = "Nothing in this range can be deleted"
 		if kind != "range-delete" {
 			preview["detail"] = "Nothing in this range can be moved"

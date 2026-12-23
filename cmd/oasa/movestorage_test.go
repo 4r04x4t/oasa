@@ -159,3 +159,112 @@ func TestRunRefusesAMovedDirectory(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 }
+
+// Every stored path below the old directory is rewritten, also when the old
+// path has non-ASCII characters (SQLite's substr counts characters, not
+// bytes) and when OASA_STORAGE is a symbolic link or a relative path (clips
+// and day files are stored with the configured path, segments with the
+// resolved one).
+func TestMoveStorageRewritesEveryFormOfTheOldPath(t *testing.T) {
+	ctx := context.Background()
+	repath := func(t *testing.T, dir, from, to string, columns ...string) {
+		t.Helper()
+		db, err := server.OpenDatabase(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		for _, column := range columns {
+			table, name, _ := strings.Cut(column, ".")
+			if _, err := db.Exec(`UPDATE `+table+` SET `+name+`=replace(`+name+`,?,?)`, from+"/", to+"/"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	exported := []string{"export_jobs.output_path", "go_daily_archive_files.path"}
+	for name, prepare := range map[string]func(t *testing.T, fixture string) string{
+		"non-ASCII": func(t *testing.T, fixture string) string {
+			old := filepath.Join(filepath.Dir(fixture), "rádió")
+			if err := os.Rename(fixture, old); err != nil {
+				t.Fatal(err)
+			}
+			repath(t, old, fixture, old, append(exported, "segments.filepath", "go_retention_deletions.filepath")...)
+			return old
+		},
+		"symbolic link": func(t *testing.T, fixture string) string {
+			link := filepath.Join(filepath.Dir(fixture), "link")
+			if err := os.Symlink(fixture, link); err != nil {
+				t.Fatal(err)
+			}
+			repath(t, fixture, fixture, link, exported...)
+			return link
+		},
+		"relative": func(t *testing.T, fixture string) string {
+			t.Chdir(filepath.Dir(fixture))
+			repath(t, fixture, fixture, "old", "go_daily_archive_files.path")
+			return "./old"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := storageFixture(t)
+			newDir := filepath.Join(filepath.Dir(fixture), "new")
+			var out bytes.Buffer
+			if err := moveStorage(ctx, config{storage: prepare(t, fixture)}, newDir, &out); err != nil {
+				t.Fatalf("move: %v\n%s", err, out.String())
+			}
+			db, err := server.OpenDatabase(ctx, newDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			for what, query := range map[string]string{
+				"segment": `SELECT filepath FROM segments WHERE id=1`, "clip": `SELECT output_path FROM export_jobs`,
+				"day file": `SELECT path FROM go_daily_archive_files`, "tombstone": `SELECT filepath FROM go_retention_deletions`,
+			} {
+				var path string
+				if err := db.QueryRow(query).Scan(&path); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.HasPrefix(path, newDir+string(filepath.Separator)) {
+					t.Errorf("the move succeeded, but the %s path was not rewritten: %s", what, path)
+				}
+			}
+			if t.Failed() {
+				t.Logf("output:\n%s", out.String())
+			}
+		})
+	}
+}
+
+// A copy whose database still points to the old directory must not pass as
+// verified: the next step is the deletion of that directory.
+func TestStorageVerificationRefusesPathsOfTheOldDirectory(t *testing.T) {
+	ctx := context.Background()
+	old := storageFixture(t)
+	newDir := filepath.Join(filepath.Dir(old), "new")
+	if _, err := server.CopyStorageTree(ctx, old, newDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	oldDB, err := server.OpenDatabase(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldDB.Close()
+	if err := server.SnapshotDatabase(ctx, oldDB, filepath.Join(newDir, "data.db")); err != nil {
+		t.Fatal(err)
+	}
+	db, err := server.OpenDatabase(ctx, newDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := server.VerifyStorageCopy(ctx, old, newDir, db, nil); err == nil || !strings.Contains(err.Error(), "old directory") {
+		t.Fatalf("a database that points to the old directory was verified: %v", err)
+	}
+	if _, _, err := server.RewriteStoragePaths(ctx, db, old, newDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.VerifyStorageCopy(ctx, old, newDir, db, nil); err != nil {
+		t.Fatalf("after the rewrite: %v", err)
+	}
+}

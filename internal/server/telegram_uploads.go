@@ -211,13 +211,26 @@ func (h *TelegramCommands) archiveReport(ctx context.Context, tx *sql.Tx) (strin
 			sizeText(b["today"].(int64)), sizeText(b["last_30_days"].(int64))))
 	}
 	failures, _ := overview["failures"].([]uploadFailure)
+	var moreFailed, moreWaiting int
 	for i, f := range failures {
-		if i == 5 {
-			lines = append(lines, i18n.Tf(h.Language, "… and %d more failures.", len(failures)-5))
-			break
+		switch {
+		case i < 5:
+			actions := "/ia_skip " + f.ID
+			if f.Retry {
+				actions = "/ia_retry " + f.ID + " · " + actions
+			}
+			lines = append(lines, fmt.Sprintf("%s %s: %s – %s", f.Kind, limitLine(f.Target, 120), limitLine(i18n.T(h.Language, f.Error), 160), actions))
+		case f.Retry:
+			moreFailed++
+		default:
+			moreWaiting++
 		}
-		lines = append(lines, fmt.Sprintf("%s %s: %s – /ia_retry %s · /ia_skip %s", f.Kind, limitLine(f.Target, 120),
-			limitLine(i18n.T(h.Language, f.Error), 160), f.ID, f.ID))
+	}
+	if moreFailed > 0 {
+		lines = append(lines, i18n.Tf(h.Language, "… and %d more failures.", moreFailed))
+	}
+	if moreWaiting > 0 {
+		lines = append(lines, i18n.Tf(h.Language, "… and %d more waiting uploads.", moreWaiting))
 	}
 	return telegramText(h.Language, i18n.T(h.Language, "Archive.org"), lines), nil
 }

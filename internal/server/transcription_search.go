@@ -66,6 +66,22 @@ func deleteSearchDocs(ctx context.Context, q execQuerier, kind, ref string) erro
 	return err
 }
 
+// deleteTitleDocs removes the texts of a station's track titles of [a,b);
+// call it before the titles themselves are deleted.
+func deleteTitleDocs(ctx context.Context, q execQuerier, station int64, a, b float64) error {
+	backend, err := searchBackend(ctx, q)
+	if err != nil {
+		return err
+	}
+	const docs = `SELECT id FROM go_search_docs WHERE kind='track' AND ref IN (SELECT CAST(id AS TEXT)
+		FROM metadata_logs WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<?)`
+	if _, err := q.ExecContext(ctx, `DELETE FROM `+backend+` WHERE rowid IN (`+docs+`)`, station, a, b); err != nil {
+		return err
+	}
+	_, err = q.ExecContext(ctx, `DELETE FROM go_search_docs WHERE id IN (`+docs+`)`, station, a, b)
+	return err
+}
+
 // RunSearchIndex keeps the search index of track and programme titles up to
 // date, adds transcript lines stored before the index existed, and removes
 // entries whose source was deleted.
@@ -317,39 +333,78 @@ const orphanedSearchDoc = `(
 	(d.kind='programme' AND NOT EXISTS (SELECT 1 FROM go_epg_programmes p WHERE p.id=CAST(d.ref AS INTEGER))) OR
 	(d.kind='llm' AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.id=CAST(d.ref AS INTEGER))))`
 
+// movedSearchDoc is the condition for an entry d of go_search_docs whose title
+// belongs to another station, because an earlier version moved it without its
+// entry.
+const movedSearchDoc = `d.kind='track' AND EXISTS (SELECT 1 FROM metadata_logs m WHERE m.id=CAST(d.ref AS INTEGER) AND m.station_id<>d.station_id)`
+
 // cleanupSearchIndex removes entries whose transcript, track or programme
-// no longer exists (deleted stations, retention, replaced programmes). There
-// can be millions after a station was deleted: it looks for them without the
-// write lock and deletes them in batches, continuing after the last one.
+// no longer exists (deleted stations, retention, replaced programmes), and
+// corrects the station of titles that an earlier version moved without it.
 func (s *Server) cleanupSearchIndex(ctx context.Context) error {
 	backend, err := searchBackend(ctx, s.DB)
 	if err != nil {
 		return err
 	}
+	if err := s.eachSearchDocBatch(ctx, orphanedSearchDoc, func(ids []int64) error {
+		return s.deleteOrphanedDocs(ctx, backend, ids)
+	}); err != nil {
+		return err
+	}
+	return s.eachSearchDocBatch(ctx, movedSearchDoc, func(ids []int64) error {
+		return s.correctDocStations(ctx, ids)
+	})
+}
+
+// eachSearchDocBatch calls work with the entries that meet the condition.
+// There can be millions after a station was deleted: it looks for them without
+// the write lock and hands them over in batches, continuing after the last
+// one.
+func (s *Server) eachSearchDocBatch(ctx context.Context, condition string, work func(ids []int64) error) error {
 	last := int64(0)
 	for ctx.Err() == nil {
 		begun := time.Now()
 		// NOT INDEXED walks the table by id. Otherwise SQLite collects all
-		// orphans by kind and sorts them, again for every batch.
-		rows, err := s.DB.QueryContext(ctx, `SELECT d.id FROM go_search_docs d NOT INDEXED WHERE d.id>? AND `+orphanedSearchDoc+
+		// matches by kind and sorts them, again for every batch.
+		rows, err := s.DB.QueryContext(ctx, `SELECT d.id FROM go_search_docs d NOT INDEXED WHERE d.id>? AND `+condition+
 			` ORDER BY d.id LIMIT ?`, last, searchBatch)
 		if err != nil {
 			return err
 		}
-		orphans, err := scanIDs(rows)
+		ids, err := scanIDs(rows)
 		if err != nil {
 			return err
 		}
-		if err := s.deleteOrphanedDocs(ctx, backend, orphans); err != nil {
+		if err := work(ids); err != nil {
 			return err
 		}
-		if len(orphans) < searchBatch {
+		if len(ids) < searchBatch {
 			return nil
 		}
-		last = orphans[len(orphans)-1]
+		last = ids[len(ids)-1]
 		yieldWriteLock(ctx, time.Since(begun))
 	}
 	return ctx.Err()
+}
+
+// correctDocStations gives the entries of these titles the station of their
+// title, in one transaction.
+func (s *Server) correctDocStations(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE go_search_docs SET station_id=m.station_id FROM metadata_logs m
+			WHERE go_search_docs.id=? AND go_search_docs.kind='track' AND m.id=CAST(go_search_docs.ref AS INTEGER)`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // deleteOrphanedDocs deletes those of the given entries that are still
@@ -490,8 +545,12 @@ func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]search
 		order = " ORDER BY " + rank + ",d.start_epoch DESC"
 	}
 	args = append(args, limit)
-	rows, err := q.QueryContext(ctx, `SELECT d.kind,d.ref,d.station_id,COALESCE(s.name,''),d.start_epoch,`+searchDocEnd+`,`+snippet+`,`+rank+`
-		FROM `+backend+` JOIN go_search_docs d ON d.id=`+backend+`.rowid LEFT JOIN stations s ON s.id=d.station_id
+	// CROSS JOIN fixes the order of the loops: starting from the station or the
+	// times, SQLite would match the text once for every entry of the station.
+	// The entries of a deleted station stay until the next cleanup; the join
+	// with its row leaves them out at once.
+	rows, err := q.QueryContext(ctx, `SELECT d.kind,d.ref,d.station_id,s.name,d.start_epoch,`+searchDocEnd+`,`+snippet+`,`+rank+`
+		FROM `+backend+` CROSS JOIN go_search_docs d ON d.id=`+backend+`.rowid CROSS JOIN stations s ON s.id=d.station_id
 		WHERE `+strings.Join(where, " AND ")+order+` LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
