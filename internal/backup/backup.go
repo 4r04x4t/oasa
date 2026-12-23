@@ -122,9 +122,10 @@ func openReadOnly(path string) (*sql.DB, error) {
 }
 
 // Digest is a SHA-256 over the contents of every table of the database
-// file at path, except the excluded tables and sqlite_sequence. It decides
-// whether a database changed since the last backup, ignoring the backup
-// history itself.
+// file at path, except the excluded tables, sqlite_sequence and the full-text
+// index (it is derived, and an FTS5 table cannot be read by a binary built
+// without FTS5). It decides whether a database changed since the last backup,
+// ignoring the backup history itself.
 func Digest(ctx context.Context, path string, exclude ...string) (string, error) {
 	db, err := openReadOnly(path)
 	if err != nil {
@@ -149,7 +150,7 @@ func Digest(ctx context.Context, path string, exclude ...string) (string, error)
 			return "", err
 		}
 		t.sql = ddl.String
-		if !skip[t.name] {
+		if !skip[t.name] && !strings.HasPrefix(t.name, "go_search_fts") {
 			tables = append(tables, t)
 		}
 	}

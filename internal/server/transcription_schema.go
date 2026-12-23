@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 
 	"onlineaudiostreamarchiver/internal/aibudget"
 )
@@ -56,17 +55,18 @@ func migrateTranscriptionPlus(ctx context.Context, db *sql.DB) error {
 	if _, err := db.ExecContext(ctx, transcriptionSchema); err != nil {
 		return err
 	}
-	backend := searchFTS5
-	if _, err := db.ExecContext(ctx, `CREATE VIRTUAL TABLE IF NOT EXISTS `+searchFTS5+
-		` USING fts5(text, tokenize='unicode61 remove_diacritics 2')`); err != nil {
-		if !strings.Contains(err.Error(), "no such module") {
-			return fmt.Errorf("full-text index: %w", err)
-		}
-		backend = searchFTS4
-		if _, err := db.ExecContext(ctx, `CREATE VIRTUAL TABLE IF NOT EXISTS `+searchFTS4+
-			` USING fts4(text, tokenize=unicode61 "remove_diacritics=2")`); err != nil {
-			return fmt.Errorf("full-text index: %w", err)
-		}
+	// The module list decides, not the error of CREATE VIRTUAL TABLE: on a
+	// table made by a binary with FTS5, IF NOT EXISTS succeeds without it.
+	var modules int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_module_list WHERE name='fts5'`).Scan(&modules); err != nil {
+		return fmt.Errorf("full-text index: %w", err)
+	}
+	backend, create := searchFTS5, ` USING fts5(text, tokenize='unicode61 remove_diacritics 2')`
+	if modules == 0 {
+		backend, create = searchFTS4, ` USING fts4(text, tokenize=unicode61 "remove_diacritics=2")`
+	}
+	if _, err := db.ExecContext(ctx, `CREATE VIRTUAL TABLE IF NOT EXISTS `+backend+create); err != nil {
+		return fmt.Errorf("full-text index: %w", err)
 	}
 	var previous string
 	err := db.QueryRowContext(ctx, `SELECT value FROM go_search_state WHERE key='backend'`).Scan(&previous)

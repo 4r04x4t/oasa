@@ -395,6 +395,11 @@ func (s *Server) processTranscript(ctx context.Context) error {
 	return err
 }
 
+// chunkLength is the length of the parts of a job; the last one can be shorter.
+func chunkLength(start, end time.Time, chunks int) time.Duration {
+	return time.Duration(math.Ceil(float64(end.Sub(start)) / float64(chunks)))
+}
+
 func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine, job transcriptJob) error {
 	start, err1 := time.Parse(time.RFC3339Nano, job.StartTime)
 	end, err2 := time.Parse(time.RFC3339Nano, job.EndTime)
@@ -406,7 +411,7 @@ func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine,
 		return err
 	}
 	for chunk := job.ChunksDone; chunk < job.ChunksTotal; chunk++ {
-		size := time.Duration(math.Ceil(float64(end.Sub(start)) / float64(job.ChunksTotal)))
+		size := chunkLength(start, end, job.ChunksTotal)
 		chunkStart := start.Add(time.Duration(chunk) * size)
 		chunkEnd := chunkStart.Add(size)
 		if chunkEnd.After(end) {
@@ -428,9 +433,9 @@ func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine,
 		if err != nil {
 			return err
 		}
-		lines, err := s.transcribeChunk(ctx, engine, workDir, spans, job.Language)
+		lines, sent, err := s.transcribeChunk(ctx, engine, workDir, spans, job.Language)
 		if err != nil {
-			return s.chunkFailure(ctx, reserved, err)
+			return s.chunkFailure(ctx, job, reserved, sent, err)
 		}
 		lines = transcribe.Clamp(lines, chunkEnd.Sub(chunkStart))
 		if err := s.commitChunk(ctx, job.ID, job.StationID, chunk, chunkStart, lines); err != nil {
@@ -440,24 +445,27 @@ func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine,
 	return nil
 }
 
+// transcribeChunk renders the audio of spans and hands it to engine. sent is
+// false when it failed before that.
 func (s *Server) transcribeChunk(ctx context.Context, engine transcribe.Engine, workDir string, spans []archive.Span,
-	language string) ([]transcribe.Line, error) {
+	language string) (lines []transcribe.Line, sent bool, err error) {
 	dir, err := os.MkdirTemp(workDir, "chunk-")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer os.RemoveAll(dir)
 	audio := filepath.Join(dir, "audio."+engine.AudioFormat())
 	release, err := s.materializeSpans(ctx, spans)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	_, err = archive.RenderSpeech(ctx, s.Recordings, audio, engine.AudioFormat(), spans, s.FFmpeg)
 	release()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return engine.Transcribe(ctx, audio, language)
+	lines, err = engine.Transcribe(ctx, audio, language)
+	return lines, true, err
 }
 
 func (s *Server) commitChunk(ctx context.Context, id string, station int64, chunk int, origin time.Time, lines []transcribe.Line) error {

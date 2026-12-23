@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,24 +42,40 @@ func (s *Server) daySummaryText(ctx context.Context, station int64, day string) 
 }
 
 // dayTranslations returns the day's translated transcript lines by
-// language. A translation of the whole day wins; otherwise the
-// translations of the day's transcript jobs are combined, keeping only the
-// lines that start inside the day.
+// language. A translation of the whole day wins over the translations of the
+// transcript jobs it was made from. Jobs finished after it (and one that it
+// has no line of, because it finished while the day was being translated) add
+// their own translation, which replaces the day's lines in their range. Lines of
+// a transcript that a newer one has replaced are left out.
+// Without a translation of the whole day the translations of the day's jobs
+// are combined, keeping only the lines that start inside the day.
 func dayTranslations(ctx context.Context, q rowQuerier, station int64, day string, start, end time.Time) (map[string][]transcribe.TimedLine, error) {
 	dayRef := "day:" + strconv.FormatInt(station, 10) + ":" + day
-	rows, err := q.QueryContext(ctx, `SELECT ref,lang,text FROM go_llm_results WHERE kind='translation' AND (ref=? OR ref IN
-		(SELECT 'job:'||j.id FROM go_transcript_jobs j WHERE j.station_id=? AND j.start_time<? AND j.end_time>?))
-		ORDER BY created_at DESC,id DESC`, dayRef, station, end.UTC().Format(time.RFC3339Nano), start.UTC().Format(time.RFC3339Nano))
+	current, err := currentTranscripts(ctx, q, station, start, end)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT r.ref,r.lang,r.text,r.created_at,COALESCE(j.start_time,''),COALESCE(j.end_time,''),COALESCE(j.updated_at,'')
+		FROM go_llm_results r LEFT JOIN go_transcript_jobs j ON j.id=substr(r.ref,5)
+		WHERE r.kind='translation' AND (r.ref=? OR r.ref IN
+		(SELECT 'job:'||d.id FROM go_transcript_jobs d WHERE d.station_id=? AND d.start_time<? AND d.end_time>?))
+		ORDER BY r.created_at DESC,r.id DESC`, dayRef, station, end.UTC().Format(time.RFC3339Nano), start.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}
 	type key struct{ ref, lang string }
+	type part struct {
+		job   string
+		lines []transcribe.TimedLine
+		// at is when a whole-day translation was made or a job was finished.
+		from, to, at time.Time
+	}
 	seen := map[key]bool{}
-	whole := map[string][]transcribe.TimedLine{}
-	parts := map[string][]transcribe.TimedLine{}
+	whole := map[string]part{}
+	parts := map[string][]part{}
 	for rows.Next() {
-		var ref, lang, text string
-		if err := rows.Scan(&ref, &lang, &text); err != nil {
+		var ref, lang, text, created, from, to, finished string
+		if err := rows.Scan(&ref, &lang, &text, &created, &from, &to, &finished); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -71,13 +88,21 @@ func dayTranslations(ctx context.Context, q rowQuerier, station int64, day strin
 			continue
 		}
 		if ref == dayRef {
-			whole[lang] = lines
+			at, _ := time.Parse(time.RFC3339Nano, created)
+			whole[lang] = part{lines: lines, at: at}
 			continue
 		}
+		p := part{job: strings.TrimPrefix(ref, "job:")}
+		p.from, _ = time.Parse(time.RFC3339Nano, from)
+		p.to, _ = time.Parse(time.RFC3339Nano, to)
+		p.at, _ = time.Parse(time.RFC3339Nano, finished)
 		for _, line := range lines {
-			if !line.Start.Before(start) && line.Start.Before(end) {
-				parts[lang] = append(parts[lang], line)
+			if !line.Start.Before(start) && line.Start.Before(end) && current(p.job, line.Start) {
+				p.lines = append(p.lines, line)
 			}
+		}
+		if len(p.lines) > 0 {
+			parts[lang] = append(parts[lang], p)
 		}
 	}
 	if err := rows.Close(); err != nil {
@@ -86,8 +111,25 @@ func dayTranslations(ctx context.Context, q rowQuerier, station int64, day strin
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for lang, lines := range parts {
-		if _, ok := whole[lang]; ok {
+	out := map[string][]transcribe.TimedLine{}
+	for lang, w := range whole {
+		out[lang] = w.lines
+	}
+	for lang, jobs := range parts {
+		w, translated := whole[lang]
+		rest := w.lines
+		var lines []transcribe.TimedLine
+		for _, p := range jobs {
+			owned := func(line transcribe.TimedLine) bool {
+				return !line.Start.Before(p.from) && line.Start.Before(p.to) && current(p.job, line.Start)
+			}
+			if translated && !p.at.After(w.at) && slices.ContainsFunc(w.lines, owned) {
+				continue
+			}
+			lines = append(lines, p.lines...)
+			rest = slices.DeleteFunc(slices.Clone(rest), owned)
+		}
+		if len(lines) == 0 {
 			continue
 		}
 		sort.SliceStable(lines, func(i, j int) bool { return lines[i].Start.Before(lines[j].Start) })
@@ -98,9 +140,49 @@ func dayTranslations(ctx context.Context, q rowQuerier, station int64, day strin
 			}
 			kept = append(kept, line)
 		}
-		whole[lang] = kept
+		kept = append(kept, rest...)
+		sort.SliceStable(kept, func(i, j int) bool { return kept[i].Start.Before(kept[j].Start) })
+		out[lang] = kept
 	}
-	return whole, nil
+	return out, nil
+}
+
+// currentTranscripts returns a function that reports whether the published
+// transcript of a day (Server.dayTranscript) takes the time at from a job: no
+// newer completed job covers it.
+func currentTranscripts(ctx context.Context, q rowQuerier, station int64, start, end time.Time) (func(job string, at time.Time) bool, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id,start_time,end_time FROM go_transcript_jobs WHERE station_id=? AND status='completed'
+		AND start_time<? AND end_time>? ORDER BY created_at DESC,id DESC`, station, end.UTC().Format(time.RFC3339Nano), start.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type cover struct {
+		job string
+		interval
+	}
+	var covers []cover
+	for rows.Next() {
+		var c cover
+		var from, to string
+		if err := rows.Scan(&c.job, &from, &to); err != nil {
+			return nil, err
+		}
+		c.from, _ = time.Parse(time.RFC3339Nano, from)
+		c.to, _ = time.Parse(time.RFC3339Nano, to)
+		covers = append(covers, c)
+	}
+	return func(job string, at time.Time) bool {
+		for _, c := range covers {
+			if c.job == job {
+				break
+			}
+			if !at.Before(c.from) && at.Before(c.to) {
+				return false
+			}
+		}
+		return true
+	}, rows.Err()
 }
 
 // writeDayLLMFiles writes the day's summary and translated transcripts

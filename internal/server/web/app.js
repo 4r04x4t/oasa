@@ -898,6 +898,7 @@ async function loadTranscripts() {
     let progress = job.status === "completed" ? t("done") : `${t(job.status)} (${job.chunks_done}/${job.chunks_total})`;
     if (job.status === "pending" && job.hold_reason === "daily_budget") progress += " – " + t("waiting for the daily Workers AI budget");
     if (job.status === "pending" && job.hold_reason === "rate_limited") progress += " – " + t("the provider is busy; retrying later");
+    if (job.status === "pending" && job.hold_reason === "unavailable") progress += " – " + t("the engine is not available; retrying later");
     cell(row, job.error ? `${progress}: ${t(job.error)}` : progress);
     const actions = cell(row, "");
     if (job.status === "completed") {

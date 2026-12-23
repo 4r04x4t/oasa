@@ -149,9 +149,16 @@ func (s *Server) planLLM(ctx context.Context) error {
 				}
 			}
 		}
-		if len(rule.TranslateTo) > 0 {
-			jobs, err := s.DB.QueryContext(ctx, `SELECT id,start_time,end_time FROM go_transcript_jobs WHERE station_id=? AND status='completed'
-				AND updated_at>=? ORDER BY created_at LIMIT 200`, station, now.AddDate(0, 0, -autoLookback).Format(time.RFC3339Nano))
+		// Transcripts that already have a translation or an automatic job for
+		// the language (see planAuto) are left out before the limit, so they
+		// never keep newer ones waiting.
+		for _, lang := range rule.TranslateTo {
+			jobs, err := s.DB.QueryContext(ctx, `SELECT id,start_time,end_time FROM go_transcript_jobs j WHERE station_id=? AND status='completed'
+				AND updated_at>=?
+				AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.kind='translation' AND r.ref='job:'||j.id AND r.lang=?)
+				AND NOT EXISTS (SELECT 1 FROM go_llm_jobs l WHERE l.kind='translation' AND l.ref='job:'||j.id AND l.lang=?
+					AND (l.status IN ('pending','running') OR l.origin='auto'))
+				ORDER BY created_at LIMIT 200`, station, now.AddDate(0, 0, -autoLookback).Format(time.RFC3339Nano), lang, lang)
 			if err != nil {
 				return err
 			}
@@ -165,14 +172,14 @@ func (s *Server) planLLM(ctx context.Context) error {
 				}
 				list = append(list, j)
 			}
-			jobs.Close()
+			if err := errors.Join(jobs.Err(), jobs.Close()); err != nil {
+				return err
+			}
 			for _, j := range list {
 				from, _ := time.Parse(time.RFC3339Nano, j.from)
 				to, _ := time.Parse(time.RFC3339Nano, j.to)
-				for _, lang := range rule.TranslateTo {
-					if err := s.planAuto(ctx, station, "translation", "job:"+j.id, lang, from, to); err != nil {
-						return err
-					}
+				if err := s.planAuto(ctx, station, "translation", "job:"+j.id, lang, from, to); err != nil {
+					return err
 				}
 			}
 		}

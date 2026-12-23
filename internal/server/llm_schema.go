@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS go_llm_jobs (
 CREATE INDEX IF NOT EXISTS idx_go_llm_jobs_status ON go_llm_jobs(status,created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_go_llm_jobs_active ON go_llm_jobs(kind,ref,lang)
   WHERE status IN ('pending','running') AND kind<>'answer';
+CREATE INDEX IF NOT EXISTS idx_go_llm_jobs_ref ON go_llm_jobs(ref);
 CREATE TABLE IF NOT EXISTS go_llm_auto (
   station_id INTEGER PRIMARY KEY REFERENCES stations(id) ON DELETE CASCADE,
   summarize_day INTEGER NOT NULL DEFAULT 0 CHECK(summarize_day IN (0,1)),

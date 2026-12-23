@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/aibudget"
+	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
@@ -693,4 +697,539 @@ func TestTranscriptionRunsJobsInParallel(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// A newer transcript of the same range takes precedence only for the parts
+// it has transcribed. While it runs, waits or after it failed, the finished
+// older transcript stays visible for the rest.
+func TestDayTranscriptKeepsOlderLinesAnUnfinishedJobHasNotReached(t *testing.T) {
+	for _, status := range []string{"running", "pending", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			s, _, origin := llmServer(t)
+			day := origin.Truncate(24 * time.Hour)
+			// The finished job of 12:00-13:00 also has a line at 12:30.
+			if _, err := s.DB.Exec(`INSERT INTO go_transcript_lines(job_id,seq,start_epoch,end_epoch,text) VALUES(?,2,?,?,'old line at 12:30')`,
+				llmTestJob, epochSeconds(origin.Add(30*time.Minute)), epochSeconds(origin.Add(30*time.Minute+time.Second))); err != nil {
+				t.Fatal(err)
+			}
+			// The newer job has done the first of six 10-minute parts.
+			if _, err := s.DB.Exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_done,chunks_total,created_at,updated_at)
+				VALUES('tr-newer',1,?,?,'hu','workers-ai',?,1,6,'2026-01-02','2026-01-02')`, origin.Format(time.RFC3339Nano),
+				origin.Add(time.Hour).Format(time.RFC3339Nano), status); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DB.Exec(`INSERT INTO go_transcript_lines(job_id,seq,start_epoch,end_epoch,text) VALUES('tr-newer',0,?,?,'new line at 12:01')`,
+				epochSeconds(origin.Add(time.Minute)), epochSeconds(origin.Add(time.Minute+time.Second))); err != nil {
+				t.Fatal(err)
+			}
+			lines, err := dayTranscript(context.Background(), s.DB, 1, day, day.AddDate(0, 0, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := map[string]bool{}
+			for _, line := range lines {
+				found[line.Text] = true
+			}
+			if !found["new line at 12:01"] || !found["old line at 12:30"] {
+				t.Errorf("a %s job with 1 of 6 parts hides the finished transcript: %+v", status, lines)
+			}
+		})
+	}
+}
+
+// One damaged or missing recording does not stop the speech planner of a
+// station: after an hour the plan mark moves past it.
+func TestSpeechPlannerMovesPastAnUnreadableSegment(t *testing.T) {
+	for name, breakFile := range map[string]func(string) error{
+		"damaged": func(path string) error { return os.WriteFile(path, []byte("not audio"), 0600) },
+		"missing": os.Remove,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, origin := transcriptServer(t)
+			s.Transcribers = map[string]transcribe.Engine{"local": &fakeEngine{name: "local"}}
+			defer func(previous time.Duration) { planMinNew = previous }(planMinNew)
+			planMinNew = time.Second
+			clock := origin.Add(-time.Minute)
+			s.Now = func() time.Time { return clock }
+			if w := call(s, http.MethodPost, "/api/transcription/auto", "admin",
+				`{"station_id":1,"enabled":true,"mode":"speech","window_start":"00:00","window_end":"00:00"}`); w.Code != http.StatusOK {
+				t.Fatalf("save=%d %s", w.Code, w.Body)
+			}
+			if err := breakFile(filepath.Join(s.Recordings, "0.mp3")); err != nil {
+				t.Fatal(err)
+			}
+			plan := func(at time.Time) (planned, lastError string) {
+				t.Helper()
+				clock = at
+				if err := s.planTranscripts(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.DB.QueryRow(`SELECT planned_until,last_error FROM go_transcribe_auto`).Scan(&planned, &lastError); err != nil {
+					t.Fatal(err)
+				}
+				return planned, lastError
+			}
+			// At first it is tried again (a full disk looks the same), and the
+			// form shows the problem.
+			if planned, lastError := plan(origin.Add(30 * time.Minute)); planned != origin.Add(-time.Minute).Format(time.RFC3339Nano) || lastError == "" {
+				t.Errorf("after half an hour: plan mark %s, error %q", planned, lastError)
+			}
+			if planned, lastError := plan(origin.Add(2 * time.Hour)); planned != origin.Add(6*time.Second).Format(time.RFC3339Nano) {
+				t.Errorf("after two hours the plan mark is still %s: %.120s", planned, lastError)
+			}
+		})
+	}
+}
+
+// A planner that is behind (after downtime, or while the queue was full) meets
+// audio that is hours old. One failed pass must not leave it out: how long
+// reading has failed counts, not the age of the audio.
+func TestSpeechPlannerRetriesOldAudio(t *testing.T) {
+	s, origin := transcriptServer(t)
+	ctx := context.Background()
+	defer func(previous time.Duration) { planMinNew = previous }(planMinNew)
+	planMinNew = time.Second
+	s.Transcribers = map[string]transcribe.Engine{"local": &fakeEngine{name: "local"}}
+	s.Transcription = &TranscriptionConfig{Order: []string{"local"}, MinScore: -10}
+	// A damaged recording, a gap and a good recording.
+	good := origin.Add(time.Minute)
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=20",
+		"-c:a", "libmp3lame", filepath.Join(s.Recordings, "1.mp3")).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(s.Recordings, "0.mp3"), []byte("not audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i, start := range []time.Time{origin, good} {
+		if _, err := s.DB.Exec(`UPDATE segments SET start_time=?,end_time=?,duration_sec=20 WHERE filename=?`, start.Format(time.RFC3339Nano),
+			start.Add(20*time.Second).Format(time.RFC3339Nano), fmt.Sprintf("%d.mp3", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := origin.Add(-time.Minute).Format(time.RFC3339Nano)
+	if _, err := s.DB.Exec(`INSERT INTO go_transcribe_auto(station_id,enabled,mode,planned_until,updated_at) VALUES(1,1,'speech',?,'x')`, mark); err != nil {
+		t.Fatal(err)
+	}
+	var clock time.Time
+	s.Now = func() time.Time { return clock }
+	plan := func(at time.Duration, ffmpeg string) (planned, lastError string) {
+		t.Helper()
+		clock, s.FFmpeg = origin.Add(at), ffmpeg
+		if err := s.planTranscripts(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DB.QueryRow(`SELECT planned_until,last_error FROM go_transcribe_auto`).Scan(&planned, &lastError); err != nil {
+			t.Fatal(err)
+		}
+		return planned, lastError
+	}
+	// The damaged recording is five hours old and is tried for an hour. The good
+	// one cannot be read in a single pass, just when that hour is over.
+	for _, pass := range []struct {
+		at     time.Duration
+		ffmpeg string
+	}{{5 * time.Hour, "/bin/false"}, {5*time.Hour + 50*time.Minute, "ffmpeg"}, {6*time.Hour + 5*time.Minute, "/bin/false"}} {
+		if planned, lastError := plan(pass.at, pass.ffmpeg); planned != mark || lastError == "" {
+			t.Fatalf("after %s: plan mark %s, error %q", pass.at, planned, lastError)
+		}
+	}
+	planned, lastError := plan(6*time.Hour+6*time.Minute, "ffmpeg")
+	if planned != good.Add(20*time.Second).Format(time.RFC3339Nano) {
+		t.Errorf("the plan mark is still %s: %s", planned, lastError)
+	}
+	if jobs := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE start_time=?`, good.Format(time.RFC3339Nano)); jobs != 1 {
+		t.Errorf("%d jobs for the good recording", jobs)
+	}
+	// The form says for a day what was left out, in both languages.
+	if want := "Speech detection left out audio that it could not read, between 2026-01-01 12:00 and 2026-01-01 12:00 (UTC)"; lastError != want {
+		t.Errorf("note %q", lastError)
+	}
+	if text := webTranslate(i18n.Dictionary(i18n.Hungarian), lastError); !strings.HasPrefix(text, "A beszédfelismerés kihagyta") {
+		t.Errorf("Hungarian note %q", text)
+	}
+	if _, lastError := plan(7*time.Hour, "ffmpeg"); lastError == "" {
+		t.Error("the note is gone after an hour")
+	}
+	if _, lastError := plan(31*time.Hour, "ffmpeg"); lastError != "" {
+		t.Errorf("the note is still shown after a day: %q", lastError)
+	}
+}
+
+// Segments whose local file was removed after offloading are downloaded for
+// the speech analysis, as they are for the transcription itself.
+func TestSpeechPlannerReadsOffloadedSegments(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	f := offloadServer(t, "s3")
+	s := f.s
+	s.Offload.DeleteLocal = true
+	s.FFmpeg, s.FFprobe = "ffmpeg", "ffprobe"
+	source := filepath.Join(t.TempDir(), "source.mp3")
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=300",
+		"-ac", "1", "-b:a", "32k", source).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	_, first := addOffloadSegment(t, s, start, data, false)
+	addOffloadSegment(t, s, start.Add(5*time.Minute), data, false)
+	passOffload(t, s)
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatalf("the local copy was not removed: %v", err)
+	}
+	s.Transcribers = map[string]transcribe.Engine{"local": &fakeEngine{name: "local"}}
+	if _, err := s.DB.Exec(`INSERT INTO go_transcribe_auto(station_id,enabled,mode,planned_until,updated_at) VALUES(1,1,'speech',?,'x')`,
+		start.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(at time.Time) (planned, lastError string) {
+		t.Helper()
+		*f.now = at
+		if err := s.planTranscripts(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DB.QueryRow(`SELECT planned_until,last_error FROM go_transcribe_auto`).Scan(&planned, &lastError); err != nil {
+			t.Fatal(err)
+		}
+		return planned, lastError
+	}
+	mark := start.Format(time.RFC3339Nano)
+	next := start.Add(10 * time.Minute).Format(time.RFC3339Nano)
+	// While the destination does not answer, the audio is tried again for a
+	// day; then the plan moves on.
+	store := s.Offload.Store
+	s.Offload.Store = &unavailableOffloadStore{Store: store}
+	if planned, lastError := plan(start.Add(20 * time.Hour)); lastError == "" || planned != mark {
+		t.Errorf("destination down: planned until %s, error %q", planned, lastError)
+	}
+	// The first failure counts, not the age of the audio.
+	if planned, lastError := plan(start.Add(26 * time.Hour)); lastError == "" || planned != mark {
+		t.Errorf("destination down for six hours: planned until %s, error %q", planned, lastError)
+	}
+	if planned, lastError := plan(start.Add(45 * time.Hour)); !strings.HasPrefix(lastError, "Speech detection left out audio") || planned != next {
+		t.Errorf("destination down for a day: planned until %s, error %q", planned, lastError)
+	}
+	if _, err := s.DB.Exec(`UPDATE go_transcribe_auto SET planned_until=?`, mark); err != nil {
+		t.Fatal(err)
+	}
+	s.Offload.Store = store
+	if planned, lastError := plan(start.Add(70 * time.Hour)); lastError != "" || planned != next {
+		t.Errorf("planned until %s, error %q", planned, lastError)
+	}
+}
+
+// When the engine cannot keep up, the free places of the automatic queue are
+// shared by the enabled stations instead of all going to the lowest id.
+func TestAutomaticTranscriptionQueueIsSharedByStations(t *testing.T) {
+	f := destServer(t)
+	s := f.s
+	s.Transcribers = map[string]transcribe.Engine{"local": &fakeEngine{name: "local"}}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO stations(id,name,slug,stream_url,segment_minutes,created_at) VALUES(2,'Two','two','https://two.example/',5,'x')`)
+	origin := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	for station := 1; station <= 2; station++ {
+		for hour := 0; hour < 200; hour++ {
+			start := origin.Add(time.Duration(hour) * time.Hour)
+			exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+				VALUES(?,?,?,?,?,3600,5,'mp3','completed','x')`, station, fmt.Sprint(hour), fmt.Sprintf("%d-%d", station, hour),
+				start.Format(time.RFC3339Nano), start.Add(time.Hour).Format(time.RFC3339Nano))
+		}
+		exec(`INSERT INTO go_transcribe_auto(station_id,enabled,mode,language,planned_until,updated_at) VALUES(?,1,'all','hu',?,'x')`, station,
+			origin.Format(time.RFC3339Nano))
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	plan := func() {
+		t.Helper()
+		if err := s.planTranscripts(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := func(station int) int {
+		return count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE station_id=?`, station)
+	}
+	for i := 0; i < 60; i++ {
+		plan()
+	}
+	one, two := jobs(1), jobs(2)
+	if pending := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='pending'`); pending != autoMaxPending {
+		t.Fatalf("fixture: %d pending jobs, station 1 has %d and station 2 %d", pending, one, two)
+	}
+	// The planner runs every minute, so it runs after each finished job.
+	for i := 0; i < 40; i++ {
+		if _, err := s.DB.Exec(`UPDATE go_transcript_jobs SET status='completed'
+			WHERE id=(SELECT id FROM go_transcript_jobs WHERE status='pending' ORDER BY rowid LIMIT 1)`); err != nil {
+			t.Fatal(err)
+		}
+		plan()
+	}
+	one, two = jobs(1)-one, jobs(2)-two
+	if one+two < 38 || two < 10 || one < 10 {
+		t.Fatalf("of the places freed by 40 finished jobs station 1 got %d and station 2 got %d", one, two)
+	}
+}
+
+// A Workers AI part that was refused because of the token, or that was never
+// sent (no connection, or its audio could not be rendered), uses no Neurons: the
+// reservation is returned and other work keeps its budget.
+func TestUnprocessedWorkersAIPartReturnsItsNeurons(t *testing.T) {
+	for name, prepare := range map[string]func(*testing.T, *Server, *transcribe.WorkersAI){
+		"refused token": func(t *testing.T, _ *Server, engine *transcribe.WorkersAI) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}`))
+			}))
+			t.Cleanup(api.Close)
+			engine.BaseURL = api.URL
+		},
+		"not reachable": func(_ *testing.T, _ *Server, engine *transcribe.WorkersAI) {
+			api := httptest.NewServer(http.NotFoundHandler())
+			engine.BaseURL = api.URL
+			api.Close()
+		},
+		"audio not rendered": func(_ *testing.T, s *Server, _ *transcribe.WorkersAI) { s.FFmpeg = "/bin/false" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, origin := transcriptServer(t)
+			clock := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
+			s.Now = func() time.Time { return clock }
+			ctx := context.Background()
+			fake, engine := newFakeWorkers(t)
+			prepare(t, s, engine)
+			// The budget holds two 2-second parts of 1.56 Neurons.
+			budget := &aibudget.Budget{DB: s.DB, Daily: 4, Now: s.Now}
+			s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine}
+			s.Transcription = &TranscriptionConfig{Order: []string{"workers-ai"}, Budget: budget, MinScore: 0.5}
+			var ids []string
+			for i := time.Duration(0); i < 3; i++ {
+				ids = append(ids, createTranscript(t, s, transcriptRequest(origin, i*2*time.Second, (i+1)*2*time.Second, "hu", "workers-ai")))
+				if err := s.processTranscript(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fake.count() != 0 {
+				t.Fatalf("%d parts were processed", fake.count())
+			}
+			if used, err := budget.Status(ctx); err != nil || used.Used != 0 {
+				t.Errorf("%.2f of %.0f Neurons stay booked although nothing was processed (%v)", used.Used, used.Limit, err)
+			}
+			if status, until, reason, _, _ := jobHold(t, s, ids[2]); status != "failed" {
+				t.Errorf("the third job is %s until %s (%s) instead of reporting the failure", status, until, reason)
+			}
+		})
+	}
+}
+
+// workersErrorServer answers every request with one Workers AI error.
+func workersErrorServer(t *testing.T, status int, body string) (string, *int) {
+	t.Helper()
+	calls := new(int)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		*calls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(api.Close)
+	return api.URL, calls
+}
+
+const (
+	workersError3036 = `{"success":false,"errors":[{"code":3036,"message":"You have used up your daily free allocation of 10,000 neurons."}]}`
+	workersError3041 = `{"success":false,"errors":[{"code":3041,"message":"The account is not allowed to access this model"}]}`
+)
+
+// Error 3036 is Workers AI's published code for a used-up daily free
+// allocation: the audio is not sent again before 00:00 UTC, and the next
+// automatic job takes the next engine.
+func TestWorkersAIAllocationCode3036HoldsUntilTheReset(t *testing.T) {
+	s, origin := transcriptServer(t)
+	clock := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return clock }
+	ctx := context.Background()
+	url, calls := workersErrorServer(t, http.StatusTooManyRequests, workersError3036)
+	_, engine := newFakeWorkers(t)
+	engine.BaseURL = url
+	local := &fakeEngine{name: "local"}
+	budget := &aibudget.Budget{DB: s.DB, Daily: 9500, Now: s.Now}
+	s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine, "local": local}
+	s.Transcription = &TranscriptionConfig{Order: []string{"workers-ai", "local"}, Budget: budget, MinScore: 0.5}
+	id := createTranscript(t, s, transcriptRequest(origin, 0, 2*time.Second, "hu", "auto"))
+	for clock.Day() == 1 {
+		if err := s.processTranscript(ctx); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(10 * time.Minute)
+	}
+	clock = time.Date(2026, 1, 1, 23, 59, 0, 0, time.UTC)
+	if status, until, reason, _, _ := jobHold(t, s, id); *calls != 1 || status != "pending" || reason != "daily_budget" || until != "2026-01-02T00:00:00Z" {
+		t.Errorf("sent %d times between 13:00 and midnight; job %s, held until %s (%s)", *calls, status, until, reason)
+	}
+	if status, err := budget.Status(ctx); err != nil || status.Left != 0 {
+		t.Errorf("the day is not treated as exhausted: %+v %v", status, err)
+	}
+	next := createTranscript(t, s, transcriptRequest(origin, 2*time.Second, 4*time.Second, "hu", "auto"))
+	if err := s.processTranscript(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _, _, chosen := jobHold(t, s, next); status != "completed" || chosen != "local" {
+		t.Errorf("the next automatic job is %s with %s, not completed with the local engine", status, chosen)
+	}
+}
+
+// Error 3041 (the account may not use this model) does not go away by
+// waiting: the job fails with a message instead of being sent every 10
+// minutes.
+func TestWorkersAIModelRefusal3041IsNotRetried(t *testing.T) {
+	s, origin := transcriptServer(t)
+	ctx := context.Background()
+	url, _ := workersErrorServer(t, http.StatusForbidden, workersError3041)
+	_, engine := newFakeWorkers(t)
+	engine.BaseURL = url
+	s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine}
+	s.Transcription = &TranscriptionConfig{Order: []string{"workers-ai"}, Budget: &aibudget.Budget{DB: s.DB, Daily: 9500, Now: s.Now}, MinScore: 0.5}
+	id := createTranscript(t, s, transcriptRequest(origin, 0, 2*time.Second, "hu", "workers-ai"))
+	if err := s.processTranscript(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, until, reason, _, _ := jobHold(t, s, id); status != "failed" {
+		t.Errorf("job %s, held until %s (%s)", status, until, reason)
+	}
+}
+
+// automaticJobs queues n jobs of automatic transcription of 2 seconds each.
+func automaticJobs(t *testing.T, s *Server, origin time.Time, n int) {
+	t.Helper()
+	for range n {
+		if _, err := insertTranscriptJob(context.Background(), s.DB, 1, origin, origin.Add(2*time.Second), "hu", "auto", "", "auto", 2*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Automatic jobs are never queued again for the same time, so a short network
+// outage must not fail them: they wait and continue. There are more jobs than
+// the budget holds, so the budget cannot be what stops them.
+func TestAutomaticTranscriptsSurviveAnOutage(t *testing.T) {
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
+	for name, order := range map[string][]string{"workers-ai": {"workers-ai"}, "then the paid API": {"workers-ai", "cloud"}} {
+		t.Run(name, func(t *testing.T) {
+			s, origin := transcriptServer(t)
+			clock := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
+			s.Now = func() time.Time { return clock }
+			fake, engine := newFakeWorkers(t)
+			working := engine.BaseURL
+			engine.BaseURL = down.URL
+			s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine,
+				"cloud": &transcribe.OpenAICompatible{Endpoint: down.URL, Key: "test-key", Model: "m"}}
+			// The budget holds two 2-second parts of 1.56 Neurons a day.
+			s.Transcription = &TranscriptionConfig{Order: order, PaidAuto: true, Budget: &aibudget.Budget{DB: s.DB, Daily: 4, Now: s.Now}, MinScore: 0.5}
+			automaticJobs(t, s, origin, 6)
+			run := func(times int, step time.Duration) {
+				t.Helper()
+				for range times {
+					if err := s.processTranscript(context.Background()); err != nil {
+						t.Fatal(err)
+					}
+					clock = clock.Add(step)
+				}
+			}
+			run(12, 2*time.Second)
+			if waiting := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='pending' AND hold_reason='unavailable'
+				AND error LIKE '%cannot be reached; no audio was sent' AND hold_until<='2026-01-01T13:11:00Z'`); waiting != 6 {
+				t.Errorf("%d of 6 jobs wait for the end of the outage", waiting)
+			}
+			engine.BaseURL = working
+			clock = clock.Add(11 * time.Minute)
+			run(3, time.Second)
+			if done := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='completed' AND engine='workers-ai'`); done != 2 {
+				t.Errorf("%d jobs completed on the day of the outage, the budget holds 2", done)
+			}
+			for range 3 {
+				clock = clock.AddDate(0, 0, 1)
+				run(4, time.Second)
+			}
+			if done := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='completed'`); done != 6 || fake.count() != 6 {
+				t.Errorf("%d of 6 jobs completed with %d requests", done, fake.count())
+			}
+		})
+	}
+}
+
+// After a refused token automatic jobs take the next engine in the order;
+// without one they wait with the reason, and one request an hour tries again.
+func TestAutomaticTranscriptsAfterARefusedToken(t *testing.T) {
+	setup := func(t *testing.T, order ...string) (*Server, *time.Time, *int) {
+		t.Helper()
+		s, origin := transcriptServer(t)
+		clock := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
+		s.Now = func() time.Time { return clock }
+		url, calls := workersErrorServer(t, http.StatusUnauthorized, `{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}`)
+		_, engine := newFakeWorkers(t)
+		engine.BaseURL = url
+		s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine, "local": &fakeEngine{name: "local"}}
+		s.Transcription = &TranscriptionConfig{Order: order, Budget: &aibudget.Budget{DB: s.DB, Daily: 4, Now: s.Now}, MinScore: 0.5}
+		automaticJobs(t, s, origin, 6)
+		return s, &clock, calls
+	}
+	run := func(t *testing.T, s *Server, times int) {
+		t.Helper()
+		for range times {
+			if err := s.processTranscript(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Run("next engine", func(t *testing.T) {
+		s, _, calls := setup(t, "workers-ai", "local")
+		run(t, s, 7)
+		if done := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='completed' AND engine='local'`); done != 6 || *calls != 1 {
+			t.Errorf("%d of 6 jobs were done by the local engine, %d requests were refused", done, *calls)
+		}
+	})
+	t.Run("no other engine", func(t *testing.T) {
+		s, clock, calls := setup(t, "workers-ai")
+		run(t, s, 8)
+		*clock = clock.Add(59 * time.Minute)
+		run(t, s, 8)
+		waiting := `SELECT count(*) FROM go_transcript_jobs WHERE status='pending' AND hold_reason='unavailable' AND error LIKE 'Workers AI refused the token (HTTP 401%'`
+		if held := count(t, s, waiting); held != 6 || *calls != 1 {
+			t.Errorf("%d of 6 jobs wait with the reason, %d requests in the first hour", held, *calls)
+		}
+		*clock = clock.Add(2 * time.Minute)
+		run(t, s, 8)
+		if held := count(t, s, waiting); held != 6 || *calls != 2 {
+			t.Errorf("%d of 6 jobs wait with the reason, %d requests after an hour", held, *calls)
+		}
+	})
+	t.Run("in the middle of a job", func(t *testing.T) {
+		s, clock, _ := setup(t, "workers-ai", "local")
+		if _, err := s.DB.Exec(`DELETE FROM go_transcript_jobs WHERE rowid<>(SELECT min(rowid) FROM go_transcript_jobs);
+			UPDATE go_transcript_jobs SET engine='workers-ai',end_time='2026-01-01T12:00:04Z',chunks_done=1,chunks_total=2`); err != nil {
+			t.Fatal(err)
+		}
+		run(t, s, 2)
+		// The finished part stays, and the job continues with the same engine.
+		if held := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='pending' AND engine='workers-ai' AND chunks_done=1 AND hold_until=?`,
+			clock.Add(time.Hour).Format(holdLayout)); held != 1 {
+			t.Error("the job with a finished part does not wait")
+		}
+	})
 }

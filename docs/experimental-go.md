@@ -1932,7 +1932,15 @@ about 200 minutes, a safety margin for estimation errors): before sending a
 part it books 46.63 Neurons per audio minute, and when the budget is used up
 the job waits (`daily_budget`) until 00:00 UTC. A 429 or "capacity exceeded"
 answer is not counted; the job waits (`rate_limited`, the provider's
-Retry-After or 10 minutes) and continues. If Cloudflare reports the free
+Retry-After or 10 minutes) and continues. A part that Workers AI did not
+process is not counted either: the token or the model was refused, no
+connection was made, or the audio could not be prepared. Such a job fails with
+the reason and an administrator resumes it. A job that automatic transcription
+queued does not fail when the token or the model was refused or no connection
+was made: it goes back to the queue, and for 10 minutes (an hour after a
+refusal) automatic jobs use the next engine in the order or wait
+(`unavailable`). The same applies when the paid API cannot be reached. If
+Cloudflare reports the free
 allocation as used up, OASA treats the day as exhausted. Refunds and
 corrections go back to the UTC day the Neurons were booked on, so a request
 that finishes after midnight cannot free up the new day's budget. The audio is sent as
@@ -1985,7 +1993,9 @@ transcribed; a planner looks at new recordings every minute, in steps of up
 to an hour once at least 10 minutes are new. A range covered by any existing
 job of the station (also a manual or failed one) is never queued again;
 failed jobs are resumed by an administrator. Automatic jobs have their own
-queue limit (100); the 20-job limit applies to manual requests only.
+queue limit (100); the 20-job limit applies to manual requests only. The
+station that is furthest behind is planned first, so stations share the queue
+when the engine cannot keep up.
 
 **Speech detection is a heuristic, not a classifier.** FFmpeg's
 `silencedetect`, `astats` (RMS level) and `aspectralstats` (spectral flatness)
@@ -1998,7 +2008,12 @@ whose category suggests speech (news, talk, interview, hírek, beszélgetés,
 …). Windows scoring at least `OASA_SPEECH_MIN_SCORE` (default 0.5) are joined
 (gaps up to 10 s), padded by 2 s and kept when at least 15 s long.
 `OASA_SPEECH_SILENCE_DB` (default -40 dBFS) is the pause level. The analysis
-runs locally and sends nothing. It was tested with generated tone and
+runs locally and sends nothing; segments stored only at the offload destination
+are downloaded for it. Audio that cannot be read is tried again for an hour (24
+hours when it cannot be downloaded), however old it is; then what is still
+unreadable is left out, in pieces of up to 10 minutes, and planning goes on. The
+server log says so, and so does the station's form for a day. You can
+still request that range by hand. Detection was tested with generated tone and
 speech-like noise fixtures only: speech over a music bed, rap or very dynamic
 music can be misjudged, so tune the thresholds on your stations.
 
@@ -2009,7 +2024,8 @@ music can be misjudged, so tune the thresholds on your stations.
   none; Workers AI and the OpenAI-compatible API report it, whisper.cpp does
   not).
 - Per day: `GET /api/transcription/day?station_id=&date=YYYY-MM-DD` returns
-  the merged lines of all jobs (where jobs overlap, the newest wins); with
+  the merged lines of all jobs (where jobs overlap, the newest wins, an
+  unfinished one only for the parts it has done); with
   `&download=1&format=txt|text|srt|vtt|json` it is a file whose subtitle times
   are positions in the daily archive file, which leaves out unrecorded time
   (lines spoken while nothing was recorded are left out of SRT and WebVTT;
@@ -2163,7 +2179,9 @@ entries, even when no language model is configured any more.
 - `POST /api/llm/summarize` and `POST /api/llm/translate` take `job_id`,
   `programme_id`, `station_id` with `date`, `summary_id` (translations) or a
   `ref`, plus `lang`; they answer 200 with a stored result or 202 with a
-  queued job. `POST /api/llm/translate` with `text` (at most 2,000 bytes) and
+  queued job. A translation of a day is made again when the day's transcript has
+  changed since; unchanged lines come from the cache.
+  `POST /api/llm/translate` with `text` (at most 2,000 bytes) and
   `from` translates a short text right away.
 - `GET /api/llm/results?ref=…` (or `job_id`, `programme_id`, `station_id` and
   `date`) lists results and open jobs; `?job=ID` shows one job;
@@ -2172,7 +2190,8 @@ entries, even when no language model is configured any more.
   `GET`/`POST /api/llm/auto` the per-station settings (saving is admin-only).
 - Requests are for admins; with `OASA_LLM_USERS=true` every signed-in user
   (and every allowed Telegram user) may ask for summaries, translations and
-  answers. Answers to Telegram `/ask` questions contain the question, so
+  answers; for other users the web interface hides these parts. Answers to
+  Telegram `/ask` questions contain the question, so
   only admins list, open or download them in the web API.
 - Telegram: `/summary ID [DATE]` (default yesterday, UTC), `/translate JOB
   LANG`, `/ask ID DATE QUESTION`. Finished results are answered right away;
@@ -2345,7 +2364,9 @@ exactly; otherwise they are "not updated automatically".
   as `ITEM-summary.txt` (in the station's summary language when there is
   one) and each machine translation of the day's transcript as
   `ITEM-transcript.LANG.txt` (UTC time and text; a translation of the whole
-  day wins over the translations of single transcripts). Like the transcript
+  day wins over the translations of the transcripts it was made from;
+  transcripts finished later add theirs, without the lines that a newer
+  transcript has replaced). Like the transcript
   they are written again only when their content changed, go through the
   paced queue and are copied to the rule's private destinations; the notes
   list them. They are public too.

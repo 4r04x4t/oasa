@@ -2043,7 +2043,15 @@ hibákra): minden rész elküldése előtt hangpercenként 46,63 Neuront foglal 
 és ha a keret elfogyott, a feladat 00:00 UTC-ig vár (`daily_budget`). A 429-es
 vagy „kapacitás túllépve” válasz nem számít bele; a feladat vár
 (`rate_limited`, a szolgáltató Retry-After értékéig vagy 10 percig), majd
-folytatódik. Ha a Cloudflare jelzi, hogy az ingyenes keret elfogyott, az OASA
+folytatódik. Az a rész sem számít bele, amelyet a Workers AI nem dolgozott fel:
+elutasította a tokent vagy a modellt, nem jött létre kapcsolat, vagy a hangot
+nem lehetett előkészíteni. Az ilyen feladat az ok megadásával hibára fut, és
+adminisztrátor folytathatja. Az automatikus átírás által sorba állított feladat
+nem fut hibára, ha a tokent vagy a modellt utasították el, vagy nem jött létre
+kapcsolat: visszakerül a sorba, és az automatikus feladatok 10 percig (elutasítás
+után egy óráig) a sorrend következő motorját használják vagy várnak
+(`unavailable`). Ugyanez érvényes, ha a fizetős API nem érhető el. Ha a
+Cloudflare jelzi, hogy az ingyenes keret elfogyott, az OASA
 az aznapi keretet kimerültnek tekinti. A visszatérítések és helyesbítések
 arra az UTC-napra kerülnek, amelyre a Neuronokat lefoglalta, így egy éjfél
 után befejeződő kérés nem szabadít fel keretet az új napon. A hang 16 kHz mono 32 kbit/s MP3
@@ -2102,7 +2110,8 @@ legfeljebb egyórás lépésekben, ha legalább 10 perc új anyag van. Az állom
 bármely meglévő feladata (kézi vagy hibás is) által lefedett tartomány soha
 nem kerül újra a sorba; a hibás feladatokat adminisztrátor folytathatja. Az
 automatikus feladatoknak saját korlátjuk van (100); a 20 feladatos korlát csak
-a kézi kérésekre vonatkozik.
+a kézi kérésekre vonatkozik. Az ütemező a leginkább lemaradt állomással kezdi,
+így az állomások osztoznak a soron, ha a motor nem győzi a munkát.
 
 **A beszédfelismerés becslés, nem osztályozó.** Az FFmpeg `silencedetect`,
 `astats` (RMS-szint) és `aspectralstats` (spektrális laposság) szűrői 32 ms-os
@@ -2115,7 +2124,12 @@ kategóriájú adásban (news, talk, interview, hírek, beszélgetés, …). A l
 `OASA_SPEECH_MIN_SCORE` (alapértelmezés 0,5) pontszámú ablakok összevonódnak
 (legfeljebb 10 mp-es hézaggal), 2 mp ráhagyást kapnak, és legalább 15 mp
 hosszúság esetén maradnak meg. Az `OASA_SPEECH_SILENCE_DB` (alapértelmezés
--40 dBFS) a szünet szintje. Az elemzés helyben fut, semmit nem küld el. Csak
+-40 dBFS) a szünet szintje. Az elemzés helyben fut, semmit nem küld el; a csak a
+távoli célhelyen tárolt szegmenseket letölti hozzá. A nem olvasható hanggal egy
+órán át újra próbálkozik (24 órán át, ha a letöltés nem sikerül), bármilyen régi
+is; utána a még mindig olvashatatlan részek legfeljebb 10 perces darabokban
+kimaradnak, és az ütemezés továbblép. Ezt a szervernapló, és egy napig az állomás
+űrlapja is jelzi. Az a tartomány kézzel továbbra is kérhető. A felismerést csak
 generált hangjel- és beszédszerű zaj-mintákkal teszteltük: a zenei aláfestésű
 beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezért
 állítsa be a küszöböket a saját állomásaihoz.
@@ -2127,8 +2141,8 @@ beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezér
   motor nem adja meg: a Workers AI és az OpenAI-kompatibilis API megadja, a
   whisper.cpp nem).
 - Naponként: a `GET /api/transcription/day?station_id=&date=ÉÉÉÉ-HH-NN` az
-  összes feladat sorait adja összefésülve (átfedésnél a legújabb feladat
-  nyer); `&download=1&format=txt|text|srt|vtt|json` esetén fájl, amelynek
+  összes feladat sorait adja összefésülve (átfedésnél a legújabb feladat nyer,
+  a be nem fejezett csak a már elkészült részeire); `&download=1&format=txt|text|srt|vtt|json` esetén fájl, amelynek
   feliratidői a napi archív fájlbeli pozíciók, amely kihagyja a felvétel
   nélküli időt (a felvétel nélküli időben elhangzott sorok kimaradnak az
   SRT- és WebVTT-fájlból; ha a napról nincs felvétel, az idők 00:00 UTC-től
@@ -2290,7 +2304,9 @@ akkor is, ha már nincs nyelvi modell beállítva.
 - A `POST /api/llm/summarize` és a `POST /api/llm/translate` `job_id`,
   `programme_id`, `station_id` és `date`, `summary_id` (fordításhoz) vagy
   `ref`, valamint `lang` mezőt vár; tárolt eredmény esetén 200-zal, sorba
-  állított feladat esetén 202-vel válaszol. A `POST /api/llm/translate` `text`
+  állított feladat esetén 202-vel válaszol. Egy nap fordítása újra elkészül, ha a
+  nap átirata azóta megváltozott; a változatlan sorok a gyorsítótárból jönnek.
+  A `POST /api/llm/translate` `text`
   (legfeljebb 2000 bájt) és `from` mezővel rövid szöveget azonnal lefordít.
 - A `GET /api/llm/results?ref=…` (vagy `job_id`, `programme_id`, `station_id`
   és `date`) az eredményeket és a nyitott feladatokat listázza; a `?job=ID`
@@ -2301,7 +2317,8 @@ akkor is, ha már nincs nyelvi modell beállítva.
   adminnak).
 - A kérések adminoknak szólnak; `OASA_LLM_USERS=true` esetén minden
   bejelentkezett felhasználó (és minden engedélyezett Telegram-felhasználó)
-  kérhet összefoglalót, fordítást és választ. A Telegram `/ask` kérdéseire adott
+  kérhet összefoglalót, fordítást és választ; más felhasználóknak a webes felület
+  nem mutatja ezeket a részeket. A Telegram `/ask` kérdéseire adott
   válaszok tartalmazzák a kérdést, ezért a webes API-ban csak adminok
   listázhatják, nyithatják meg és tölthetik le őket.
 - Telegram: `/summary ID [DÁTUM]` (alapértelmezés: tegnap, UTC),
@@ -2480,8 +2497,10 @@ pontos egyezés esetén állítjuk helyre; különben „nem frissül automatiku
   Ugyanezzel az engedéllyel a nap legutóbbi, gépi úton készült összefoglalója
   `ELEM-summary.txt` néven (az állomás összefoglaló-nyelvén, ha van ilyen),
   a nap átiratának gépi fordításai pedig `ELEM-transcript.NYELV.txt` néven
-  (UTC idő és szöveg; az egész nap fordítása elsőbbséget élvez az egyes
-  átiratok fordításaival szemben) kerülnek az elembe. A átirathoz hasonlóan
+  (UTC idő és szöveg; az egész nap fordítása elsőbbséget élvez azoknak az
+  átiratoknak a fordításaival szemben, amelyekből készült; a később elkészült
+  átiratok fordítása hozzáadódik, az újabb átirattal felváltott sorok nélkül)
+  kerülnek az elembe. Az átirathoz hasonlóan
   csak tartalmi változáskor készül új változatuk, az ütemezett soron át
   töltődnek fel, és a szabály saját célhelyeire is átmásolódnak; a jegyzet
   felsorolja őket. Ezek is nyilvánosak.
