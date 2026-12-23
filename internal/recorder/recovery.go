@@ -39,6 +39,11 @@ func (w *Worker) Recover(ctx context.Context, station Station) error {
 			return err
 		}
 		if entry.IsDir() && path != dir && strings.HasPrefix(entry.Name(), "run-") {
+			if empty, err := removeEmptyRun(path); err != nil {
+				failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
+			} else if empty {
+				return filepath.SkipDir
+			}
 			if err := indexManifest(ctx, w.DB, root, station.ID, path, w.ffprobe(), nil, w.finalizer(nil)); err != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
 			}
@@ -50,4 +55,32 @@ func (w *Worker) Recover(ctx context.Context, station Station) error {
 		return nil
 	})
 	return errors.Join(append(failures, err)...)
+}
+
+// removeEmptyRun removes the directory of a run that never received audio (the
+// stream was unreachable, so FFmpeg wrote nothing) and reports whether it did.
+// A run with a time anchor, with audio or with any file it does not know is
+// kept.
+func removeEmptyRun(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return false, err
+		}
+		name := entry.Name()
+		empty := info.Mode().IsRegular() && info.Size() == 0 && (name == "segments.csv" || segmentName.MatchString(name))
+		if name != salvageMarker && !empty {
+			return false, nil
+		}
+	}
+	for _, entry := range entries {
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+			return false, err
+		}
+	}
+	return true, os.Remove(dir)
 }

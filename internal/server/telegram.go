@@ -204,14 +204,18 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 			if err := rows.Scan(&id, &name, &place, &country); err != nil {
 				return "", err
 			}
-			state := "unavailable"
+			state, recovery := "unavailable", ""
 			if h.Recorders != nil {
-				state, _, _ = h.Recorders.Snapshot(id)
+				state, _, recovery = h.Recorders.Snapshot(id)
 			}
 			if where := (stationLocation{Name: place, Country: country}).coverage(); where != "" {
 				name += " – " + where
 			}
-			lines = append(lines, fmt.Sprintf("%d: %s (%s)", id, name, state))
+			line := fmt.Sprintf("%d: %s (%s)", id, name, state)
+			if recovery != "" {
+				line += " – " + i18n.T(h.Language, recovery)
+			}
+			lines = append(lines, line)
 		}
 		if err := rows.Err(); err != nil {
 			return "", err

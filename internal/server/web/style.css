@@ -40,7 +40,7 @@ tr.extra-stream td:first-child { padding-left: 1.5rem; }
 fieldset.station-location, fieldset.station-titles { border: 1px solid #c6cedb; border-color: light-dark(#c6cedb, #5b687b); border-radius: .25rem; margin: 0; }
 input[type=radio] { width: auto; }
 .station-titles [role=radiogroup] label { display: inline-block; margin-right: 1rem; }
-.capture-badge { font-size: .85em; font-weight: bold; }
+.capture-badge, .recovery-error { font-size: .85em; font-weight: bold; }
 th.num, td.num { text-align: right; white-space: nowrap; }
 tr.gap-row td { font-style: italic; color: #4a5568; color: light-dark(#4a5568, #b8c2d3); }
 /* Visual timeline. Tokens first as light values, then light-dark(). */

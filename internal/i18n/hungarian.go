@@ -324,6 +324,7 @@ var hungarian = map[string]string{
 	"Request failed ({status}).":                              "Kérés sikertelen ({status}).",
 	"Request transcript":                                      "Átirat kérése",
 	"Some recordings of this day are missing on this server; Retry archives the day without them": "A nap egyes felvételei hiányoznak erről a szerverről; az Újra gomb a hiányzók nélkül archiválja a napot",
+	"Incomplete recordings need review; details in the server log":                                "Hiányos felvételeket kell ellenőrizni; részletek a szervernaplóban",
 	"Required behind an HTTPS reverse proxy and for the hybrid frontend.":                         "HTTPS reverse proxy mögött és a hibrid előtérhez kötelező.",
 	"Resume": "Folytatás",
 	"Resuming sends the audio to the external provider again. Continue?": "A folytatás ismét elküldi a hangot a külső szolgáltatónak. Folytatja?",

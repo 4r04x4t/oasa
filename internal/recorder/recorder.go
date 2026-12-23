@@ -468,6 +468,8 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			if w.unfinished != nil {
 				w.unfinished(dir)
 			}
+		} else if _, err := removeEmptyRun(dir); err != nil {
+			w.logf("station %d removing an empty run directory: %v", station.ID, err)
 		}
 	}()
 	// index indexes the closed segments. The final pass of a run retries

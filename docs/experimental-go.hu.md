@@ -687,10 +687,13 @@ importáló szerver `OASA_LLM_TARGETS` beállításával.
 
 A felvétel egyedi futáskönyvtárba kerül, a lezárt FFmpeg-szegmenseket
 ellenőrzés után indexeli. A médiaóra és a megfigyelt UTC közti eltérés vagy
-hiányos helyreállítás esetén egyes fájlok index nélkül maradhatnak;
-ellenőrizze a kiszolgálónaplót és a felület állapotát. Az időpontok becsült
-beérkezési időt jelentenek, nem hiteles adásidőt. Szüneten át nem lehet
-részletet exportálni; egy export legfeljebb 12 óra és 256 szegmens lehet.
+hiányos helyreállítás esetén egyes fájlok index nélkül maradhatnak. Hiányos
+helyreállítás után az állomások táblázata és a Telegram `/stations` parancsa a
+„Hiányos felvételeket kell ellenőrizni” üzenetet mutatja, a kiszolgálónapló
+pedig megnevezi a futáskönyvtárakat; a fájlok a helyükön maradnak, és a
+következő indítás újra próbálkozik. Az időpontok becsült beérkezési időt
+jelentenek, nem hiteles adásidőt. Szüneten át nem lehet részletet exportálni;
+egy export legfeljebb 12 óra és 256 szegmens lehet.
 A korábban nem indexelt, lezárásukat nem igazoló régi fájlokat a Go
 helyreállítás nem indexeli találgatással; a meglévő régi indexet megőrzi.
 
@@ -1654,7 +1657,8 @@ Induláskor a helyreállítás minden olyan szegmenst indexel, amelyet
 egy korábbi futás indexeletlenül hagyott, valamint a futások mentett végét, ha
 egy biztonsági mentésből visszaállított vagy új adatbázis nem ismeri (kivéve,
 ha a fájlját azóta törölték); a már véglegesített, változatlan szegmenseket
-kihagyja.
+kihagyja. Az olyan csatlakozási kísérletek könyvtárait, amelyek nem kaptak
+hangot, eltávolítja.
 
 ### Régi FLAC-szegmensek helyreállítása
 

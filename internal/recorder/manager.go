@@ -334,7 +334,9 @@ func (m *Manager) Start(id int64) error {
 	go func() {
 		if recoveryErr := worker.Recover(runCtx, station); recoveryErr != nil {
 			m.mu.Lock()
-			run.status.RecoveryError = "Incomplete recordings need review; details in the server log"
+			if runCtx.Err() == nil { // a recovery cut short by a stop is no problem
+				run.status.RecoveryError = "Incomplete recordings need review; details in the server log"
+			}
 			m.mu.Unlock()
 			log.Printf("station %d recovery: %v", id, recoveryErr)
 		}

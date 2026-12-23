@@ -641,10 +641,13 @@ are not checked against `OASA_LLM_TARGETS` of the importing server.
 
 A recording goes into a unique run directory; finalized FFmpeg segments are
 indexed after verification. If the media clock and the observed UTC time
-diverge, or recovery is incomplete, some files may remain unindexed; check
-the server log and the interface status. Timestamps are estimated arrival
-times, not authoritative broadcast times. A clip cannot be exported across a
-gap; one export may be at most 12 hours and 256 segments.
+diverge, or recovery is incomplete, some files may remain unindexed. After an
+incomplete recovery the stations table and Telegram `/stations` show
+"Incomplete recordings need review", and the server log names the run
+directories; the files stay where they are, and the next start tries again.
+Timestamps are estimated arrival times, not authoritative broadcast times. A
+clip cannot be exported across a gap; one export may be at most 12 hours and
+256 segments.
 Go recovery does not index, by guessing, old files that were not indexed
 before and whose finalization is not verified; it keeps the existing old
 index.
@@ -1563,7 +1566,8 @@ indexing.
 Startup recovery indexes every segment a previous run left unindexed, and the
 salvaged ends of runs that a database restored from a backup, or a new one,
 does not know (unless their files were deleted since); segments already
-finalized and unchanged are skipped.
+finalized and unchanged are skipped. The directories of connection attempts
+that never received audio are removed.
 
 ### Recovering old FLAC segments
 
