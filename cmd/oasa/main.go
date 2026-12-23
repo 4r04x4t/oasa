@@ -636,8 +636,31 @@ func envBool(get func(string) string, key string, fallback bool) (bool, error) {
 	return result, nil
 }
 
+// startupSettings returns the environment configuration. If that is not
+// valid on its own but is together with the settings saved in the web
+// interface, it returns the effective configuration.
+func startupSettings() (config, error) {
+	cfg, envErr := settings()
+	if envErr == nil || cfg.storage == "" {
+		return cfg, envErr
+	}
+	if _, err := os.Stat(filepath.Join(cfg.storage, "data.db")); err != nil {
+		return cfg, envErr
+	}
+	saved, err := readSettings(context.Background(), cfg.storage)
+	if err != nil || len(saved) == 0 {
+		return cfg, envErr
+	}
+	effective, err := settingsFrom(oasasettings.Effective(saved, os.Getenv))
+	if err != nil {
+		return cfg, envErr
+	}
+	log.Printf("the environment alone is not a valid configuration (%v); starting with the saved settings", envErr)
+	return effective, nil
+}
+
 func main() {
-	cfg, err := settings()
+	cfg, err := startupSettings()
 	if err == nil && len(os.Args) > 1 && os.Args[1] == "config" {
 		err = configCommand(context.Background(), cfg, os.Args[2:], os.Stdout)
 	} else if err == nil && len(os.Args) > 1 && os.Args[1] == "repair-flac" {
@@ -714,17 +737,18 @@ func serve(ctx context.Context, envCfg config) error {
 		} else {
 			loadError = "The saved settings failed at startup; the environment settings are used. The reason given: " + startupError.Error()
 		}
+		if loadError != "" {
+			log.Print(loadError)
+		}
 		listener, err := net.Listen("tcp", cfg.listen)
 		if err != nil && cfg.listen != envCfg.listen {
 			loadError = "The saved listen address cannot be used (" + err.Error() + "); the environment settings are used"
+			log.Print(loadError)
 			cfg = envCfg
 			listener, err = net.Listen("tcp", cfg.listen)
 		}
 		if err != nil {
 			return err
-		}
-		if loadError != "" {
-			log.Print(loadError)
 		}
 		runCtx, cancel := context.WithCancel(ctx)
 		var restarting atomic.Bool

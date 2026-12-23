@@ -294,6 +294,9 @@ hiba: a worker megvárja, amíg felszabadul.
   a környezetből jön. Az `OASA_LOCKED_SETTINGS` (vesszővel elválasztott
   kulcsok) a környezethez köti a megadott beállításokat, pl. felügyelt
   telepítésekben.
+- A környezetnek önmagában nem kell érvényesnek lennie: ha nem az, de a
+  mentett értékekkel együtt igen, a worker a kettővel együtt indul. Később
+  mentett, induláskor hibás értékek esetén is erre a beállításra tér vissza.
 
 ### Telegram: polling, webhook vagy serverless
 

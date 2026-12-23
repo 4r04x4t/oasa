@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/cookiejar"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/server"
 )
 
@@ -211,20 +214,12 @@ func TestSavingRefusesSettingsThatStartupRefuses(t *testing.T) {
 	} {
 		body, _ := json.Marshal(map[string]any{"values": values, "password": "test-passphrase-long"})
 		code, out := w.call(http.MethodPost, "/api/settings", string(body))
-		if detail, _ := out["detail"].(string); code != http.StatusBadRequest || !strings.Contains(detail, name) {
+		detail, _ := out["detail"].(string)
+		if code != http.StatusBadRequest || !strings.Contains(detail, name) {
 			t.Errorf("%s: startup refuses this value, saving it answers %d %v", name, code, out)
 		}
-		if code != http.StatusOK {
-			continue
-		}
-		// Saved by mistake: undo it, so the cases do not affect each other.
-		var keys []string
-		for key := range values {
-			keys = append(keys, key)
-		}
-		body, _ = json.Marshal(map[string]any{"reset": keys, "password": "test-passphrase-long"})
-		if code, out := w.call(http.MethodPost, "/api/settings", string(body)); code != http.StatusOK {
-			t.Fatalf("%s: reset: %d %v", name, code, out)
+		if _, ok := i18n.Dictionary(i18n.Hungarian)[strings.Replace(detail, name+": ", "{0}: ", 1)]; !ok {
+			t.Errorf("no Hungarian translation for %q", detail)
 		}
 	}
 }
@@ -311,4 +306,48 @@ func TestClearingTheTokenTurnsTheBotOff(t *testing.T) {
 		}
 		break
 	}
+}
+
+// The effective value of a setting is the saved one, then the environment.
+// The worker starts when these together are valid, even if the environment
+// alone is incomplete (here: secure cookies are on only on the settings
+// page). The test runs main in a child process.
+func TestMainStartsWhenSavedSettingsCompleteTheEnvironment(t *testing.T) {
+	if os.Getenv("OASA_TEST_RUN_MAIN") == "1" {
+		os.Args = []string{"oasa"}
+		main()
+		return
+	}
+	needMediaTools(t)
+	storage, address := t.TempDir(), freePort(t)
+	prepareDatabase(t, storage, `INSERT INTO go_settings(key,value,updated_at) VALUES('OASA_SECURE_COOKIES','true','x')`)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMainStartsWhenSavedSettingsCompleteTheEnvironment$")
+	cmd.Env = append(os.Environ(), "OASA_TEST_RUN_MAIN=1", "OASA_STORAGE="+storage, "OASA_LISTEN="+address, "OASA_ADMIN_ID=TEST-IDENTITY-01",
+		"OASA_ADMIN_PASSWORD=test-passphrase-long", "OASA_ENCODER_EFFORT=5", "OASA_BACKEND_SECRET="+strings.Repeat("b", 40))
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	client := &http.Client{Timeout: time.Second}
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		if resp, err := client.Get("http://" + address + "/api/auth/me"); err == nil {
+			resp.Body.Close()
+			break
+		}
+		select {
+		case err := <-exited:
+			t.Fatalf("the worker exits instead of starting: %v\n%s", err, output.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			cmd.Process.Kill()
+			<-exited
+			t.Fatalf("the worker did not start\n%s", output.String())
+		}
+	}
+	cmd.Process.Signal(os.Interrupt)
+	<-exited
 }

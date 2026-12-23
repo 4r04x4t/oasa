@@ -274,6 +274,9 @@ is not such a failure: the worker waits until it is free.
 - `OASA_STORAGE`, the first administrator and `OASA_LOCKED_SETTINGS` come
   from the environment only. `OASA_LOCKED_SETTINGS` (comma-separated keys)
   pins settings to the environment, e.g. in managed deployments.
+- The environment need not be valid on its own: if it is not, but is together
+  with the saved values, the worker starts with both. That configuration is
+  then also what it falls back to when values saved later fail at startup.
 
 ### Telegram: polling, webhook or serverless
 
