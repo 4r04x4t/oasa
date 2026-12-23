@@ -246,7 +246,8 @@ in-process (recordings pause for a few seconds and resume; you stay logged
 in). The next run starts only after the previous one's recorders and
 background workers have stopped: a plain shutdown gives them 30 seconds, a
 restart waits up to 90 seconds and logs which worker or station is slow, so
-old and new workers never overlap. A background worker that ends with an
+old and new workers never overlap. Downloads and players still connected are
+cut off after 3 seconds in both cases. A background worker that ends with an
 error while OASA runs is logged and started again after a pause of 1 second
 up to 1 minute; recording is not interrupted. If saved values ever fail at
 startup, the worker starts with the environment alone, and the page and the

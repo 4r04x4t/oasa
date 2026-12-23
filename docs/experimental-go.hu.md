@@ -263,9 +263,11 @@ folytatódnak; a bejelentkezés megmarad). A következő futás csak akkor indul
 amikor az előző rögzítői és háttérmunkásai leálltak: a sima leállítás 30
 másodpercet ad nekik, az újraindítás legfeljebb 90 másodpercet vár, és
 naplózza, melyik munkás vagy állomás lassú, így a régi és az új munkások
-sosem futnak egyszerre. Ha egy háttérmunkás az OASA futása közben hibával
-leáll, a hiba a naplóba kerül, és a munkás 1 másodperc és 1 perc közötti
-szünet után újraindul; a felvétel nem szakad meg. Ha a mentett értékekkel az
+sosem futnak egyszerre. A még tartó letöltések és lejátszások kapcsolata
+mindkét esetben 3 másodperc után megszakad. Ha egy háttérmunkás az OASA
+futása közben hibával leáll, a hiba a naplóba kerül, és a munkás 1 másodperc
+és 1 perc közötti szünet után újraindul; a felvétel nem szakad meg. Ha a
+mentett értékekkel az
 indulás valaha sikertelen, a worker csak a környezettel indul, és az oldal, valamint
 a szervernapló megmutatja az okát. Ha induláskor egy másik program zárolva
 tartja az adatbázist, az nem ilyen hiba: a worker megvárja, amíg felszabadul.

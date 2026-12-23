@@ -1105,7 +1105,16 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer shutdownCancel()
 	stopErr := manager.StopAll(shutdownCtx)
-	result = errors.Join(result, httpServer.Shutdown(shutdownCtx), stopErr)
+	// Unfinished downloads and stalled players must not use up the time of
+	// the workers and of the shutdown backup.
+	httpCtx, httpCancel := context.WithTimeout(shutdownCtx, httpGrace)
+	httpErr := httpServer.Shutdown(httpCtx)
+	httpCancel()
+	if errors.Is(httpErr, context.DeadlineExceeded) {
+		log.Printf("closing the HTTP connections still open after %s", httpGrace)
+		httpErr = httpServer.Close()
+	}
+	result = errors.Join(result, httpErr, stopErr)
 	slow, workerErr := awaitWorkers(shutdownCtx, exits, pending)
 	result = errors.Join(result, workerErr)
 	if (len(slow) > 0 || stopErr != nil) && hooks.restarting != nil && hooks.restarting() {

@@ -16,6 +16,8 @@ import (
 const (
 	shutdownGrace = 30 * time.Second
 	restartGrace  = 90 * time.Second
+	// httpGrace is how long open HTTP responses may still finish.
+	httpGrace = 3 * time.Second
 )
 
 // worker is a background loop of one run, named for the shutdown log.
@@ -77,6 +79,9 @@ func awaitWorkers(ctx context.Context, exits <-chan workerExit, pending map[stri
 				err = errors.Join(err, exit.err)
 			}
 		case <-ctx.Done():
+			if len(exits) > 0 {
+				continue // exits reported in time still count
+			}
 			for name := range pending {
 				slow = append(slow, name)
 			}
