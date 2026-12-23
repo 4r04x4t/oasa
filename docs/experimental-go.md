@@ -2596,6 +2596,11 @@ provider's answer) are kept for admins.
   deletes local data; a day with a skipped file never deletes its recordings
   automatically, and a skipped private copy stays failed (so it never allows
   a local deletion) but leaves the list.
+  While no Archive.org keys are set, uploads that still wait (queued, or sent
+  but not yet verified) are listed as well and can be skipped, because they
+  otherwise keep their clip, day and station from being deleted. A file that
+  was already sent may still appear on Archive.org. With keys the queue
+  settles them itself: a sent file is verified or fails within 24 hours.
 
 The station list shows the same information as a badge, for example
 "Archive.org · daily" or "S3 + Archive.org · hourly", and every station and
@@ -2745,7 +2750,12 @@ confirmation because their remote content is unknown. Local files are hashed
 for this check; missing fingerprints and
 size-only verification do not prove another copy. The
 deletion is saved before it is sent, so it finishes after a crash; a copy
-that is already gone counts as deleted.
+that is already gone counts as deleted. When the destination refuses the
+deletion for good (for example a key without the right to delete), the copy
+becomes failed with the reason; Cancel gives up a deletion that is still
+waiting, for example for a destination that was removed from the settings.
+Whether such a copy still exists is unknown. When it is the only copy of a
+clip, OASA looks for it again and, if it is there, it can be restored.
 
 **Retention.** A segment with a pending, failed, uncertain, deleting or
 otherwise unrecognized private-copy state is kept by retention. A copy

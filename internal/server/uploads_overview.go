@@ -277,21 +277,31 @@ type uploadFailure struct {
 	Skip      bool   `json:"skip"`
 }
 
+// uploadFailuresQuery reads the failures, and with ?1 also the Archive.org
+// uploads that wait for a worker (after the failures).
 const uploadFailuresQuery = `SELECT kind,id,station_id,target,status,error,updated_at FROM (
 	SELECT 'clip' AS kind,j.id,COALESCE(e.station_id,0) AS station_id,j.item_id||'/'||j.filename AS target,j.status,j.error,j.updated_at
-		FROM go_archive_jobs j LEFT JOIN export_jobs e ON e.id=j.export_id WHERE j.status IN ('failed','conflict')
+		FROM go_archive_jobs j LEFT JOIN export_jobs e ON e.id=j.export_id
+		WHERE j.status IN ('failed','conflict') OR ?1 AND j.status IN (` + waitingUploadStates + `)
 	UNION ALL SELECT 'segment',j.id,COALESCE(g.station_id,0),j.item_id||'/'||j.filename,j.status,j.error,j.updated_at
-		FROM go_archive_segment_jobs j LEFT JOIN segments g ON g.id=j.segment_id WHERE j.status IN ('failed','conflict')
+		FROM go_archive_segment_jobs j LEFT JOIN segments g ON g.id=j.segment_id
+		WHERE j.status IN ('failed','conflict') OR ?1 AND j.status IN (` + waitingUploadStates + `)
 	UNION ALL SELECT 'daily',f.id,f.station_id,f.item_id||'/'||f.filename,f.status,f.error,f.updated_at FROM go_daily_archive_files f
 		WHERE f.status='failed' AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day
-		AND n.filename=f.filename AND n.revision>f.revision)
+		AND n.filename=f.filename AND n.revision>f.revision) OR ?1 AND f.status IN (` + waitingUploadStates + `)
 	UNION ALL SELECT 'index',id,station_id,item_id||'/'||filename,status,error,updated_at FROM go_archive_index_files WHERE status='failed'
 	UNION ALL SELECT 'copy',id,station_id,destination||':'||remote_key,status,error,updated_at FROM go_destination_uploads
 		WHERE status='failed' AND error NOT IN ('Cancelled','Skipped by an administrator')
-	) ORDER BY updated_at DESC LIMIT ?`
+	) ORDER BY status NOT IN ('failed','conflict'),updated_at DESC LIMIT ?2`
 
-func uploadFailures(ctx context.Context, q rowQuerier, limit int) ([]uploadFailure, error) {
-	rows, err := q.QueryContext(ctx, uploadFailuresQuery, limit)
+// waitingUploadStates are the states of an Archive.org upload that only the
+// upload worker changes.
+const waitingUploadStates = `'pending','uploading','staged','uncertain'`
+
+// uploadFailures lists the failed uploads and copies. Without Archive.org keys
+// no worker settles the waiting uploads; they are listed too, to be skipped.
+func (s *Server) uploadFailures(ctx context.Context, q rowQuerier, limit int) ([]uploadFailure, error) {
+	rows, err := q.QueryContext(ctx, uploadFailuresQuery, s.Archive == nil, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -302,10 +312,23 @@ func uploadFailures(ctx context.Context, q rowQuerier, limit int) ([]uploadFailu
 		if err := rows.Scan(&f.Kind, &f.ID, &f.StationID, &f.Target, &f.Status, &f.Error, &f.UpdatedAt); err != nil {
 			return nil, err
 		}
-		f.Retry, f.Skip = true, true
+		f.Retry, f.Skip = f.Status == "failed" || f.Status == "conflict", true
+		if !f.Retry {
+			f.Error = "Waits for Archive.org, which is not configured; skip it if it is not to be uploaded any more"
+		}
 		list = append(list, f)
 	}
 	return list, rows.Err()
+}
+
+// skippableStates adds the waiting states to the states in which an
+// administrator can skip an Archive.org upload when no keys are set. With
+// keys the queue settles a waiting upload itself, a sent one within 24 hours.
+func (s *Server) skippableStates(states string) string {
+	if s.Archive == nil {
+		return states + "," + waitingUploadStates
+	}
+	return states
 }
 
 // recentItem is an Archive.org item that got a verified upload.
@@ -443,7 +466,7 @@ func (s *Server) uploadsOverview(ctx context.Context, q rowQuerier, admin bool) 
 			bytes = append(bytes, map[string]any{"destination": name, "today": today[name], "last_30_days": month[name]})
 		}
 	}
-	failures, err := uploadFailures(ctx, q, 50)
+	failures, err := s.uploadFailures(ctx, q, 50)
 	if err != nil {
 		return nil, err
 	}
@@ -580,17 +603,17 @@ func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action
 				error='',updated_at=? WHERE id=? AND status IN ('failed','conflict')`, stamp, id)
 		}
 		return changed("skipped", `UPDATE `+table+` SET status='skipped',error='Skipped by an administrator',updated_at=?
-			WHERE id=? AND status IN ('failed','conflict','pending')`, stamp, id)
+			WHERE id=? AND status IN (`+s.skippableStates(`'failed','conflict','pending'`)+`)`, stamp, id)
 	case "daily":
 		var station int64
 		var day, status string
 		if err := db.QueryRowContext(ctx, `SELECT station_id,day,status FROM go_daily_archive_files WHERE id=?`, id).Scan(&station, &day, &status); err != nil {
 			return "", err
 		}
-		if status != "failed" {
-			return "", errUploadState
-		}
 		if action == "retry" {
+			if status != "failed" {
+				return "", errUploadState
+			}
 			var busy int
 			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM go_destination_uploads WHERE source_kind='daily'
 				AND station_id=? AND day=? AND status IN ('uploading','deleting')`, station, day).Scan(&busy); err != nil {
@@ -609,7 +632,7 @@ func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action
 			return "pending", nil
 		}
 		if _, err := changed("skipped", `UPDATE go_daily_archive_files SET status='skipped',error='Skipped by an administrator',updated_at=?
-			WHERE id=? AND status='failed'`, stamp, id); err != nil {
+			WHERE id=? AND status IN (`+s.skippableStates(`'failed'`)+`)`, stamp, id); err != nil {
 			return "", err
 		}
 		// The day is checked again; a skipped file means its recordings are

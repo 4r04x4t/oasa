@@ -705,3 +705,94 @@ func TestDestinationConnectionTest(t *testing.T) {
 		t.Fatalf("public bucket: %d %v", code, out)
 	}
 }
+
+// A remote deletion that the destination refuses ends as failed, and one
+// whose destination was removed from the settings can be cancelled; both used
+// to keep the clip and the station from being deleted for ever.
+func TestRemoteDeletionCanBeGivenUp(t *testing.T) {
+	for _, mode := range []string{"refused", "removed"} {
+		t.Run(mode, func(t *testing.T) {
+			f := destServer(t)
+			code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)
+			if code != http.StatusAccepted {
+				t.Fatalf("send: %d %v", code, out)
+			}
+			id := out["id"].(string)
+			f.pass(t)
+			if mode == "refused" {
+				// A key without the right to delete.
+				f.s3.FailNext("DELETE", 403, "AccessDenied")
+			}
+			if code, out := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/delete-remote",
+				`{"password":"`+adminPassword+`","last_copy_confirmed":true}`); code != http.StatusAccepted {
+				t.Fatalf("delete-remote: %d %v", code, out)
+			}
+			if mode == "removed" {
+				delete(f.s.Destinations, "s3")
+			}
+			for range 3 {
+				f.pass(t)
+				*f.now = f.now.Add(time.Hour)
+			}
+			status, _, _, message := copyState(t, f.s.DB, id)
+			switch mode {
+			case "refused":
+				if status != "failed" || message != "The storage service refused access" {
+					t.Errorf("after the refusal: %s %q", status, message)
+				}
+				if n := count(t, f.s, `SELECT count(*) FROM go_audit_log WHERE action='copy.delete_remote' AND outcome='failed' AND object_id=?`, id); n != 1 {
+					t.Errorf("audit rows of the refusal: %d", n)
+				}
+			case "removed":
+				if status != "deleting" {
+					t.Errorf("the deletion does not wait for its destination: %s", status)
+				}
+				if code, out := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/cancel", `{}`); code != http.StatusAccepted || out["status"] != "failed" {
+					t.Errorf("cancel: %d %v", code, out)
+				}
+			}
+			if code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/delete", `{"password":"`+adminPassword+`"}`); code/100 != 2 {
+				t.Errorf("the clip cannot be deleted: %d %v", code, out)
+			}
+			if code, out := f.call(t, "admin", http.MethodPost, "/api/stations/1/delete",
+				`{"password":"`+adminPassword+`","confirm_slug":"radio"}`); code != http.StatusAccepted {
+				t.Errorf("the station cannot be deleted: %d %v", code, out)
+			}
+		})
+	}
+}
+
+// When the copy whose deletion is refused is the only one left of a clip, it
+// is checked and stays restorable.
+func TestRefusedDeletionOfTheOnlyCopyKeepsItRestorable(t *testing.T) {
+	f := destServer(t)
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send",
+		`{"destination":"s3","move":true,"password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	id := out["id"].(string)
+	f.pass(t)
+	if status, local, _, message := copyState(t, f.s.DB, id); status != "verified" || local != "removed" {
+		t.Fatalf("the clip was not moved: %s %s %q", status, local, message)
+	}
+	f.s3.FailNext("DELETE", 403, "AccessDenied")
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/delete-remote",
+		`{"password":"`+adminPassword+`","last_copy_confirmed":true}`); code != http.StatusAccepted {
+		t.Fatalf("delete-remote: %d %v", code, out)
+	}
+	for range 3 {
+		f.pass(t)
+		*f.now = f.now.Add(time.Hour)
+	}
+	if status, local, _, message := copyState(t, f.s.DB, id); status != "verified" || local != "removed" {
+		t.Fatalf("after the refusal: %s %s %q", status, local, message)
+	}
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/restore", `{}`); code != http.StatusAccepted {
+		t.Fatalf("restore: %d %v", code, out)
+	}
+	f.pass(t)
+	if _, local, _, message := copyState(t, f.s.DB, id); local != "kept" {
+		t.Fatalf("after the restore: %s %q", local, message)
+	}
+}

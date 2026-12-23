@@ -2750,6 +2750,12 @@ adminoké.
   kihagyott fájlú nap felvételei sosem törlődnek automatikusan, a kihagyott
   privát másolat pedig sikertelen marad (így sosem enged helyi törlést), de
   kikerül a listából.
+  Amíg nincs beállítva Archive.org-kulcs, a még várakozó (sorban álló vagy
+  elküldött, de nem igazolt) feltöltések is megjelennek itt, és kihagyhatók,
+  mert különben megakadályozzák a részletük, a napjuk és az állomásuk
+  törlését. A már elküldött fájl ettől még megjelenhet az Archive.org-on.
+  Beállított kulcsokkal a sor maga zárja le őket: az elküldött fájl 24 órán
+  belül igazolt vagy sikertelen lesz.
 
 Az állomáslista ugyanezt jelvényként mutatja, például „Archive.org · naponta”
 vagy „S3 + Archive.org · óránként”, és minden állomásnál és kiegészítő
@@ -2905,7 +2911,12 @@ törlés mégis” megerősítés is kell. Sikertelen vagy bizonytalan másolatn
 ez mindig szükséges, mert a távoli tartalom nem ismert. A helyi fájlt ehhez hash-eli; hiányzó
 ujjlenyomat vagy csak méret szerinti ellenőrzés nem bizonyít másik példányt.
 A törlést küldés előtt elmentjük, így összeomlás után is befejeződik;
-a már nem létező másolat töröltnek számít.
+a már nem létező másolat töröltnek számít. Ha a célhely véglegesen megtagadja a
+törlést (például a kulcsnak nincs törlési joga), a másolat az okkal együtt
+sikertelen lesz; a Mégse feladja a még várakozó törlést, például a beállításokból
+eltávolított célhelynél. Hogy az ilyen másolat megvan-e még, nem tudható. Ha ez
+egy részlet egyetlen példánya, az OASA újra megkeresi, és ha megvan,
+visszaállítható.
 
 **Megőrzés.** A függőben lévő, sikertelen, bizonytalan, törlés alatt álló
 vagy ismeretlen állapotú privát másolathoz tartozó szegmenst a megőrzés

@@ -1320,7 +1320,7 @@ async function loadDestinations() {
         await loadDestinations();
       });
       if (copy.status === "failed") actions.append(act(t("Retry"), "retry"), " ");
-      if (copy.status === "pending" || copy.status === "failed") actions.append(act(t("Cancel"), "cancel"), " ");
+      if (["pending", "failed", "deleting"].includes(copy.status)) actions.append(act(t("Cancel"), "cancel"), " ");
       if (copy.status === "verified" && copy.local_state === "removed" && copy.source.startsWith("export:")) {
         actions.append(act(t("Restore"), "restore"), " ");
       }

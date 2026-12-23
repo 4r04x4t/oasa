@@ -396,3 +396,78 @@ func TestUploadRepliesAreTranslated(t *testing.T) {
 		t.Fatalf("Hungarian /ia_set: %q", reply.Text)
 	}
 }
+
+// Uploads that wait for Archive.org when its keys are removed for good are
+// listed and can be skipped, so that they do not keep the clip, the day and
+// the station from being deleted for ever. With keys the queue settles them.
+func TestWaitingUploadsCanBeSkippedWithoutArchiveKeys(t *testing.T) {
+	for _, state := range []string{"pending", "uploading", "staged", "uncertain"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := context.Background()
+			s := manageServer(t)
+			clipFixture(t, s, "go-c1", "completed")
+			segment, _ := addManagedSegment(t, s, 1, "radio", "run-1", "segment-a.mp3", manageNow.Add(-time.Hour))
+			for _, statement := range []string{
+				`INSERT INTO go_archive_jobs(id,export_id,item_id,filename,title,description,status,md5,size_bytes,created_at,updated_at)
+					VALUES('ia-c1','go-c1','item','c.mp3','t','d',?1,'m',1,'x','x')`,
+				`INSERT INTO go_archive_segment_jobs(id,segment_id,item_id,filename,title,description,status,md5,size_bytes,created_at,updated_at)
+					VALUES('ia-s1',?2,'item','s.mp3','t','d',?1,'m',1,'x','x')`,
+				`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,updated_at) VALUES(1,0,1,'radio-x','flac','2026-12-01','x')`,
+				`INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at) VALUES(1,'2026-12-01','uploading','radio-x-20261201','x','x')`,
+				`INSERT INTO go_daily_archive_files(id,station_id,day,kind,item_id,filename,path,sha256,size_bytes,status,md5,created_at,updated_at)
+					VALUES('day-1',1,'2026-12-01','audio','radio-x-20261201','a.flac','/x','s',1,?1,'m','x','x')`,
+			} {
+				args := []any{state, segment}
+				if _, err := s.DB.Exec(statement, args[:strings.Count(statement, "?")]...); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			if _, err := s.DB.Exec(`UPDATE go_daily_archive_files SET path=?`, filepath.Join(s.Exports, "daily", "radio", "a.flac")); err != nil {
+				t.Fatal(err)
+			}
+			jobs := []string{"ia-c1", "ia-s1", "day-1"}
+			s.Archive = &recordingArchive{}
+			if state != "pending" {
+				for _, id := range jobs {
+					if code, _ := epgCall(t, s, "admin", http.MethodPost, "/api/uploads/jobs/"+id+"/skip", `{}`); code != http.StatusConflict {
+						t.Errorf("skip of %s while the queue works: %d", id, code)
+					}
+				}
+			}
+			if _, out := epgCall(t, s, "admin", http.MethodGet, "/api/uploads/overview", ""); len(out["failures"].([]any)) != 0 {
+				t.Errorf("waiting uploads are listed as failures while the queue works: %v", out["failures"])
+			}
+			s.Archive = nil
+			_, out := epgCall(t, s, "admin", http.MethodGet, "/api/uploads/overview", "")
+			listed := map[any]bool{}
+			for _, item := range out["failures"].([]any) {
+				f := item.(map[string]any)
+				listed[f["id"]] = f["skip"] == true && f["retry"] == false && f["error"] != ""
+			}
+			for _, id := range jobs {
+				if !listed[id] {
+					t.Errorf("%s is not offered for skipping: %v", id, out["failures"])
+				}
+				if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/uploads/jobs/"+id+"/skip", `{}`); code != http.StatusAccepted {
+					t.Errorf("skip of %s: %d %v", id, code, out)
+				}
+			}
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, request := range [][2]string{
+				{"/api/exports/go-c1/delete", `{"password":"` + adminPassword + `"}`},
+				{"/api/daily-archive/days/1/2026-12-01/delete", `{"password":"` + adminPassword + `","local":true}`},
+				{"/api/stations/1/delete", `{"password":"` + adminPassword + `","confirm_slug":"radio"}`},
+			} {
+				if code, out := epgCall(t, s, "admin", http.MethodPost, request[0], request[1]); code/100 != 2 {
+					t.Errorf("%s: %d %v", request[0], code, out)
+				}
+			}
+			drainOps(t, s)
+			if n := count(t, s, `SELECT count(*) FROM stations WHERE id=1`); n != 0 {
+				t.Error("the station was not deleted")
+			}
+		})
+	}
+}

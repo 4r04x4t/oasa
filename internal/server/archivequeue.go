@@ -240,8 +240,9 @@ func (s *Server) pauseArchiveQueueRequest(w http.ResponseWriter, r *http.Request
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "paused"})
 }
 
-// archiveJobAction retries a failed or unverified clip upload, or skips a
-// job in conflict: POST /api/archiveorg/jobs/{id}/retry|skip.
+// archiveJobAction retries a failed or unverified clip upload, or skips a job
+// in conflict or, without keys, one that waits: POST
+// /api/archiveorg/jobs/{id}/retry|skip.
 func (s *Server) archiveJobAction(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/archiveorg/jobs/"), "/")
 	if len(parts) != 2 || !safeJobID.MatchString(parts[0]) {
@@ -254,7 +255,8 @@ func (s *Server) archiveJobAction(w http.ResponseWriter, r *http.Request) {
 		statement = `UPDATE %s SET status='pending',attempts=0,next_attempt_at='',next_check_at='',staged_at='',error='',updated_at=?
 			WHERE id=? AND status IN ('failed','conflict')`
 	case "skip":
-		statement = `UPDATE %s SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=? AND status IN ('failed','conflict','pending')`
+		statement = `UPDATE %s SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=? AND status IN (` +
+			s.skippableStates(`'failed','conflict','pending'`) + `)`
 	default:
 		http.NotFound(w, r)
 		return
