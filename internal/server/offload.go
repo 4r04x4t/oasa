@@ -1310,6 +1310,10 @@ func (s *Server) materialize(ctx context.Context, segs []archive.Segment) (func(
 		}
 	}
 	release := s.pin(ids)
+	if err := s.checkHydrationSpace(ctx, ids); err != nil {
+		release()
+		return nil, err
+	}
 	for _, id := range ids {
 		if err := s.hydrate(ctx, id); err != nil {
 			release()
@@ -1317,6 +1321,40 @@ func (s *Server) materialize(ctx context.Context, segs []archive.Segment) (func(
 		}
 	}
 	return release, nil
+}
+
+// checkHydrationSpace refuses to download the missing segments of ids when
+// they do not fit on the volume. More than OASA_OFFLOAD_CACHE must also leave
+// the minimum of free space to the recorders.
+func (s *Server) checkHydrationSpace(ctx context.Context, ids []int64) error {
+	var missing int64
+	for _, id := range ids {
+		h, ok, err := s.hydrateState(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !ok || h.status != "verified" {
+			continue
+		}
+		if _, err := os.Stat(h.stored); err != nil {
+			missing += h.size
+		}
+	}
+	if missing <= 0 {
+		return nil
+	}
+	free, total, err := s.diskFree(s.Recordings)
+	if err != nil || total == 0 {
+		return nil
+	}
+	need := uint64(missing)
+	if missing > s.hydrationLimit() {
+		need += s.MinFree.threshold(total)
+	}
+	if free < need {
+		return fmt.Errorf("%w: %w (%d bytes to download, %d bytes free)", errHydrate, errHydrateSpace, missing, free)
+	}
+	return nil
 }
 
 // materializeSpans is materialize for the segments of spans.
@@ -1382,7 +1420,12 @@ func (s *Server) hydrateState(ctx context.Context, id int64) (hydrateRow, bool, 
 	return h, err == nil, err
 }
 
-var errHydrate = errors.New("the segment could not be downloaded from the offload destination")
+var (
+	errHydrate      = errors.New("the segment could not be downloaded from the offload destination")
+	errHydrateSpace = errors.New("not enough free disk space")
+)
+
+const msgHydrateSpace = "Not enough free disk space for the remote audio"
 
 func (s *Server) hydrate(ctx context.Context, id int64) error {
 	m := s.offloadMem()

@@ -627,9 +627,15 @@ részlet, napi archívum, átirat és Archive.org- vagy privát feltöltés elő
 az eredeti helyükre töltődnek vissza, eredeti ellenőrzőösszeggel és
 módosítási idővel, egyszerre legfeljebb kettő. A böngészőt sosem irányítja a
 tárolóhoz. A letöltött példányok egy óra után vagy az `OASA_OFFLOAD_CACHE`
-túllépésekor törlődnek. A régi hang lejátszása és exportálása ezért
-adatforgalmi és kérésköltséggel jár a szolgáltatónál; sok lejátszáshoz
-ingyenes kimenő forgalmú szolgáltató ajánlott. Az OASA-n kívül törölt
+túllépésekor törlődnek, a távoli tárolás kikapcsolása után is, amíg van
+beállított célhely. Egy részletnek vagy napi fájlnak egyszerre kell
+minden szegmense, ezért futás közben túllépheti ezt a korlátot. „Nincs elég
+szabad lemezterület a távoli hang letöltéséhez” hibával, letöltés nélkül leáll,
+ha a szegmensek nem férnek el a lemezen, vagy ha meghaladják az
+`OASA_OFFLOAD_CACHE` értékét, és `OASA_DISK_MIN_FREE` alatti szabad helyet
+hagynának; szabadítson fel helyet, és próbálja újra. A régi hang lejátszása
+és exportálása ezért adatforgalmi és kérésköltséggel jár a szolgáltatónál;
+sok lejátszáshoz ingyenes kimenő forgalmú szolgáltató ajánlott. Az OASA-n kívül törölt
 objektum csak távoli szegmense a visszaállításig lejátszhatatlan.
 Linuxon a visszatöltés a felvételi gyökérre korlátozza a könyvtárhozzáférést;
 az ellenőrzött példány felülírás nélküli közzétételéhez `/proc/self/fd`

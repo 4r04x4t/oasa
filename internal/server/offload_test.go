@@ -1584,6 +1584,72 @@ func TestOffloadCacheLimitAppliesWithoutOffload(t *testing.T) {
 	}
 }
 
+// A clip or day file downloads all its remote-only segments before it
+// starts. It is refused when they would use the space recording needs.
+func TestOffloadHydrationKeepsMinimumFreeSpace(t *testing.T) {
+	f := offloadServer(t, "s3")
+	f.s.Offload.DeleteLocal = true
+	const segments, size, minimum = 20, 100_000, 1_000_000
+	capacity := 2_000_000
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	var segs []archive.Segment
+	for i := range segments {
+		id, path := addOffloadSegment(t, f.s, start.Add(time.Duration(i)*5*time.Minute), bytes.Repeat([]byte{byte(i + 1)}, size), false)
+		segs = append(segs, archive.Segment{ID: id, Path: path})
+	}
+	local := func() (n int) {
+		for _, seg := range segs {
+			if exists(seg.Path) {
+				n++
+			}
+		}
+		return n
+	}
+	passOffload(t, f.s)
+	if n := local(); n != 0 {
+		t.Fatalf("%d segments are still stored locally", n)
+	}
+	f.s.Offload.CacheBytes = 5 * size
+	f.s.MinFree = MinFree{Bytes: minimum}
+	f.s.statfs = func(string) (uint64, uint64, error) { return uint64(capacity - local()*size), uint64(capacity), nil }
+	refused := func(segs []archive.Segment) {
+		t.Helper()
+		release, err := f.s.materialize(context.Background(), segs)
+		if err == nil {
+			release()
+		}
+		if !errors.Is(err, errHydrate) || exportFailure(err) != msgHydrateSpace || dayFailure(err) != msgHydrateSpace {
+			t.Errorf("%d segments with %d bytes free: %v", len(segs), capacity, err)
+		}
+		if n := local(); n != 0 {
+			t.Errorf("%d segments were downloaded", n)
+		}
+		for _, seg := range segs {
+			if f.s.pinned(seg.ID) {
+				t.Fatalf("segment %d is still pinned", seg.ID)
+			}
+		}
+	}
+	// 1 MB may be used; the 20 segments need 2 MB.
+	refused(segs)
+	// What fits into the space set aside for downloads may use the minimum,
+	// but not more than there is.
+	capacity = 4 * size
+	refused(segs[:5])
+	capacity = 5 * size
+	release, err := f.s.materialize(context.Background(), segs[:5])
+	if err != nil {
+		t.Fatalf("five segments that fit: %v", err)
+	}
+	release()
+	// Local copies need no space.
+	f.s.statfs = func(string) (uint64, uint64, error) { return 0, 1, nil }
+	if release, err = f.s.materialize(context.Background(), segs[:5]); err != nil {
+		t.Fatalf("five local segments: %v", err)
+	}
+	release()
+}
+
 func TestOffloadHydrationExistingDestination(t *testing.T) {
 	for _, mode := range []string{"matching", "different", "symlink"} {
 		t.Run(mode, func(t *testing.T) {

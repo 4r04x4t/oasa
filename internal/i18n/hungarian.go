@@ -1808,6 +1808,7 @@ var hungarian = map[string]string{
 	"The data directory is not known":                  "Az adatkönyvtár nem ismert",
 	"The database snapshot failed":                     "Az adatbázis pillanatképe nem sikerült",
 	"Not enough free space for the backup":             "Nincs elég szabad hely a mentéshez",
+	"Not enough free disk space for the remote audio":  "Nincs elég szabad lemezterület a távoli hang letöltéséhez",
 	"The backup could not be encrypted":                "A mentés nem titkosítható",
 	"The configuration export failed":                  "A beállítások exportja nem sikerült",
 	"The stored backup could not be verified":          "A tárolt mentés nem ellenőrizhető",

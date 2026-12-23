@@ -584,7 +584,13 @@ Playback, clips, daily archives, transcripts and Archive.org or private
 uploads download them back to their original path first, with their
 original checksum and modification time, at most two at a time. The browser
 is never sent to the bucket. Downloaded copies are removed after an hour or
-when they exceed `OASA_OFFLOAD_CACHE`. Playback and exports of old audio
+when they exceed `OASA_OFFLOAD_CACHE`, also after offload was turned off, as
+long as a destination is configured. A clip or day file needs all its
+segments at once, so it may exceed that limit while it runs. It fails with
+"Not enough free disk space for the remote audio" before downloading
+anything when the segments do not fit on the disk, or when they exceed
+`OASA_OFFLOAD_CACHE` and would leave less than `OASA_DISK_MIN_FREE`; free
+some space and retry it. Playback and exports of old audio
 therefore cost egress and requests at the provider; prefer a provider with
 free egress if you play old audio a lot. An object deleted outside OASA
 makes its remote-only segment unplayable until the object is restored.
