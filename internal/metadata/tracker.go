@@ -70,7 +70,7 @@ func (c deadlineConn) Write(p []byte) (int, error) {
 // of chained Ogg (Vorbis, Opus, FLAC) and the timed ID3 tags and
 // EXT-X-DATERANGE titles of HLS. Audio bytes are discarded as they arrive
 // and never written anywhere. Its timestamps are observations, not
-// broadcaster transmission timestamps; titles of the connect burst are
+// broadcaster transmission timestamps; ICY titles of the connect burst are
 // back-dated by the burst's length when the bit rate is known (icy-br).
 type Tracker struct {
 	DB      *sql.DB
@@ -311,18 +311,14 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 		return nil
 	}
 	// observe applies the connection's timestamp and persists the title.
-	observe := func(obs Observation, audioBytes int64) error {
+	observe := func(obs Observation) error {
 		now := time.Now().UTC()
 		if obs.At.IsZero() {
 			obs.At = now
 		}
-		elapsed := now.Sub(connected)
-		if bitrate > 0 && obs.Source != SourceICY {
-			lead := time.Duration(float64(audioBytes) * 8 / float64(bitrate*1000) * float64(time.Second))
-			if ahead := lead - elapsed; ahead > 500*time.Millisecond {
-				obs.At = now.Add(-min(ahead, time.Minute))
-			}
-		} else if bitrate == 0 && elapsed < burstWindow {
+		// Only icyClock can place a title of the connect burst; any other
+		// keeps the time it arrived.
+		if now.Sub(connected) < burstWindow && (bitrate == 0 || obs.Source != SourceICY) {
 			obs.Late = true
 		}
 		track, _, err := observer.Observe(ctx, obs)
@@ -353,7 +349,7 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 					item.obs.At = item.seen
 				}
 				item.obs.Late = uncertain
-				if err := observe(item.obs, item.audio); err != nil {
+				if err := observe(item.obs); err != nil {
 					return err
 				}
 			}
@@ -377,7 +373,7 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 			if meta == nil || !meta.hasTitle {
 				return checkpoint(now, false)
 			}
-			return observe(Observation{Raw: meta.title, StreamURL: meta.streamURL, Source: SourceICY}, audio)
+			return observe(Observation{Raw: meta.title, StreamURL: meta.streamURL, Source: SourceICY})
 		})
 		if len(pending) > 0 {
 			if flushErr := flush(true); flushErr != nil {
@@ -393,13 +389,12 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 			if c.Artist != "" || c.Title != "" {
 				found.Store(true)
 			}
-			return observe(Observation{Artist: c.Artist, Title: c.Title, Source: SourceOgg}, 0)
+			return observe(Observation{Artist: c.Artist, Title: c.Title, Source: SourceOgg})
 		})
 		return t.giveUpError(err, found.Load())
 	default:
 		var scanner ID3Scanner
 		buf := make([]byte, 32<<10)
-		var audio int64
 		var observeErr error
 		var found atomic.Bool
 		stop := t.giveUpTimer(resp.Body, &found)
@@ -411,10 +406,9 @@ func (t *Tracker) readOnce(ctx context.Context) error {
 					if obs.Artist != "" || obs.Title != "" {
 						found.Store(true)
 					}
-					observeErr = observe(obs, audio)
+					observeErr = observe(obs)
 				}
 			})
-			audio += int64(n)
 			if observeErr != nil {
 				return observeErr
 			}
