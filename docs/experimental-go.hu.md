@@ -2895,7 +2895,10 @@ törlést, és az ezt törlési lehetőséggel együtt kérő napi szabályt a m
 elutasítja.
 
 **Sor és újrapróbálás.** A másolatok tartós sorban vannak, amelyet egyetlen
-háttérfolyamat dolgoz fel egyenként, legfeljebb 200 aktív másolattal. A
+háttérfolyamat dolgoz fel egyenként, legfeljebb 200 aktív másolattal. A napi
+archívum fájljainak másolatai nem számítanak bele, és sosem utasítjuk el őket,
+így hosszú lemaradás vagy kiesés miatt egyetlen nap sem lesz sikertelen, és a
+többi másolatnak is marad hely. A
 128 MiB feletti fájlok S3 többrészes feltöltéssel mennek (64 MiB-os részek);
 az FTP-feltöltés ideiglenes `.oasa-….part` névre kerül, `SIZE` ellenőrzés után
 átnevezzük. Átmeneti hiba után 1 perc, 5 perc, 30 perc, 2 óra és 6 óra múlva

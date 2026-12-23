@@ -2735,7 +2735,9 @@ verification never allows deletion, and a daily rule combining it with a
 deletion option is refused.
 
 **Queue and retries.** Copies are a durable queue worked by one background
-worker, one at a time, at most 200 active copies. Files above 128 MiB use S3
+worker, one at a time, at most 200 active copies. Copies of daily archive
+files do not count and are never refused, so a long backlog or an outage
+fails no day and leaves room for other copies. Files above 128 MiB use S3
 multipart uploads (64 MiB parts); FTP uploads go to a temporary
 `.oasa-….part` name, are checked with `SIZE` and then renamed. Transient
 errors are retried after 1 min, 5 min, 30 min, 2 h and 6 h, and fail after 8

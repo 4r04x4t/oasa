@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -262,5 +263,70 @@ func TestDailyRuleDestinationsAndPassword(t *testing.T) {
 	}
 	if rules, _ := s.dailyRules(ctx, s.DB); rules[0].DeleteRecordings || len(rules[0].Destinations) != 0 {
 		t.Fatalf("local rule kept deletion: %+v", rules[0])
+	}
+}
+
+// fillCopyQueue adds as many waiting copies of one kind as may be active.
+func fillCopyQueue(t *testing.T, s *Server, kind string) {
+	t.Helper()
+	if _, err := s.DB.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+		INSERT INTO go_destination_uploads(id,destination,source_kind,source_id,station_id,day,remote_key,path,status,next_attempt_at,created_at,updated_at)
+		SELECT 'du-'||?2||'-'||i,'s3',?2,?2||'-'||i,1,'2026-02-01','old/'||?2||'-'||i||'.mp3','x','pending','9999-01-01T00:00:00.000000000Z','x','x' FROM n`,
+		maxActiveCopies, kind); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A backlog of daily copies, for example during an outage, does not make
+// further days fail: they wait for their copies like the others.
+func TestDayIsArchivedWhileManyCopiesWait(t *testing.T) {
+	s, _ := dailyFixture(t)
+	fakeDestinations(t, s, "download")
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,format,first_day,destinations,updated_at)
+		VALUES(1,1,0,'original','2026-03-01','s3,ftp','x')`); err != nil {
+		t.Fatal(err)
+	}
+	fillCopyQueue(t, s, "daily")
+	fillCopyQueue(t, s, "segment")
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "uploading" {
+		t.Fatalf("the day is %s: %s", status, message)
+	}
+	runCopies(t, s, 4)
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("the day is %s: %s", status, message)
+	}
+}
+
+// The limit of active copies counts every copy but those of day files.
+func TestCopyQueueLimitCountsOnlyOtherCopies(t *testing.T) {
+	s, _ := dailyFixture(t)
+	queue := func(kind, id string) error {
+		t.Helper()
+		tx, err := s.DB.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		_, err = queueDestinationCopy(context.Background(), tx, destinationCopy{Destination: "s3", SourceKind: kind, SourceID: id,
+			Path: "x", RemoteKey: "new/" + id + ".mp3", StationID: 1}, s.clock())
+		return err
+	}
+	fillCopyQueue(t, s, "daily")
+	if err := queue("export", "clip"); err != nil {
+		t.Errorf("a clip is refused because of waiting day files: %v", err)
+	}
+	fillCopyQueue(t, s, "segment")
+	if err := queue("export", "clip"); !errors.Is(err, errCopyQueueFull) {
+		t.Errorf("a clip is accepted over the limit: %v", err)
+	}
+	if err := queue("daily", "day"); err != nil {
+		t.Errorf("a day file is refused: %v", err)
 	}
 }

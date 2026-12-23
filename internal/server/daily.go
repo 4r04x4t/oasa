@@ -313,8 +313,6 @@ func dayFailure(err error) string {
 		return "The day contains recordings in more than one format; use FLAC"
 	case strings.Contains(text, "ffmpeg day rendering failed"):
 		return "Rendering the day failed; details are in the server log"
-	case errors.Is(err, errCopyQueueFull):
-		return "The upload queue is full"
 	}
 	return "Archiving the day failed; details are in the server log"
 }
