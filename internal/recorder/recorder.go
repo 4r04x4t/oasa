@@ -390,7 +390,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			if strings.HasPrefix(line, "out_time_us=") {
 				var parseErr error
 				micros, parseErr = strconv.ParseInt(strings.TrimPrefix(line, "out_time_us="), 10, 64)
-				haveTime = parseErr == nil && micros >= 0 && micros <= (30*24*time.Hour).Microseconds()
+				haveTime = parseErr == nil && micros >= 0 && micros <= maxRunLength.Microseconds()
 			}
 			if haveTime && strings.HasPrefix(line, "progress=") {
 				result := anchorResult{at: time.Now().UTC(), micros: micros}

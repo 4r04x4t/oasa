@@ -21,6 +21,15 @@ import (
 
 var segmentName = regexp.MustCompile(`^segment-[0-9]{9}\.(mp3|aac|opus|ogg|m4a|flac)$`)
 
+// maxRunLength bounds the media clock of one run, and maxManifestBytes its
+// segment list. They only catch nonsense: a stable source keeps one connection
+// for months, and what lies beyond a bound is never indexed. 64 MiB hold more
+// than two years of one-minute segments.
+const (
+	maxRunLength     = 10 * 365 * 24 * time.Hour
+	maxManifestBytes = 64 << 20
+)
+
 type runAnchor struct {
 	Version   int       `json:"version"`
 	UTC       time.Time `json:"observed_utc_anchor"`
@@ -34,7 +43,7 @@ func advanceCheckpoint(previous runAnchor, observed time.Time, micros int64) (ru
 // advanceCheckpointWithin is advanceCheckpoint with the tolerance chosen for
 // the source's delivery granularity (see deliveryClock).
 func advanceCheckpointWithin(previous runAnchor, observed time.Time, micros int64, tolerance time.Duration) (runAnchor, error) {
-	if observed.IsZero() || micros < 0 || micros > (30*24*time.Hour).Microseconds() {
+	if observed.IsZero() || micros < 0 || micros > maxRunLength.Microseconds() {
 		return previous, errors.New("invalid progress timestamp")
 	}
 	if previous.Version == 0 {
@@ -70,7 +79,7 @@ func absorbBurst(previous runAnchor, observed time.Time, micros int64) (runAncho
 // absorbBurstWithin is absorbBurst with the tolerance chosen for the
 // source's delivery granularity (see deliveryClock).
 func absorbBurstWithin(previous runAnchor, observed time.Time, micros int64, tolerance time.Duration) (runAnchor, time.Duration, error) {
-	if observed.IsZero() || micros < 0 || micros > (30*24*time.Hour).Microseconds() {
+	if observed.IsZero() || micros < 0 || micros > maxRunLength.Microseconds() {
 		return previous, 0, errors.New("invalid progress timestamp")
 	}
 	if micros < previous.TrustedUS {
@@ -157,10 +166,10 @@ func readManifest(dir string) ([]manifestRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > 16*1024*1024 {
-		return nil, errors.New("segment manifest exceeds 16 MiB")
+	if info.Size() > maxManifestBytes {
+		return nil, errors.New("segment manifest exceeds 64 MiB")
 	}
-	reader := csv.NewReader(io.LimitReader(list, 16*1024*1024))
+	reader := csv.NewReader(io.LimitReader(list, maxManifestBytes))
 	reader.FieldsPerRecord = 3
 	var rows []manifestRow
 	for {
@@ -176,7 +185,7 @@ func readManifest(dir string) ([]manifestRow, error) {
 		}
 		start, err1 := strconv.ParseFloat(strings.TrimSpace(row[1]), 64)
 		end, err2 := strconv.ParseFloat(strings.TrimSpace(row[2]), 64)
-		if err1 != nil || err2 != nil || math.IsNaN(start) || math.IsNaN(end) || math.IsInf(start, 0) || math.IsInf(end, 0) || start < 0 || end <= start || end > (30*24*time.Hour).Seconds() {
+		if err1 != nil || err2 != nil || math.IsNaN(start) || math.IsNaN(end) || math.IsInf(start, 0) || math.IsInf(end, 0) || start < 0 || end <= start || end > maxRunLength.Seconds() {
 			return rows, fmt.Errorf("invalid media timestamps for %s", row[0])
 		}
 		rows = append(rows, manifestRow{name: row[0], start: start, end: end})
