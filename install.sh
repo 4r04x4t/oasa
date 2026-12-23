@@ -7,11 +7,12 @@
 # a loopback address. Run ./install.sh --help for the options.
 set -Eeuo pipefail
 
-PREFIX=/usr/local
-DATA_DIR=/var/lib/oasa
-CONFIG_DIR=/etc/oasa
-SERVICE_USER=oasa
-LISTEN=127.0.0.1:8000
+PREFIX=""
+DATA_DIR=""
+CONFIG_DIR=""
+SERVICE_USER=""
+LISTEN=""
+UNIT_DATA_DIR=""
 LANGUAGE=en
 ENV_FILE_SRC=""
 ROOT=""
@@ -46,7 +47,8 @@ Options:
   -h, --help          show this help
 
 The data store and configuration are never deleted or overwritten. Upgrading
-is running the installer again.
+is running the installer again: options that are not given keep their installed
+values, and the data store and address come from oasa.env.
 EOF
 }
 
@@ -87,16 +89,84 @@ while [[ $# -gt 0 ]]; do
 	shift
 done
 
-for dir in "$PREFIX" "$DATA_DIR" "$CONFIG_DIR"; do
-	[[ $dir == /* ]] || die "paths must be absolute: $dir"
-	[[ $dir != *[[:space:]]* ]] || die "paths must not contain spaces: $dir"
-done
-[[ $SERVICE_USER =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "invalid user name: $SERVICE_USER"
+STAGED=0
+if [[ -n $ROOT ]]; then
+	[[ $ROOT == /* ]] || die "--root must be absolute"
+	ROOT=${ROOT%/}
+	STAGED=1
+	START=0
+fi
+UNIT_PATH=/etc/systemd/system/oasa.service
+
+# installed_value prints the last match of a pattern in the installed unit.
+installed_value() { sed -n "s|^$1\$|\\1|p" "$ROOT$UNIT_PATH" | tail -n 1; }
+
+# env_value prints the value systemd reads for a key of an environment file.
+env_value() {
+	local value
+	value=$(sed -n "s|^[[:space:]]*$1[[:space:]]*=[[:space:]]*||p" "$2" | tail -n 1)
+	value=${value%"${value##*[![:space:]]}"}
+	if [[ $value == \"*\" || $value == \'*\' ]]; then
+		value=${value:1:${#value}-2}
+	fi
+	printf '%s' "$value"
+}
+
+# Options that were not given keep their installed values: the paths and user
+# of the unit, and the data store and address of the configuration, because
+# those are the ones the service uses.
+if [[ -r $ROOT$UNIT_PATH ]]; then
+	SERVICE_USER=${SERVICE_USER:-$(installed_value 'User=\(.*\)')}
+	PREFIX=${PREFIX:-$(installed_value 'ExecStart=\(/.*\)/bin/oasa')}
+	CONFIG_DIR=${CONFIG_DIR:-$(installed_value 'EnvironmentFile=\(/.*\)/oasa\.env')}
+	UNIT_DATA_DIR=$(installed_value 'ReadWritePaths=\(/[^[:space:]]*\)')
+fi
+PREFIX=${PREFIX:-/usr/local}
+CONFIG_DIR=${CONFIG_DIR:-/etc/oasa}
+SERVICE_USER=${SERVICE_USER:-oasa}
+BIN_PATH=$PREFIX/bin/oasa
+ENV_FILE=$CONFIG_DIR/oasa.env
+
+env_source=$ROOT$ENV_FILE
+[[ -e $env_source ]] || env_source=$ENV_FILE_SRC
+if [[ -n $env_source && -r $env_source ]]; then
+	configured=$(env_value OASA_STORAGE "$env_source")
+	if [[ $ACTION != uninstall && -n $configured && -n $DATA_DIR && ${DATA_DIR%/} != "${configured%/}" ]]; then
+		die "--data-dir $DATA_DIR differs from OASA_STORAGE=$configured in $env_source, which the service uses; leave the option out or change the file first"
+	fi
+	DATA_DIR=${configured:-$DATA_DIR}
+	configured=$(env_value OASA_LISTEN "$env_source")
+	if [[ $ACTION != uninstall && -n $configured ]]; then
+		[[ -z $LISTEN || $LISTEN == "$configured" ]] ||
+			warn "--listen $LISTEN ignored because $env_source has OASA_LISTEN=$configured"
+		LISTEN=$configured
+	fi
+fi
+DATA_DIR=${DATA_DIR:-${UNIT_DATA_DIR:-/var/lib/oasa}}
+LISTEN=${LISTEN:-127.0.0.1:8000}
+
+check_path() {
+	[[ $1 == /* ]] || die "paths must be absolute: $1"
+	[[ $1 != *[[:space:]]* ]] || die "paths must not contain spaces: $1"
+}
+check_path "$PREFIX"
+check_path "$CONFIG_DIR"
+if [[ $ACTION != uninstall ]]; then
+	check_path "$DATA_DIR"
+	# ProtectHome in the unit hides these directories from the service, even
+	# when ReadWritePaths names them. A drop-in of the operator may allow them.
+	for dir in "$PREFIX" "$DATA_DIR"; do
+		if [[ $dir/ =~ ^/+(home|root|run/user)/ ]] && ! grep -qs '^ProtectHome=' "$ROOT$UNIT_PATH.d"/*.conf; then
+			die "the service cannot use $dir: its unit hides /home, /root and /run/user (ProtectHome); choose another directory, bind-mount this one to a path such as /srv/oasa, or set ProtectHome in your own drop-in (systemctl edit oasa)"
+		fi
+	done
+	[[ $SERVICE_USER =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "invalid user name: $SERVICE_USER"
+fi
 [[ $LANGUAGE == en || $LANGUAGE == hu ]] || die "--language must be en or hu"
 # The archiver itself refuses non-loopback addresses; check early.
 LISTEN_RE='^(127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|localhost|\[::1\]):[0-9]{1,5}$'
 [[ $LISTEN =~ $LISTEN_RE ]] ||
-	die "--listen must be a loopback address such as 127.0.0.1:8000 (put a reverse proxy in front for remote access)"
+	die "the listen address $LISTEN must be a loopback address such as 127.0.0.1:8000 (put a reverse proxy in front for remote access)"
 
 if [[ -n $ENV_FILE_SRC && $ACTION != uninstall ]]; then
 	[[ -f $ENV_FILE_SRC && -r $ENV_FILE_SRC ]] || die "env file not found or unreadable: $ENV_FILE_SRC"
@@ -114,17 +184,6 @@ if [[ -n $ENV_FILE_SRC && $ACTION != uninstall ]]; then
 		fi
 	done <"$ENV_FILE_SRC"
 fi
-
-STAGED=0
-if [[ -n $ROOT ]]; then
-	[[ $ROOT == /* ]] || die "--root must be absolute"
-	ROOT=${ROOT%/}
-	STAGED=1
-	START=0
-fi
-BIN_PATH=$PREFIX/bin/oasa
-ENV_FILE=$CONFIG_DIR/oasa.env
-UNIT_PATH=/etc/systemd/system/oasa.service
 
 confirm() {
 	[[ $ASSUME_YES -eq 1 || $DRY_RUN -eq 1 ]] && return 0

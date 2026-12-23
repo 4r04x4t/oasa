@@ -47,13 +47,29 @@ Mit csinál:
    megvárja, hogy válaszoljon a figyelési címen.
 
 Újrafuttatva frissít: a programot és az egységet lecseréli és újraindítja a
-szolgáltatást; az adattár és a beállítások változatlanok maradnak. Az
+szolgáltatást; az adattár és a beállítások változatlanok maradnak. A meg nem
+ismételt kapcsolók a telepített értéket tartják meg: a `--prefix`, a
+`--config-dir` és a `--user` értéke a telepített egységből, az adattár és a
+figyelési cím az `oasa.env` `OASA_STORAGE` és `OASA_LISTEN` sorából jön. Az
+egység így az `oasa.env` fájlban megváltoztatott adattárat is követi. Az
+`oasa.env` fájlban lévőtől eltérő `--data-dir` értéket a telepítő
+visszautasítja. Az `--uninstall` után az egység már nincs meg, ezért a
+`--prefix`, a `--config-dir` és a `--user` kapcsolót adja meg újra. Az
 eltávolítás a felvételeket, az adatbázist és a beállításokat sosem törli,
 csak kiírja az útvonalukat. Kapcsolók: `--prefix`, `--data-dir`,
 `--config-dir`, `--user`, `--listen` (csak loopback), `--language`, `--env-file FÁJL`, `--binary`,
 `--install-deps`, `--no-start`, `--dry-run`, `--root KÖNYVTÁR` (telepítés egy
 könyvtárba felhasználó, tulajdonos és systemd változtatása nélkül, csomagoláshoz
 és tesztekhez) és `-y`.
+
+Az egység `ProtectHome` beállítása elrejti a szolgáltatás elől a `/home`, a
+`/root` és a `/run/user` könyvtárat, ezért a telepítő az ott lévő
+`--data-dir` és `--prefix` értéket visszautasítja. Ha a nagy lemez a `/home`
+alatt van, csatolja egy könyvtárát bind mounttal máshová, például a
+`/home/radio/oasa` könyvtárat a `/srv/oasa` alá, és telepítsen a
+`--data-dir /srv/oasa` kapcsolóval. Egy saját, más `ProtectHome` értéket adó
+kiegészítő fájl (`systemctl edit oasa`) feloldja a tiltást, és a frissítések
+után is megmarad.
 
 ### Hitelesítő adatok és első belépés
 

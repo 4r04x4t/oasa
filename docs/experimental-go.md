@@ -43,12 +43,25 @@ What it does:
    `--no-start`), and waits until it answers on the listen address.
 
 Running it again upgrades: the binary and unit are replaced and the service
-restarted; the data store and configuration are kept unchanged. Uninstalling
+restarted; the data store and configuration are kept unchanged. Options that
+you do not give again keep their installed values: `--prefix`,
+`--config-dir` and `--user` come from the installed unit, the data store and
+listen address from `OASA_STORAGE` and `OASA_LISTEN` in `oasa.env`. The unit
+therefore also follows a data store that you changed in `oasa.env`. Another
+`--data-dir` than the one in `oasa.env` is refused. After `--uninstall` the
+unit is gone, so give `--prefix`, `--config-dir` and `--user` again. Uninstalling
 never deletes recordings, the database or the configuration; it prints their
 paths. Options: `--prefix`, `--data-dir`, `--config-dir`, `--user`,
 `--listen` (loopback only), `--language`, `--env-file FILE`, `--binary`, `--install-deps`,
 `--no-start`, `--dry-run`, `--root DIR` (stage into a directory without user,
 ownership or systemd changes, for packaging and tests) and `-y`.
+
+The unit's `ProtectHome` hides `/home`, `/root` and `/run/user` from the
+service, so the installer refuses a `--data-dir` or `--prefix` there. If the
+large disk is mounted on `/home`, bind-mount a directory of it, for example
+`/home/radio/oasa` to `/srv/oasa`, and install with `--data-dir /srv/oasa`.
+Your own drop-in (`systemctl edit oasa`) with another `ProtectHome` value
+lifts the refusal and survives upgrades.
 
 ### Credentials and first login
 
