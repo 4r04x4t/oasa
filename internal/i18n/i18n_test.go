@@ -52,3 +52,20 @@ func TestLookupAndFallback(t *testing.T) {
 		t.Error("unsupported language accepted")
 	}
 }
+
+// Stored messages embed values; their entries have {0}, {1}… in that place.
+func TestMessageFillsTheValuesIn(t *testing.T) {
+	for text, want := range map[string]string{
+		"Workers AI refused the token (HTTP 401, code 10000); check that it has the Workers AI permission": "A Workers AI visszautasította a tokent (HTTP 401, kód: 10000); ellenőrizze, hogy megvan-e a Workers AI jogosultsága",
+		"Stations":           "Állomások",
+		"untranslated text":  "untranslated text",
+		"HTTP error: 100% x": "HTTP-hiba: 100% x",
+	} {
+		if got := Message(Hungarian, text); got != want {
+			t.Errorf("%q: %q", text, got)
+		}
+		if got := Message(English, text); got != text {
+			t.Errorf("English %q: %q", text, got)
+		}
+	}
+}

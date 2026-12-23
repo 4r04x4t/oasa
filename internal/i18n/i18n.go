@@ -5,9 +5,14 @@
 package i18n
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 const (
@@ -32,6 +37,57 @@ func Parse(value string) (string, error) {
 func T(lang, text string) string {
 	if translated, ok := dictionaries[lang][text]; ok {
 		return translated
+	}
+	return text
+}
+
+// template is a key that stands for messages with values in place of {0},
+// {1}…
+type template struct {
+	pattern     *regexp.Regexp
+	translation string
+}
+
+var placeholders = regexp.MustCompile(`\{\d+\}`)
+
+// templates are the templates of every language, the longest first.
+var templates = sync.OnceValue(func() map[string][]template {
+	out := map[string][]template{}
+	for lang, dictionary := range dictionaries {
+		var keys []string
+		for key := range dictionary {
+			if placeholders.MatchString(key) {
+				keys = append(keys, key)
+			}
+		}
+		slices.SortFunc(keys, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+		for _, key := range keys {
+			parts := placeholders.Split(key, -1)
+			for i := range parts {
+				parts[i] = regexp.QuoteMeta(parts[i])
+			}
+			out[lang] = append(out[lang], template{regexp.MustCompile("(?s)^" + strings.Join(parts, "(.*?)") + "$"), dictionary[key]})
+		}
+	}
+	return out
+})
+
+// Message is T for a stored message, which can embed values: like the web
+// interface it also looks for a key with {0}, {1}… in their place.
+func Message(lang, text string) string {
+	if translated := T(lang, text); translated != text {
+		return translated
+	}
+	for _, t := range templates()[lang] {
+		if values := t.pattern.FindStringSubmatch(text); values != nil {
+			return placeholders.ReplaceAllStringFunc(t.translation, func(name string) string {
+				n, err := strconv.Atoi(name[1 : len(name)-1])
+				if err != nil || n+1 >= len(values) {
+					return name
+				}
+				return T(lang, values[n+1])
+			})
+		}
 	}
 	return text
 }

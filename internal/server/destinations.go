@@ -1040,12 +1040,14 @@ func (s *Server) setCopy(ctx context.Context, id, from string, set string, args 
 }
 
 // retryLater sends a copy back to pending with backoff, or fails it after
-// maxCopyAttempts. The multipart ID stays: a partial upload that could not be
-// removed over a lost connection is aborted before the next try.
+// maxCopyAttempts; its message then no longer promises another try. The multipart
+// ID stays: a partial upload that could not be removed over a lost connection is
+// aborted before the next try.
 func (s *Server) retryLater(ctx context.Context, c copyRow, from string, cause error) error {
 	attempts := c.attempts + 1
 	message := destination.Message(cause)
 	if attempts >= maxCopyAttempts {
+		message = strings.TrimSuffix(strings.TrimSuffix(message, "; retrying"), "; it will be sent again")
 		return s.setCopy(ctx, c.id, from, "status='failed',attempts=?,error=?", attempts, message)
 	}
 	wait := copyBackoff[min(attempts-1, len(copyBackoff)-1)]

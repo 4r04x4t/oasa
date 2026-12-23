@@ -19,6 +19,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/destination"
+	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/usage"
 )
@@ -3072,5 +3073,48 @@ func TestUndownloadableSegmentCopyIsReportedAndDoesNotHoldRestores(t *testing.T)
 	}
 	if status, _, _, message := copyState(t, s.DB, segment); status != "failed" || message == "" {
 		t.Errorf("after two and a half days the segment copy is %q with message %q", status, message)
+	}
+}
+
+// A private copy that is given up says why, in Hungarian too, but no longer
+// that it is tried again.
+func TestPrivateCopyThatIsGivenUpDoesNotPromiseARetry(t *testing.T) {
+	f := offloadServer(t, "s3")
+	lostOffloadedSegment(t, f)
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/segments/1/send", `{"destination":"ftp"}`); code != http.StatusAccepted {
+		t.Fatalf("send segment: %d %v", code, out)
+	}
+	state := func() (status, message string, attempts int) {
+		t.Helper()
+		if err := f.s.DB.QueryRow(`SELECT status,error,attempts FROM go_destination_uploads WHERE source_kind='segment'`).Scan(&status, &message, &attempts); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for i := 0; i < 2*maxCopyAttempts; i++ {
+		*f.now = f.now.Add(7 * time.Hour)
+		_ = f.s.destinationPass(context.Background())
+		status, message, attempts := state()
+		if attempts == 0 || message == "" {
+			t.Fatalf("pass %d: %s %q after %d attempts", i, status, message, attempts)
+		}
+		if strings.Contains(message, "retrying") != (status == "pending") {
+			t.Errorf("after %d attempts the copy is %s %q", attempts, status, message)
+		}
+	}
+	status, message, _ := state()
+	if status != "failed" || i18n.T(i18n.Hungarian, message) == message {
+		t.Errorf("at last the copy is %s %q", status, message)
+	}
+}
+
+// Every message of a destination that promises a retry has a Hungarian form
+// without that promise.
+func TestGivenUpCopyMessagesAreTranslated(t *testing.T) {
+	for message := range i18n.Dictionary(i18n.Hungarian) {
+		base, retried := strings.CutSuffix(message, "; retrying")
+		if retried && (strings.Contains(message, "FTP") || strings.Contains(message, "storage service")) && i18n.T(i18n.Hungarian, base) == base {
+			t.Errorf("no translation of %q", base)
+		}
 	}
 }

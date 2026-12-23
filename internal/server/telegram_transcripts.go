@@ -64,7 +64,7 @@ func (h *TelegramCommands) showTranscript(ctx context.Context, tx *sql.Tx, id st
 	if status != "completed" {
 		text := i18n.Tf(h.Language, "Transcript %s: %s (%d/%d parts)", id, status, done, total)
 		if message != "" {
-			text += "\n" + i18n.T(h.Language, message)
+			text += "\n" + i18n.Message(h.Language, message)
 		}
 		return text, nil
 	}

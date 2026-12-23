@@ -321,3 +321,18 @@ func TestTelegramTranscriptCommands(t *testing.T) {
 		t.Fatalf("completed: %q", reply)
 	}
 }
+
+// The bot shows the error of a transcript in its language, also when the
+// message holds the HTTP status and code of the provider.
+func TestTranscriptErrorIsTranslatedByTheBot(t *testing.T) {
+	s, _ := dailyFixture(t)
+	if _, err := s.DB.Exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_total,error,created_at,updated_at)
+		VALUES('tr-AAAAAAAAAAAAAAAAAAAAAAAA',1,'2026-03-01T00:00:00Z','2026-03-01T00:10:00Z','hu','workers-ai','failed',1,
+			'Workers AI refused the token (HTTP 401, code 10000); check that it has the Workers AI permission','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	reply := dispatchTelegram(t, s.DB, &TelegramCommands{App: s, Language: "hu"}, "/transcript tr-AAAAAAAAAAAAAAAAAAAAAAAA")
+	if !strings.Contains(reply, "A Workers AI visszautasította a tokent (HTTP 401, kód: 10000)") || strings.Contains(reply, "refused") {
+		t.Errorf("reply: %q", reply)
+	}
+}
