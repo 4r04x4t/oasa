@@ -2743,7 +2743,9 @@ A feltöltési lista (`GET /api/uploads`) ugyanezt a szabályt követi: minden
 felhasználó látja az egyes másolatok célhelyét, forrását, állapotát,
 minősítését és méretét, a távoli kulcs és a hibaüzenet (amely gépneveket,
 útvonalakat vagy a szolgáltató válaszát tartalmazhatja) viszont csak az
-adminoké.
+adminoké. Ugyanígy csak az adminok látják a célhelyek címét és a
+hibaüzeneteket a `GET /api/daily-archive` és a `GET /api/archiveorg/jobs`
+válaszában.
 
 - **Állomásonként:** a célhelyek (Archive.org, S3, FTP vagy „csak helyben”),
   a gyakoriság (naponta, a beállított késleltetéssel az UTC-nap vége után;

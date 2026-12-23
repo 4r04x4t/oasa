@@ -314,7 +314,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/capacity" && r.Method == http.MethodGet:
 		s.capacity(w, r)
 	case r.URL.Path == "/api/daily-archive" && r.Method == http.MethodGet:
-		s.dailyArchiveState(w, r)
+		s.dailyArchiveState(w, r, user)
 	case r.URL.Path == "/api/daily-archive/rules" && r.Method == http.MethodPost:
 		s.saveDailyRule(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/days/") && r.Method == http.MethodPost:
@@ -384,7 +384,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/destination-uploads/") && r.Method == http.MethodPost:
 		s.destinationUploadAction(w, r, user)
 	case r.URL.Path == "/api/archiveorg/jobs" && r.Method == http.MethodGet:
-		s.archiveJobs(w, r)
+		s.archiveJobs(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/segments/") && strings.HasSuffix(r.URL.Path, "/publish") && r.Method == http.MethodPost:
 		s.publishSegment(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/publish") && r.Method == http.MethodPost:

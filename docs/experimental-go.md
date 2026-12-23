@@ -2588,7 +2588,8 @@ the read-only overview; admins also see the account details and can act.
 The upload list (`GET /api/uploads`) follows the same rule: every user sees
 the destination, source, status, grade and size of each copy, while the
 remote key and the error message (which may name hosts, paths or a
-provider's answer) are kept for admins.
+provider's answer) are kept for admins. So are the destinations' addresses and
+the error messages in `GET /api/daily-archive` and `GET /api/archiveorg/jobs`.
 
 - **Per station:** the destinations (Archive.org, S3, FTP, or "local only"),
   the frequency (daily, the configured delay after the UTC day ends; hourly,

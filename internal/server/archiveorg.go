@@ -177,7 +177,9 @@ func (s *Server) publishSegment(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, http.StatusAccepted, map[string]string{"id": jobID, "status": "pending"})
 }
 
-func (s *Server) archiveJobs(w http.ResponseWriter, r *http.Request) {
+// archiveJobs lists the Archive.org jobs of clips and segments; their error
+// messages are for admins, as in /api/uploads.
+func (s *Server) archiveJobs(w http.ResponseWriter, r *http.Request, user User) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT id,source,item_id,filename,title,status,error,created_at,updated_at FROM (
 		SELECT id,export_id AS source,item_id,filename,title,status,error,created_at,updated_at FROM go_archive_jobs
 		UNION ALL SELECT id,'segment:' || segment_id,item_id,filename,title,status,error,created_at,updated_at FROM go_archive_segment_jobs
@@ -193,6 +195,9 @@ func (s *Server) archiveJobs(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&id, &exportID, &item, &name, &title, &status, &message, &created, &updated); err != nil {
 			failure(w, http.StatusInternalServerError, "The upload queue cannot be read")
 			return
+		}
+		if user.Role != "admin" {
+			message = ""
 		}
 		jobs = append(jobs, map[string]string{"id": id, "export_id": exportID, "item_id": item, "filename": name,
 			"title": title, "status": status, "error": message, "created_at": created, "updated_at": updated})

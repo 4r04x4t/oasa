@@ -300,3 +300,55 @@ func TestSettingsStorageCapLoweringIsProtected(t *testing.T) {
 		t.Fatalf("removing the cap deletes nothing: %d", code)
 	}
 }
+
+// GET /api/daily-archive and GET /api/archiveorg/jobs follow the rule of
+// GET /api/destinations and GET /api/uploads: the destination labels
+// (bucket and host names) and upload errors are for admins.
+func TestDailyArchiveAndArchiveJobsHideDetailsFromViewers(t *testing.T) {
+	f := destServer(t)
+	for _, q := range []string{
+		`INSERT INTO go_daily_archive_days(station_id,day,status,error,update_error,created_at,updated_at)
+			VALUES(1,'2026-03-01','failed','day.internal.example: refused','update.internal.example: refused','x','x')`,
+		`INSERT INTO go_daily_archive_parts(station_id,day,part,window_start,window_end,status,error,created_at,updated_at)
+			VALUES(1,'2026-03-01','h00','x','x','failed','part.internal.example: refused','x','x')`,
+		`INSERT INTO go_daily_archive_metadata(station_id,day,item_id,status,error,updated_at)
+			VALUES(1,'2026-03-01','item','failed','metadata.internal.example: refused','x')`,
+		`INSERT INTO go_daily_archive_files(id,station_id,day,kind,item_id,filename,path,sha256,size_bytes,title,description,status,error,created_at,updated_at)
+			VALUES('f1',1,'2026-03-01','audio','','radio-2026-03-01.flac','radio-2026-03-01.flac','aa',1,'t','d','failed','file.internal.example: refused','x','x')`,
+		`INSERT INTO go_destination_uploads(id,destination,source_kind,source_id,station_id,day,remote_key,path,status,error,created_at,updated_at)
+			VALUES('up1','s3','daily','f1',1,'2026-03-01','k','/p','failed','copy.internal.example: access denied','x','x')`,
+		`INSERT INTO go_archive_jobs(id,export_id,item_id,filename,title,description,status,error,created_at,updated_at)
+			VALUES('job1','go-clip1','item','clip.mp3','t','d','failed','job.internal.example: denied','x','x')`,
+	} {
+		if _, err := f.s.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	label := fmt.Sprint(f.s.destinationState("s3")["label"])
+	if len(label) < 5 {
+		t.Fatalf("no destination label: %q", label)
+	}
+	for path, details := range map[string][]string{
+		"/api/daily-archive": {label, "copy.internal.example", "file.internal.example", "day.internal.example", "update.internal.example",
+			"part.internal.example", "metadata.internal.example"},
+		"/api/archiveorg/jobs": {"job.internal.example"},
+	} {
+		code, out := f.call(t, "admin", http.MethodGet, path, "")
+		text := fmt.Sprint(out)
+		for _, detail := range details {
+			if code != http.StatusOK || !strings.Contains(text, detail) {
+				t.Errorf("admin %s lost %q: %d", path, detail, code)
+			}
+		}
+		code, out = f.call(t, "viewer", http.MethodGet, path, "")
+		text = fmt.Sprint(out)
+		if code != http.StatusOK || !strings.Contains(text, "failed") {
+			t.Errorf("viewer %s lost the public fields: %d %v", path, code, out)
+		}
+		for _, detail := range details {
+			if strings.Contains(text, detail) {
+				t.Errorf("viewer %s shows %q", path, detail)
+			}
+		}
+	}
+}

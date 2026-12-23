@@ -1299,7 +1299,11 @@ func dailyProtectFrom(ctx context.Context, q rowQuerier, station int64) (time.Ti
 	return from, true, err
 }
 
-func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
+// dailyArchiveState is GET /api/daily-archive. Like /api/destinations and
+// /api/uploads, it keeps the destinations' addresses and the error messages
+// (hosts, paths, provider answers) for admins.
+func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request, user User) {
+	admin := user.Role == "admin"
 	ctx := r.Context()
 	rules, err := s.dailyRules(ctx, s.DB)
 	if err != nil {
@@ -1444,6 +1448,21 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 			d.StationID, d.Day).Scan(&onArchive, &deletable)
 		d.Uploaded = onArchive > 0
 		d.RemoteDeletable = deletable > 0 && s.ArchiveRemoteDelete
+		if !admin {
+			d.Error, d.UpdateError = "", ""
+			for i := range d.Files {
+				d.Files[i].Error = ""
+				for j := range d.Files[i].Copies {
+					d.Files[i].Copies[j].Error = ""
+				}
+			}
+			for i := range d.Parts {
+				d.Parts[i].Error = ""
+			}
+			if d.Metadata != nil {
+				d.Metadata.Error = ""
+			}
+		}
 		if s.Archive != nil {
 			_ = s.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE station_id=? AND day=? AND `+unsentDayFile+`)`,
 				d.StationID, d.Day).Scan(&d.Unpublished)
@@ -1457,8 +1476,11 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 	destinations := make([]map[string]any, 0, len(destinationNames))
 	for _, name := range destinationNames {
 		state := s.destinationState(name)
-		destinations = append(destinations, map[string]any{"name": name, "configured": state["configured"], "label": state["label"],
-			"grade": state["grade"]})
+		entry := map[string]any{"name": name, "configured": state["configured"], "grade": state["grade"]}
+		if admin {
+			entry["label"] = state["label"]
+		}
+		destinations = append(destinations, entry)
 	}
 	var writes int
 	_ = s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_metadata_writes WHERE written_at>? AND outcome IN ('ok','nochange')`,

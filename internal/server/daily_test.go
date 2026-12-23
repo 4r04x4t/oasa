@@ -394,7 +394,7 @@ func dailyWork(t *testing.T, s *Server) func(passes int) {
 func listedDays(t *testing.T, s *Server) []map[string]any {
 	t.Helper()
 	w := httptest.NewRecorder()
-	s.dailyArchiveState(w, httptest.NewRequest(http.MethodGet, "/api/daily-archive", nil))
+	s.dailyArchiveState(w, httptest.NewRequest(http.MethodGet, "/api/daily-archive", nil), User{Role: "admin"})
 	var body struct{ Days []map[string]any }
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("%d %s %v", w.Code, w.Body, err)
