@@ -818,8 +818,9 @@ func (s *Server) deleteStationHistory(ctx context.Context, op *manageOp, station
 }
 
 // deleteStationIndex deletes the station's segment rows (batches of 500,
-// tombstoning offloaded remote copies first) and track history (batches
-// of 5000), and reports whether more remain.
+// tombstoning offloaded remote copies first), track history and transcript
+// lines (batches of 5000), and reports whether more remain. Left to the
+// cascade of the station row, they would hold the write lock for seconds.
 func (s *Server) deleteStationIndex(ctx context.Context, op *manageOp, station int64) (bool, error) {
 	for i := 0; i < 20; i++ {
 		rows, err := s.DB.QueryContext(ctx, `SELECT id FROM segments WHERE station_id=? ORDER BY id LIMIT 500`, station)
@@ -872,6 +873,10 @@ func (s *Server) deleteStationIndex(ctx context.Context, op *manageOp, station i
 	for _, statement := range []string{
 		`DELETE FROM metadata_logs WHERE id IN (SELECT id FROM metadata_logs WHERE station_id=? LIMIT 5000)`,
 		`DELETE FROM go_metadata_coverage WHERE id IN (SELECT id FROM go_metadata_coverage WHERE station_id=? LIMIT 5000)`,
+		`DELETE FROM go_transcript_line_confidence WHERE rowid IN (SELECT c.rowid FROM go_transcript_line_confidence c
+			JOIN go_transcript_jobs j ON j.id=c.job_id WHERE j.station_id=? LIMIT 5000)`,
+		`DELETE FROM go_transcript_lines WHERE rowid IN (SELECT l.rowid FROM go_transcript_lines l
+			JOIN go_transcript_jobs j ON j.id=l.job_id WHERE j.station_id=? LIMIT 5000)`,
 	} {
 		result, err := s.DB.ExecContext(ctx, statement, station)
 		if err != nil {
