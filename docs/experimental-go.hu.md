@@ -1610,7 +1610,11 @@ A felvétel önálló szegmensfájlokból áll, ezért egy hiba legfeljebb az é
   indexeli. Korábban minden leállás után az utolsó szegmens kimaradt az
   idővonalból. Ha a médiaóra a végén már nem volt megbízható (például egy HLS
   forrás a tűréshatárnál hosszabb szünete után), az utolsó szegmenst ugyanígy,
-  az utolsó megbízható időpontig másolja át.
+  az utolsó megbízható időpontig másolja át;
+- Linuxon a kernellel leállíttatja az FFmpeget, ha az OASA folyamata szabályos
+  leállítás nélkül szűnik meg (`kill -9`, memóriahiány, összeomlás), így nem
+  marad árva folyamat, amely a következő indítás mellett tovább rögzítene. Más
+  rendszeren az ilyen FFmpeget kézzel kell leállítani.
 
 A mentett szegmensek az idővonalon `salvaged` jelölést kapnak, lejátszhatók
 és kivághatók, de nem számítanak igazoltan lezártnak, ezért eredeti

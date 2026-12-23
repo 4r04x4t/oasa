@@ -1520,7 +1520,11 @@ most the segment currently being written, never earlier ones. The recorder:
   indexes that. Previously, the last segment was missing from the timeline
   after every stop. When the media clock was no longer trusted at the end (for
   example after an HLS source paused for longer than the tolerance), the last
-  segment is copied the same way, up to the last trusted time.
+  segment is copied the same way, up to the last trusted time;
+- on Linux, lets the kernel kill FFmpeg when the OASA process dies without a
+  clean stop (`kill -9`, out of memory, a crash), so that no orphan goes on
+  recording beside the next start. On other systems, end such an FFmpeg by
+  hand.
 
 Salvaged segments are marked `salvaged` on the timeline; they can be played
 and clipped, but they do not count as verified finalized, so they cannot be

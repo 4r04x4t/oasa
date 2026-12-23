@@ -5,8 +5,11 @@ package recorder
 import (
 	"errors"
 	"os"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -34,4 +37,15 @@ func processCPU(pid int) (time.Duration, error) {
 		return 0, errors.New("unreadable process statistics")
 	}
 	return time.Duration(user+system) * time.Second / clockTicks, nil
+}
+
+// tieToParent makes the kernel kill cmd when this process dies without
+// stopping it (SIGKILL, out of memory, a panic): FFmpeg does not end when its
+// progress pipe breaks and would go on recording beside its successor. The
+// signal is sent when the thread that started cmd exits, so the calling
+// goroutine keeps its thread until it calls release, after cmd has ended.
+func tieToParent(cmd *exec.Cmd) (release func()) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	runtime.LockOSThread()
+	return runtime.UnlockOSThread
 }

@@ -358,6 +358,8 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		return err
 	}
 	cmd := exec.Command(binary, captureArgs(station, encoding, ext, dir)...)
+	release := tieToParent(cmd)
+	defer release()
 	// FFmpeg diagnostics can contain stream URLs or credentials; do not log them.
 	progress, err := cmd.StdoutPipe()
 	if err != nil {
