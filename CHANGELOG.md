@@ -455,8 +455,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Deleting a station no longer gets stuck when one of its segments is
   published meanwhile; Retry also finishes deletions that are already stuck.
 - Turning Archive.org uploading off now also stops day files, index files
-  and automatic clips that are still waiting in the queue, and Retry no
-  longer publishes them; their local files are kept.
+  and automatic clips that are still waiting in the queue, also those that
+  wait for missing Archive.org keys, and neither Retry nor setting the keys
+  later publishes them; their local files are kept.
 - Turning Archive.org uploading off and on again no longer creates public
   items with only notes, transcripts or metadata for days whose audio was
   withdrawn; such additions stay local and in the private copies.
@@ -493,6 +494,66 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Restoring a clip that has copies on both S3 and FTP makes it available
   for download and sharing again, whichever copy it came from, instead of
   leaving it listed as stored only at the other destination.
+- After a restore, the daily archive waits up to 24 hours for the recordings
+  made after the backup to be found at the offload destination, so days and
+  hours are no longer published without them or marked empty.
+- Settling an Archive.org name conflict with "Upload as revision" or "Skip"
+  now completes the day or hour instead of leaving it failed and blocking
+  retention.
+- A long backlog or an outage of S3 or FTP no longer makes daily archive days
+  fail with "The upload queue is full", and waiting day files no longer block
+  manual copies.
+- Days archived while the Archive.org keys are missing now wait and are
+  uploaded once the keys are set, instead of being closed as finished and
+  losing their day files; Retry also uploads days that an earlier version
+  closed this way.
+- The list of archived days now always shows failed and unfinished days,
+  however old they are, so they can be retried or skipped.
+- "Delete the day files after every selected destination has verified them"
+  no longer deletes metadata files that were never uploaded or copied.
+- Moving a daily archive rule's "First day (UTC)" back now archives the older
+  days too; an earlier date that had no effect until now is reset once for
+  rules that upload to Archive.org, so the update does not publish old days by
+  itself.
+- A `first_day` in `OASA_STATIONS` moves the first day of an uploading
+  station back only when its value was changed, so a restart or an update does
+  not publish older days by itself.
+- The daily archive list and the Archive.org job list no longer show bucket
+  names, host names and upload error messages to users who are not admins.
+- Temporary copies left by a killed process or a power failure (segment
+  downloads, FLAC rewriting, day file tagging, partial clips, database restore)
+  are removed at the next start instead of filling the disk.
+- An hour of an hourly upload whose rendering was interrupted by a restart is
+  rendered again, so the day can finish and retention is no longer blocked.
+- Hourly uploads of stations with long segments now wait for the segment that
+  crosses the end of the hour, so audio is no longer missing from the uploaded
+  hour.
+- Changing a rule from hourly uploads to daily or local archiving no longer
+  leaves the day in progress unfinished: its remaining hours are archived and
+  retention continues.
+- Hourly uploads of all stations continue even when many older days wait for
+  an administrator because of a failed hour.
+- Retry finishes an hourly day that failed only while its notes were being
+  written, for example because the disk was full.
+- The daily archive keeps rendering and uploading days and hours while
+  retention reads offloaded copies back, and storage caps and range deletions
+  no longer wait until the whole retention pass has ended.
+- The transcript published with an archived day no longer loses lines once
+  the station has more than 200 newer transcripts.
+- A day whose files were deleted on Archive.org is no longer published there
+  again by automatic updates, a Refresh or a changed track history; only
+  archiving the day again with Retry does that.
+- Retry archives a day again after its files were deleted on Archive.org,
+  also when the day had later revisions, removed day files or hourly uploads.
+- A Refresh or a new title for a day of a station that no longer uploads now
+  updates its Archive.org title and description, and no longer stops the
+  automatic updates of all stations.
+- The clip table now has pages, so clips older than the newest 100 can be
+  downloaded, shared, restored and deleted in the web interface.
+- Clips, archive days and hours, transcripts, language model jobs and private
+  copies that end while the database is locked for long are completed
+  afterwards, instead of staying in progress until a restart and blocking
+  renaming or deleting their station.
 
 ### Known limitations
 
