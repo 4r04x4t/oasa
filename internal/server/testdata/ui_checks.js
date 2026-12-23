@@ -313,6 +313,42 @@ const checks = {
     broken = false;
     check("reloads within 2 minutes of a failed reload", (await minutes(2)) >= 1, true);
   },
+
+  async noticeInView({ page }) {
+    await page.locator("#station-select").selectOption("1");
+    await page.evaluate(() => {
+      window.noticeTexts = [];
+      new MutationObserver(() => window.noticeTexts.push(document.getElementById("notice").textContent))
+        .observe(document.getElementById("notice"), { childList: true });
+    });
+    // shown is the text of the message line and whether it is on the screen,
+    // in front of everything else.
+    const shown = () => page.evaluate(() => {
+      const line = document.getElementById("notice");
+      const box = line.getBoundingClientRect();
+      return [line.textContent, line === document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)];
+    });
+    const press = async (selector, path) => {
+      const answered = page.waitForResponse(path);
+      await page.locator(selector).last().click();
+      await answered;
+      await sleep(700);
+    };
+    const saved = "Daily archive settings saved.";
+    await press("#daily-form button", "**/api/daily-archive/rules");
+    check("[message, in view] after saving the daily archive settings", await shown(), [saved, true]);
+    await press("#daily-form button", "**/api/daily-archive/rules");
+    check("messages after saving them twice", await page.evaluate(() => window.noticeTexts), [saved, "", saved]);
+    await page.locator("#clip-start").fill("2026-03-01T10:00:00");
+    await page.locator("#clip-end").fill("2026-03-01T10:01:00");
+    await press("#clip-form button", "**/api/exports/slice");
+    check("[message, in view] after a refused clip", await shown(), ["The selected time range is incomplete or has too many segments", true]);
+    const covered = await page.evaluate(() => {
+      document.getElementById("daily-station").scrollIntoView({ block: "start" });
+      return document.getElementById("notice").getBoundingClientRect().bottom > document.getElementById("daily-station").getBoundingClientRect().top;
+    });
+    check("the message covers a control that was scrolled to", covered, false);
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

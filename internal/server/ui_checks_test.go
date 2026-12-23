@@ -286,3 +286,11 @@ func TestBrowserLiveTimelineReloadsAgainAfterAHiddenTabAndAFailure(t *testing.T)
 	app, _ := uiCheckServer(t)
 	runUICheck(t, app, "liveReload")
 }
+
+// The answer to a button in the lower sections must appear where the user is
+// looking, not only at the top of a page many screens high, and again when it
+// is the same as the last one.
+func TestBrowserAnswersToAnActionAreVisibleWhereItWasStarted(t *testing.T) {
+	app, _ := uiCheckServer(t)
+	runUICheck(t, app, "noticeInView")
+}

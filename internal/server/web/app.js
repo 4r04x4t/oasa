@@ -92,6 +92,12 @@ function notice(text) {
   if ($("notice").textContent !== text) $("notice").textContent = text;
 }
 
+// A message belongs to the last action. Pressing a button starts a new one
+// and clears it, so that an answer given twice is shown and announced again.
+document.addEventListener("click", (event) => {
+  if (event.target.closest("button")) notice("");
+}, true);
+
 function showLogin() {
   authenticated = false;
   stopLiveReload();
