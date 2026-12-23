@@ -2044,9 +2044,6 @@ $("station-form").addEventListener("submit", async (event) => {
       lat: lat === "" ? null : Number(lat), lon: lon === "" ? null : Number(lon) };
     const titleIgnore = String(data.get("title_ignore") || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (titleIgnore.length > 20) throw new Error(t("At most 20 ignore patterns."));
-    for (const pattern of titleIgnore) {
-      try { new RegExp(pattern, "i"); } catch { throw new Error(t("Not a valid regular expression: {pattern}", { pattern })); }
-    }
     const saved = await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),

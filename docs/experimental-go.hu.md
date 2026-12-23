@@ -3417,7 +3417,8 @@ külön lépéssel kapcsolható be:
 
 1. Az állomás szerkesztésekor a „Régebbi helyi példányok automatikus eltávolítása”
    jelölőnégyzettel állomásonként. A megőrzési idő a meglévő „Megőrzés (nap)”
-   mező; ez a régi adatbázisokban alapból 30, ezért önmagában soha nem töröl.
+   mező (1–3650); ez a régi adatbázisokban alapból 30, ezért önmagában soha nem
+   töröl.
 2. Az üzemeltető az `OASA_RETENTION_DELETE=true` beállítással engedélyezi a
    tényleges törlést. Enélkül a worker óránként csak naplózza, mit törölne, a
    webes felület „Megőrzés és tárhely” része és a hitelesített

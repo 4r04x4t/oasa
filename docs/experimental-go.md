@@ -3236,8 +3236,8 @@ separate steps:
 
 1. Per station, when editing the station, with the "Automatically remove older
    local copies" checkbox. The retention period is the existing
-   "Retention (days)" field; in old databases it defaults to 30, so on its
-   own it never deletes anything.
+   "Retention (days)" field (1 to 3650); in old databases it defaults to 30,
+   so on its own it never deletes anything.
 2. The operator enables actual deletion with `OASA_RETENTION_DELETE=true`.
    Without it, the worker only logs every hour what it would delete, while
    the "Retention and storage" part of the web interface and the

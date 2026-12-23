@@ -173,3 +173,10 @@ func TestBrowserArchivedDaysShowAFullDayAndNameSummaryAndTranslation(t *testing.
 	}
 	runUICheck(t, app, "archivedDays")
 }
+
+// Editing only the description must be possible for every stored station.
+func TestBrowserStationFormSavesLongRetentionAndRE2Patterns(t *testing.T) {
+	app, db := uiCheckServer(t)
+	declareStations(t, db)
+	runUICheck(t, app, "stationForm")
+}

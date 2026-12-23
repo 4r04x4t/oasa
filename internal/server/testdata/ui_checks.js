@@ -207,6 +207,22 @@ const checks = {
     check("link of the summary", await label("f3"), "Summary");
     check("link of the translation", await label("f4"), "Translation (hu)");
   },
+
+  async stationForm({ page, get }) {
+    for (const name of ["Long", "Jingles"]) {
+      const row = page.locator("#station-rows tr", { hasText: name });
+      await row.getByRole("button", { name: "Edit", exact: true }).click();
+      await page.locator("#station-description").fill("new text");
+      await page.getByRole("button", { name: "Save station", exact: true }).click();
+      await sleep(1000);
+      const why = await page.evaluate(() => document.getElementById("retention-days").validationMessage || document.getElementById("notice").textContent);
+      const station = (await get("/api/stations")).stations.find((s) => s.name === name);
+      check(`${name}: saved description (page says: ${why})`, station.description, "new text");
+      check(`${name}: retention and patterns kept`, [station.retention_days, station.title_ignore || []],
+        name === "Long" ? [1000, []] : [station.retention_days, ["(?i)jingle"]]);
+      if (await page.locator("#station-cancel").isVisible()) await page.locator("#station-cancel").click();
+    }
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".
