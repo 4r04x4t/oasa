@@ -726,6 +726,10 @@ var staleTemporaryFiles = []string{
 	"recordings/*/.hydrate-*", "recordings/*/run-*/.hydrate-*", "recordings/*/offloaded/*/*/*/.hydrate-*", // a segment being downloaded
 	"recordings/*/run-*/.final-*.flac", // a finished FLAC segment being rewritten
 	"exports/daily/*/.tag-*",           // a day file being tagged
+	"exports/.archiver-export-*",       // a clip being made
+	"exports/.archiver-copy-*",         // the parts of a clip in the original format
+	"exports/.tag-*",                   // a clip being tagged
+	"exports/.transcribe-plan/piece-*", // audio being checked for speech
 }
 
 // removeStaleTemporaryFiles removes what a killed process left behind. It
@@ -738,10 +742,10 @@ func removeStaleTemporaryFiles(storage string) {
 		names, _ := fs.Glob(os.DirFS(storage), pattern)
 		for _, name := range names {
 			path := filepath.Join(storage, name)
-			if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+			if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() && !info.IsDir() {
 				continue
 			}
-			if err := os.Remove(path); err != nil {
+			if err := os.RemoveAll(path); err != nil {
 				log.Printf("removing a temporary file of an interrupted run: %v", err)
 				continue
 			}

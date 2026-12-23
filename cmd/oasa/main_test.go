@@ -445,10 +445,15 @@ func TestStartRemovesTemporaryCopiesOfAKilledProcess(t *testing.T) {
 		"recordings/test/offloaded/2026/03/01/.hydrate-0123456789abcdef",
 		"recordings/test/run-1/.final-123456.flac",
 		"exports/daily/test/.tag-123456.flac",
+		"exports/.archiver-export-123456",
+		"exports/.archiver-copy-123456/part-0000.mp3",
+		"exports/.tag-123456.mp3",
+		"exports/.transcribe-plan/piece-123456/audio.wav",
 		".restore-0123456789abcdef.db",
 		".restore-0123456789abcdef.enc",
 	}
-	kept := []string{"recordings/test/run-1/segment-000000000.flac", "recordings/test/run-1/run.json", "exports/daily/test/test-20260301.flac", "notes.db"}
+	kept := []string{"recordings/test/run-1/segment-000000000.flac", "recordings/test/run-1/run.json", "exports/daily/test/test-20260301.flac",
+		"exports/go-finished.mp3", "notes.db"}
 	old := time.Now().Add(-72 * time.Hour)
 	for _, name := range append(append([]string{}, stale...), kept...) {
 		path := filepath.Join(storage, name)
