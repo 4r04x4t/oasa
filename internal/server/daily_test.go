@@ -788,3 +788,65 @@ func TestUpdateDoesNotPublishDaysBeforeTheScheduledOnes(t *testing.T) {
 		t.Errorf("first days after another start: %s", got)
 	}
 }
+
+// OASA_STATIONS is applied after the migration, at every start. A first day
+// declared there that earlier versions ignored must not undo the migration
+// either; changing the declaration still archives the older days.
+func TestUpdateDoesNotPublishDaysOfADeclaredEarlierFirstDay(t *testing.T) {
+	s, _ := dailyFixture(t)
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+		VALUES(1,1,1,'testradio','original','2026-03-01','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	// Only 2 March was ever scheduled.
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,'2026-03-02','verified','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`DELETE FROM go_offload_meta`); err != nil {
+		t.Fatal(err)
+	}
+	archive := &recordingArchive{}
+	s.Archive = archive
+	work := dailyWork(t, s)
+	start := func(declared, want string) {
+		t.Helper()
+		db, err := OpenDatabase(ctx, filepath.Dir(s.Recordings))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		field := ""
+		if declared != "" {
+			field = `,"first_day":"` + declared + `"`
+		}
+		specs, err := ParseStationSpecs(`[{"slug":"test","name":"Test Radio","url":"https://radio.example/live","record":false,
+			"archive":{"upload":true,"item_prefix":"testradio","rights_confirmed":true,"format":"original"` + field + `}}]`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncStations(ctx, db, specs, s.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var first string
+		if err := db.QueryRow(`SELECT first_day FROM go_daily_archive_rules`).Scan(&first); err != nil || first != want {
+			t.Errorf("started with %q: the first day is %s (%v), want %s", declared, first, err, want)
+		}
+	}
+	start("2026-03-01", "2026-03-02")
+	start("2026-03-01", "2026-03-02")
+	work(4)
+	if len(archive.uploads) != 0 {
+		t.Errorf("the update published an older day by itself: %v", archive.uploads)
+	}
+	// Removed and declared again, or changed, it is a new instruction.
+	start("", "2026-03-02")
+	start("2026-03-01", "2026-03-01")
+	work(4)
+	if len(archive.uploads) != 2 {
+		t.Errorf("uploads after the first day was declared again: %v", archive.uploads)
+	}
+	start("2026-03-03", "2026-03-03")
+	start("2026-02-27", "2026-02-27")
+	start("2026-02-27", "2026-02-27")
+}

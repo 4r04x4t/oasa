@@ -2371,6 +2371,10 @@ feltöltés állomásonként választható többlet.
   napról napra dolgozza fel. Az első nap korábbra állításakor a kimaradt
   régebbi napok is archiválásra kerülnek (feltöltő szabálynál fel is
   töltődnek); a felvételeik addig megmaradnak.
+  Az `OASA_STATIONS` `first_day` értéke minden indításkor érvényesül, de egy
+  feltöltő állomás első napját csak akkor teszi korábbra, ha az értéke az
+  előző indítás óta megváltozott; egy újraindítás vagy frissítés így magától
+  nem tesz közzé régebbi napokat.
 - **Fájl:** a nap szegmensei időrendben FLAC-ba (a rögzített hang
   veszteségmentes kódolása) vagy változatlan kodekkel („original”) kerülnek
   egymás után; utóbbinál a napi határokon és az átfedő szegmensek között a

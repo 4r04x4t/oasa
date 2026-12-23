@@ -1,11 +1,13 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"strings"
 	"time"
@@ -360,6 +362,11 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 	}
 	if a := spec.Archive; a != nil {
 		first := a.FirstDay
+		if declared {
+			if first, err = declaredFirstDay(ctx, tx, id, spec, now); err != nil {
+				return err
+			}
+		}
 		if first == "" {
 			first = now.UTC().Format(dayLayout)
 			// Keep the first day of an existing rule, so a restart does not
@@ -390,6 +397,38 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		return err
 	}
 	return tx.Commit()
+}
+
+// declaredFirstDay is the first day of a declared archive rule. OASA_STATIONS
+// is applied at every start, so a value that did not change since the last
+// start does not move the first day of an uploading rule back: that would
+// publish older days without anyone asking for it now, for example the days
+// that migrateDailyFirstDay left out. A changed value does.
+func declaredFirstDay(ctx context.Context, tx *sql.Tx, id int64, spec StationSpec, now time.Time) (string, error) {
+	declared := spec.Archive.FirstDay
+	key := fmt.Sprintf("declared_first_day:%d", id)
+	last, err := getMeta(ctx, tx, key)
+	if err != nil {
+		return "", err
+	}
+	if err := setMeta(ctx, tx, key, cmp.Or(declared, "none"), now); err != nil {
+		return "", err
+	}
+	if declared == "" || !spec.Archive.Upload || last != "" && last != declared {
+		return declared, nil
+	}
+	var current string
+	err = tx.QueryRowContext(ctx, `SELECT first_day FROM go_daily_archive_rules WHERE station_id=? AND upload=1 AND first_day>?`, id, declared).
+		Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return declared, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	log.Printf("station %s: the first archive day stays %s; first_day %s in OASA_STATIONS did not change, and older days are published only after a change there or in the web interface",
+		spec.Slug, current, declared)
+	return current, nil
 }
 
 // syncEPGSources creates or updates the declared programme sources of a
