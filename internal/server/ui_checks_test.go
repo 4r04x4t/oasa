@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/archive"
+	"onlineaudiostreamarchiver/internal/llm"
 )
 
 const uiCheckPassword = "synthetic-password-1"
@@ -302,4 +303,42 @@ func TestBrowserPlaysAndClipsFromTheStartOfARecording(t *testing.T) {
 	app, db := uiCheckServer(t)
 	uiCheckProgramme(t, db, [2]string{"2026-03-01T10:00:20.123456789Z", "2026-03-01T13:00:40.987654321Z"})
 	runUICheck(t, app, "recordingStart")
+}
+
+// uiCheckLLM gives the server a fake local language model.
+func uiCheckLLM(app *Server, targets ...string) {
+	app.LLM = &LLMConfig{Providers: map[string]llm.Provider{llm.Local: &fakeLLM{name: llm.Local}}, Order: []string{llm.Local}, Targets: targets}
+}
+
+// After "Summary queued." and "Translation queued." the pane must show the
+// finished results by itself: a finished day has no 60-second reload.
+func TestBrowserQueuedSummaryAndTranslationAppearWhenTheyAreFinished(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckTranscript(t, db)
+	app.Language = "en"
+	uiCheckLLM(app, "en", "hu")
+	// The check decides when the language model answers.
+	runUICheck(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/test/run-llm-jobs":
+			runLLMJobs(t, app)
+		case "/test/fail-llm-jobs":
+			uiCheckExec(t, db, `UPDATE go_llm_jobs SET status='failed',error='The provider did not answer' WHERE status='pending'`)
+		default:
+			app.ServeHTTP(w, r)
+		}
+	}), "pendingResults")
+}
+
+// The day pane must show what the automatic options made: the translations of
+// single transcripts, and the summary in the language it is written in.
+func TestBrowserDayPaneShowsAutomaticSummariesAndTranslations(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckTranscript(t, db)
+	app.Language = "hu"
+	uiCheckLLM(app, "en")
+	uiCheckExec(t, db, `INSERT INTO go_llm_auto(station_id,summarize_day,summary_language,updated_at) VALUES(2,1,'de','2026-01-01')`)
+	uiCheckExec(t, db, `INSERT INTO go_llm_results(kind,ref,station_id,lang,provider,model,prompt_version,text,created_at)
+		VALUES('translation','job:tj1',1,'en','local','fake-1','1','[{"start":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:02Z","text":"Automatic English words"}]','2026-01-01T01:00:00Z')`)
+	runUICheck(t, app, "automaticResults")
 }

@@ -2279,7 +2279,11 @@ akkor is, ha már nincs nyelvi modell beállítva.
 - Az Archívum részben, „A nap átirata” paneljén: összefoglaló kártya TXT és
   Markdown letöltéssel és a nap összefoglalását indító gombbal, valamint „Az
   átirat nyelve” választó, amely a lejátszással szinkron átiratpanelt
-  fordításra váltja, SRT, WebVTT és TXT letöltéssel.
+  fordításra váltja, SRT, WebVTT és TXT letöltéssel. A kártya az állomás
+  automatikus összefoglalóinak nyelvén nyílik meg. Amíg a teljes nap nincs
+  lefordítva, az átiratok (például automatikus) fordításai együtt látszanak,
+  letöltés nélkül. A sorba állított összefoglaló vagy fordítás magától
+  megjelenik, amint elkészült.
 - A napi jegyzet SUMMARY részt kap, ha az állomás ezt bekapcsolta. Az
   Archive.org-ra (nyilvánosan) feltöltött jegyzetbe csak ugyanazzal a
   `late_transcripts` engedéllyel és jogmegerősítéssel kerül, mint az átirat.
@@ -2303,7 +2307,8 @@ akkor is, ha már nincs nyelvi modell beállítva.
 - A `GET /api/llm/results?ref=…` (vagy `job_id`, `programme_id`, `station_id`
   és `date`) az eredményeket és a nyitott feladatokat listázza; a `?job=ID`
   egy feladatot mutat; a `GET /api/llm/results/ID/download?format=txt|md|srt|vtt`
-  exportál.
+  exportál. Ha a `kind=translation` és `lang` paraméterrel kért napnak nincs
+  teljes fordítása, a lista az átiratainak lefordított sorait adja, 0 `id`-vel.
 - A `GET /api/llm/status` a szolgáltatókat, a közös keretet és a sort mutatja;
   a `GET`/`POST /api/llm/auto` az állomásonkénti beállításokat (mentés csak
   adminnak).

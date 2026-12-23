@@ -2154,7 +2154,11 @@ entries, even when no language model is configured any more.
 - In the Archive section, inside "Transcript of the day": a summary card with
   TXT and Markdown downloads and a button to summarize the day, and a
   "Show the transcript in" selector that switches the synced transcript pane
-  to a translation, with SRT, WebVTT and TXT downloads.
+  to a translation, with SRT, WebVTT and TXT downloads. The card opens in the
+  language of the station's automatic summaries. Until the whole day has been
+  translated, the translations of its transcripts (the automatic ones) are
+  shown together, without downloads. A queued summary or translation appears
+  by itself when it is finished.
 - Daily notes get a SUMMARY section when the station opted in. Notes uploaded
   to Archive.org (public) contain it only under the same `late_transcripts`
   opt-in and rights confirmation as the transcript. The same rule applies to
@@ -2176,6 +2180,8 @@ entries, even when no language model is configured any more.
 - `GET /api/llm/results?ref=…` (or `job_id`, `programme_id`, `station_id` and
   `date`) lists results and open jobs; `?job=ID` shows one job;
   `GET /api/llm/results/ID/download?format=txt|md|srt|vtt` exports.
+  For a day with `kind=translation` and `lang` but no translation of the whole
+  day, the list holds the translated lines of its transcripts, with the `id` 0.
 - `GET /api/llm/status` shows the providers, the shared budget and the queue;
   `GET`/`POST /api/llm/auto` the per-station settings (saving is admin-only).
 - Requests are for admins; with `OASA_LLM_USERS=true` every signed-in user
