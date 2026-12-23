@@ -912,3 +912,63 @@ func TestRestoreClipWhoseLocalFileWasLost(t *testing.T) {
 		t.Errorf("restore of a clip that is here: %d", code)
 	}
 }
+
+func TestMovedClipStaysLocalUntilArchiveUploadIsDone(t *testing.T) {
+	f := destServer(t)
+	fake := newUpdatingArchive()
+	f.s.Archive = fake
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/publish", `{"item_id":"item-clip","title":"t","description":"d","rights_confirmed":true}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("publish: %d %v", code, out)
+	}
+	code, out = f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3","move":true,"password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("move: %d %v", code, out)
+	}
+	id := out["id"].(string)
+	// The private copy is verified while the Archive.org upload still waits.
+	f.pass(t)
+	for i := 0; i < 5; i++ {
+		if err := f.s.processArchiveUpload(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		*f.now = time.Now().UTC().Add(time.Duration(i+1) * time.Hour)
+	}
+	var status, message string
+	if err := f.s.DB.QueryRow(`SELECT status,error FROM go_archive_jobs`).Scan(&status, &message); err != nil {
+		t.Fatal(err)
+	}
+	if fake.uploadCount() != 1 || status != "verified" {
+		t.Fatalf("the accepted Archive.org upload is %s %q with %d uploads", status, message, fake.uploadCount())
+	}
+	// The move finishes once nothing needs the local file any more.
+	f.pass(t)
+	if status, local, _, message := copyState(t, f.s.DB, id); status != "verified" || local != "removed" {
+		t.Fatalf("the move did not finish: %s %s %q", status, local, message)
+	}
+}
+
+func TestMovedClipStaysLocalUntilOtherCopyIsDone(t *testing.T) {
+	f := destServer(t)
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3","move":true,"password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("move: %d %v", code, out)
+	}
+	move := out["id"].(string)
+	*f.now = f.now.Add(time.Second)
+	code, out = f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"ftp"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("copy: %d %v", code, out)
+	}
+	other := out["id"].(string)
+	for i := 0; i < 4; i++ {
+		f.pass(t)
+		*f.now = f.now.Add(10 * time.Minute)
+	}
+	if status, _, _, message := copyState(t, f.s.DB, other); status != "verified" {
+		t.Errorf("the accepted FTP copy is %s %q", status, message)
+	}
+	if status, local, _, message := copyState(t, f.s.DB, move); status != "verified" || local != "removed" {
+		t.Errorf("the move is %s %s %q", status, local, message)
+	}
+}

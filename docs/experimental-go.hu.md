@@ -2895,7 +2895,10 @@ FTP-kiszolgálón) látszik; letöltése és megosztása ezt válaszolja: „A r
 csak egy célhelyen van tárolva; előbb állítsa vissza”, a „Visszaállítás”
 pedig visszatölti, ellenőrzi a méretét és SHA-256 értékét, és a helyére
 teszi. Ugyanez igaz arra a csak másolt részletre is, amelynek a helyi fájlja
-eltűnt, például üres lemezre való visszaállítás után. A napi szabályok a
+eltűnt, például üres lemezre való visszaállítás után. Amíg az áthelyezett
+részlet egy másik elfogadott feltöltése (az Archive.org-ra vagy a másik
+célhelyre) nem fejeződött be, a helyi fájl megmarad; csak annak befejezése,
+sikertelensége vagy megszakítása után törlődik. A napi szabályok a
 célhelyeiket a napi archívum űrlapján választják.
 
 **Ellenőrzés.** `checksum`: az S3-méret egyezik, és az ETag az MD5-tel

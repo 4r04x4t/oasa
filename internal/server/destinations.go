@@ -1264,10 +1264,16 @@ func (s *Server) abortSupersededCopy(ctx context.Context, c copyRow) error {
 }
 
 // applyLocalMoves starts removing the local clip of verified moves.
+// Accepted uploads of the clip that still need the file finish first.
 func (s *Server) applyLocalMoves(ctx context.Context) error {
 	_, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET local_state='removing',updated_at=?
 		WHERE status='verified' AND delete_local=1 AND local_state='kept' AND source_kind='export'
-		AND verify_grade IN ('checksum','download')`, s.clock().Format(time.RFC3339Nano))
+		AND verify_grade IN ('checksum','download')
+		AND NOT EXISTS (SELECT 1 FROM go_archive_jobs j WHERE j.export_id=go_destination_uploads.source_id
+			AND j.status IN ('pending','uploading','staged','uncertain'))
+		AND NOT EXISTS (SELECT 1 FROM go_destination_uploads o WHERE o.source_kind='export' AND o.source_id=go_destination_uploads.source_id
+			AND o.id!=go_destination_uploads.id AND o.status IN ('pending','uploading','uncertain'))`,
+		s.clock().Format(time.RFC3339Nano))
 	if err != nil {
 		return err
 	}
