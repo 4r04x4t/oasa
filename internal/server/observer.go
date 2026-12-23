@@ -522,14 +522,14 @@ func (s *Server) linkObservedMount(w http.ResponseWriter, r *http.Request, mount
 		failure(w, http.StatusBadRequest, "Invalid station")
 		return
 	}
-	// A station that took its titles from this mount's status, and no longer
+	// A station that took its titles from a mount's status, and no longer
 	// does, reads the stream from now on.
 	previous, previousMount, err := observer.StationTitleSource(r.Context(), s.DB, request.StationID)
 	if err != nil {
 		observerFailure(w, err, "The link cannot be saved")
 		return
 	}
-	wasStatus := previous == "status" && previousMount == mountID
+	wasStatus := previous == "status" && (link || previousMount == mountID)
 	stopped := []observer.TitleEvent{{StationID: request.StationID, MountID: mountID, TitleSource: "status", Missing: true, At: s.clock()}}
 	if !link {
 		if err := observer.RemoveLink(r.Context(), s.DB, request.StationID, mountID); err != nil {

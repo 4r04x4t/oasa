@@ -77,6 +77,10 @@ func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningSta
 			coverage, fallback := titles.coverage, titles.fallback
 			m.mu.Unlock()
 			if !fallback {
+				if m.statusSourceGone(ctx, id) {
+					m.StatusTitleMissing(id, true)
+					continue
+				}
 				titles.observer.Checkpoint(ctx)
 				if coverage > 0 {
 					if err := metadata.ExtendCoverage(ctx, m.DB, coverage, now.UTC()); err != nil && ctx.Err() == nil {
@@ -134,6 +138,17 @@ func (m *Manager) beginStatus(ctx context.Context, id int64, run *runningStation
 	m.mu.Unlock()
 }
 
+// statusSourceGone reports whether station id no longer takes its titles
+// from a polled status page: its server was removed or disabled, or its
+// link was removed or uses the stream.
+func (m *Manager) statusSourceGone(ctx context.Context, id int64) bool {
+	if m.TitleSource == nil {
+		return false
+	}
+	source, _, err := m.TitleSource(ctx, id)
+	return err == nil && source != TitleSourceStatus
+}
+
 // StatusTitleMissing switches a status-sourced metadata-only station to the
 // stream fallback (missing) or back to the status titles. Calls for other
 // stations, and repeated calls, are ignored.
@@ -141,7 +156,7 @@ func (m *Manager) StatusTitleMissing(id int64, missing bool) {
 	m.mu.Lock()
 	run := m.runs[id]
 	m.mu.Unlock()
-	if run == nil || run.titles == nil {
+	if run == nil || run.titles == nil || !missing && m.statusSourceGone(m.Context, id) {
 		return
 	}
 	run.titles.writes.Lock()
@@ -265,6 +280,9 @@ func (m *Manager) ObserveStatusTitle(ctx context.Context, id int64, title string
 		return false, nil
 	}
 	if fallback {
+		if m.statusSourceGone(ctx, id) {
+			return true, nil
+		}
 		m.switchStatusTitles(id, run, false)
 		m.mu.Lock()
 		fallback = titles.fallback || titles.closed

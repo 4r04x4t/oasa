@@ -1410,8 +1410,9 @@ eldobva, amíg az állapotoldalon újra van cím. Kikapcsolt `OASA_OBSERVER`
 mellett, vagy amíg a csatolási pont szervere le van tiltva, az ilyen állomás
 indulásától a streamet olvassa, és ugyanígy az is, amelyik akkor indul, amikor
 az állapotoldalon nincs cím, vagy a szerver legutóbbi lekérdezése sikertelen
-volt. A futó állomás azonnal a streamre vált, ha a szerverét letiltják vagy
-eltávolítják, a csatolási pont kapcsolatát megszüntetik, vagy a címforrás
+volt. A futó állomás néhány másodpercen belül a streamre vált, ha a szerverét
+letiltják vagy eltávolítják (az `/unobserve` paranccsal vagy a konfiguráció
+importálásával is), a csatolási pont kapcsolatát megszüntetik, vagy a címforrás
 „stream” lesz. Sikertelen lekérdezés után az első sikeres, címet tartalmazó
 lekérdezés visszaállítja az állapotoldali címeket akkor is, ha a cím nem
 változott, vagy a szerver HTTP 304 választ ad; a változatlan címből nem

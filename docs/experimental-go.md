@@ -1327,8 +1327,9 @@ cannot be read), it reads the stream for its titles, discarding the audio as
 it arrives, until the status has a title again. With `OASA_OBSERVER` off, or
 while the mount's server is disabled, such a station reads the stream from
 its start, and so does one started while the status has no title or the last
-poll of its server failed. A running station switches to the stream at once
-when its server is disabled or removed, the mount is unlinked or the title
+poll of its server failed. A running station switches to the stream within a
+few seconds when its server is disabled or removed (also with `/unobserve` or
+by a configuration import), the mount is unlinked or the title
 source becomes "stream". After a failed poll, the first successful poll
 with a title restores status titles even if the title is unchanged or the
 server responds with HTTP 304; an unchanged title does not create another
