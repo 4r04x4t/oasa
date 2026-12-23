@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/observer"
+	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/settings"
 )
 
@@ -57,7 +58,8 @@ func ExportConfig(ctx context.Context, db rowQuerier, includeSecrets bool, now t
 	}
 	rows, err := db.QueryContext(ctx, `SELECT s.id,s.slug,s.name,s.stream_url,COALESCE(s.description,''),COALESCE(s.segment_minutes,5),
 		COALESCE(s.retention_days,30),p.station_id IS NOT NULL,COALESCE(sp.profile,'legacy'),COALESCE(i.desired,s.auto_start,1),
-		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(l.label,''),COALESCE(parent.slug,'')
+		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(l.label,''),COALESCE(parent.slug,''),
+		COALESCE(s.mode,''),COALESCE(s.transcode_codec,''),COALESCE(s.bitrate,'')
 		FROM stations s LEFT JOIN go_retention_policies p ON p.station_id=s.id LEFT JOIN station_profiles sp ON sp.station_id=s.id
 		LEFT JOIN go_station_intents i ON i.station_id=s.id LEFT JOIN go_station_options o ON o.station_id=s.id
 		LEFT JOIN go_station_streams l ON l.station_id=s.id LEFT JOIN stations parent ON parent.id=l.parent_id
@@ -75,7 +77,8 @@ func ExportConfig(ctx context.Context, db rowQuerier, includeSecrets bool, now t
 		var days int
 		var enabled, record bool
 		if err := rows.Scan(&r.id, &r.spec.Slug, &r.spec.Name, &r.spec.URL, &r.spec.Description, &r.spec.SegmentMinutes, &days, &enabled,
-			&r.spec.Profile, &record, &r.spec.UserAgent, &r.spec.TimeZone, &r.spec.StreamLabel, &r.spec.Parent); err != nil {
+			&r.spec.Profile, &record, &r.spec.UserAgent, &r.spec.TimeZone, &r.spec.StreamLabel, &r.spec.Parent,
+			&r.spec.Mode, &r.spec.TranscodeCodec, &r.spec.Bitrate); err != nil {
 			rows.Close()
 			return doc, err
 		}
@@ -83,6 +86,14 @@ func ExportConfig(ctx context.Context, db rowQuerier, includeSecrets bool, now t
 			r.spec.Retention = &RetentionSpec{Days: days, Enabled: enabled}
 		}
 		r.spec.Record = &record
+		// Only the station form settings use the mode, and only a mode that
+		// the recorder accepts can be imported again.
+		if _, _, err := recorder.LegacyEncoding(r.spec.Mode, r.spec.TranscodeCodec, r.spec.Bitrate, "mp3"); err != nil || r.spec.Profile != "legacy" {
+			r.spec.Mode = ""
+		}
+		if r.spec.Mode != "transcode" {
+			r.spec.TranscodeCodec, r.spec.Bitrate = "", ""
+		}
 		list = append(list, r)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -316,6 +327,10 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 				diff.Rules = append(diff.Rules, ConfigChange{Kind: "rule", Key: spec.Slug, Action: "create"})
 			}
 			continue
+		}
+		if spec.Mode == "" {
+			// An older document does not carry the mode; it is kept.
+			old.Mode, old.TranscodeCodec, old.Bitrate = "", "", ""
 		}
 		if fields := specFields(old, spec); len(fields) > 0 {
 			diff.Stations = append(diff.Stations, ConfigChange{Kind: "station", Key: spec.Slug, Action: "update", Fields: fields})

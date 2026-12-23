@@ -48,6 +48,28 @@ func TestParseStationSpecs(t *testing.T) {
 	}
 }
 
+// The recording mode belongs to the station form settings (profile legacy).
+func TestStationSpecRecordingMode(t *testing.T) {
+	parse := func(fields string) error {
+		_, err := ParseStationSpecs(`[{"slug":"a","name":"A","url":"https://a.example/",` + fields + `}]`)
+		return err
+	}
+	for _, good := range []string{`"profile":"legacy"`, `"profile":"legacy","mode":"bypass"`,
+		`"profile":"legacy","mode":"transcode","transcode_codec":"aac","bitrate":"128k"`} {
+		if err := parse(good); err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
+	}
+	for _, bad := range []string{`"mode":"bypass"`, `"profile":"efficient","mode":"transcode","transcode_codec":"mp3","bitrate":"64k"`,
+		`"profile":"legacy","mode":"transcode"`, `"profile":"legacy","mode":"transcode","transcode_codec":"flac","bitrate":"64k"`,
+		`"profile":"legacy","mode":"transcode","transcode_codec":"mp3","bitrate":"9k"`, `"profile":"legacy","mode":"copy"`,
+		`"profile":"legacy","bitrate":"64k"`, `"profile":"legacy","mode":"bypass","bitrate":"64k"`} {
+		if err := parse(bad); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}
+
 func TestSyncStations(t *testing.T) {
 	db, err := OpenDatabase(context.Background(), t.TempDir())
 	if err != nil {

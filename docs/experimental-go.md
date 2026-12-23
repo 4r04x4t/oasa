@@ -652,6 +652,15 @@ that differ from the defaults, or rules that were saved, are exported. The
 station User-Agent, time zone, location, capture mode, title log format,
 title order and title ignore list are part of each station.
 
+A station with the `legacy` profile ("Station form settings") also carries
+its recording mode: `mode` (`bypass` copies the stream unchanged,
+`transcode` re-encodes it) and, with `transcode`, `transcode_codec` (`opus`,
+`mp3` or `aac`) and `bitrate` (`16k` to `512k`). `OASA_STATIONS` accepts the
+same keys together with `"profile":"legacy"`. A document without `mode`,
+such as one exported by an older version, leaves the mode of an existing
+station as it is and creates a new station as an unchanged copy. Older
+versions refuse a document with these keys.
+
 An import is previewed first (settings, stations, rules, observed servers
 and station options that would change), then applied with the current password. It creates and updates;
 it never deletes stations, recordings or files, and imported programme

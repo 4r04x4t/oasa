@@ -37,7 +37,8 @@ Cloudflare Workers, free storage) see [../FREE-HOSTING.md](../FREE-HOSTING.md).
    ```
 
    Station fields: `slug`, `name`, `url`, optional `description`,
-   `profile` (default `copy`), `segment_minutes` (default 5), `record`
+   `profile` (default `copy`; with `legacy` also `mode`, `transcode_codec`
+   and `bitrate`), `segment_minutes` (default 5), `record`
    (default true), `user_agent` (optional custom User-Agent for the stream
    server, at most 256 printable ASCII characters; empty means the defaults;
    replaced at every start like the other fields), `timezone` (IANA name

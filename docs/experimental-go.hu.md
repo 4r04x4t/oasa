@@ -700,6 +700,15 @@ beállítások, illetve a mentett szabályok kerülnek bele. Az állomás
 User-Agentje, időzónája, helye, rögzítési módja, címfájl-formátuma,
 címsorrendje és cím-kizárólistája az állomás része.
 
+A `legacy` profilú („Állomásűrlap beállításai”) állomás a felvételi módját
+is tartalmazza: `mode` (`bypass` változatlanul másolja, `transcode` átkódolja
+az adást), `transcode` esetén pedig `transcode_codec` (`opus`, `mp3` vagy
+`aac`) és `bitrate` (`16k`–`512k`). Az `OASA_STATIONS` ugyanezeket a kulcsokat
+fogadja el a `"profile":"legacy"` mellett. A `mode` nélküli, például régebbi
+verzióval exportált dokumentum a meglévő állomás módját nem változtatja meg,
+az új állomást pedig változatlan másolással hozza létre. A régebbi verziók az
+ilyen kulcsokat tartalmazó dokumentumot elutasítják.
+
 Az importálás előbb előnézetet mutat (a változó beállítások, állomások,
 szabályok, figyelt szerverek és állomásbeállítások), majd a jelenlegi jelszóval alkalmazható. Létrehoz és frissít;
 állomást, felvételt vagy fájlt sosem töröl, és az importált műsorforrások

@@ -19,11 +19,17 @@ import (
 // recreated on every deployment: the stations and their archiving come back
 // from the environment at each start.
 type StationSpec struct {
-	Slug           string `json:"slug"`
-	Name           string `json:"name"`
-	URL            string `json:"url"`
-	Description    string `json:"description,omitempty"`
-	Profile        string `json:"profile,omitempty"`
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Description string `json:"description,omitempty"`
+	Profile     string `json:"profile,omitempty"`
+	// Mode ("bypass" or "transcode"), TranscodeCodec and Bitrate are the
+	// recording settings of the station form, used with profile "legacy"
+	// only. Omitted leaves them as they are.
+	Mode           string `json:"mode,omitempty"`
+	TranscodeCodec string `json:"transcode_codec,omitempty"`
+	Bitrate        string `json:"bitrate,omitempty"`
 	SegmentMinutes int    `json:"segment_minutes,omitempty"`
 	// UserAgent is declarative like the other fields: omitted or "" resets
 	// the station to the default User-Agents at every start.
@@ -211,9 +217,15 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 		}
 		parents[spec.Slug] = spec.Parent
 		if spec.Profile == "legacy" {
-			// The legacy settings of an existing station are kept.
+			// Without mode, the legacy settings of an existing station are kept.
 		} else if _, _, err := recorder.Profile(spec.Profile).Encoding("mp3"); err != nil {
 			return nil, fmt.Errorf("%s: unknown profile %q", where, spec.Profile)
+		}
+		if spec.Mode != "" || spec.TranscodeCodec != "" || spec.Bitrate != "" {
+			_, _, err := recorder.LegacyEncoding(spec.Mode, spec.TranscodeCodec, spec.Bitrate, "mp3")
+			if err != nil || spec.Profile != "legacy" || spec.Mode == "bypass" && spec.TranscodeCodec+spec.Bitrate != "" {
+				return nil, fmt.Errorf("%s: mode needs profile legacy and must be bypass, or transcode with transcode_codec opus, mp3 or aac and bitrate 16k to 512k", where)
+			}
 		}
 		if spec.SegmentMinutes == 0 {
 			spec.SegmentMinutes = 5
@@ -310,6 +322,12 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 	default:
 		if _, err := tx.ExecContext(ctx, `UPDATE stations SET name=?,stream_url=?,description=?,segment_minutes=? WHERE id=?`,
 			spec.Name, spec.URL, spec.Description, spec.SegmentMinutes, id); err != nil {
+			return err
+		}
+	}
+	if spec.Mode != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE stations SET mode=?,transcode_codec=COALESCE(NULLIF(?,''),transcode_codec),
+			bitrate=COALESCE(NULLIF(?,''),bitrate) WHERE id=?`, spec.Mode, spec.TranscodeCodec, spec.Bitrate, id); err != nil {
 			return err
 		}
 	}

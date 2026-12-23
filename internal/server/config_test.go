@@ -122,3 +122,97 @@ func TestConfigHTTP(t *testing.T) {
 		t.Fatal("station not created")
 	}
 }
+
+// The Recording mode, transcode format and bit rate of the station form
+// ("Station form settings" profile) survive a configuration export and
+// import, into a new installation and over an existing station, and a change
+// of them is previewed.
+func TestConfigRoundTripKeepsRecordingMode(t *testing.T) {
+	ctx := context.Background()
+	noEnv := func(string) string { return "" }
+	create := func(f *destFixture, mode, codec, bitrate string) {
+		t.Helper()
+		code, out := f.call(t, "admin", http.MethodPost, "/api/stations", `{"name":"Talk","slug":"talk","stream_url":"https://talk.example/live",
+			"description":"","mode":"`+mode+`","transcode_codec":"`+codec+`","bitrate":"`+bitrate+`","segment_minutes":10,"auto_start":false,"retention_days":30}`)
+		if code != http.StatusCreated {
+			t.Fatalf("%d %v", code, out)
+		}
+	}
+	encoding := func(f *destFixture) string {
+		t.Helper()
+		var value string
+		if err := f.s.DB.QueryRow(`SELECT s.mode||' '||s.transcode_codec||' '||s.bitrate||' '||COALESCE(p.profile,'legacy')
+			FROM stations s LEFT JOIN station_profiles p ON p.station_id=s.id WHERE slug='talk'`).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	exported := func(f *destFixture) (string, ConfigDocument) {
+		t.Helper()
+		doc, err := ExportConfig(ctx, f.s.DB, false, *f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(doc)
+		if doc, err = ParseConfig(raw); err != nil {
+			t.Fatal(err)
+		}
+		return string(raw), doc
+	}
+	changedFields := func(f *destFixture, doc ConfigDocument, dryRun bool) string {
+		t.Helper()
+		diff, err := ImportConfig(ctx, f.s.DB, doc, dryRun, noEnv, nil, *f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, change := range diff.Stations {
+			if change.Key == "talk" {
+				return change.Action + " " + strings.Join(change.Fields, " ")
+			}
+		}
+		return ""
+	}
+	source := destServer(t)
+	create(source, "transcode", "mp3", "64k")
+	want := encoding(source)
+	raw, doc := exported(source)
+
+	fresh := destServer(t)
+	changedFields(fresh, doc, false)
+	if got := encoding(fresh); got != want {
+		t.Errorf("new installation: exported %q, imported %q", want, got)
+	}
+
+	existing := destServer(t)
+	create(existing, "bypass", "opus", "96k")
+	bypassRaw, bypass := exported(existing)
+	if fields := changedFields(existing, doc, true); !strings.Contains(fields, "mode transcode_codec bitrate") {
+		t.Errorf("existing station: the preview does not mention the other recording mode: %q", fields)
+	}
+	changedFields(existing, doc, false)
+	if got := encoding(existing); got != want {
+		t.Errorf("existing station: exported %q, after the import %q", want, got)
+	}
+	if fields := changedFields(existing, doc, true); strings.Contains(fields, "mode") {
+		t.Errorf("the applied mode is still previewed as a change: %q", fields)
+	}
+
+	// A document of an older version carries no mode: the station keeps its own.
+	old := strings.Replace(raw, `"mode":"transcode","transcode_codec":"mp3","bitrate":"64k",`, "", 1)
+	older, err := ParseConfig([]byte(old))
+	if err != nil || old == raw {
+		t.Fatalf("a document without mode: %v\n%s", err, old)
+	}
+	if fields := changedFields(existing, older, false); strings.Contains(fields, "mode") || encoding(existing) != want {
+		t.Errorf("a document without mode changed the recording: %q, now %q", fields, encoding(existing))
+	}
+
+	// Copying unchanged has no format or bit rate of its own.
+	if !strings.Contains(bypassRaw, `"mode":"bypass","segment_minutes"`) {
+		t.Errorf("export of an unchanged copy: %s", bypassRaw)
+	}
+	changedFields(existing, bypass, false)
+	if got := encoding(existing); got != "bypass mp3 64k legacy" {
+		t.Errorf("after importing an unchanged copy: %q", got)
+	}
+}
