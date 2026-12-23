@@ -1,6 +1,7 @@
 # Google Cloud Run: gcloud run services replace deploy/cloud/cloudrun.yaml
-# Build the image first, e.g.:
-#   gcloud builds submit --tag REGION-docker.pkg.dev/PROJECT/oasa/oasa:latest -f Dockerfile.cloud .
+# Build and push the image first, from the source directory:
+#   docker build -f Dockerfile.cloud -t REGION-docker.pkg.dev/PROJECT/oasa/oasa:latest .
+#   docker push REGION-docker.pkg.dev/PROJECT/oasa/oasa:latest
 # Recording must never be scaled to zero or to two instances: min and max
 # instances are 1 and CPU stays allocated. Without a mounted volume the data
 # directory lives in memory and is lost on every restart; archive to
