@@ -119,7 +119,7 @@ func (s *Server) RunDailyArchive(ctx context.Context, interval time.Duration) er
 	if s.Exports != "" {
 		temps, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "*", ".day-*"))
 		for _, temp := range temps {
-			_ = os.Remove(temp)
+			_ = os.RemoveAll(temp) // .day-cut-* are directories
 		}
 	}
 	ticker := time.NewTicker(interval)
