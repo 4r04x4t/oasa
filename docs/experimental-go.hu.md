@@ -2919,7 +2919,10 @@ utolsó kérésére csak a válasz vész el, ellenőrizzük a tárolt objektumot
 elfogadjuk, ha a teljes fájl az. Az újraindítás vagy beállításváltás miatt
 megszakadt feltöltés `uncertain` lesz: előbb ellenőrizzük, és csak hiányzó vagy
 eltérő másolatnál küldjük újra (a maradék többrészes feltöltést megszakítjuk).
-Nagy feltöltés újraindítás után elölről kezdődik. A sikertelen másolat
+Nagy feltöltés újraindítás után elölről kezdődik. A megszakadt kapcsolat után
+ottmaradt félkész feltöltést (`.oasa-….part` fájl vagy befejezetlen többrészes
+feltöltés) a következő próbálkozás előtt töröljük, a sikertelen másolatét pedig
+az újrapróbálásakor, a lecserélésekor vagy a törlésekor. A sikertelen másolat
 újrapróbálható vagy megszakítható. A távoli tárolás célhelyéről vissza nem
 tölthető szegmens csak a saját másolatának sikertelen próbálkozása, a többit nem
 tartja fel. A beállítatlan célhely másolata hibaüzenettel várakozik.

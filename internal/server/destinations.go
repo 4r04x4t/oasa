@@ -890,6 +890,7 @@ func (s *Server) destinationPass(ctx context.Context) error {
 		run   func(context.Context, copyRow) error
 	}{
 		{"status='deleting' AND next_attempt_at<=?", []any{due}, s.finishRemoteDelete},
+		{"status='superseded' AND multipart_id!='' AND next_attempt_at<=?", []any{due}, s.abortSupersededCopy},
 		{"status='uncertain' AND next_attempt_at<=?", []any{due}, s.verifyDestinationCopy},
 		{"status='pending' AND next_attempt_at<=?", []any{due}, nil},
 		{"status='verified' AND local_state='restoring' AND source_kind='export' AND next_attempt_at<=?", []any{due}, s.restoreLocalCopy},
@@ -982,15 +983,16 @@ func (s *Server) setCopy(ctx context.Context, id, from string, set string, args 
 }
 
 // retryLater sends a copy back to pending with backoff, or fails it after
-// maxCopyAttempts.
+// maxCopyAttempts. The multipart ID stays: a partial upload that could not be
+// removed over a lost connection is aborted before the next try.
 func (s *Server) retryLater(ctx context.Context, c copyRow, from string, cause error) error {
 	attempts := c.attempts + 1
 	message := destination.Message(cause)
 	if attempts >= maxCopyAttempts {
-		return s.setCopy(ctx, c.id, from, "status='failed',attempts=?,error=?,multipart_id=''", attempts, message)
+		return s.setCopy(ctx, c.id, from, "status='failed',attempts=?,error=?", attempts, message)
 	}
 	wait := copyBackoff[min(attempts-1, len(copyBackoff)-1)]
-	return s.setCopy(ctx, c.id, from, "status='pending',attempts=?,error=?,next_attempt_at=?,multipart_id=''",
+	return s.setCopy(ctx, c.id, from, "status='pending',attempts=?,error=?,next_attempt_at=?",
 		attempts, message, copyStamp(s.clock().Add(wait)))
 }
 
@@ -1003,6 +1005,16 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	if c.multipart != "" {
 		if err := d.Abort(ctx, c.key, c.multipart); err != nil {
 			log.Printf("destination copy %s (%s): aborting an earlier upload: %v", c.id, c.dest, err)
+			switch {
+			case ctx.Err() != nil:
+				return ctx.Err()
+			case destination.CapReached(err):
+				return s.holdCopy(ctx, c.id, "pending", c.dest)
+			case !destination.Permanent(err):
+				return s.retryLater(ctx, c, "pending", err)
+			}
+			// The destination refuses to remove it, now and later: go on
+			// without.
 		}
 		if err := s.setCopy(ctx, c.id, "pending", "multipart_id=''"); err != nil {
 			return err
@@ -1180,13 +1192,31 @@ func (s *Server) verifyDestinationCopy(ctx context.Context, c copyRow) error {
 
 func (s *Server) finishRemoteDelete(ctx context.Context, c copyRow) error {
 	d := s.Destinations[c.dest]
-	if err := d.Delete(ctx, c.key); err != nil {
+	err := d.Delete(ctx, c.key)
+	if err == nil && c.multipart != "" {
+		if err = d.Abort(ctx, c.key, c.multipart); destination.Permanent(err) {
+			log.Printf("destination copy %s (%s): aborting an unfinished upload: %v", c.id, c.dest, err)
+			err = nil
+		}
+	}
+	if err != nil {
 		log.Printf("destination copy %s (%s) deletion: %v", c.id, c.dest, err)
 		return s.setCopy(ctx, c.id, "deleting", "error=?,next_attempt_at=?", destination.Message(err), copyStamp(s.clock().Add(time.Minute)))
 	}
 	stamp := s.clock().Format(time.RFC3339Nano)
 	log.Printf("destination copy %s (%s): remote copy deleted", c.id, c.dest)
-	return s.setCopy(ctx, c.id, "deleting", "status='deleted',deleted_at=?,error=''", stamp)
+	return s.setCopy(ctx, c.id, "deleting", "status='deleted',deleted_at=?,error='',multipart_id=''", stamp)
+}
+
+// abortSupersededCopy removes the partial upload that a replaced copy left.
+func (s *Server) abortSupersededCopy(ctx context.Context, c copyRow) error {
+	if err := s.Destinations[c.dest].Abort(ctx, c.key, c.multipart); err != nil {
+		log.Printf("destination copy %s (%s): aborting an unfinished upload: %v", c.id, c.dest, err)
+		if ctx.Err() != nil || !destination.Permanent(err) {
+			return s.setCopy(ctx, c.id, "superseded", "next_attempt_at=?", copyStamp(s.clock().Add(time.Hour)))
+		}
+	}
+	return s.setCopy(ctx, c.id, "superseded", "multipart_id=''")
 }
 
 // applyLocalMoves starts removing the local clip of verified moves.

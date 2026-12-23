@@ -2758,7 +2758,10 @@ answer to the last request of a multipart upload is lost, the stored object is
 checked and accepted if it is the whole file. An upload interrupted by a
 restart or a settings change becomes `uncertain`: it is verified first and
 sent again only if the copy is missing or differs (a leftover multipart upload
-is aborted). Large uploads restart from the beginning after a restart. Failed
+is aborted). Large uploads restart from the beginning after a restart. A
+partial upload that a lost connection leaves behind (a `.oasa-….part` file or
+an unfinished multipart upload) is removed before the next attempt; that of a
+failed copy is removed when the copy is retried, replaced or deleted. Failed
 copies can be retried or cancelled. A segment that cannot be downloaded back
 from the offload destination counts as a failed attempt of its own copy and
 does not hold up the others. A copy of an unconfigured destination waits with
