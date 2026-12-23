@@ -2224,6 +2224,49 @@ func TestReindexRetryKeepsItsFirstDay(t *testing.T) {
 	}
 }
 
+// A recording that an administrator deleted, with its remote copy kept (the
+// default), does not return to the timeline with a re-index. Recordings that
+// an older version deleted automatically still do.
+func TestReindexKeepsManuallyDeletedRecordingsOut(t *testing.T) {
+	f := offloadServer(t, "s3")
+	start := utcMidnight(f.s.clock()).AddDate(0, 0, -1).Add(10 * time.Hour)
+	addOffloadSegment(t, f.s, start, []byte("private talk"), false)
+	passOffload(t, f.s)
+	code, out := f.call(t, "admin", http.MethodPost, "/api/manage/ranges/delete", `{"station_id":1,"start":"`+start.Add(-time.Minute).Format(time.RFC3339)+
+		`","end":"`+start.Add(10*time.Minute).Format(time.RFC3339)+`","password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	drainOps(t, f.s)
+	if n := count(t, f.s, `SELECT count(*) FROM segments`); n != 0 {
+		t.Fatalf("%d segments after the deletion", n)
+	}
+	if n := count(t, f.s, `SELECT count(*) FROM go_offload_remote_deletions WHERE state='kept' AND reason='manual'`); n != 1 {
+		t.Fatalf("%d kept remote copies, want 1", n)
+	}
+	reindex := func() map[string]any {
+		t.Helper()
+		if code, out := f.call(t, "admin", http.MethodPost, "/api/offload/reindex", `{}`); code != http.StatusAccepted {
+			t.Fatalf("re-index: %d %v", code, out)
+		}
+		passOffload(t, f.s)
+		_, out := f.call(t, "admin", http.MethodGet, "/api/backups", "")
+		return out["restore"].(map[string]any)
+	}
+	if r := reindex(); r["reindex_pending"] != false || r["reindexed_segments"] != 0.0 || r["reindex_skipped"] != 0.0 {
+		t.Errorf("after the re-index: %v", r)
+	}
+	if n := count(t, f.s, `SELECT count(*) FROM segments`); n != 0 {
+		t.Errorf("the re-index brought %d deleted recording(s) back", n)
+	}
+	if _, err := f.s.DB.Exec(`UPDATE go_offload_remote_deletions SET reason='retention'`); err != nil {
+		t.Fatal(err)
+	}
+	if r := reindex(); r["reindexed_segments"] != 1.0 {
+		t.Errorf("after an automatic deletion: %v", r)
+	}
+}
+
 func rawGet(t *testing.T, s *Server, path, rangeHeader string) (int, string) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "http://example.test"+path, nil)

@@ -1712,10 +1712,8 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 		if !ok || info.Slug != slug || o.Size <= 0 {
 			continue
 		}
-		start := info.Start.Format(time.RFC3339Nano)
-		var known int
-		if err := s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_segment_offloads WHERE destination=? AND object_key=?)+
-			(SELECT count(*) FROM segments WHERE station_id=? AND start_time=?)`, s.Offload.Destination, o.Key, stationID, start).Scan(&known); err != nil {
+		known, err := s.reindexKnown(ctx, s.DB, o.Key, stationID, info.Start.Format(time.RFC3339Nano))
+		if err != nil {
 			return 0, err
 		}
 		if known > 0 {
@@ -1767,9 +1765,8 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 			continue
 		}
 		start := info.Start.Format(time.RFC3339Nano)
-		var known int
-		if err := tx.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_segment_offloads WHERE destination=? AND object_key=?)+
-			(SELECT count(*) FROM segments WHERE station_id=? AND start_time=?)`, s.Offload.Destination, o.Key, stationID, start).Scan(&known); err != nil {
+		known, err := s.reindexKnown(ctx, tx, o.Key, stationID, start)
+		if err != nil {
 			return 0, err
 		}
 		if known > 0 {
@@ -1809,6 +1806,18 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 		return 0, err
 	}
 	return added, errors.Join(failures...)
+}
+
+// reindexKnown counts what keeps an object out of the re-index: its offload
+// row, a segment with the same start, or its deletion by an administrator
+// who kept the remote copy.
+func (s *Server) reindexKnown(ctx context.Context, q rowQuerier, key string, stationID int64, start string) (int, error) {
+	var known int
+	err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_segment_offloads WHERE destination=? AND object_key=?)+
+		(SELECT count(*) FROM segments WHERE station_id=? AND start_time=?)+
+		(SELECT count(*) FROM go_offload_remote_deletions WHERE object_key=? AND state='kept' AND reason NOT IN ('retention','cap','daily'))`,
+		s.Offload.Destination, key, stationID, start, key).Scan(&known)
+	return known, err
 }
 
 // readBack downloads o and compares it with its name and listed size.

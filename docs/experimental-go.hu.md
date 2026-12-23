@@ -656,6 +656,12 @@ indexsorokat vesz fel a `<recordings>/<slug>/offloaded/` alatt. A mentésben
 szereplő, de csak utána feltöltött szegmenseket a távoli példányukhoz köti,
 ha a helyi fájljuk hiányzik; előtte mindegyiket visszaolvassa és ellenőrzi.
 
+Az adminisztrátor által törölt felvételek újraindexeléskor nem térnek
+vissza, bár a távoli példányuk `OASA_OFFLOAD_DELETE_REMOTE` nélkül megmarad;
+az újraindexelés nem vonja vissza a törlést. A törlés előtti mentésből
+visszaállított adatbázis nem tud a törlésről, ezért továbbra is tartalmazza
+ezeket a felvételeket.
+
 ### Beállítások exportja és importja
 
 A Beállítások → Beállítások exportálása és importálása (adminoknak), a

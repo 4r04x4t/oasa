@@ -612,6 +612,11 @@ and adds index rows for segments the restored database does not know, under
 were uploaded only after it was taken are linked to their copies when their
 local files are gone; each of them is read back and checked first.
 
+Recordings that an administrator deleted do not come back with a re-index,
+although their remote copies are kept without `OASA_OFFLOAD_DELETE_REMOTE`;
+a re-index cannot undo a deletion. A database restored from a backup made
+before the deletion does not know about it and still lists the recordings.
+
 ### Configuration export and import
 
 Settings → Export and import the configuration (admins), the Telegram
