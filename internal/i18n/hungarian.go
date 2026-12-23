@@ -2141,6 +2141,7 @@ var hungarian = map[string]string{
 	"Private copies: %s.":                                             "Privát másolatok: %s.",
 	"%s: %s today, %s in 30 days.":                                    "%s: ma %s, 30 nap alatt %s.",
 	"… and %d more failures.":                                         "… és még %d hiba.",
+	"… and %d more waiting uploads.":                                  "… és még %d várakozó feltöltés.",
 	"Daily archive: %s; format %s; item prefix %s.":                   "Napi archívum: %s; formátum: %s; elem-előtag: %s.",
 	"Description updates: %s; metadata and index uploads: %s.":        "Leírás frissítése: %s; metaadat- és indexfeltöltés: %s.",
 	"Delete day files after verification: %s; delete recordings: %s.": "Napi fájlok törlése ellenőrzés után: %s; felvételek törlése: %s.",

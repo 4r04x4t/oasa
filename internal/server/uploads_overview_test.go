@@ -471,3 +471,44 @@ func TestWaitingUploadsCanBeSkippedWithoutArchiveKeys(t *testing.T) {
 		})
 	}
 }
+
+// /ia offers Retry only for uploads that can be retried, and counts the
+// uploads that wait for a missing Archive.org account apart from the failures.
+func TestTelegramArchiveReportSeparatesWaitingUploads(t *testing.T) {
+	s := uploadsServer(t)
+	h := &TelegramCommands{Language: "en", App: s}
+	add := func(id, status string) {
+		t.Helper()
+		clipFixture(t, s, "go-"+id, "completed")
+		if _, err := s.DB.Exec(`INSERT INTO go_archive_jobs(id,export_id,item_id,filename,title,description,status,error,created_at,updated_at)
+			VALUES('ia-'||?1,'go-'||?1,'item',?1||'.mp3','t','d',?2,'','x',?1)`, id, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := func() string { t.Helper(); return handleReply(t, s.DB, h, as(admin, "ia", ""), nil).Text }
+	add("f1", "failed")
+	for _, id := range []string{"w1", "w2", "w3", "w4", "w5", "w6", "w7"} {
+		add(id, "staged")
+	}
+	text := report()
+	if !strings.Contains(text, "/ia_retry ia-f1 · /ia_skip ia-f1") || strings.Count(text, "/ia_retry ia-") != 1 ||
+		!strings.Contains(text, " – /ia_skip ia-w7") || strings.Count(text, "/ia_skip ia-") != 5 {
+		t.Errorf("offered actions: %q", text)
+	}
+	if !strings.Contains(text, "1 failed.") || !strings.Contains(text, "… and 3 more waiting uploads.") || strings.Contains(text, "more failures") {
+		t.Errorf("counts: %q", text)
+	}
+	if reply := handleReply(t, s.DB, h, as(admin, "ia_skip", "ia-w7"), nil); reply.Text != "Skipped; local files are kept." {
+		t.Errorf("the offered skip: %q", reply.Text)
+	}
+	for _, id := range []string{"f2", "f3", "f4", "f5", "f6", "f7"} {
+		add(id, "failed")
+	}
+	if text := report(); !strings.Contains(text, "… and 2 more failures.") || !strings.Contains(text, "… and 6 more waiting uploads.") {
+		t.Errorf("counts of 7 failures and 6 waiting uploads: %q", text)
+	}
+	h.Language = "hu"
+	if text := report(); !strings.Contains(text, "… és még 2 hiba.") || !strings.Contains(text, "… és még 6 várakozó feltöltés.") {
+		t.Errorf("Hungarian counts: %q", text)
+	}
+}
