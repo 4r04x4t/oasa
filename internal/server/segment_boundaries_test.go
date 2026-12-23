@@ -15,12 +15,13 @@ import (
 // 48 kHz is measured by summing rounded packet lengths (312 us). The
 // timeline shows such recordings as continuous, so playback must go on to
 // the next segment and clips must cross the boundary; a real gap (more than
-// 50 ms) still stops both.
+// 50 ms) still stops both. A title that began before the boundary is still the
+// title after it, but not after a gap.
 func TestPlaybackAndClipsCrossRoundedSegmentBoundaries(t *testing.T) {
 	for _, test := range []struct {
 		gap        time.Duration
 		continuous bool
-	}{{0, true}, {time.Nanosecond, true}, {312 * time.Microsecond, true}, {60 * time.Millisecond, false}} {
+	}{{0, true}, {time.Nanosecond, true}, {312 * time.Microsecond, true}, {-39 * time.Microsecond, true}, {60 * time.Millisecond, false}} {
 		t.Run(test.gap.String(), func(t *testing.T) {
 			env := newClipTestEnv(t)
 			paths := recordFixture(t, env.rec, "s", "libmp3lame", ".mp3", "mp3", nil, 2)
@@ -54,6 +55,17 @@ func TestPlaybackAndClipsCrossRoundedSegmentBoundaries(t *testing.T) {
 				}
 			} else if offset, _ := next["offset_seconds"].(float64); code != http.StatusOK || next["segment_id"] != float64(second) || offset < 0 || offset > 0.05 {
 				t.Errorf("playback stops at the boundary: %d %v", code, next)
+			}
+
+			epoch := clipBase.Unix()
+			if _, err := env.db.Exec(`INSERT INTO go_metadata_coverage(station_id,start_epoch,end_epoch) VALUES(1,?,?);
+				INSERT INTO metadata_logs(station_id,timestamp_epoch,raw_text,artist,title,timestamp,created_at) VALUES(1,?,'A - B','A','B','x','x')`,
+				epoch, epoch+10, epoch+1); err != nil {
+				t.Fatal(err)
+			}
+			wantTitle := map[bool]string{true: "observed", false: "unknown"}[test.continuous]
+			if code, later := resolve(clipBase.Add(3 * time.Second).Format(time.RFC3339Nano)); code != http.StatusOK || later["track_status"] != wantTitle {
+				t.Errorf("the title after the boundary: %d %v, want %s", code, later, wantTitle)
 			}
 
 			for _, format := range []string{"mp3", "copy"} {

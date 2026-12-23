@@ -478,22 +478,8 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 	// Between two segments of continuous recording, playback starts with the
 	// next one.
 	target = segment.Start.Add(span.Offset)
-	predecessors := make(map[string]time.Time, len(segments))
-	for _, candidate := range segments {
-		key := candidate.End.UTC().Format(time.RFC3339Nano)
-		if previous, ok := predecessors[key]; !ok || candidate.Start.Before(previous) {
-			predecessors[key] = candidate.Start
-		}
-	}
-	continuityStart := segment.Start
-	for {
-		previous, ok := predecessors[continuityStart.UTC().Format(time.RFC3339Nano)]
-		if !ok || !previous.Before(continuityStart) {
-			break
-		}
-		continuityStart = previous
-	}
-	track, trackErr := metadata.AtCovered(r.Context(), s.DB, id, target, continuityStart)
+	// A title from before a gap in the recording says nothing about now.
+	track, trackErr := metadata.AtCovered(r.Context(), s.DB, id, target, archive.ContinuousSince(segments, segment.Start))
 	if trackErr != nil && !errors.Is(trackErr, sql.ErrNoRows) {
 		failure(w, http.StatusInternalServerError, "The track list cannot be read")
 		return

@@ -63,3 +63,24 @@ func TestPacketDurationDoesNotAddUpRounding(t *testing.T) {
 		t.Fatalf("measured %.6f s, %.1f ms away from %.0f whole frames", seconds, 1000*(seconds-frames*frame), frames)
 	}
 }
+
+// The beginning of a recording is looked up across rounded boundaries and
+// overlapping segments, but not across a gap.
+func TestContinuousSince(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) time.Time { return base.Add(d) }
+	segments := []Segment{
+		{ID: 1, Start: base, End: at(10 * time.Second)},
+		// 51 ms later: a new recording, whose first segment also covers the
+		// next, short one.
+		{ID: 2, Start: at(10*time.Second + 51*time.Millisecond), End: at(20 * time.Second)},
+		{ID: 3, Start: at(12 * time.Second), End: at(13 * time.Second)},
+		{ID: 4, Start: at(20*time.Second + 50*time.Millisecond), End: at(30 * time.Second)},
+		{ID: 5, Start: at(30*time.Second - 39*time.Microsecond), End: at(40 * time.Second)},
+	}
+	for i, want := range []int{0, 1, 1, 1, 1} {
+		if got := ContinuousSince(segments, segments[i].Start); !got.Equal(segments[want].Start) {
+			t.Errorf("segment %d is recorded since %v, want %v", segments[i].ID, got.Sub(base), segments[want].Start.Sub(base))
+		}
+	}
+}

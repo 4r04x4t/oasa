@@ -138,6 +138,19 @@ func At(segments []Segment, at time.Time) (Span, error) {
 	return spans[0], nil
 }
 
+// ContinuousSince returns when the uninterrupted recording that reaches at
+// began. Segments that overlap or are at most joinTolerance apart belong
+// together, as in Resolve. segments must be sorted by start, as Segments
+// returns them.
+func ContinuousSince(segments []Segment, at time.Time) time.Time {
+	for i := len(segments) - 1; i >= 0; i-- {
+		if s := segments[i]; s.Start.Before(at) && at.Sub(s.End) <= joinTolerance {
+			at = s.Start
+		}
+	}
+	return at
+}
+
 // SafePath confines existing files to root, including after resolving symlinks.
 func SafePath(root, path string) (string, error) {
 	root, err := filepath.EvalSymlinks(root)
