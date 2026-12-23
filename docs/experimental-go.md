@@ -2734,8 +2734,9 @@ file still has the uploaded SHA-256. This needs the current password. A
 moved clip shows "Stored only at S3" (or the FTP server); its download and
 share links answer "The clip is stored only at a destination; restore it
 first", and "Restore" downloads it back, checks size and SHA-256 and puts it
-in its place. Daily rules choose their destinations in the daily archive
-form.
+in its place. The same applies to a clip that was only copied and whose local
+file is gone, for example after a restore onto an empty disk. Daily rules
+choose their destinations in the daily archive form.
 
 **Verification.** `checksum` means the S3 size matches and the ETag equals
 the MD5 (single upload) or the multipart ETag computed locally, or the

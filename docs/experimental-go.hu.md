@@ -2894,7 +2894,9 @@ jelszó kell. Az áthelyezett részletnél „Csak az S3-ban tárolva” (vagy a
 FTP-kiszolgálón) látszik; letöltése és megosztása ezt válaszolja: „A részlet
 csak egy célhelyen van tárolva; előbb állítsa vissza”, a „Visszaállítás”
 pedig visszatölti, ellenőrzi a méretét és SHA-256 értékét, és a helyére
-teszi. A napi szabályok a célhelyeiket a napi archívum űrlapján választják.
+teszi. Ugyanez igaz arra a csak másolt részletre is, amelynek a helyi fájlja
+eltűnt, például üres lemezre való visszaállítás után. A napi szabályok a
+célhelyeiket a napi archívum űrlapján választják.
 
 **Ellenőrzés.** `checksum`: az S3-méret egyezik, és az ETag az MD5-tel
 (egyrészes feltöltés) vagy a helyben számolt többrészes ETaggel egyezik,

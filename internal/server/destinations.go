@@ -160,6 +160,42 @@ func exportStoredRemotely(ctx context.Context, q rowQuerier, exportID string) (b
 	return n > 0, err
 }
 
+// exportFileGone reports whether a clip's file is missing from the exports
+// directory (which itself must be there).
+func exportFileGone(exports, path string) bool {
+	if _, err := os.Stat(exports); err != nil || path == "" {
+		return false
+	}
+	_, err := archive.SafePath(exports, path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// exportLost reports whether a finished clip's file is gone although it was
+// not moved, as after a restore onto an empty disk, and a verified private
+// copy can bring it back.
+func (s *Server) exportLost(ctx context.Context, q rowQuerier, exportID string) (bool, error) {
+	var path string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(output_path,'') FROM export_jobs WHERE id=? AND status='completed'
+		AND EXISTS (SELECT 1 FROM go_destination_uploads WHERE source_kind='export' AND source_id=export_jobs.id AND status='verified')`,
+		exportID).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return exportFileGone(s.Exports, path), nil
+}
+
+// exportNeedsRestore reports whether a clip is stored only at a destination,
+// because it was moved there or its local file was lost.
+func (s *Server) exportNeedsRestore(ctx context.Context, q rowQuerier, exportID string) (bool, error) {
+	if remote, err := exportStoredRemotely(ctx, q, exportID); err != nil || remote {
+		return remote, err
+	}
+	return s.exportLost(ctx, q, exportID)
+}
+
 func (s *Server) destinationState(name string) map[string]any {
 	d := s.Destinations[name]
 	if d == nil {
@@ -444,7 +480,7 @@ func (s *Server) sendExport(w http.ResponseWriter, r *http.Request, user User) {
 	var station int64
 	err = tx.QueryRowContext(r.Context(), `SELECT status,COALESCE(output_path,''),COALESCE(station_id,0) FROM export_jobs WHERE id=?`, exportID).
 		Scan(&status, &outputPath, &station)
-	remote, remoteErr := exportStoredRemotely(r.Context(), tx, exportID)
+	remote, remoteErr := s.exportNeedsRestore(r.Context(), tx, exportID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (status != "completed" || remote) {
 		failure(w, http.StatusNotFound, "Completed clip not found or not stored here")
 		return
@@ -819,8 +855,16 @@ func (s *Server) destinationUploadAction(w http.ResponseWriter, r *http.Request,
 		}
 		changed(result, err, "deleting")
 	case "restore":
+		// A clip that was moved here, or whose local file was lost.
+		lost, err := s.exportLost(ctx, s.DB, c.sourceID)
+		if err != nil {
+			failure(w, http.StatusInternalServerError, "The export cannot be read")
+			return
+		}
 		result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET local_state='restoring',error='',next_attempt_at='',updated_at=?
-			WHERE id=? AND source_kind='export' AND status='verified' AND local_state='removed'`, stamp, c.id)
+			WHERE id=? AND source_kind='export' AND status='verified' AND (local_state='removed' OR local_state='kept' AND ?
+				AND NOT EXISTS (SELECT 1 FROM go_destination_uploads o WHERE o.source_kind='export' AND o.source_id=go_destination_uploads.source_id
+					AND o.local_state='restoring'))`, stamp, c.id, lost)
 		changed(result, err, "restoring")
 	default:
 		http.NotFound(w, r)
@@ -1282,7 +1326,7 @@ func (s *Server) finishLocalRemoval(ctx context.Context) error {
 	return nil
 }
 
-// restoreLocalCopy downloads a moved clip back to its original path.
+// restoreLocalCopy downloads a moved or lost clip back to its original path.
 func (s *Server) restoreLocalCopy(ctx context.Context, c copyRow) error {
 	d := s.Destinations[c.dest]
 	var outputPath string

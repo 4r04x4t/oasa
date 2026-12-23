@@ -862,3 +862,53 @@ func TestUnfinishedUploadIsKnownUntilItIsRemoved(t *testing.T) {
 		t.Errorf("the copy is %s %q", status, message)
 	}
 }
+
+// A clip with a verified private copy survives the loss of the disk: Restore
+// brings it back although it was never moved to the destination.
+func TestRestoreClipWhoseLocalFileWasLost(t *testing.T) {
+	f := destServer(t)
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	f.pass(t)
+	var id, status string
+	if err := f.s.DB.QueryRow(`SELECT id,status FROM go_destination_uploads WHERE source_id='go-clip1'`).Scan(&id, &status); err != nil || status != "verified" {
+		t.Fatalf("copy %s: %v", status, err)
+	}
+	// The disk is lost; the restored database still lists the clip.
+	path := filepath.Join(f.s.Exports, "go-clip1.mp3")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range [][3]string{{http.MethodGet, "download", ""}, {http.MethodPost, "share", `{"ttl_seconds":3600}`}} {
+		if code, out := f.call(t, "admin", request[0], "/api/exports/go-clip1/"+request[1], request[2]); code != http.StatusConflict || out["detail"] != storedRemoteDetail {
+			t.Errorf("%s of the lost clip: %d %v", request[1], code, out)
+		}
+	}
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"ftp"}`); code != http.StatusNotFound {
+		t.Errorf("send of the lost clip: %d %v", code, out)
+	}
+	listed := func() (bool, string) {
+		t.Helper()
+		_, out := f.call(t, "admin", http.MethodGet, "/api/exports", "")
+		job := out["jobs"].([]any)[0].(map[string]any)
+		return job["stored_locally"].(bool), job["copies"].([]any)[0].(map[string]any)["local_state"].(string)
+	}
+	if stored, local := listed(); stored || local != "removed" {
+		t.Errorf("the lost clip is listed with stored_locally %v and the local copy %s", stored, local)
+	}
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/restore", `{}`); code != http.StatusAccepted {
+		t.Fatalf("the verified copy cannot be brought back: %d %v", code, out)
+	}
+	f.pass(t)
+	if data, err := os.ReadFile(path); err != nil || string(data) != string(f.clip) {
+		t.Fatalf("the clip was not restored: %v", err)
+	}
+	if stored, local := listed(); !stored || local != "kept" {
+		t.Errorf("the restored clip is listed with stored_locally %v and the local copy %s", stored, local)
+	}
+	if code, _ := f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+id+"/restore", `{}`); code != http.StatusConflict {
+		t.Errorf("restore of a clip that is here: %d", code)
+	}
+}
