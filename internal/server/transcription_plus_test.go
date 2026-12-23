@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/aibudget"
+	"onlineaudiostreamarchiver/internal/epg"
 	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
@@ -735,6 +736,103 @@ func TestSearchClipButtonOfALongHitStaysWithinTwelveHours(t *testing.T) {
 		}
 		if clips != 1 {
 			t.Errorf("%d h programme: %d clip buttons in %q", hours, clips, reply.Text)
+		}
+	}
+}
+
+// Programmes that a guide refresh stored (and not only rows written by hand)
+// must be found by the search, also after the broadcaster renames one.
+func TestSearchFindsProgrammesStoredByAGuideRefresh(t *testing.T) {
+	s, now := epgServer(t)
+	g := newGuideServer(t)
+	g.set("/guide.xml", guideXML(xmltvProgramme("Jazzklub", 5*time.Hour, 8*time.Hour)), "")
+	id := createSource(t, s, `{"station_id":1,"kind":"xmltv","label":"Guide","url":"`+g.URL+`/guide.xml","config":{"channel":"radiox"}}`)
+	ctx := context.Background()
+	search := func(word string) int {
+		t.Helper()
+		if err := s.indexTitles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		code, out := epgCall(t, s, "admin", http.MethodGet, "/api/search?q="+word, "")
+		hits, ok := out["hits"].([]any)
+		if code != http.StatusOK || !ok {
+			t.Fatalf("search %s: %d %v", word, code, out)
+		}
+		return len(hits)
+	}
+	if err := s.refreshDue(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := storedProgrammes(t, s.DB)["Jazzklub"]; !ok {
+		t.Fatal("the guide did not store the programme")
+	}
+	if n := search("Jazzklub"); n != 1 {
+		t.Errorf("search for a stored guide programme: %d hits, want 1", n)
+	}
+	*now = now.Add(10 * time.Minute)
+	g.set("/guide.xml", guideXML(xmltvProgramme("Bluesklub", 5*time.Hour, 8*time.Hour)), "")
+	if _, err := s.DB.Exec(`UPDATE go_epg_sources SET next_due='' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refreshDue(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if n := search("Bluesklub"); n != 1 {
+		t.Errorf("search for the renamed programme: %d hits, want 1", n)
+	}
+	if n := search("Jazzklub"); n != 0 {
+		t.Errorf("search for the old name: %d hits, want 0", n)
+	}
+	// Sources read from the titles are stored again every minute: programmes
+	// that stay the same do not count as changed.
+	changed := storedProgrammes(t, s.DB)["Bluesklub"].updated
+	*now = now.Add(10 * time.Minute)
+	g.set("/guide.xml", guideXML(xmltvProgramme("Bluesklub", 5*time.Hour, 8*time.Hour), xmltvProgramme("Folkklub", 8*time.Hour, 9*time.Hour)), "")
+	if _, err := s.DB.Exec(`UPDATE go_epg_sources SET next_due='' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refreshDue(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if n := search("Folkklub"); n != 1 {
+		t.Errorf("search for the added programme: %d hits, want 1", n)
+	}
+	if got := storedProgrammes(t, s.DB)["Bluesklub"].updated; got != changed {
+		t.Errorf("an unchanged programme counts as changed: %q, then %q", changed, got)
+	}
+	// Rows of earlier versions, whose change time has a suffix.
+	if _, err := s.DB.Exec(`UPDATE go_epg_programmes SET title='Rockklub',updated_at='2026-12-10T04:00:00.5Z#1194969621818018656' WHERE title='Bluesklub';
+		DELETE FROM go_search_state WHERE key='programme'`); err != nil {
+		t.Fatal(err)
+	}
+	if n := search("Rockklub"); n != 1 {
+		t.Errorf("search for a programme stored by an earlier version: %d hits, want 1", n)
+	}
+}
+
+// A guide that takes long to download is stored with the time its refresh
+// began. Its programmes must still be found when the index was brought up to
+// date in the meantime.
+func TestSearchFindsProgrammesOfASlowRefresh(t *testing.T) {
+	s, now := epgServer(t)
+	ctx := context.Background()
+	src := epgSource{StationID: 1, Kind: "xmltv"}
+	for _, label := range []string{"fast", "slow"} {
+		id := createSource(t, s, `{"station_id":1,"kind":"xmltv","label":"`+label+`","url":"https://guide.example/`+label+`.xml","config":{"channel":"radiox"}}`)
+		src.ID, src.Label = id, label
+		programme := epg.Programme{ExternalID: label, Title: label + "programme", Start: now.Add(time.Hour), End: now.Add(2 * time.Hour)}
+		began := *now
+		if label == "slow" {
+			began = began.Add(-time.Minute)
+		}
+		if err := s.storeRefresh(ctx, src, []epg.Programme{programme}, began); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.indexTitles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if hits, err := searchIndex(ctx, s.DB, searchQuery{Text: label}); err != nil || len(hits) != 1 {
+			t.Errorf("%s guide: %d hits, %v", label, len(hits), err)
 		}
 	}
 }

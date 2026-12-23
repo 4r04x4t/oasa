@@ -177,6 +177,7 @@ func (s *Server) indexBatch(ctx context.Context) (bool, error) {
 	}
 	// Programmes change in place, so they are tracked by update time, with
 	// the id as a tie-breaker for programmes saved at the same moment.
+	// Earlier versions stored the time with a suffix, "#" and a number.
 	mark, err = stateValue(ctx, tx, "programme")
 	if err != nil {
 		return false, err
@@ -185,9 +186,9 @@ func (s *Server) indexBatch(ctx context.Context) (bool, error) {
 	since, _ := strconv.ParseFloat(sinceText, 64)
 	sinceID, _ := strconv.ParseInt(sinceIDText, 10, 64)
 	docs = docs[:0]
-	rows, err = tx.QueryContext(ctx, `SELECT id,station_id,start_epoch,end_epoch,title,subtitle,category,julianday(updated_at) AS changed
-		FROM go_epg_programmes WHERE julianday(updated_at)>? OR (julianday(updated_at)=? AND id>?) ORDER BY changed,id LIMIT ?`,
-		since, since, sinceID, searchBatch)
+	rows, err = tx.QueryContext(ctx, `SELECT id,station_id,start_epoch,end_epoch,title,subtitle,category,changed FROM
+		(SELECT *,julianday(substr(updated_at,1,instr(updated_at||'#','#')-1)) AS changed FROM go_epg_programmes)
+		WHERE changed>? OR (changed=? AND id>?) ORDER BY changed,id LIMIT ?`, since, since, sinceID, searchBatch)
 	if err != nil {
 		return false, err
 	}
