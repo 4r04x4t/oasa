@@ -1518,14 +1518,17 @@ most the segment currently being written, never earlier ones. The recorder:
   time check, and copies the readable part of the partial segment to a
   separate `salvaged-*.ext` file (without modifying the original file) and
   indexes that. Previously, the last segment was missing from the timeline
-  after every stop.
+  after every stop. When the media clock was no longer trusted at the end (for
+  example after an HLS source paused for longer than the tolerance), the last
+  segment is copied the same way, up to the last trusted time.
 
 Salvaged segments are marked `salvaged` on the timeline; they can be played
 and clipped, but they do not count as verified finalized, so they cannot be
 published as original segments. Their timing may extend at most 2 seconds
-beyond the last persistently saved media time; if it would extend further,
-or there is no saved time anchor, the recorder does not index them by
-guessing. An old `.m4a` (MP4) partial segment cannot be salvaged, so new AAC
+beyond the last persistently saved media time; of a segment that extends
+further, only the audio up to that time is indexed, and without a saved time
+anchor the recorder does not index anything by guessing. An old `.m4a` (MP4)
+partial segment cannot be salvaged, so new AAC
 recordings use the ADTS `.aac` container; existing `.m4a` files remain
 readable.
 
@@ -1550,8 +1553,10 @@ failing. This also holds for the Telegram commands; `/top` and `/plays`, which
 read the track statistics for up to 2 seconds, are answered before the
 command's transaction begins, so they do not hold the write lock and delay
 indexing.
-Startup recovery indexes every segment a previous run left unindexed;
-segments already finalized and unchanged are skipped.
+Startup recovery indexes every segment a previous run left unindexed, and the
+salvaged ends of runs that a database restored from a backup, or a new one,
+does not know (unless their files were deleted since); segments already
+finalized and unchanged are skipped.
 
 ### Recovering old FLAC segments
 

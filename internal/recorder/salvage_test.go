@@ -176,8 +176,12 @@ func TestSalvageRefusesUntrustedTiming(t *testing.T) {
 	if err := salvageRun(context.Background(), db, root, 1, dir, "ffmpeg", "ffprobe"); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(t, db, "SELECT count(*) FROM segments"); n != 0 {
-		t.Fatalf("untrusted segment indexed: %d", n)
+	// Only the second before the divergence is kept, in a copy; the file that
+	// goes on for 4 s with an unknown time is not indexed.
+	segments, err := archive.Segments(context.Background(), db, 1)
+	if err != nil || len(segments) != 1 || filepath.Base(segments[0].Path) != "salvaged-000000000.mp3" ||
+		!segments[0].Start.Equal(anchor) || segments[0].End.After(anchor.Add(1100*time.Millisecond)) {
+		t.Fatalf("untrusted audio indexed: %+v err=%v", segments, err)
 	}
 	marker, err := os.ReadFile(filepath.Join(dir, salvageMarker))
 	if err != nil || !strings.Contains(string(marker), "trusted media clock") {

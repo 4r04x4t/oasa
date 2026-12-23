@@ -1608,13 +1608,16 @@ A felvétel önálló szegmensfájlokból áll, ezért egy hiba legfeljebb az é
   szegmenst indexeli, a félkész szegmens olvasható részét pedig külön
   `salvaged-*.ext` fájlba másolja (az eredeti fájlt nem módosítja) és azt
   indexeli. Korábban minden leállás után az utolsó szegmens kimaradt az
-  idővonalból.
+  idővonalból. Ha a médiaóra a végén már nem volt megbízható (például egy HLS
+  forrás a tűréshatárnál hosszabb szünete után), az utolsó szegmenst ugyanígy,
+  az utolsó megbízható időpontig másolja át.
 
 A mentett szegmensek az idővonalon `salvaged` jelölést kapnak, lejátszhatók
 és kivághatók, de nem számítanak igazoltan lezártnak, ezért eredeti
 szegmensként nem tehetők közzé. Időzítésük legfeljebb 2 másodperccel
-nyúlhat túl az utolsó tartósan mentett médiaidőn; ha ennél tovább tartana,
-vagy nincs mentett időhorgony, a rögzítő nem indexeli találgatással.
+nyúlhat túl az utolsó tartósan mentett médiaidőn; az ennél tovább tartó
+szegmensből csak az eddig az időpontig tartó hangot indexeli, mentett
+időhorgony nélkül pedig a rögzítő semmit nem indexel találgatással.
 Régi `.m4a` (MP4) félkész szegmens nem menthető, ezért új AAC-felvétel
 ADTS `.aac` tárolót használ; a meglévő `.m4a` fájlok olvashatók maradnak.
 
@@ -1641,8 +1644,10 @@ parancsra, amelyek akár 2 másodpercig olvassák a műsorszám-statisztikát, a
 szerver még a parancs tranzakciójának megkezdése előtt válaszol, így ezek nem
 tartják az írási zárat, és nem késleltetik az indexelést.
 Induláskor a helyreállítás minden olyan szegmenst indexel, amelyet
-egy korábbi futás indexeletlenül hagyott; a már véglegesített, változatlan
-szegmenseket kihagyja.
+egy korábbi futás indexeletlenül hagyott, valamint a futások mentett végét, ha
+egy biztonsági mentésből visszaállított vagy új adatbázis nem ismeri (kivéve,
+ha a fájlját azóta törölték); a már véglegesített, változatlan szegmenseket
+kihagyja.
 
 ### Régi FLAC-szegmensek helyreállítása
 
