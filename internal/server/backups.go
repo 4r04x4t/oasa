@@ -196,6 +196,11 @@ func (s *Server) BackupNow(ctx context.Context, requestedBy string) (int64, erro
 	defer s.backupMem.run.Unlock()
 	now := s.clock()
 	stampText := now.UTC().Format(time.RFC3339Nano)
+	// backupMem.run is held: a backup still marked as running has ended without
+	// storing how.
+	if err := s.execRetry(ctx, `UPDATE go_backups SET status='failed',error='interrupted',updated_at=? WHERE status='running'`, stampText); err != nil {
+		return 0, err
+	}
 	key := backup.Key(now)
 	for i := 0; i < 5; i++ {
 		var used int
@@ -225,9 +230,8 @@ func (s *Server) BackupNow(ctx context.Context, requestedBy string) (int64, erro
 		return 0, err
 	}
 	finish := func(status, set string, args ...any) error {
-		_, err := s.DB.ExecContext(context.WithoutCancel(ctx), `UPDATE go_backups SET status=?,updated_at=?`+set+` WHERE id=?`,
+		return s.execFinal(ctx, `UPDATE go_backups SET status=?,updated_at=?`+set+` WHERE id=?`,
 			append(append([]any{status, s.clock().UTC().Format(time.RFC3339Nano)}, args...), id)...)
-		return err
 	}
 	runErr := s.backupOnce(ctx, id, key, finish)
 	if runErr != nil {
@@ -317,7 +321,7 @@ func (s *Server) backupOnce(ctx context.Context, id int64, key string, finish fu
 	}
 	deleted, pruneErr := backup.Prune(ctx, c.Store, c.Keep, protect)
 	for _, k := range deleted {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE go_backups SET status='pruned',updated_at=? WHERE object_key=? AND status='verified'`,
+		if err := s.execFinal(ctx, `UPDATE go_backups SET status='pruned',updated_at=? WHERE object_key=? AND status='verified'`,
 			s.clock().UTC().Format(time.RFC3339Nano), k); err != nil {
 			return err
 		}

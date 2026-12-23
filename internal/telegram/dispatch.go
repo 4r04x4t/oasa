@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/mattn/go-sqlite3"
+
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/limits"
 )
@@ -378,6 +380,34 @@ func (d *Dispatcher) store(ctx context.Context, tx *sql.Tx, update AcceptedUpdat
 	return nil
 }
 
+// finalWriteGrace is how long execFinal goes on after the dispatcher was
+// stopped, so that shutdown stays bounded.
+var finalWriteGrace = 10 * time.Second
+
+// execFinal stores what became of a message or file that was sent. While
+// another writer holds the database for longer than the busy timeout it is
+// repeated: an update left as 'sending' is never looked at again, and its files
+// would not be sent.
+func (d *Dispatcher) execFinal(ctx context.Context, query string, args ...any) error {
+	last, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	grace := finalWriteGrace
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(grace, cancel) })
+	defer stop()
+	for {
+		_, err := d.Inbox.DB.ExecContext(last, query, args...)
+		var sqliteErr sqlite3.Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code != sqlite3.ErrBusy && sqliteErr.Code != sqlite3.ErrLocked {
+			return err
+		}
+		select {
+		case <-last.Done():
+			return err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
 // sendNextReply sends the oldest ready reply text. It reports whether a
 // reply was found.
 func (d *Dispatcher) sendNextReply(ctx context.Context) (bool, error) {
@@ -430,21 +460,19 @@ func (d *Dispatcher) sendNextReply(ctx context.Context) (bool, error) {
 	}
 
 	if err != nil {
-		_, updateErr := d.Inbox.DB.ExecContext(context.Background(), `UPDATE go_telegram_inbox
+		updateErr := d.execFinal(ctx, `UPDATE go_telegram_inbox
 			SET status='delivery_uncertain',reply='',error='Delivery failed or is unknown' WHERE update_id=?`, update.ID)
-		failErr := d.failDocuments(context.Background(), update.ID, "Not sent: the reply before it was not confirmed")
+		failErr := d.failDocuments(ctx, update.ID, "Not sent: the reply before it was not confirmed")
 		return true, errors.Join(errors.New("Telegram reply delivery failed or is unknown"), updateErr, failErr)
 	}
-	_, err = d.Inbox.DB.ExecContext(context.Background(), `UPDATE go_telegram_inbox SET status=CASE WHEN EXISTS
+	return true, d.execFinal(ctx, `UPDATE go_telegram_inbox SET status=CASE WHEN EXISTS
 		(SELECT 1 FROM go_telegram_documents d WHERE d.update_id=go_telegram_inbox.update_id AND d.status='ready')
 		THEN 'attaching' ELSE 'completed' END,reply='',error='' WHERE update_id=?`, update.ID)
-	return true, err
 }
 
 func (d *Dispatcher) failDocuments(ctx context.Context, updateID int64, reason string) error {
-	_, err := d.Inbox.DB.ExecContext(ctx, `UPDATE go_telegram_documents SET status='failed',error=?,updated_at=?
+	return d.execFinal(ctx, `UPDATE go_telegram_documents SET status='failed',error=?,updated_at=?
 		WHERE update_id=? AND status='ready'`, reason, d.now().Format(time.RFC3339Nano), updateID)
-	return err
 }
 
 // sendNextDocument sends one waiting document of a reply whose text was
@@ -467,12 +495,11 @@ func (d *Dispatcher) sendNextDocument(ctx context.Context) error {
 		return err
 	}
 	setStatus := func(status, message string, uploaded bool) error {
-		_, err := d.Inbox.DB.ExecContext(context.Background(), `UPDATE go_telegram_documents SET status=?,error=?,uploaded=?,updated_at=?
+		return d.execFinal(ctx, `UPDATE go_telegram_documents SET status=?,error=?,uploaded=?,updated_at=?
 			WHERE update_id=? AND seq=?`, status, message, uploaded, d.now().Format(time.RFC3339Nano), update.ID, seq)
-		return err
 	}
 	finish := func(err error) error {
-		_, finishErr := d.Inbox.DB.ExecContext(context.Background(), `UPDATE go_telegram_inbox SET status='completed'
+		finishErr := d.execFinal(ctx, `UPDATE go_telegram_inbox SET status='completed'
 			WHERE update_id=? AND status='attaching' AND NOT EXISTS
 			(SELECT 1 FROM go_telegram_documents d WHERE d.update_id=? AND d.status IN ('ready','sending'))`, update.ID, update.ID)
 		return errors.Join(err, finishErr)

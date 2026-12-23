@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/mattn/go-sqlite3"
+
+	"onlineaudiostreamarchiver/internal/backup"
+	"onlineaudiostreamarchiver/internal/destination"
 )
 
 // refuseStatus makes every update of table to the given status fail, as a
@@ -282,5 +285,76 @@ func TestStationRenameThatMovedTheFolderKeepsTheMaintenance(t *testing.T) {
 	}
 	if status, _, message := opState(t, s, op); status != "completed" || !exists(path) || rec.state != "recording" || rec.broken {
 		t.Fatalf("retry: %s %q, recorder %s, recording at %s: %v", status, message, rec.state, path, exists(path))
+	}
+}
+
+// putHook runs after once an object was stored.
+type putHook struct {
+	destination.Store
+	after func(key string)
+}
+
+func (h putHook) Put(ctx context.Context, key, path string, want destination.Fingerprint, onPart func(destination.MultipartState) error) (destination.Receipt, error) {
+	receipt, err := h.Store.Put(ctx, key, path, want, onPart)
+	h.after(key)
+	return receipt, err
+}
+
+// Another writer holds the database longer than the busy timeout just when a
+// backup is complete. Its result is stored afterwards. A backup that could not
+// store it at all does not keep new ones from being made.
+func TestBackupStoresItsResultAfterALongLock(t *testing.T) {
+	ctx := context.Background()
+	f := backupServer(t, "s3")
+	open := func(timeout string) *sql.DB {
+		db, err := sql.Open("sqlite3", "file:"+filepath.Join(f.s.Storage, "data.db")+"?_foreign_keys=on&_txlock=immediate&_busy_timeout="+timeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	other := open("5000")
+	f.s.DB = open("100")
+	released := make(chan struct{})
+	f.s.Backups.Store = putHook{f.s.Backups.Store, func(key string) {
+		if backup.IsKey(key) {
+			return
+		}
+		tx, err := other.Begin()
+		if err != nil {
+			t.Error(err)
+			close(released)
+			return
+		}
+		go func() {
+			defer close(released)
+			time.Sleep(time.Second)
+			_ = tx.Rollback()
+		}()
+	}}
+	id, err := f.s.BackupNow(ctx, "schedule")
+	<-released
+	if status, _, message := backupStatus(t, f.s.DB, id); err != nil || status != "verified" {
+		t.Fatalf("the backup is %s %q: %v", status, message, err)
+	}
+	f.s.Backups.Store = f.s.Destinations["s3"]
+	if _, err := f.s.DB.Exec(`UPDATE go_backups SET status='running' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.DB.Exec(`UPDATE stations SET name='Changed'`); err != nil {
+		t.Fatal(err)
+	}
+	*f.now = f.now.Add(2 * time.Hour)
+	if next, err := f.s.BackupNow(ctx, "schedule"); err != nil {
+		t.Fatal(err)
+	} else if status, _, _ := backupStatus(t, f.s.DB, next); status != "verified" {
+		t.Errorf("the next backup is %s", status)
+	}
+	if status, _, message := backupStatus(t, f.s.DB, id); status != "failed" || message != "interrupted" {
+		t.Errorf("the backup that never ended is %s %q", status, message)
+	}
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/backups/run", `{}`); code != http.StatusAccepted {
+		t.Errorf("back up now: %d %v", code, out)
 	}
 }
