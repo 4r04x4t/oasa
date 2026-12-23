@@ -644,8 +644,11 @@ type transcriptLine struct {
 // dayTranscript merges the completed transcripts overlapping a day; where
 // jobs overlap, the latest one wins.
 func (s *Server) dayTranscript(ctx context.Context, station int64, start, end time.Time) ([]transcriptLine, error) {
+	// The text bounds are a superset, as in coveredByJobs.
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,start_time,end_time FROM go_transcript_jobs WHERE station_id=? AND status='completed'
-		ORDER BY created_at DESC,id DESC LIMIT 200`, station)
+		AND start_time<? AND end_time>?
+		ORDER BY created_at DESC,id DESC`, station, end.Add(time.Second).UTC().Truncate(time.Second).Format(time.RFC3339),
+		start.Add(-time.Second).UTC().Truncate(time.Second).Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}

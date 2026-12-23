@@ -1430,3 +1430,58 @@ func TestRenameAfterUploadingWasTurnedOffChangesOnlyTheDescription(t *testing.T)
 		t.Errorf("%d new files, %d uploads for a station that no longer uploads", n-files, fake.uploadCount()-uploads)
 	}
 }
+
+// The transcript added to a published day is built from that day's jobs, no
+// matter how many newer transcripts the station has. Automatic transcription
+// of everything makes about 144 jobs a day, and a day is rebuilt for 14 days.
+func TestPublishedDayTranscriptKeepsLinesBehindManyNewerJobs(t *testing.T) {
+	s, _, day := uploadingFixture(t, "late_transcripts=1")
+	ctx := context.Background()
+	add := func(id string, start, end time.Time, text string) {
+		t.Helper()
+		if _, err := s.DB.Exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_done,chunks_total,created_at,updated_at,origin)
+			VALUES(?,1,?,?,'en','local','completed',1,1,?,?,'auto')`, id, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano),
+			end.Add(time.Minute).Format(time.RFC3339Nano), end.Add(time.Minute).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`INSERT INTO go_transcript_lines(job_id,seq,start_epoch,end_epoch,text) VALUES(?,0,?,?,?)`,
+			id, epochSeconds(start.Add(time.Second)), epochSeconds(start.Add(2*time.Second)), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	published := func() (int, string) {
+		t.Helper()
+		var revision int
+		var path string
+		if err := s.DB.QueryRow(`SELECT revision,path FROM go_daily_archive_files WHERE kind='transcript' ORDER BY revision DESC LIMIT 1`).
+			Scan(&revision, &path); err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return revision, string(body)
+	}
+	add("tr-day-a", day, day.Add(5*time.Second), "first sentence")
+	add("tr-day-b", day.Add(10*time.Second), day.Add(20*time.Second), "second sentence")
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if revision, body := published(); revision != 1 || !strings.Contains(body, "first sentence") || !strings.Contains(body, "second sentence") {
+		t.Fatalf("revision %d: %s", revision, body)
+	}
+	uploadAll(t, s)
+	// The next days are transcribed too: 199 newer jobs, about 33 hours.
+	for i := 0; i < 199; i++ {
+		start := day.AddDate(0, 0, 1).Add(time.Duration(i) * 10 * time.Minute)
+		add(fmt.Sprintf("tr-next-%d", i), start, start.Add(10*time.Minute), "a later day")
+	}
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	revision, body := published()
+	if revision != 1 || !strings.Contains(body, "first sentence") || !strings.Contains(body, "second sentence") {
+		t.Fatalf("newer jobs of other days changed the published transcript: revision %d\n%s", revision, body)
+	}
+}
