@@ -840,7 +840,8 @@ bar but marked: the server refuses such clips.
 Times on the bar are shown in the same zone as the rest of the page: the
 station's time zone, or UTC when **Show and enter times in** is set to UTC.
 The day itself is always the UTC day. While the selected day is still
-running and the tab is visible, the bar reloads every 60 seconds. Each
+running and the tab is visible, the bar reloads every 60 seconds (after
+returning to a hidden tab, or after a failed reload, within a minute). Each
 reload reads the station's whole segment index (as **Load timeline** always
 has), so with very long retention it costs more.
 

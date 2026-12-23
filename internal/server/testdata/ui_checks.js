@@ -287,6 +287,32 @@ const checks = {
     await poll();
     check("the empty list is shown", await page.locator("#share-links").isVisible(), false);
   },
+
+  async liveReload({ page }) {
+    let loads = 0;
+    let broken = false;
+    await page.route("**/api/timeshift/timeline?*", (route) => { loads++; return broken ? route.abort() : route.continue(); });
+    const minutes = async (n) => {
+      loads = 0;
+      for (let i = 0; i < n; i++) { await page.clock.runFor(61000); await sleep(500); }
+      return loads;
+    };
+    const today = await page.evaluate(() => new Date().toISOString().slice(0, 10));
+    await loadDay(page, today);
+    await sleep(500);
+    check("the running day reloads", (await minutes(2)) >= 1, true);
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    check("reloads while the tab is hidden", await minutes(2), 0);
+    await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event("visibilitychange")); });
+    check("reloads within 2 minutes of the tab being visible again", (await minutes(2)) >= 1, true);
+    broken = true;
+    check("a failing reload was tried", (await minutes(1)) >= 1, true);
+    broken = false;
+    check("reloads within 2 minutes of a failed reload", (await minutes(2)) >= 1, true);
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

@@ -295,7 +295,7 @@ function scheduleLiveReload() {
     liveReloadTimer = 0;
     if (!authenticated || $("station-select").value !== station) return;
     if (document.visibilityState !== "visible") { scheduleLiveReload(); return; }
-    loadTimeline().catch((err) => notice(err.message));
+    loadTimeline().catch((err) => { notice(err.message); scheduleLiveReload(); });
   }, 60000);
 }
 

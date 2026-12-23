@@ -840,7 +840,7 @@
         render();
       },
       wantsLiveReload() {
-        return Boolean(data) && data.end > data.now && (typeof document === "undefined" || document.visibilityState !== "hidden");
+        return Boolean(data) && data.end > data.now;
       },
       destroy() {
         for (const remove of listeners.splice(0)) remove();

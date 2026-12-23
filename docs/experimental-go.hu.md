@@ -894,7 +894,8 @@ megengedett, de jelölve van: ilyen részletet a szerver elutasít.
 A sáv idői ugyanabban a zónában látszanak, mint az oldal többi része: az
 állomás időzónájában, vagy UTC-ben, ha **Az idők megjelenítése és megadása**
 UTC-re van állítva. Maga a nap mindig az UTC-nap. Amíg a kiválasztott nap
-még tart és a lap látható, a sáv 60 másodpercenként újratölt. Minden
+még tart és a lap látható, a sáv 60 másodpercenként újratölt (a háttérből
+visszatérve vagy sikertelen újratöltés után egy percen belül). Minden
 újratöltés az állomás teljes szegmensindexét olvassa (ahogy az **Idővonal
 betöltése** eddig is), így nagyon hosszú megőrzésnél többe kerül.
 

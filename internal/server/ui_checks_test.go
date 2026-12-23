@@ -279,3 +279,10 @@ func TestBrowserListsAndRevokesShareLinks(t *testing.T) {
 	}
 	runUICheck(t, app, "shareLinks")
 }
+
+// The timeline of the running day must go on reloading after the tab was in
+// the background and after a reload that failed.
+func TestBrowserLiveTimelineReloadsAgainAfterAHiddenTabAndAFailure(t *testing.T) {
+	app, _ := uiCheckServer(t)
+	runUICheck(t, app, "liveReload")
+}
