@@ -3,8 +3,10 @@ package server
 import (
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -12,6 +14,21 @@ import (
 // The disk is full while Retry writes the lost text files of a day again.
 // Nothing half-written keeps the next Retry from making them.
 func TestRetryRebuildsLostTextsAfterAFullDisk(t *testing.T) {
+	// The limit below holds for the whole process. In this one it could also hit
+	// the log that go test keeps of the files the tests open, which fails the
+	// package although every test has passed.
+	if os.Getenv("OASA_TEST_FULL_DISK") == "" {
+		child := exec.Command(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.count=1", "-test.v")
+		child.Env = append(os.Environ(), "OASA_TEST_FULL_DISK=1")
+		output, err := child.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, output)
+		}
+		if strings.Contains(string(output), "--- SKIP") {
+			t.Skip("skipped in the child process")
+		}
+		return
+	}
 	s, content := lostTextsDay(t)
 	// No file can grow beyond 16 bytes, so each write ends halfway.
 	var before syscall.Rlimit
