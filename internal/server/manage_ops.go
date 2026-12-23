@@ -453,7 +453,7 @@ func (s *Server) stationBusy(ctx context.Context, station int64) (bool, error) {
 // the audio of that time cannot be recorded again; no new work starts while
 // the station is in maintenance.
 func (s *Server) quiesceStation(ctx context.Context, op *manageOp, station int64) error {
-	if err := s.waitStationIdle(ctx, op, station); err != nil {
+	if err := s.waitStationIdle(ctx, station); err != nil {
 		return err
 	}
 	if s.Recorders != nil {
@@ -471,12 +471,13 @@ func (s *Server) quiesceStation(ctx context.Context, op *manageOp, station int64
 		}
 	}
 	// Work claimed at the moment maintenance began may show only now.
-	return s.waitStationIdle(ctx, op, station)
+	return s.waitStationIdle(ctx, station)
 }
 
 // waitStationIdle retries the job until nothing uses the station's files. It
-// fails after 6 hours of waiting.
-func (s *Server) waitStationIdle(ctx context.Context, op *manageOp, station int64) error {
+// fails after 6 hours of maintenance; a retried job enters maintenance again
+// and has the full time again.
+func (s *Server) waitStationIdle(ctx context.Context, station int64) error {
 	busy, err := s.stationBusy(ctx, station)
 	if err != nil {
 		return err
@@ -484,7 +485,11 @@ func (s *Server) waitStationIdle(ctx context.Context, op *manageOp, station int6
 	if !busy {
 		return nil
 	}
-	if created, ok := parseStamp(op.CreatedAt); ok && s.clock().Sub(created) > 6*time.Hour {
+	var since string
+	if err := s.DB.QueryRowContext(ctx, `SELECT since FROM go_station_maintenance WHERE station_id=?`, station).Scan(&since); err != nil {
+		return err
+	}
+	if start, ok := parseStamp(since); ok && s.clock().Sub(start) > 6*time.Hour {
 		if err := leaveMaintenance(ctx, s.DB, station); err != nil {
 			return err
 		}

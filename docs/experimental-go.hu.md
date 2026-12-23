@@ -3123,8 +3123,11 @@ módosítóknál Mégse gombbal. Minden feladat rögzíti a befejezett fázist;
 összeomlás vagy újraindítás után onnan folytatódik, és egy lépés
 megismétlése ártalmatlan. Az azonosító módosítása és az állomás törlése
 **karbantartásba** teszi az állomást: minden háttérfolyamat kihagyja, amíg a
-feladat be nem fejeződik (vagy még a módosítások előtt meg nem hiúsul). A
-rögzítés törléskor azonnal, átnevezéskor csak az utolsó lépés idejére áll le.
+feladat be nem fejeződik (vagy még a módosítások előtt meg nem hiúsul).
+Az állomás tovább rögzít, amíg a feladat a futó munkákra vár; csak átnevezéskor
+az utolsó lépés idejére, törléskor az első fájl törlése előtt áll le. Ha a
+feladatot ez előtt megszakítják vagy meghiúsul, az állomás tovább rögzít, az
+Újra pedig ismét megvárja a munkákat és leállítja a rögzítést.
 
 A műveleti napló (Archívumkezelés → Műveleti napló, `GET /api/audit`)
 rögzíti, ki kérte és ki erősítette meg az egyes műveleteket és hogyan

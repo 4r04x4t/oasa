@@ -256,6 +256,36 @@ func renameFolder(root, oldName, newName string) error {
 	return syncDirectory(root)
 }
 
+// restartUnprotected sends a rename or deletion that has changed nothing yet
+// back to its first phase when the station is not in this job's maintenance
+// any more. A failure lifts the maintenance and the station records again, so
+// a retried job has to wait and stop the recorder once more.
+func (s *Server) restartUnprotected(ctx context.Context, op *manageOp) error {
+	if op.Phase != "maintenance" && op.Phase != "wait" {
+		return nil
+	}
+	owner, _, err := underMaintenance(ctx, s.DB, op.StationID)
+	if err != nil || owner == op.ID {
+		return err
+	}
+	return s.setPhase(ctx, op, "")
+}
+
+// keepRecordingIntent makes a recorder that was started without an intent row
+// (autostart) start again after the maintenance.
+func (s *Server) keepRecordingIntent(ctx context.Context, station int64) error {
+	if s.Recorders == nil {
+		return nil
+	}
+	state, _, _ := s.Recorders.Snapshot(station)
+	if state == "stopped" || state == "failed" || state == "unavailable" || state == "" {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO go_station_intents(station_id,desired,last_attempt,error) VALUES(?,1,0,'')
+		ON CONFLICT(station_id) DO NOTHING`, station)
+	return err
+}
+
 // opStationRename changes a station's identifier and folders.
 func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 	var p stationRenameParams
@@ -263,19 +293,15 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 		return failOp("Invalid operation parameters")
 	}
 	station := op.StationID
+	if err := s.restartUnprotected(ctx, op); err != nil {
+		return err
+	}
 	if op.Phase == "" {
 		if err := s.enterMaintenance(ctx, station, op.ID); err != nil {
 			return err
 		}
-		// A recorder started without an intent row (autostart) is
-		// restarted after the rename too.
-		if s.Recorders != nil {
-			if state, _, _ := s.Recorders.Snapshot(station); state != "stopped" && state != "failed" && state != "unavailable" && state != "" {
-				if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_station_intents(station_id,desired,last_attempt,error) VALUES(?,1,0,'')
-					ON CONFLICT(station_id) DO NOTHING`, station); err != nil {
-					return err
-				}
-			}
+		if err := s.keepRecordingIntent(ctx, station); err != nil {
+			return err
 		}
 		if err := s.setPhase(ctx, op, "maintenance"); err != nil {
 			return err
@@ -587,11 +613,16 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 		return nil
 	}
 	next := func(phase string) error { return s.setPhase(ctx, op, phase) }
+	if err := s.restartUnprotected(ctx, op); err != nil {
+		return err
+	}
 	if op.Phase == "" {
 		if err := s.enterMaintenance(ctx, station, op.ID); err != nil {
 			return err
 		}
-		if err := recordIntent(ctx, s.DB, station, false); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// The station still wants to record: the job can be cancelled or fail
+		// until the first thing is deleted.
+		if err := s.keepRecordingIntent(ctx, station); err != nil {
 			return err
 		}
 		if err := next("maintenance"); err != nil {
@@ -627,6 +658,9 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 			default:
 				return retryIn(5 * time.Second)
 			}
+		}
+		if err := recordIntent(ctx, s.DB, station, false); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
 		if err := next("children"); err != nil {
 			return err

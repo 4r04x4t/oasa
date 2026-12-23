@@ -2951,8 +2951,10 @@ changing files. Each job records the phase it finished; after a crash or
 restart it continues from there, and repeating a step is harmless. Renaming
 an identifier and deleting a station put the station in **maintenance**:
 every background worker skips it until the job is done (or fails before
-changing anything). For a deletion its recording stops at once, for a rename
-only for the last step.
+changing anything). The station keeps recording while the job waits for
+running work; it stops only for the last step of a rename and before the
+first file of a deletion goes. A job that is cancelled or fails before that
+leaves the station recording, and Retry waits and stops it again.
 
 The audit log (Archive management → Audit log, `GET /api/audit`) records who
 asked for and confirmed each action and how it ended, plus automatic

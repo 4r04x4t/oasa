@@ -256,3 +256,110 @@ func TestStationRenameUnderANonASCIIDirectory(t *testing.T) {
 		t.Errorf("the recording is stored as %s, want %s", stored, want)
 	}
 }
+
+// folderRecorder notices when its station's folder disappears while it
+// records into it.
+type folderRecorder struct {
+	fakeRecorder
+	folder string
+	broken bool
+}
+
+func (r *folderRecorder) Snapshot(id int64) (string, string, string) {
+	if r.state == "recording" && !exists(r.folder) {
+		r.broken = true
+	}
+	return r.fakeRecorder.Snapshot(id)
+}
+
+func (r *folderRecorder) Stop(ctx context.Context, id int64) error {
+	_, _, _ = r.Snapshot(id)
+	return r.fakeRecorder.Stop(ctx, id)
+}
+
+// A failed identifier rename lifts the maintenance and the recorder starts
+// again. Its Retry must stop the recorder again before it renames the folder
+// the recorder writes to.
+func TestRetriedStationRenameStopsTheRecorderFirst(t *testing.T) {
+	s := manageServer(t)
+	ctx := context.Background()
+	addManagedSegment(t, s, 1, "radio", "run-1", "segment-a.mp3", manageNow.Add(-time.Hour))
+	rec := &folderRecorder{fakeRecorder: fakeRecorder{state: "recording"}, folder: filepath.Join(s.Recordings, "radio")}
+	s.Recorders = rec
+	if err := s.setRecordingIntent(ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"radio-one"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	op := out["op_id"].(string)
+	// The first run fails: a folder with the new name appeared meanwhile.
+	blocking := filepath.Join(s.Recordings, "radio-one")
+	if err := os.Mkdir(blocking, 0700); err != nil {
+		t.Fatal(err)
+	}
+	drainOps(t, s)
+	if status, phase, message := opState(t, s, op); status != "failed" || phase != "wait" {
+		t.Fatalf("first run: %s/%s %q", status, phase, message)
+	}
+	if err := s.managementPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reconcileRecorderIntents(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec.state != "recording" {
+		t.Fatalf("the recorder did not start again after the failure: %s", rec.state)
+	}
+	if err := os.Remove(blocking); err != nil {
+		t.Fatal(err)
+	}
+	stops := rec.stops
+	if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ops/"+op+"/retry", `{}`); code != http.StatusOK {
+		t.Fatalf("retry: %d %v", code, out)
+	}
+	drainOps(t, s)
+	if status, _, message := opState(t, s, op); status != "completed" || count(t, s, `SELECT count(*) FROM stations WHERE slug='radio-one'`) != 1 {
+		t.Fatalf("retry: %s %q", status, message)
+	}
+	if rec.broken || rec.stops != stops+1 {
+		t.Errorf("the folder was renamed under the running recorder (stopped %d times by the retry)", rec.stops-stops)
+	}
+}
+
+// A retried job waits its full time again instead of failing at once because
+// it was created more than 6 hours ago.
+func TestRetriedStationRenameWaitsAgain(t *testing.T) {
+	s := manageServer(t)
+	now := manageNow
+	s.Now = func() time.Time { return now }
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_total,created_at,updated_at)
+		VALUES('tr-1',1,'2026-12-10T06:00:00Z','2026-12-10T10:00:00Z','en','local','running',24,'x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"radio-one"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	op := out["op_id"].(string)
+	wait := func(d time.Duration, want string) {
+		t.Helper()
+		for _, step := range []time.Duration{0, d} {
+			now = now.Add(step)
+			if err := s.managementPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if status, _, message := opState(t, s, op); status != want {
+			t.Fatalf("job after %s: %s %q, want %s", d, status, message, want)
+		}
+	}
+	wait(7*time.Hour, "failed")
+	if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ops/"+op+"/retry", `{}`); code != http.StatusOK {
+		t.Fatalf("retry: %d %v", code, out)
+	}
+	wait(5*time.Hour, "pending")
+	wait(2*time.Hour, "failed")
+}
