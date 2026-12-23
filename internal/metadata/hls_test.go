@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -248,5 +249,142 @@ func TestHLSTrackerRefusesStreamsWithoutPlaylist(t *testing.T) {
 	db.QueryRow(`SELECT count(*) FROM go_metadata_coverage`).Scan(&rows)
 	if rows != 0 {
 		t.Fatal("coverage written for a non-playlist stream")
+	}
+}
+
+// An encoder restart numbers its segments from 0 again (the default of
+// FFmpeg's HLS muxer) while the playlist stays reachable: the titles of the
+// new numbering are read, not skipped until it passes the old one. An older
+// copy of the playlist from a slow edge server is not such a restart.
+func TestHLSTitlesContinueAfterMediaSequenceRestart(t *testing.T) {
+	db := dynamicsDB(t)
+	polls := 0
+	segments := map[string]int{}
+	fetch := func(_ context.Context, address string, _ int64) ([]byte, string, error) {
+		if !strings.HasSuffix(address, ".m3u8") {
+			segments[address]++
+			title := "Before restart"
+			if strings.Contains(address, "/old49") {
+				title = "Long before"
+			}
+			if strings.Contains(address, "/new") {
+				title = "After restart"
+			}
+			return id3Tag(map[string]string{"TPE1": "Artist", "TIT2": title}), address, nil
+		}
+		polls++
+		first, name := 5000+polls, "old"
+		switch {
+		case polls == 4:
+			first = 5002 // a stale copy: one segment behind
+		case polls == 6, polls == 7:
+			first = 4990 // an outdated copy, older than the whole playlist, twice
+		case polls == 9:
+			first = 4995 // another one, on its own
+		case polls > 10:
+			first, name = polls-11, "new"
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-TARGETDURATION:0.001\n#EXT-X-MEDIA-SEQUENCE:%d\n", first)
+		for i := range 3 {
+			fmt.Fprintf(&b, "#EXTINF:0.001,\n%s%d.aac\n", name, first+i)
+		}
+		if polls == 40 {
+			b.WriteString("#EXT-X-ENDLIST\n")
+		}
+		return []byte(b.String()), address, nil
+	}
+	tracker := &HLSTracker{DB: db, Station: 1, URL: "https://radio.example/live.m3u8", Fetch: fetch, StoreTracks: true,
+		Observer: &Observer{DB: db, Station: 1}, minGap: time.Millisecond}
+	err := tracker.readOnce(context.Background())
+	rows := storedRows(t, db)
+	if len(rows) != 2 || rows[1].raw != "Artist - After restart" {
+		t.Errorf("after %d playlists (%v) the stored titles are %+v", polls, err, rows)
+	}
+	// The first new segment is read although the restart is certain only one
+	// playlist later.
+	if segments["https://radio.example/new2.aac"] != 1 {
+		t.Errorf("the newest segment at the restart was read %d times", segments["https://radio.example/new2.aac"])
+	}
+	for address, n := range segments {
+		if n > 1 {
+			t.Errorf("%s was read %d times", address, n)
+		}
+	}
+}
+
+// sparseTagSegment is an MPEG-TS segment; its PMT declares a timed ID3
+// stream when declared is set, and it carries a tag when title is set.
+func sparseTagSegment(declared bool, title string) []byte {
+	streams := []byte{0xe1, 0x01, 0xf0, 0, 0x0f, 0xe1, 0x01, 0xf0, 0}
+	if declared {
+		streams = append(streams, 0x15, 0xe1, 0x02, 0xf0, 0)
+	}
+	ts := tsPacket(0, true, psi(0, []byte{0, 1, 0xe1, 0x00}))
+	ts = append(ts, tsPacket(0x100, true, psi(2, streams))...)
+	if title != "" {
+		tag := id3Tag(map[string]string{"TPE1": "Artist", "TIT2": title})
+		pes := append([]byte{0, 0, 1, 0xbd, byte((len(tag) + 3) >> 8), byte(len(tag) + 3), 0x84, 0x80, 0}, tag...)
+		ts = append(ts, tsPacket(0x102, true, pes)...)
+	}
+	return append(ts, tsPacket(0x101, true, bytes.Repeat([]byte{0xaa}, 184))...)
+}
+
+// readSparseTagStation reads a station with one segment per playlist and a
+// tag only in the segments where a song of 18 segments starts. The first
+// segment read is number first; the station ends after segment 60.
+func readSparseTagStation(t *testing.T, first int, declared, tagged bool, giveUp time.Duration) ([]storedRow, error) {
+	t.Helper()
+	db := dynamicsDB(t)
+	next := first
+	fetch := func(_ context.Context, address string, _ int64) ([]byte, string, error) {
+		if strings.HasSuffix(address, ".m3u8") {
+			list := fmt.Sprintf("#EXTM3U\n#EXT-X-TARGETDURATION:0.001\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXTINF:10,\nseg%d.ts\n", next, next)
+			if next == 60 {
+				list += "#EXT-X-ENDLIST\n"
+			}
+			next++
+			return []byte(list), address, nil
+		}
+		var n int
+		if _, err := fmt.Sscanf(address[strings.LastIndex(address, "/")+1:], "seg%d.ts", &n); err != nil {
+			return nil, "", err
+		}
+		title := ""
+		if tagged && n%18 == 1 {
+			title = fmt.Sprintf("Song %d", n/18+1)
+		}
+		return sparseTagSegment(declared, title), address, nil
+	}
+	tracker := &HLSTracker{DB: db, Station: 1, URL: "https://radio.example/live.m3u8", Fetch: fetch, StoreTracks: true,
+		Observer: &Observer{DB: db, Station: 1}, GiveUp: giveUp, minGap: time.Microsecond}
+	err := tracker.readOnce(context.Background())
+	return storedRows(t, db), err
+}
+
+// A station that sends its timed ID3 tag only when the title changes keeps
+// its connection between two changes; only a stream that never showed a tag
+// (nor declares a timed ID3 stream) is given up.
+func TestHLSReaderKeepsStreamsThatTagOnlyTitleChanges(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		first int
+		want  int
+	}{{"connected at a title change", 1, 4}, {"connected in the middle of a song", 5, 3}} {
+		rows, err := readSparseTagStation(t, test.first, true, true, 0)
+		if errors.Is(err, ErrNoTimedID3) || len(rows) != test.want {
+			t.Errorf("%s: %d of %d titles stored, connection ended with %q", test.name, len(rows), test.want, err)
+		}
+	}
+	if _, err := readSparseTagStation(t, 1, false, false, 0); !errors.Is(err, ErrNoTimedID3) {
+		t.Errorf("a stream without timed ID3 is not given up: %v", err)
+	}
+	// A recording station does not read a stream twice for a declared tag
+	// that never comes; one tag is enough to keep the connection.
+	if _, err := readSparseTagStation(t, 1, true, false, time.Nanosecond); !errors.Is(err, ErrNoInStreamTags) {
+		t.Errorf("a stream that declares timed ID3 but never sends it is not given up: %v", err)
+	}
+	if rows, err := readSparseTagStation(t, 1, true, true, time.Nanosecond); errors.Is(err, ErrNoInStreamTags) || len(rows) != 4 {
+		t.Errorf("given up after a tag: %d titles, %v", len(rows), err)
 	}
 }

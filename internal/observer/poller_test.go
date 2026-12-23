@@ -612,3 +612,73 @@ func TestFetchDetectsEachFormat(t *testing.T) {
 		t.Fatalf("audio read as status: %v", err)
 	}
 }
+
+// TestShoutcast2StreamWithoutSourceIsOffline: a SHOUTcast v2 stream with
+// "streamstatus": 0 has no source connected. It is not an online mount, and a
+// mount whose source disconnects becomes offline, so a title-only station
+// linked to it falls back. An entry without the field counts as online.
+func TestShoutcast2StreamWithoutSourceIsOffline(t *testing.T) {
+	base := mustURL(t, "http://radio.example:8000/")
+	statistics := func(second string) []byte {
+		return []byte(`{"totalstreams":3,"activestreams":2,"streams":[
+{"id":1,"currentlisteners":5,"servertitle":"One","songtitle":"A - B","streampath":"/one","streamstatus":1,"bitrate":"128","content":"audio/mpeg"},
+{"id":2,"currentlisteners":0,"servertitle":"Two","songtitle":"Old - Song","streampath":"/two","streamstatus":` + second + `,"bitrate":"0","content":""},
+{"id":3,"currentlisteners":1,"servertitle":"Three","songtitle":"C - D","streampath":"/three","bitrate":"64","content":"audio/mpeg"}]}`)
+	}
+	ctx := context.Background()
+	db := testDB(t)
+	id := addServer(t, db, "http://radio.example:8000/")
+	poll := func(body []byte) []TitleEvent {
+		t.Helper()
+		mounts, err := Parse(KindShoutcast2, base, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := RecordResult(ctx, db, id, Result{Kind: KindShoutcast2, Mounts: mounts}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events
+	}
+	poll(statistics("1"))
+	var mount int64
+	if err := db.QueryRow(`SELECT id FROM go_observed_mounts WHERE mount='/two'`).Scan(&mount); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO stations(id,name) VALUES(7,'T')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetLink(ctx, db, 7, mount, "status", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, off := range []string{"0", `"0"`} {
+		missing := false
+		for _, e := range poll(statistics(off)) {
+			missing = missing || e.StationID == 7 && e.Missing
+		}
+		server, err := GetServer(ctx, db, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if server.Mounts != 3 || server.Online != 2 {
+			t.Errorf("streamstatus %s: %d of %d mounts online, want 2 of 3", off, server.Online, server.Mounts)
+		}
+		if !missing {
+			t.Errorf("streamstatus %s: the linked title-only station keeps the title of a stream without a source", off)
+		}
+	}
+	// A connected backup source is on the air, an unknown state is not a
+	// missing source, and the streams after a skipped one keep their number.
+	mounts, err := Parse(KindShoutcast2, base, []byte(`{"streams":[
+{"id":0,"streampath":"","streamstatus":0},
+{"id":0,"streampath":"","streamstatus":0,"backupstatus":1},
+{"id":0,"streampath":"","streamstatus":null}]}`))
+	if err != nil || len(mounts) != 2 || mounts[0].Mount != "/stream/2/" || mounts[1].Mount != "/stream/3/" {
+		t.Errorf("backup source and unknown state: %v %+v", err, mounts)
+	}
+	single := `{"currentlisteners":0,"peaklisteners":0,"servertitle":"","songtitle":"","streampath":"/stream/1/","streamstatus":0,"bitrate":"0","content":""}`
+	mounts, err = Parse(KindShoutcast2SID, mustURL(t, "http://radio.example:8000/stats?sid=1"), []byte(single))
+	if err != nil || len(mounts) != 0 {
+		t.Errorf("/stats without a source: %v %+v", err, mounts)
+	}
+}

@@ -198,15 +198,36 @@ func splitTerminated(encoding byte, data []byte) ([]byte, []byte, bool) {
 	return data, nil, false
 }
 
+// decodeDeclaredUTF8 decodes the text of a frame that declares UTF-8. Text
+// with a multi-byte character is UTF-8 and loses only its broken bytes. Any
+// other text follows the rule of the other title sources (Latin-1 under the
+// wrong label), unless all that is wrong is a character cut at its end.
+func decodeDeclaredUTF8(data []byte) string {
+	if text := strings.ToValidUTF8(string(data), ""); utf8.RuneCountInString(text) < len(text) {
+		return text
+	}
+	head := bytes.IndexFunc(data, func(r rune) bool { return r >= utf8.RuneSelf })
+	if head < 0 {
+		return string(data)
+	}
+	// A single byte left of a character counts as cut when it starts an
+	// accented Latin letter (C2 to C5) or typographic punctuation (E2); the
+	// others are far more likely Latin-1 letters ("Beyoncé").
+	cut := bytes.TrimRight(data[head:], " ")
+	if !utf8.FullRune(cut) && (len(cut) > 1 || bytes.IndexByte([]byte("\xc2\xc3\xc4\xc5\xe2"), cut[0]) >= 0) {
+		return string(data[:head])
+	}
+	return DecodeBytes(data)
+}
+
 func decodeID3(encoding byte, data []byte) (string, bool) {
 	var text string
 	switch encoding {
 	case 0:
-		runes := make([]rune, len(data))
-		for i, c := range data {
-			runes[i] = rune(c)
-		}
-		text = string(runes)
+		// Tags often call UTF-8 or Windows-1252 text Latin-1.
+		text = DecodeBytes(data)
+	case 3:
+		text = decodeDeclaredUTF8(data)
 	case 1, 2:
 		bigEndian := encoding == 2
 		if encoding == 1 {
@@ -232,8 +253,6 @@ func decodeID3(encoding byte, data []byte) (string, bool) {
 			}
 		}
 		text = string(utf16.Decode(units))
-	case 3:
-		text = strings.ToValidUTF8(string(data), "")
 	default:
 		return "", false
 	}
@@ -297,6 +316,13 @@ func id3UserText(data []byte) (string, string, bool) {
 // 188-byte packets, reads the PAT and PMT, and reassembles the PES packets
 // of streams with stream_type 0x15 (metadata). At most 8 tags are returned.
 func TSID3(ts []byte) [][]byte {
+	tags, _ := tsID3(ts)
+	return tags
+}
+
+// tsID3 is TSID3 that also reports whether the PMT declares such a stream,
+// with or without a tag in this segment.
+func tsID3(ts []byte) ([][]byte, bool) {
 	start := -1
 	for i := 0; i+188 < len(ts) && i < 188; i++ {
 		if ts[i] == 0x47 && ts[i+188] == 0x47 {
@@ -308,7 +334,7 @@ func TSID3(ts []byte) [][]byte {
 		if len(ts) >= 188 && ts[0] == 0x47 {
 			start = 0
 		} else {
-			return nil
+			return nil, false
 		}
 	}
 	pmtPIDs := map[int]bool{}
@@ -374,7 +400,7 @@ func TSID3(ts []byte) [][]byte {
 	for pid := range pes {
 		finish(pid)
 	}
-	return tags
+	return tags, len(metaPIDs) > 0
 }
 
 // psiSection returns a PSI section with the given table_id from a payload

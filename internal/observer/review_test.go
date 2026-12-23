@@ -358,3 +358,60 @@ func TestKindIsDetectedAgain(t *testing.T) {
 		t.Fatalf("centova: %+v %v", result, err)
 	}
 }
+
+// TestStatusTitlesInWindows1252KeepTheirAccents: a status page that is not
+// valid UTF-8 (SHOUTcast v1 repeats the title bytes as the source sent them)
+// is read as Windows-1252, like the titles of an audio connection; valid
+// UTF-8 is unchanged.
+func TestStatusTitlesInWindows1252KeepTheirAccents(t *testing.T) {
+	page := ""
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/7.html" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer ts.Close()
+	for _, c := range []struct{ title, want string }{
+		{"Bj\xf6rk - J\xf3ga", "Björk - Jóga"},
+		{"Artist \x96 \x93Quoted\x94 &amp; \xe9t\xe9", "Artist – “Quoted” & été"},
+		{"Björk - Jóga", "Björk - Jóga"},
+	} {
+		page = "<html><body>3,1,9,100,3,128," + c.title + "</body></html>"
+		result, err := Fetch(context.Background(), streamfind.NewFetcher(true), ts.URL+"/", KindAuto, DefaultUserAgent, "", "")
+		if err != nil || len(result.Mounts) != 1 {
+			t.Fatalf("%q: %+v %v", c.title, result, err)
+		}
+		if got := result.Mounts[0].Title; got != c.want {
+			t.Errorf("7.html title %q: got %q, want %q", c.title, got, c.want)
+		}
+	}
+	mounts, err := Parse(KindIcecastHTML, mustURL(t, "http://radio.example/"), []byte(
+		"<html><head><title>Icecast Status</title></head><body><h3>Mount Point /live</h3><table><tr><td>Current Song:</td><td>Bj\xf6rk - J\xf3ga</td></tr></table></body></html>"))
+	if err != nil || len(mounts) != 1 {
+		t.Fatalf("%+v %v", mounts, err)
+	}
+	if mounts[0].Title != "Björk - Jóga" {
+		t.Errorf("status.xsl title: got %q", mounts[0].Title)
+	}
+}
+
+// TestOneWindows1252TitleLeavesOtherMountsAlone: a status page may list
+// mounts of several sources; only the title that is not UTF-8 is read as
+// Windows-1252, and undefined bytes leave no control characters behind.
+func TestOneWindows1252TitleLeavesOtherMountsAlone(t *testing.T) {
+	mounts, err := Parse(KindIcecastJSON, mustURL(t, "http://radio.example:8000/"), []byte(`{"icestats":{"source":[
+{"listenurl":"http://radio.example:8000/a","title":"Bj`+"\xf6"+`rk - "J`+"\xf3"+`ga"","listeners":1},
+{"listenurl":"http://radio.example:8000/b","title":"K`+"\xe1rp\xe1"+`tia -`+"\x81"+` Dal","listeners":2},
+{"listenurl":"http://radio.example:8000/c","title":"Omega - Gyöngyhajú lány","listeners":3}]}}`))
+	if err != nil || len(mounts) != 3 {
+		t.Fatalf("%+v %v", mounts, err)
+	}
+	for i, want := range []string{`Björk - "Jóga"`, "Kárpátia - Dal", "Omega - Gyöngyhajú lány"} {
+		if mounts[i].Title != want {
+			t.Errorf("title %d: %q, want %q", i, mounts[i].Title, want)
+		}
+	}
+}

@@ -453,6 +453,39 @@ func (s *Server) timelineCoverage(ctx context.Context, stationID int64, start, e
 	return result, truncated, rows.Err()
 }
 
+// resolveWindow is how much of the segment index resolve reads at a time.
+const resolveWindow = 24 * time.Hour
+
+// continuousSince returns since when the audio was recorded without a gap (by
+// the timeline's rules) up to at: a title seen before a gap is not known to be
+// the current one after it. It looks no further back than the newest title of
+// the connection that covers at; going further would not change what
+// metadata.AtCovered returns. segments are those that start in the
+// resolveWindow before at.
+func (s *Server) continuousSince(ctx context.Context, station int64, segments []archive.Segment, at time.Time) (time.Time, error) {
+	var title sql.NullFloat64
+	if err := s.DB.QueryRowContext(ctx, `SELECT max(timestamp_epoch) FROM metadata_logs WHERE station_id=? AND timestamp_epoch<=?
+		AND timestamp_epoch>=(SELECT start_epoch FROM go_metadata_coverage WHERE station_id=? AND start_epoch<=? ORDER BY start_epoch DESC,id DESC LIMIT 1)`,
+		station, epochSeconds(at), station, epochSeconds(at)).Scan(&title); err != nil {
+		return at, err
+	}
+	since := at
+	for title.Valid && epochSeconds(since) > title.Float64 {
+		if !since.Equal(at) {
+			var err error
+			if segments, err = archive.SegmentsBetween(ctx, s.DB, station, since.Add(-resolveWindow), since); err != nil {
+				return at, err
+			}
+		}
+		bands, _ := archive.Coverage(segments, nil, since.Add(-resolveWindow), since.Add(time.Nanosecond))
+		if len(bands) == 0 || !bands[len(bands)-1].Start.Before(since) {
+			break
+		}
+		since = bands[len(bands)-1].Start
+	}
+	return since, nil
+}
+
 func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 	id, err := stationID(r)
 	if err != nil {
@@ -464,7 +497,9 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid time")
 		return
 	}
-	segments, err := archive.Segments(r.Context(), s.DB, id)
+	// The page asks this for every second it plays, so only the segments
+	// around the target are read; a recorded one is at most an hour long.
+	segments, err := archive.SegmentsBetween(r.Context(), s.DB, id, target.Add(-resolveWindow), target.Add(time.Minute))
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The archive index cannot be read")
 		return
@@ -475,20 +510,10 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	segment := spans[0].Segment
-	predecessors := make(map[string]time.Time, len(segments))
-	for _, candidate := range segments {
-		key := candidate.End.UTC().Format(time.RFC3339Nano)
-		if previous, ok := predecessors[key]; !ok || candidate.Start.Before(previous) {
-			predecessors[key] = candidate.Start
-		}
-	}
-	continuityStart := segment.Start
-	for {
-		previous, ok := predecessors[continuityStart.UTC().Format(time.RFC3339Nano)]
-		if !ok || !previous.Before(continuityStart) {
-			break
-		}
-		continuityStart = previous
+	continuityStart, err := s.continuousSince(r.Context(), id, segments, target)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The archive index cannot be read")
+		return
 	}
 	track, trackErr := metadata.AtCovered(r.Context(), s.DB, id, target, continuityStart)
 	if trackErr != nil && !errors.Is(trackErr, sql.ErrNoRows) {

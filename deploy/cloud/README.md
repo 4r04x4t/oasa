@@ -98,6 +98,13 @@ private. Details:
 - **Settings saved in the web interface** are stored in the database and are
   lost with it unless database backups are on; use environment attributes for
   anything that must survive.
+- **Per-IP limits count the platform's proxy** unless
+  `OASA_FRONTEND_TRUSTED_PROXIES` names the addresses it connects from. Without
+  it a stranger's failed logins can keep everyone from logging in for a minute
+  at a time, and `OASA_SHARE_RATE` applies to all visitors together. The right
+  ranges for Cloud Run and App Platform have not been checked, so none are
+  preset; see
+  [Hybrid frontend](../../docs/experimental-go.md#hybrid-frontend-and-telegram).
 - Telegram webhooks through the frontend work when `OASA_TELEGRAM_SECRET` is
   set and the mode is `webhook`; register them in Settings → Telegram.
 - Not tested on the real platforms during development: the image was built

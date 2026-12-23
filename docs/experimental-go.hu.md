@@ -1169,7 +1169,10 @@ adásba ágyazott címeket olvassa:
 - Láncolt Ogg Vorbis, Opus és FLAC adások Vorbis-megjegyzései (`TITLE`,
   `ARTIST`); minden új lánc új cím.
 - HLS szegmensek időzített ID3 címkéi (minden szegmensnek csak az eleje
-  töltődik le) és az `X-TITLE`/`X-ARTIST` mezős `EXT-X-DATERANGE` sorok.
+  töltődik le) és az `X-TITLE`/`X-ARTIST` mezős `EXT-X-DATERANGE` sorok. Az
+  állomás küldheti a címkét csak címváltáskor is: a kapcsolat megmarad, ha
+  már érkezett címke, vagy ha az MPEG-TS szegmensek időzített ID3-adatfolyamot
+  jeleznek; egyébként öt címke nélküli szegmens után véget ér.
 
 A címkapcsolat a stream-kereső címszabályait követi: a stream címének, minden
 átirányításnak és minden HLS-változat- vagy szegmenscímnek nyilvános címre
@@ -1191,7 +1194,8 @@ Az egymás után ismétlődő cím
 nem tárolódik újra, újrakapcsolódás vagy újraindítás után sem, amíg még
 szól; az új kapcsolat ilyenkor átviszi, így a mostani cím ismert marad. Az
 A→B→A váltás 3 másodpercen belül tárolódik, de villogásként jelölve, és a
-listák összevonják. Az üres vagy csak írásjelekből álló cím (reklám,
+listák összevonják; ha B ezután visszatér és megmarad, bekerül a listába. Az
+üres vagy csak írásjelekből álló cím (reklám,
 állomásazonosító) kifejezett „nincs cím” bejegyzés, amely lezárja az előző
 számot; exportban sosem üres sor. Ugyanaz a dal 5 másodpercen belül más
 kis- és nagybetűkkel vagy fordított sorrendben egyszer marad meg, a rendes
@@ -1203,7 +1207,11 @@ beállásáig várnak, majd a hangbeli pozíciójuk idejét kapják. Ha a kapcso
 előbb megszakad, a becslés `late` jelölésű; bitráta nélkül a kezdeti címek
 érkezési ideje marad meg `late` jelöléssel. A szöveg UTF-8 marad, ha
 érvényes, egyébként Windows-1252, majd Latin-1 szerint olvasódik, így az
-ékezetek sosem válnak „�”-vé; a NUL-kitöltés és a vezérlőkarakterek
+ékezetek sosem válnak „�”-vé. Az egybájtos ID3-szöveg is e szabály szerint
+olvasódik, bármilyen kódolást jelez a címke. A szerver által az utolsó
+karakter közepén levágott UTF-8 cím csak azt az egy karaktert veszíti el, ha
+egy másik ékezetes betű vagy az ID3-címke megadott kódolása mutatja, hogy
+UTF-8. A NUL-kitöltés és a vezérlőkarakterek
 eltűnnek, a sortörések szóközzé válnak, és egy cím legfeljebb 1000 bájt. A
 nyers szöveg tárolódik, az előadó és a cím pedig a „ - ” mentén válik szét,
 ha ez egyértelmű. Az ICY `StreamUrl` és az ID3 `WXXX` érték tárolódik, de
@@ -1253,8 +1261,9 @@ sosem küldött címet). A szöveg a tárolt előadóból és címből képzett
 `Előadó - Cím`, ha a cím szétválasztható volt, így a sorrend-beállítás
 érvényesül; egyébként a nyers szöveg. A letöltések ugyanígy készülnek. Az a
 sor, amelyet ugyanannak a dalnak egy másik változata még lecserélhet
-(nagybetűs változat, vagy `auto` esetén bármely cím), kb. 6 másodperccel
-később íródik ki, így a fájl mindig megegyezik az adatbázisból készített
+(nagybetűs változat, vagy `auto` esetén bármely cím), valamint a műsorlista
+minden sora kb. 6 másodperccel később íródik ki, így a fájl mindig megegyezik
+az adatbázisból készített
 letöltéssel. A műsorlista formátum
 soronként egy `Előadó - Cím` sort ír, üres bejegyzés, villogás és egymás
 utáni ismétlés nélkül (a 3 másodpercnél rövidebb szünet után visszatérő cím
@@ -1339,7 +1348,10 @@ oldalú előtt):
   hibás JSON-t (és a címekben escape nélküli idézőjeleket) kijavítja, és egy
   forrást és forráslistát is olvas;
 - SHOUTcast v2 `/statistics?json=1`, majd `/stats?sid=1&json=1`; egy
-  `…/stats?sid=N` cím közvetlenül az N. streamet figyeli;
+  `…/stats?sid=N` cím közvetlenül az N. streamet figyeli. Az a beállított
+  stream, amelyhez nem csatlakozik forrás (`streamstatus` 0, és tartalék forrás
+  sincs), nincs adásban: nem kerül a listára, a korábban látott csatolási pont
+  pedig nem elérhető lesz;
 - régebbi Icecast `status.xsl` (a HTML-táblázat, csak a „Mount Point”
   fejlécek és a „Címke:” cellák alapján);
 - SHOUTcast v1 `/7.html`;
@@ -1355,7 +1367,9 @@ Csatolási pontonként megőrzi a hallgatási címet, a nevet, a leírást, a
 műfajt, a kodeket és a tartalomtípust, a bitrátát, a mintavételi
 frekvenciát, a csatornák számát, a hallgatókat, a csúcsot, az aktuális címet,
 a stream indulását és az állomás webcímét, valamint az első és utolsó
-észlelés idejét. A lekérdezés feltételes kéréseket használ (ETag,
+észlelés idejét. A nem érvényes UTF-8 cím (a SHOUTcast v1 a forrás által
+küldött bájtokat ismétli) a streamek címeihez hasonlóan Windows-1252, majd
+Latin-1 szerint olvasódik. A lekérdezés feltételes kéréseket használ (ETag,
 Last-Modified), ha a szerver támogatja; hiba után minden alkalommal
 megduplázza a várakozást, legfeljebb 30 percig (de sosem vár kevesebbet
 magánál az időköznél); az állapotoldalt 2 MiB-ban
@@ -3195,6 +3209,24 @@ HTTP handlerként is használható. Konkrét felhőszolgáltatói adapter vagy
 telepítés nincs mellékelve. A munkamenetek a worker memóriájában vannak;
 újraindításkor új bejelentkezés szükséges.
 
+Az `oasa-frontend` sima HTTP-t beszél, ezért rendszerint áll előtte egy
+HTTPS-proxy, és további beállítás nélkül minden IP-címenkénti korlátban ez a
+proxy számít az egyetlen látogatónak: egy idegen percenként öt sikertelen
+belépéssel mindenkit kizárhat a belépésből. Az előtér környezetében az
+`OASA_FRONTEND_TRUSTED_PROXIES` változóban adja meg azokat a címeket,
+amelyekről ez a proxy csatlakozik (vesszővel elválasztott IP-címek vagy
+CIDR-tartományok): ugyanazon a gépen futó Caddynél `127.0.0.1`, vagy ha az
+előtér olyan konténerben fut, amelynek portja a gép loopback címén van
+közzétéve, a Docker-híd átjárója, rendszerint `172.17.0.1`. A felhős és az
+Alpine-kép továbbadja a változót az előtérnek. A látogató címe ekkor az
+`X-Forwarded-For` fejlécből származik: jobbról az első olyan cím, amely nem
+megbízható proxyé. Csak olyan proxyt adjon meg, amely az általa látott címet
+hozzáfűzi ehhez a fejléchez, és soha ne olyan tartományt, ahonnan látogatók is
+csatlakozhatnak, mert ők így megválaszthatnák, melyik cím számítson. Más féltől
+érkező kérésnél a fejléc figyelmen kívül marad. Érvénytelen értékkel az előtér
+nem indul el. A változót csak a környezetből olvassa; a beállítások oldalán nem
+szerepel.
+
 A Telegram BotFatherrel létrehozott tokenjét csak a workeren állítsa be
 `OASA_TELEGRAM_TOKEN` néven. Szükséges még az
 `OASA_TELEGRAM_SECRET` (16–256 betű/szám/kötőjel/aláhúzás),
@@ -3344,14 +3376,16 @@ Az API- és a letöltési korlát korábban nem létezett; munkamenetenként
 számítanak, és bőkezűek, így a szokásos használat (a felület 10
 másodpercenként frissít) nem éri el őket. `0` értékkel visszaáll a korábbi
 korlátlan működés. A bot-parancs- és a megosztási korlát alapértelmezés
-szerint ki van kapcsolva, ahogy létezésük előtt. A hibrid frontend
-(`oasa-frontend`) mögött a worker minden látogatót a saját címe szerint
-számol: a frontend fejlécben adja át a címet, amelyet a worker csak a
-háttérkiszolgáló titkával együtt fogad el. Bármely más reverse proxy mögött
-minden kérés a proxy címéről érkezik, így az IP-címenkénti korlátok
+szerint ki van kapcsolva, ahogy létezésük előtt. Reverse proxy mögött minden
+kérés a proxy címéről érkezik, így az IP-címenkénti korlátok
 (`OASA_SHARE_RATE`, megosztott linkeknél az `OASA_DOWNLOAD_PARALLEL`, az
-`OASA_LOGIN_RATE` IP-címes része) az összes látogatóra együtt érvényesek;
-ott hagyja az `OASA_SHARE_RATE` értékét `0`-n.
+`OASA_LOGIN_RATE` IP-címes része) az összes látogatóra együtt érvényesek; ott
+hagyja az `OASA_SHARE_RATE` értékét `0`-n. A hibrid előtér (`oasa-frontend`) a
+hozzá csatlakozó fél címét adja át a workernek, egy fejlécben, amelyet a worker
+csak a háttérkiszolgáló titkával együtt fogad el. Ez az előtte álló
+HTTPS-proxy címe, hacsak az `OASA_FRONTEND_TRUSTED_PROXIES` meg nem nevezi ezt
+a proxyt; akkor minden látogató a saját címe szerint számít (lásd
+[Hibrid előtér és Telegram](#hibrid-előtér-és-telegram)).
 
 Hálózat (kimenő korlátok):
 

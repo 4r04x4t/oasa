@@ -1102,7 +1102,10 @@ titles carried inside the stream:
 - Vorbis comments (`TITLE`, `ARTIST`) of chained Ogg Vorbis, Opus and FLAC
   streams; every new chain is a new title.
 - Timed ID3 tags of HLS segments (only the start of each segment is read) and
-  `EXT-X-DATERANGE` entries with `X-TITLE`/`X-ARTIST`.
+  `EXT-X-DATERANGE` entries with `X-TITLE`/`X-ARTIST`. A station may send its
+  tag only when the title changes: the connection is kept once a tag was read
+  or while the MPEG-TS segments declare a timed ID3 stream, and otherwise ends
+  after five segments without a tag.
 
 The title connection follows the stream finder's address rules: the stream
 address, every redirect and every HLS variant or segment address must resolve
@@ -1123,7 +1126,8 @@ when available; otherwise it uses the observation time. An identical consecutive
 is not stored again, also not after a reconnect or restart while it is still
 playing; the new connection then carries it, so the current title stays
 known. A→B→A within 3 seconds is stored but marked as flapping, and lists
-collapse it. An empty or punctuation-only title (ads, station IDs) is stored
+collapse it; when B then returns and stays, it is listed. An empty or
+punctuation-only title (ads, station IDs) is stored
 as an explicit "no title" entry that ends the previous track; it is never a
 blank line in an export. The same song again within 5 seconds in another case
 or order is kept once, preferring the proper-case version; case, punctuation
@@ -1134,7 +1138,11 @@ in the connect burst describe audio that was already played: with an
 placed at their audio offsets. If the connection ends before it settles, the
 estimates are marked `late`; without a bitrate, burst titles are marked
 `late` at their observation time. Text is kept as UTF-8 when it is valid and read as
-Windows-1252, then Latin-1, otherwise, so accents are never replaced by "�";
+Windows-1252, then Latin-1, otherwise, so accents are never replaced by "�". The
+same rule reads single-byte ID3 text whatever encoding the tag claims. A UTF-8
+title that the server cut inside its last character loses only that one, when
+another accented letter or the declared encoding of its ID3 tag shows that it is
+UTF-8.
 NUL padding and control characters are removed, line breaks become spaces,
 and a title is at most 1,000 bytes. The raw text is stored, with artist and
 title split on " - " when that is unambiguous. ICY `StreamUrl` and ID3 `WXXX`
@@ -1183,8 +1191,9 @@ station that has never sent one). The text is `Artist - Title` from the
 stored artist and title when the title could be split, so the order setting
 applies, otherwise the raw text; downloads are rendered the same way. A line
 that another version of the same song may still replace (a version in
-capitals, or any title under `auto`) is written about 6 seconds late, so the
-file always equals the download rendered from the database. The track
+capitals, or any title under `auto`), and every line of a track list, is
+written about 6 seconds late, so the file always equals the download rendered
+from the database. The track
 list format writes one `Artist - Title` per line, without blanks, flapping or
 consecutive repeats (a title that comes back after a blank of less than 3
 seconds is the same play). A file created after midnight starts with a
@@ -1264,7 +1273,9 @@ wins over one whose page is empty):
   for empty fields (and unescaped quotes in titles) is repaired, and both a
   single source and a list of sources are read;
 - SHOUTcast v2 `/statistics?json=1`, then `/stats?sid=1&json=1`; an address
-  `…/stats?sid=N` observes stream N directly;
+  `…/stats?sid=N` observes stream N directly. A configured stream with no source
+  connected (`streamstatus` 0, and no backup source) is off the air: it is not
+  listed, and a mount seen before goes offline;
 - older Icecast `status.xsl` (the HTML table, read only by its "Mount Point"
   headings and "Label:" cells);
 - SHOUTcast v1 `/7.html`;
@@ -1278,7 +1289,9 @@ after three errors in a row (the server may have been upgraded).
 For each mount OASA keeps the listen URL, name, description, genre, codec and
 content type, bitrate, sample rate, channels, listeners, peak, current title,
 stream start and the station's web address, plus when it was first and last
-seen. Polling uses conditional requests (ETag, Last-Modified) when the server
+seen. A title that is not valid UTF-8 (SHOUTcast v1 repeats the bytes the
+source sent) is read as Windows-1252, then Latin-1, like the titles of a
+stream. Polling uses conditional requests (ETag, Last-Modified) when the server
 supports them, doubles the wait after each error up to 30 minutes (never
 waiting less than the interval itself), caps a
 status page at 2 MiB and uses the stream finder's timeouts and address rules:
@@ -3022,6 +3035,22 @@ be used directly as HTTP handlers in an adapter within the same module. No
 specific cloud provider adapter or deployment is included. Sessions are held
 in the worker's memory; a new login is required after a restart.
 
+`oasa-frontend` speaks plain HTTP, so an HTTPS proxy normally stands in front of
+it, and without further settings that proxy counts as the one visitor in every
+per-IP limit: five failed logins a minute by a stranger then keep everyone from
+logging in. Set `OASA_FRONTEND_TRUSTED_PROXIES` in the frontend's environment
+to the addresses that proxy connects from (comma-separated IP addresses or CIDR
+ranges): for a Caddy on the same host `127.0.0.1`, or, when the frontend runs in
+a container whose port is published on that host's loopback address, the Docker
+bridge gateway, usually `172.17.0.1`. The cloud and Alpine images pass the
+variable on to the frontend. The visitor's address is then taken from
+`X-Forwarded-For`: from the right, the first address that is not a trusted
+proxy. Name only proxies that add the address they see to that header, and
+never a range visitors can connect from, because they could then choose the
+address that counts. From any other peer the header is ignored. The frontend
+does not start with an invalid value. The variable is read from the environment
+only; it is not on the settings page.
+
 Set the Telegram token created with BotFather only on the worker, as
 `OASA_TELEGRAM_TOKEN`. Also required are
 `OASA_TELEGRAM_SECRET` (16–256 letters/digits/hyphens/underscores),
@@ -3168,13 +3197,15 @@ The API and download limits did not exist before; they are keyed by
 session and generous, so normal use (the interface polls every 10 seconds)
 never reaches them. Set them to `0` for the earlier unlimited behaviour. The
 bot command and shared-link limits are off by default, as before they
-existed. Behind the hybrid frontend (`oasa-frontend`) the worker counts each
-visitor's own address: the frontend passes it in a header that the worker
-trusts only together with the backend secret. Behind any other reverse proxy
-every request comes from the proxy's address, so a per-IP limit
-(`OASA_SHARE_RATE`, `OASA_DOWNLOAD_PARALLEL` for shared links, the IP part of
-`OASA_LOGIN_RATE`) applies to all visitors together; keep `OASA_SHARE_RATE`
-at `0` there.
+existed. Behind a reverse proxy every request comes from the proxy's address,
+so a per-IP limit (`OASA_SHARE_RATE`, `OASA_DOWNLOAD_PARALLEL` for shared
+links, the IP part of `OASA_LOGIN_RATE`) applies to all visitors together;
+keep `OASA_SHARE_RATE` at `0` there. The hybrid frontend (`oasa-frontend`)
+passes the address of whoever connects to it to the worker, in a header that
+the worker trusts only together with the backend secret. That is the HTTPS
+proxy in front of it, unless `OASA_FRONTEND_TRUSTED_PROXIES` names that proxy;
+then each visitor's own address counts (see
+[Hybrid frontend and Telegram](#hybrid-frontend-and-telegram)).
 
 Network (outbound limits):
 

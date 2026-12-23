@@ -40,7 +40,7 @@ var limitDefinitions = []Definition{
 	{Key: "OASA_TELEGRAM_RATE", Group: "Security", Label: "Telegram commands per user per minute", Kind: Number, Default: "0",
 		Help: "0 to 600; 0 (the default) turns the limit off. Over the limit the bot answers once with the waiting time and then ignores the user's commands until the limit allows them again. Taps on inline buttons are not counted."},
 	{Key: "OASA_SHARE_RATE", Group: "Security", Label: "Shared link requests per minute per IP address", Kind: Number, Default: "0",
-		Help: "0 to 100000 requests to shared and public links per IP address; 0 (the default) turns the limit off. Behind the hybrid frontend the visitor's address counts; behind another reverse proxy every visitor shares the proxy's address, so keep it at 0 there."},
+		Help: "0 to 100000 requests to shared and public links per IP address; 0 (the default) turns the limit off. Behind a reverse proxy every visitor shares the proxy's address, so keep it at 0 there; the hybrid frontend counts each visitor's own address when OASA_FRONTEND_TRUSTED_PROXIES names the HTTPS proxy in front of it."},
 	{Key: "OASA_SCRAPE_RATE", Group: "Network", Label: "Requests per host per minute", Kind: Number, Default: "30",
 		Help: "1 to 600 requests per minute to one web host, shared by the stream finder, programme guide pages and feeds, the Icecast observer and the directories. Directories with their own documented limits never get more than those."},
 	{Key: "OASA_UPLOAD_KBPS", Group: "Network", Label: "Upload bandwidth per destination (kbit/s)", Kind: Number, Default: "0",

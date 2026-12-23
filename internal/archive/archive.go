@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 )
@@ -37,11 +38,31 @@ type Span struct {
 
 // Segments loads the existing index without assuming that timestamp strings
 // with different UTC offsets sort chronologically in SQLite.
-func Segments(ctx context.Context, db interface {
+func Segments(ctx context.Context, db querier, stationID int64) ([]Segment, error) {
+	return selectSegments(ctx, db, "", stationID)
+}
+
+// SegmentsBetween returns the segments of Segments that start in [from, to].
+// It reads only that part of the index, so its cost does not grow with the
+// archive.
+func SegmentsBetween(ctx context.Context, db querier, stationID int64, from, to time.Time) ([]Segment, error) {
+	// The stored texts may have any UTC offset, at most 14 hours, so the text
+	// range is wider and the parsed times decide.
+	const margin = 15 * time.Hour
+	text := func(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05") }
+	segments, err := selectSegments(ctx, db, " AND start_time >= ? AND start_time <= ?", stationID, text(from.Add(-margin)), text(to.Add(margin)))
+	return slices.DeleteFunc(segments, func(s Segment) bool { return s.Start.Before(from) || s.Start.After(to) }), err
+}
+
+type querier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, stationID int64) ([]Segment, error) {
+}
+
+// selectSegments reads a station's completed segments that match where, in
+// time order. args are the station ID and the arguments of where.
+func selectSegments(ctx context.Context, db querier, where string, args ...any) ([]Segment, error) {
 	rows, err := db.QueryContext(ctx, `SELECT id, station_id, filepath, start_time, end_time, COALESCE(codec,''), CAST(COALESCE(size_bytes,0) AS INTEGER)
-		FROM segments WHERE station_id = ? AND status = 'completed'`, stationID)
+		FROM segments WHERE station_id = ? AND status = 'completed'`+where, args...)
 	if err != nil {
 		return nil, err
 	}

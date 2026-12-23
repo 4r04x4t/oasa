@@ -81,6 +81,9 @@ type change struct {
 	// current is set for entries of this connection, and for the last
 	// entry of an earlier one once this connection confirmed it.
 	current bool
+	// interruption is set once the title before it came back within
+	// flapWindow: such an entry is not a title another one can return to.
+	interruption bool
 }
 
 type pendingRow struct {
@@ -98,7 +101,8 @@ type pendingRow struct {
 //     reconnects while it is still open; the new connection then carries it
 //     (go_metadata_coverage.carried_id);
 //   - A→B→A with B shorter than 3 seconds is stored but B and the second A
-//     are marked as flapping;
+//     are marked as flapping; when B then comes again and stays, it is an
+//     entry of its own;
 //   - an empty or punctuation-only title is a "no title" entry that ends the
 //     previous track;
 //   - the same song again within 5 seconds in another case or order is kept
@@ -125,7 +129,8 @@ type Observer struct {
 	// has to be widened to.
 	widen time.Time
 	// held is the text line of the latest entry while another version of
-	// the same song may still replace it (see mergeSong).
+	// the same song may still replace it (see mergeSong), or while a track
+	// list may still have to leave it out as flapping.
 	held *heldLine
 	// learned is the order "auto" learned from the last pair of versions;
 	// "" until one arrives.
@@ -140,8 +145,8 @@ type heldLine struct {
 	timer  *time.Timer
 }
 
-// holdTime is how long a text line that another version of the same song
-// may still change is kept back: a little longer than sameSongWindow.
+// holdTime is how long a text line that the next title may still change or
+// drop is kept back: a little longer than sameSongWindow (and flapWindow).
 const holdTime = sameSongWindow + time.Second
 
 // Begin starts a connection whose coverage row is coverageID: the latest
@@ -397,9 +402,9 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 		}
 	}
 	flap := false
-	if o.prev != nil && last != nil && o.prev.current && last.current && o.prev.noTitle == noTitle && o.prev.raw == raw &&
+	if o.prev != nil && last != nil && !o.prev.interruption && o.prev.current && last.current && o.prev.noTitle == noTitle && o.prev.raw == raw &&
 		at.Sub(last.at) < flapWindow {
-		flap = true
+		flap, last.interruption = true, true
 		if last.id > 0 {
 			if _, err := o.DB.ExecContext(ctx, `UPDATE metadata_logs SET flap=1 WHERE id=?`, last.id); err != nil {
 				log.Printf("station %d title flapping mark: %v", o.Station, err)
@@ -417,8 +422,9 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 		// Lines stay in order: a held line is written before the next one.
 		o.flushHeldLocked()
 		line := LogEntry{At: at, Raw: entry.display(), NoTitle: noTitle, Flap: flap, Ignored: ignored}
-		if !noTitle && !ignored && (upperCase(raw) || o.Rules.Order == OrderAuto) {
-			// Another version of this song may still replace it.
+		if !noTitle && !ignored && (upperCase(raw) || o.Rules.Order == OrderAuto || o.Log.tracklist()) {
+			// Another version of this song may still replace it, or the title
+			// before it come back at once: a track list leaves it out then.
 			o.holdLocked(line, entry)
 		} else {
 			o.appendLocked(line)
