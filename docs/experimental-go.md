@@ -918,6 +918,8 @@ contains these fields.
 After **Load timeline** with a day selected, the Archive section shows a day
 bar above the segment list (which is now collapsed under **Segment list**).
 It is drawn by the page itself as SVG, without external libraries.
+**Play** beside a segment or a title starts playback at once, like a click on
+the bar at that moment.
 
 What it shows:
 
@@ -1531,9 +1533,11 @@ chosen encoding are shown in the "Source" row of the station list and in the
 `source` field of `/api/stations`. For live streams the bitrate is often
 unknown; in that case the decision is conservative (copy, or the default
 Opus bitrate). The profile can only be changed on a stopped station.
-A new station copies the stream unchanged ("Copy original (bit-identical)" in
-the station form, the same as the `copy` profile) until another profile is
-chosen.
+A new station copies the stream unchanged ("Save recordings as: Original
+(unchanged)" in the station form, the same as the `copy` profile). The same
+field records in Opus, MP3 or AAC with the given bit rate, or in FLAC (16-bit
+when the stream is lossy). A profile chosen later overrides this field until it is
+set back to "Station form settings".
 
 | Profile | What it does | Loss | When recommended |
 | --- | --- | --- | --- |

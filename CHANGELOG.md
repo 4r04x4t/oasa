@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- FLAC (lossless) as a recording format in the station form, 16-bit when the
+  stream is lossy.
 - `install.sh --env-file FILE` option to supply a pre-written `oasa.env`
   configuration (validated for loopback `OASA_LISTEN`) instead of generating a
   random administrator, plus a reverse-proxy hint on completion.
@@ -25,6 +27,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Deleting a station reports the real database error (for example a full disk)
   when its clips cannot be removed, instead of "The clip is not marked for
   deletion".
+- The station form has one "Save recordings as" choice. Before, a chosen
+  transcode format was ignored unless "Recording" was switched to "Transcode"
+  as well.
+- **Play** beside a segment or a title starts playback. It only filled in the
+  playback start before, and **Play back** had to be pressed as well.
+- Playing or clipping from the very start of a recording no longer answers "No
+  audio at this time": the page asked for up to a millisecond before the audio.
 - Station creation and updates in `bypass` mode now fill default legacy
   `transcode_codec` (`mp3`) and `bitrate` (`192k`) values when omitted, and
   station creation defaults omitted `retention_days` to `30`, returning

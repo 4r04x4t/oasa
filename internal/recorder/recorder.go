@@ -113,7 +113,13 @@ func (station Station) probeRequired() bool {
 }
 
 func (station Station) probeUseful() bool {
-	return station.probeRequired() || station.Profile != ""
+	return station.probeRequired() || station.Profile != "" || station.formFLAC()
+}
+
+// formFLAC reports whether the station form asks for FLAC. Which FLAC settings
+// fit depends on the source, so it is probed when possible.
+func (station Station) formFLAC() bool {
+	return station.Profile == "" && station.Mode == "transcode" && station.Codec == "flac"
 }
 
 func (station Station) plan(info SourceInfo, effort Effort) (Plan, error) {
@@ -131,6 +137,18 @@ func (station Station) plan(info SourceInfo, effort Effort) (Plan, error) {
 	args, ext, err := LegacyEncoding(station.Mode, station.Codec, station.Bitrate, info.Codec)
 	if err != nil {
 		return Plan{}, err
+	}
+	if station.formFLAC() {
+		args = flacArgs(effort)
+		switch info.Codec {
+		case "flac":
+			args = append([]string{"-af", sampleClock}, args...)
+		case "mp3", "aac", "opus", "vorbis":
+			// FFmpeg decodes these to more than 16 bits and would store 24,
+			// which makes the files half as large again for nothing.
+			args = append(args, "-sample_fmt", "s16")
+		}
+		return Plan{Args: args, Ext: ext, Decision: "legacy flac"}, nil
 	}
 	decision := "copy"
 	if station.Mode != "bypass" {

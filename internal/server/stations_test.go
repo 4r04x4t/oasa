@@ -63,6 +63,14 @@ func TestCreateStationRequiresAdminAndValidSettings(t *testing.T) {
 		codec != "mp3" || bitrate != "192k" || retention != 30 {
 		t.Fatalf("minimal bypass defaults=%s/%s/%d err=%v", codec, bitrate, retention, err)
 	}
+	flac := strings.NewReplacer(`"local"`, `"flac"`, `"bypass"`, `"transcode"`, `"transcode_codec":"opus"`, `"transcode_codec":"flac"`).Replace(body)
+	if w := request("admin", flac); w.Code != http.StatusCreated {
+		t.Fatalf("FLAC station=%d %s", w.Code, w.Body)
+	}
+	var mode string
+	if err := db.QueryRow("SELECT mode,transcode_codec FROM stations WHERE slug='flac'").Scan(&mode, &codec); err != nil || mode != "transcode" || codec != "flac" {
+		t.Fatalf("FLAC station saved as %s/%s err=%v", mode, codec, err)
+	}
 	if w := request("admin", body); w.Code != http.StatusCreated {
 		t.Fatalf("valid station=%d %s", w.Code, w.Body)
 	}

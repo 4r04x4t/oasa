@@ -837,6 +837,14 @@
         if (!data || !Number.isFinite(ms)) return;
         moveCursor(ms);
       },
+      // playFrom plays from ms like a click there. It returns false when no
+      // day is loaded.
+      playFrom(ms) {
+        if (!data || !Number.isFinite(ms)) return false;
+        moveCursor(ms);
+        play(ms);
+        return true;
+      },
       setTimeZone(name) {
         const next = name || "UTC";
         if (next === zone) return;
