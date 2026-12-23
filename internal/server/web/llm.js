@@ -5,7 +5,7 @@
 // helpers of app.js and transcription.js, which are loaded first.
 
 let llmStatus = null;
-let llmPane = { station: "", day: "", original: null, summaryID: 0 };
+let llmPane = { station: "", day: "", summaryID: 0 };
 let llmAutoStation = "";
 
 function languageLabel(code) {
@@ -49,20 +49,29 @@ function llmDayParams(extra) {
   return new URLSearchParams(Object.assign({ station_id: llmPane.station, date: llmPane.day }, extra));
 }
 
+// llmPaneReset empties the card for a station's UTC day, or until a day is
+// loaded when station is "".
+function llmPaneReset(station, day) {
+  llmPane = { station, day, summaryID: 0 };
+  $("llm-summary-text").textContent = "";
+  $("llm-summary-downloads").hidden = true;
+  $("llm-summary-status").textContent = t("No summary for this day.");
+  $("llm-transcript-lang").value = "";
+  $("llm-translation-status").textContent = "";
+  $("llm-translation-downloads").hidden = true;
+  for (const id of ["llm-summarize", "llm-translate", "llm-transcript-lang"]) $(id).disabled = !station;
+}
+
 // llmPaneLoad shows the summary of a station's UTC day and resets the
 // translation toggle.
 async function llmPaneLoad(station, day) {
-  if (!station || !llmStatus || $("llm-pane").hidden) return;
+  if (!station || $("station-select").value !== station || !llmStatus || $("llm-pane").hidden) return;
   if (!day) day = utcDay(Date.now());
-  if (llmPane.station !== station || llmPane.day !== day) {
-    llmPane = { station, day, original: null, summaryID: 0 };
-    $("llm-transcript-lang").value = "";
-    $("llm-translation-status").textContent = "";
-    $("llm-translation-downloads").hidden = true;
-  }
+  if (llmPane.station !== station || llmPane.day !== day) llmPaneReset(station, day);
+  const pane = llmPane;
   const lang = $("llm-summary-lang").value;
   const data = await request(`/api/llm/results?${llmDayParams({ kind: "summary", lang })}`);
-  if ($("station-select").value !== station) return;
+  if (llmPane !== pane || $("llm-summary-lang").value !== lang) return;
   const result = data.results[0];
   const pending = data.jobs.find((job) => job.kind === "summary" && job.lang === lang && job.status !== "failed");
   const failed = data.jobs.find((job) => job.kind === "summary" && job.lang === lang && job.status === "failed");
@@ -80,10 +89,7 @@ async function llmPaneLoad(station, day) {
   } else {
     $("llm-summary-status").textContent = t("No summary for this day.");
   }
-  if ($("llm-transcript-lang").value) {
-    llmPane.original = null;
-    await showTranslation();
-  }
+  if ($("llm-transcript-lang").value) await showTranslation();
 }
 
 $("llm-summarize").addEventListener("click", async () => {
@@ -100,19 +106,21 @@ $("llm-summary-lang").addEventListener("change", () => { llmPaneLoad(llmPane.sta
 // showTranslation swaps the transcript pane to a translation, or back.
 async function showTranslation() {
   const lang = $("llm-transcript-lang").value;
-  if (llmPane.original === null) llmPane.original = transcriptPane.lines;
+  const pane = llmPane;
   $("llm-translation-downloads").hidden = true;
   if (!lang) {
-    transcriptPane.lines = llmPane.original;
-    llmPane.original = null;
+    transcriptPane.lines = transcriptPane.original;
     $("llm-translation-status").textContent = "";
     renderTranscriptPane();
     return;
   }
   const data = await request(`/api/llm/results?${llmDayParams({ kind: "translation", lang })}`);
+  if (llmPane !== pane || $("llm-transcript-lang").value !== lang) return;
   const result = data.results[0];
   if (!result || !result.segments) {
     const pending = data.jobs.find((job) => job.kind === "translation" && job.lang === lang && job.status !== "failed");
+    transcriptPane.lines = transcriptPane.original;
+    renderTranscriptPane();
     $("llm-translation-status").textContent = pending ? t("Translation queued.") : t("No translation yet; use the button to translate the day's transcript.");
     return;
   }
@@ -180,6 +188,7 @@ $("llm-auto-form").addEventListener("submit", async (event) => {
 });
 
 $("station-select").addEventListener("change", () => {
+  llmPaneReset("", "");
   llmAutoStation = "";
   loadLLMAutoRule().catch((err) => notice(err.message));
 });

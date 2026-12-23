@@ -107,3 +107,30 @@ func TestBrowserPollKeepsUnsavedFormInput(t *testing.T) {
 	app, _ := uiCheckServer(t)
 	runUICheck(t, app, "unsavedInput")
 }
+
+// uiCheckTranscript stores two recorded seconds of Alpha on 2026-01-01 with
+// their transcript.
+func uiCheckTranscript(t *testing.T, db *sql.DB) {
+	t.Helper()
+	uiCheckExec(t, db, `INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,status,created_at)
+		VALUES(1,'a.wav','/nonexistent/a.wav','2026-01-01T00:00:00Z','2026-01-01T00:00:02Z',2,'completed','2026-01-01T00:00:00Z')`)
+	uiCheckExec(t, db, `INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_done,chunks_total,created_at,updated_at)
+		VALUES('tj1',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:02Z','en','local','completed',1,1,'2026-01-01','2026-01-01')`)
+	uiCheckExec(t, db, `INSERT INTO go_transcript_lines(job_id,seq,start_epoch,end_epoch,text) VALUES('tj1',0,1767225600,1767225602,'Alpha spoken words')`)
+}
+
+// After choosing another station the archive section must not keep links, the
+// transcript or language model actions of the station chosen before.
+func TestBrowserSwitchingTheStationDropsThePreviousStationsData(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckTranscript(t, db)
+	runUICheck(t, app, "stationSwitch")
+}
+
+// "The original language" must show the transcript itself, also after the
+// summary language changed or a language without a translation was chosen.
+func TestBrowserTranscriptReturnsToTheOriginalLanguage(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckTranscript(t, db)
+	runUICheck(t, app, "translationToggle")
+}

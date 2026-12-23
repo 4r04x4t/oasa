@@ -149,6 +149,54 @@ const checks = {
     check("daily archive: [station, enabled] after the chosen station was deleted",
       [await page.locator("#daily-station").inputValue(), await page.locator("#daily-enabled").isChecked()], ["1", false]);
   },
+
+  async stationSwitch({ page }) {
+    await loadDay(page, "2026-01-01");
+    await page.getByText("Alpha spoken words").first().waitFor({ state: "attached" });
+    await page.locator("#transcript-pane").evaluate((pane) => { pane.open = true; });
+    await sleep(700);
+    // A translation that is still on its way when the station changes.
+    await page.locator("#llm-transcript-lang").selectOption("hu");
+    await page.locator("#station-select").selectOption({ label: "Beta" });
+    await sleep(2000);
+    const left = await page.evaluate(() => Array.from(document.querySelectorAll("a[href]"))
+      .filter((a) => a.checkVisibility() && /[?&]station_id=1(&|$)|\/api\/stations\/1\//.test(a.getAttribute("href"))).map((a) => a.id));
+    check("visible links of station Alpha with Beta chosen", left, []);
+    check("transcript shown with Beta chosen", await transcript(page), []);
+    check("summary shown with Beta chosen", await page.locator("#llm-summary-text").textContent(), "");
+    for (const [button, language] of [["#llm-summarize", ""], ["#llm-translate", "hu"]]) {
+      const target = page.locator(button);
+      if (!(await target.isVisible()) || !(await target.isEnabled())) continue;
+      if (language) await page.locator("#llm-transcript-lang").selectOption(language);
+      await target.click();
+      await sleep(500);
+    }
+    check("language model requests for station Alpha with Beta chosen", asked.filter(([, station]) => station === 1), []);
+    await loadDay(page, "2026-01-01");
+    await sleep(1000);
+    check("summary button once a day of Beta is loaded", await page.locator("#llm-summarize").isEnabled(), true);
+  },
+
+  async translationToggle({ page }) {
+    await loadDay(page, "2026-01-01");
+    await page.locator("#transcript-pane").evaluate((pane) => { pane.open = true; });
+    await page.getByText("Alpha spoken words").first().waitFor();
+    const show = async (selector, language) => {
+      await page.locator(selector).selectOption(language);
+      await sleep(700);
+    };
+    await show("#llm-transcript-lang", "hu");
+    check("Hungarian translation", await transcript(page), ["Alfa kimondott szavak"]);
+    await show("#llm-summary-lang", "hu");
+    check("translation after changing the summary language", await transcript(page), ["Alfa kimondott szavak"]);
+    await show("#llm-transcript-lang", "");
+    check("the original language after changing the summary language", await transcript(page), ["Alpha spoken words"]);
+    await show("#llm-transcript-lang", "hu");
+    await show("#llm-transcript-lang", "en");
+    check("a language without a translation", await transcript(page), ["Alpha spoken words"]);
+    check("status of a language without a translation", await page.locator("#llm-translation-status").textContent(),
+      "No translation yet; use the button to translate the day's transcript.");
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

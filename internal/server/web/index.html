@@ -347,9 +347,9 @@
           </div>
           <div class="grid">
             <div><label for="llm-summary-lang">Summary language</label><select id="llm-summary-lang"></select></div>
-            <div><button type="button" id="llm-summarize">Summarize this day</button></div>
-            <div><label for="llm-transcript-lang">Show the transcript in</label><select id="llm-transcript-lang"><option value="">the original language</option></select></div>
-            <div><button type="button" id="llm-translate">Translate the day's transcript</button></div>
+            <div><button type="button" id="llm-summarize" disabled>Summarize this day</button></div>
+            <div><label for="llm-transcript-lang">Show the transcript in</label><select id="llm-transcript-lang" disabled><option value="">the original language</option></select></div>
+            <div><button type="button" id="llm-translate" disabled>Translate the day's transcript</button></div>
           </div>
           <p id="llm-translation-status" aria-live="polite"></p>
           <p id="llm-translation-downloads" hidden>Download the translated transcript: <a id="llm-translation-srt">SRT subtitles</a> · <a id="llm-translation-vtt">WebVTT subtitles</a> · <a id="llm-translation-txt">text with times</a></p>

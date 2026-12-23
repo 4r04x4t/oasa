@@ -2572,8 +2572,7 @@ $("station-select").addEventListener("change", () => {
   $("programme-empty").hidden = true;
   $("track-rows").replaceChildren();
   $("segment-rows").replaceChildren();
-  $("tracks-txt").removeAttribute("href");
-  $("tracks-csv").removeAttribute("href");
+  for (const id of ["tracks-txt", "tracks-csv", "tracks-json", "titles-tracklist", "titles-timestamps"]) $(id).removeAttribute("href");
   $("timeline-summary").textContent = "";
 });
 $("play").addEventListener("click", () => {

@@ -4,7 +4,8 @@
 // uses the helpers of app.js ($, t, request, notice, button, cell, ...),
 // which is loaded first.
 
-let transcriptPane = { station: "", day: "", lines: [], current: -1 };
+// original is the transcript itself; lines are shown, possibly translated.
+let transcriptPane = { station: "", day: "", lines: [], original: [], current: -1 };
 let autoRuleStation = "";
 
 // engineLabel names a transcription engine in the interface.
@@ -27,13 +28,15 @@ async function transcriptPaneLoad(station, day) {
   const params = new URLSearchParams({ station_id: station, date: day });
   const data = await request(`/api/transcription/day?${params}`);
   if ($("station-select").value !== station) return;
-  transcriptPane = { station, day, lines: data.segments || [], current: -1 };
+  const lines = data.segments || [];
+  transcriptPane = { station, day, lines, original: lines, current: -1 };
   renderTranscriptPane();
 }
 
 function renderTranscriptPane() {
   const list = $("transcript-pane-lines");
   list.replaceChildren();
+  transcriptPane.current = -1;
   const zone = displayZone(zoneOf(transcriptPane.station));
   const count = transcriptPane.lines.length;
   $("transcript-pane-status").textContent = count === 0 ? t("No transcript for this day.")
@@ -165,6 +168,8 @@ $("auto-form").addEventListener("submit", async (event) => {
 });
 
 $("station-select").addEventListener("change", () => {
+  transcriptPane = { station: "", day: "", lines: [], original: [], current: -1 };
+  renderTranscriptPane();
   autoRuleStation = "";
   loadAutoRule().catch((err) => notice(err.message));
 });
