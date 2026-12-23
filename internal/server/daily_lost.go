@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -83,52 +84,171 @@ func missingAccepted(ctx context.Context, q rowQuerier, station int64, day strin
 	return accepted, err
 }
 
-// rebuildDayFile makes the lost local copy of a notes or metadata file of a
-// day again from the database and queues the file for upload. It reports false
-// when it cannot: for other kinds, and when the file is still here but
-// changed.
-func (s *Server) rebuildDayFile(ctx context.Context, db queryExecer, station int64, day, id, kind, filename, path, stamp string) (bool, error) {
-	if kind != "notes" && kind != metaKind {
-		return false, nil
+// dayDigest is what prepareDayRetry found out about a day file.
+type dayDigest struct {
+	sum      string
+	size     int64
+	modified time.Time
+}
+
+// prepareDayRetry does the slow work of a day's Retry before the write
+// transaction that changes its rows: it makes lost notes and metadata files
+// again, which reads through the connection pool, and takes the checksums of
+// the files that may be uploaded again. Inside the transaction both would keep
+// every other writer waiting.
+func (s *Server) prepareDayRetry(ctx context.Context, station int64, day string) error {
+	var deleted, whole, files bool
+	err := s.DB.QueryRowContext(ctx, `SELECT d.status='deleted',COALESCE(r.period,'day')!='hour' OR EXISTS (SELECT 1 FROM go_daily_archive_parts p
+		WHERE p.station_id=d.station_id AND p.day=d.day AND p.part='day'),d.status NOT IN ('failed','empty','skipped')
+		OR COALESCE(r.period,'day')='hour' OR EXISTS (SELECT 1 FROM go_daily_archive_files k WHERE k.station_id=d.station_id AND k.day=d.day
+			AND k.status IN (`+sentDayFile+`))
+		FROM go_daily_archive_days d LEFT JOIN go_daily_archive_rules r ON r.station_id=d.station_id WHERE d.station_id=? AND d.day=?`,
+		station, day).Scan(&deleted, &whole, &files)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && !files {
+		// The day is rendered as a whole.
+		return nil
 	}
-	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+	if err != nil {
+		return err
 	}
-	root := filepath.Join(s.Exports, "daily")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return false, err
+	rows, err := s.DB.QueryContext(ctx, `SELECT f.id,f.kind,f.filename,f.path,f.status FROM go_daily_archive_files f
+		WHERE f.station_id=? AND f.day=? AND (f.status='failed'
+		OR ? AND (f.status='remote_deleted' OR ? AND f.status='skipped') OR ? AND `+unsentDayFile+`)
+		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n
+			WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision)`, station, day, deleted, whole, s.Archive != nil)
+	if err != nil {
+		return err
 	}
-	if !withinRoot(root, path) {
-		return false, nil
+	type dayFile struct{ id, kind, filename, path, status string }
+	var list []dayFile
+	for rows.Next() {
+		var f dayFile
+		if err := rows.Scan(&f.id, &f.kind, &f.filename, &f.path, &f.status); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, f)
 	}
-	body, err := s.dayFileBody(ctx, station, day, kind, filename)
-	if errors.Is(err, errLegacyHeld) || err == nil && len(body) == 0 {
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	digests := map[string]dayDigest{}
+	for _, f := range list {
+		// The notes of a deleted hourly day are written again after its hours.
+		if f.status != "local" && (whole || !deleted) {
+			if err := s.rebuildDayFile(ctx, station, day, f.id, f.kind, f.filename, f.path); err != nil {
+				return err
+			}
+		}
+		path, err := archive.SafePath(filepath.Join(s.Exports, "daily"), f.path)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if sum, size, err := fileDigest(path); err == nil {
+			digests[path] = dayDigest{sum: sum, size: size, modified: info.ModTime()}
+		}
+	}
+	s.retryDigests.Store(&digests)
+	return nil
+}
+
+// dayFileUnchanged reports whether a day file is still here with the content
+// its row describes. It does not read a file again that prepareDayRetry has
+// just read.
+func (s *Server) dayFileUnchanged(stored, sum string, size int64) bool {
+	path, err := archive.SafePath(filepath.Join(s.Exports, "daily"), stored)
+	if err != nil {
+		return false
+	}
+	if known := s.retryDigests.Load(); known != nil {
+		d, ok := (*known)[path]
+		if info, err := os.Stat(path); ok && err == nil && info.Size() == d.size && info.ModTime().Equal(d.modified) {
+			return d.sum == sum && d.size == size
+		}
+	}
+	got, actual, err := fileDigest(path)
+	return err == nil && got == sum && actual == size
+}
+
+// deletedDayKept reports whether the audio of a day that was rendered as a
+// whole and then deleted on Archive.org is still here unchanged, under the name
+// a new rendering would get. The file is uploaded again then: the new one would
+// replace it, but lack every recording that was deleted since.
+func (s *Server) deletedDayKept(ctx context.Context, q rowQuerier, station int64, day string) (bool, error) {
+	var path, sum, item, prefix, format string
+	var size int64
+	var upload bool
+	err := q.QueryRowContext(ctx, `SELECT f.path,f.sha256,f.size_bytes,f.item_id,r.upload,r.item_prefix,r.format FROM go_daily_archive_files f
+		JOIN go_daily_archive_rules r ON r.station_id=f.station_id WHERE f.station_id=? AND f.day=? AND f.kind='audio' AND f.part='day'
+		AND f.status IN ('remote_deleted','skipped') ORDER BY f.revision DESC LIMIT 1`, station, day).
+		Scan(&path, &sum, &size, &item, &upload, &prefix, &format)
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	if upload && item != prefix+"-"+strings.ReplaceAll(day, "-", "") || format == "flac" && filepath.Ext(path) != ".flac" {
+		return false, nil
+	}
+	return s.dayFileUnchanged(path, sum, size), nil
+}
+
+// rebuildDayFile makes the lost local copy of a notes or metadata file of a
+// day again from the database. It changes nothing for other kinds, and when
+// the file is still here, even if it was changed.
+func (s *Server) rebuildDayFile(ctx context.Context, station int64, day, id, kind, filename, path string) error {
+	if kind != "notes" && kind != metaKind {
+		return nil
+	}
+	s.revisionMu.Lock()
+	defer s.revisionMu.Unlock()
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	root := filepath.Join(s.Exports, "daily")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	if !withinRoot(root, path) {
+		return nil
+	}
+	body, err := s.dayFileBody(ctx, station, day, kind, filename)
+	if errors.Is(err, errLegacyHeld) || err == nil && len(body) == 0 {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return false, err
+		return err
 	}
 	// The next Retry would take what a full disk or a kill leaves of a file
 	// for a changed one, so it gets its name only when it is complete.
 	random, err := randomID(8)
 	if err != nil {
-		return false, err
+		return err
 	}
 	temp := filepath.Join(filepath.Dir(path), ".day-"+random)
 	defer os.Remove(temp)
 	if err := writeSynced(temp, body); err != nil {
-		return false, err
+		return err
 	}
 	if err := os.Link(temp, path); err != nil {
-		return false, err
+		return err
 	}
 	sum := sha256.Sum256(body)
-	_, err = db.ExecContext(ctx, `UPDATE go_daily_archive_files SET sha256=?,size_bytes=?,md5='',status='pending',attempts=0,next_attempt_at='',
-		next_check_at='',staged_at='',error='',updated_at=? WHERE id=?`, hex.EncodeToString(sum[:]), len(body), stamp, id)
-	return err == nil, err
+	err = s.execFinal(ctx, `UPDATE go_daily_archive_files SET sha256=?,size_bytes=?,md5='',updated_at=? WHERE id=? AND status IN ('failed','remote_deleted','skipped')`,
+		hex.EncodeToString(sum[:]), len(body), s.clock().Format(time.RFC3339Nano), id)
+	if err != nil {
+		// Without its new checksum the next Retry would take it for a changed file.
+		_ = os.Remove(path)
+	}
+	return err
 }
 
 // dayFileBody is the current content of a day's notes, title log or metadata

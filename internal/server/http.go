@@ -140,7 +140,9 @@ type Server struct {
 	retentionMu    sync.Mutex
 	// revisionMu serialises day-file revisions: the management and the
 	// daily worker both write them, and each picks the next number.
-	revisionMu    sync.Mutex
+	revisionMu sync.Mutex
+	// retryDigests are the checksums prepareDayRetry took last, by path.
+	retryDigests  atomic.Pointer[map[string]dayDigest]
 	retentionLast atomic.Pointer[retentionPass]
 	// statfs overrides disk space reporting in tests.
 	statfs        func(string) (uint64, uint64, error)

@@ -545,6 +545,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   archiving the day again with Retry does that.
 - Retry archives a day again after its files were deleted on Archive.org,
   also when the day had later revisions, removed day files or hourly uploads.
+  A day file that is still unchanged on this server is uploaded again instead
+  of being replaced by a new, possibly incomplete rendering.
 - A Refresh or a new title for a day of a station that no longer uploads now
   updates its Archive.org title and description, and no longer stops the
   automatic updates of all stations.
@@ -554,6 +556,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   copies that end while the database is locked for long are completed
   afterwards, instead of staying in progress until a restart and blocking
   renaming or deleting their station.
+- A day that is rendered again replaces its earlier files only when the new
+  ones are complete; a failed rendering no longer removes them.
+- Retry of a failed upload from the uploads list or from Telegram no longer
+  blocks all database writes while it makes a lost notes or metadata file again
+  or reads a large day file.
 
 ### Known limitations
 

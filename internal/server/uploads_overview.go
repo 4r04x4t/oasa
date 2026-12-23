@@ -579,7 +579,8 @@ func findUploadJob(ctx context.Context, q rowQuerier, id string) (string, error)
 
 // uploadJobAction retries or skips one failed upload or copy. Retry never
 // re-uploads what is verified; skip marks the job skipped and never deletes
-// local data. It returns the new status.
+// local data. It returns the new status. When db is a transaction,
+// prepareUploadRetry runs before it begins.
 func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action string) (string, error) {
 	if !safeJobID.MatchString(id) || action != "retry" && action != "skip" {
 		return "", errUploadNotFound
@@ -681,12 +682,34 @@ func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action
 	return "", errUploadNotFound
 }
 
+// prepareUploadRetry does the slow work of retrying upload id before the
+// transaction that calls uploadJobAction (see prepareDayRetry).
+func (s *Server) prepareUploadRetry(ctx context.Context, id string) error {
+	var station int64
+	var day string
+	err := s.DB.QueryRowContext(ctx, `SELECT station_id,day FROM go_daily_archive_files WHERE id=? AND status='failed'`, id).Scan(&station, &day)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.prepareDayRetry(ctx, station, day)
+}
+
 // uploadJobRequest is POST /api/uploads/jobs/{id}/retry|skip.
 func (s *Server) uploadJobRequest(w http.ResponseWriter, r *http.Request, user User) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/uploads/jobs/"), "/")
 	if len(parts) != 2 || !safeJobID.MatchString(parts[0]) || parts[1] != "retry" && parts[1] != "skip" {
 		http.NotFound(w, r)
 		return
+	}
+	if parts[1] == "retry" {
+		if err := s.prepareUploadRetry(r.Context(), parts[0]); err != nil {
+			log.Printf("upload retry: %v", err)
+			failure(w, http.StatusInternalServerError, "The upload queue cannot be changed")
+			return
+		}
 	}
 	tx, err := s.DB.BeginTx(r.Context(), nil)
 	if err != nil {

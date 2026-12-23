@@ -3177,8 +3177,8 @@ make a backup first if in doubt.
   name with IA-S3 `DELETE` (`x-archive-cascade-delete: 1`), stops all
   automatic updates of the item (transcripts, summaries, later audio, metadata
   files and the description) until the day is archived again with Retry
-  (with hourly uploads, the hour files still on this server are uploaded
-  again and the others are rendered again),
+  (day and hour files still unchanged on this server are uploaded
+  again, the others are rendered again),
   and then checks the public metadata every 5 minutes
   until the files are no longer listed (at most 48 hours, then the job fails
   and can be retried). The deletes go through the upload queue's pacing:

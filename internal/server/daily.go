@@ -415,19 +415,26 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	}
 	audioPath := filepath.Join(dir, item+ext)
 	notesPath := filepath.Join(dir, item+"-notes.txt")
-	// A retried day replaces its earlier, failed output.
-	_ = os.Remove(audioPath)
-	_ = os.Remove(notesPath)
+	// A retried day replaces its earlier output only when the new one is complete:
+	// recordings may have been deleted since, or their volume not be mounted.
+	temp, err := randomID(8)
+	if err != nil {
+		return "", err
+	}
+	audioTemp := filepath.Join(dir, ".day-"+temp+ext)
+	notesTemp := filepath.Join(dir, ".day-"+temp+"-notes.txt")
+	defer os.Remove(audioTemp)
+	defer os.Remove(notesTemp)
 	release, err := s.materializeSpans(ctx, spans)
 	if err != nil {
 		return "", err
 	}
 	defer release()
-	if _, err := archive.RenderDay(ctx, s.Recordings, audioPath, rule.Format, spans, s.FFmpeg, s.FFprobe); err != nil {
+	if _, err := archive.RenderDay(ctx, s.Recordings, audioTemp, rule.Format, spans, s.FFmpeg, s.FFprobe); err != nil {
 		return "", err
 	}
 	// Tags are embedded before the file is fingerprinted.
-	tagKind := s.tagArchiveFile(ctx, station, audioPath, dayTitle(name, day), day)
+	tagKind := s.tagArchiveFile(ctx, station, audioTemp, dayTitle(name, day), day)
 	tracks, err := s.dayTracks(ctx, station, start, end)
 	if err != nil {
 		return "", err
@@ -462,7 +469,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	layout.Tags = tagKind
 	info := dayInfo{station: name, about: description, day: day, start: start, tracks: tracks, notesName: filepath.Base(notesPath),
 		zone: zone, loc: loc, location: location, programmes: programmes, transcript: transcript, summary: summary}.withParts([]storedPart{{Name: "day", Status: "rendered", Layout: layout}})
-	if err := writeSynced(notesPath, []byte(info.notes())); err != nil {
+	if err := writeSynced(notesTemp, []byte(info.notes())); err != nil {
 		return "", err
 	}
 	title := fmt.Sprintf("%s – %s (UTC)", name, day)
@@ -480,13 +487,13 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	// Hash the files before the transaction: a whole day's audio can take
 	// longer to read than other writers wait for the write lock.
 	type renderedFile struct {
-		kind, path, id, sum string
-		size                int64
+		kind, temp, path, id, sum string
+		size                      int64
 	}
 	var files []renderedFile
 	var evidence renderedLayoutEvidence
-	for _, file := range []struct{ kind, path string }{{"audio", audioPath}, {"notes", notesPath}} {
-		sum, size, err := fileDigest(file.path)
+	for _, file := range []struct{ kind, temp, path string }{{"audio", audioTemp, audioPath}, {"notes", notesTemp, notesPath}} {
+		sum, size, err := fileDigest(file.temp)
 		if err != nil {
 			return "", err
 		}
@@ -494,7 +501,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 		if err != nil {
 			return "", err
 		}
-		files = append(files, renderedFile{kind: file.kind, path: file.path, id: "day-" + random, sum: sum, size: size})
+		files = append(files, renderedFile{kind: file.kind, temp: file.temp, path: file.path, id: "day-" + random, sum: sum, size: size})
 		if file.kind == "audio" {
 			evidence = renderedLayoutEvidence{fileID: "day-" + random, sha256: sum, size: size}
 		}
@@ -529,6 +536,11 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_days SET item_id=? WHERE station_id=? AND day=?`, itemID, station, day); err != nil {
 		return "", err
+	}
+	for _, file := range files {
+		if err := os.Rename(file.temp, file.path); err != nil {
+			return "", err
+		}
 	}
 	return status, tx.Commit()
 }
@@ -1767,6 +1779,9 @@ func (s *Server) dailyDayAction(w http.ResponseWriter, r *http.Request, user Use
 	http.NotFound(w, r)
 }
 
+// sentDayFile are the states of day files that may be on Archive.org already.
+const sentDayFile = `'verified','removed','superseded','skipped_duplicate','staged','uncertain'`
+
 // unsentDayFile selects the files f of a rule that uploads to Archive.org
 // which earlier versions kept local because the keys were missing.
 const unsentDayFile = `(f.status='local' AND f.item_id!='' AND EXISTS (SELECT 1 FROM go_daily_archive_rules r
@@ -1777,13 +1792,18 @@ const unsentDayFile = `(f.status='local' AND f.item_id!='' AND EXISTS (SELECT 1 
 // full re-render happens only for days without any file already on
 // Archive.org; otherwise failed files are queued again when their local
 // copy is unchanged, failed parts are rendered again and failed metadata
-// writes are tried again. Files kept local because the Archive.org keys were
+// writes are tried again. The kept day file of a day whose Archive.org files
+// were deleted is uploaded again. Files kept local because the Archive.org keys were
 // missing are queued too, once the keys are set.
 func (s *Server) retryDay(ctx context.Context, station int64, day string, now time.Time) (string, error) {
+	if err := s.prepareDayRetry(ctx, station, day); err != nil {
+		return "", err
+	}
 	return s.retryDayWith(ctx, s.DB, station, day, now)
 }
 
-// retryDayWith is retryDay on db, which may be a transaction.
+// retryDayWith is retryDay on db, which may be a transaction, after
+// prepareDayRetry.
 func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64, day string, now time.Time) (string, error) {
 	var status, period string
 	err := db.QueryRowContext(ctx, `SELECT d.status,COALESCE(r.period,'day') FROM go_daily_archive_days d
@@ -1795,7 +1815,7 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 		return "", err
 	}
 	stamp := now.Format(time.RFC3339Nano)
-	deleted := status == "deleted"
+	deleted, whole := status == "deleted", false
 	if deleted {
 		// Nothing of the day is on Archive.org any more; removed files and older
 		// revisions do not keep it from being archived again.
@@ -1809,17 +1829,25 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 			THEN 'day' ELSE ? END`, station, day, period).Scan(&period); err != nil {
 			return "", err
 		}
+		if period != "hour" {
+			if whole, err = s.deletedDayKept(ctx, db, station, day); err != nil {
+				return "", err
+			}
+		}
 	}
 	var kept int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE station_id=? AND day=?
-		AND status IN ('verified','removed','superseded','skipped_duplicate','staged','uncertain')`, station, day).Scan(&kept); err != nil {
+		AND status IN (`+sentDayFile+`)`, station, day).Scan(&kept); err != nil {
 		return "", err
 	}
-	if kept == 0 && period != "hour" && (status == "failed" || status == "empty" || status == "skipped" || status == "deleted") {
+	if kept == 0 && period != "hour" && !whole && (status == "failed" || status == "empty" || status == "skipped" || status == "deleted") {
 		_, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='pending',accept_missing=max(accept_missing,error=?),error='',updated_at=?
 			WHERE station_id=? AND day=?`,
 			msgRecordingsMissing, stamp, station, day)
 		return "pending", err
+	}
+	if kept == 0 && whole {
+		status = "uploading"
 	}
 	if kept == 0 && period == "hour" && (status == "failed" || status == "skipped" || deleted) {
 		status = "hourly"
@@ -1828,27 +1856,25 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 		return "", nil
 	}
 	changed := 0
-	rows, err := db.QueryContext(ctx, `SELECT id,path,filename,sha256,size_bytes,part,kind,status='local' FROM go_daily_archive_files f
-		WHERE station_id=? AND day=? AND (status='failed' OR ? AND status='remote_deleted' OR ? AND `+unsentDayFile+`)
+	rows, err := db.QueryContext(ctx, `SELECT id,path,sha256,size_bytes,part,kind,status='local' FROM go_daily_archive_files f
+		WHERE station_id=? AND day=? AND (status='failed' OR ? AND status='remote_deleted' OR ? AND status='skipped' OR ? AND `+unsentDayFile+`)
 		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision)`,
-		station, day, deleted, s.Archive != nil)
+		station, day, deleted, whole, s.Archive != nil)
 	if err != nil {
 		return "", err
 	}
-	type failedFile struct{ id, path, filename, sum, part, kind string }
+	type failedFile struct{ id, path, sum, part, kind string }
 	var failed []failedFile
 	for rows.Next() {
 		var f failedFile
 		var size int64
 		var unsent bool
-		if err := rows.Scan(&f.id, &f.path, &f.filename, &f.sum, &size, &f.part, &f.kind, &unsent); err != nil {
+		if err := rows.Scan(&f.id, &f.path, &f.sum, &size, &f.part, &f.kind, &unsent); err != nil {
 			rows.Close()
 			return "", err
 		}
-		if path, err := archive.SafePath(filepath.Join(s.Exports, "daily"), f.path); err == nil {
-			if sum, actual, err := fileDigest(path); err == nil && sum == f.sum && actual == size {
-				f.path = ""
-			}
+		if s.dayFileUnchanged(f.path, f.sum, size) {
+			f.path = ""
 		}
 		if !unsent || f.path == "" {
 			failed = append(failed, f)
@@ -1866,22 +1892,14 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 			changed++
 			continue
 		}
-		rebuilt := false
-		if !deleted { // The notes of a deleted hourly day are written again after its hours.
-			if rebuilt, err = s.rebuildDayFile(ctx, db, station, day, f.id, f.kind, f.filename, f.path, stamp); err != nil {
-				return "", err
-			}
-		}
-		if rebuilt {
-			changed++
-			continue
-		}
 		// The local copy is gone or changed: an hour or late part is
 		// rendered again from the recordings, and so is any file of a deleted
-		// hourly day.
+		// hourly day. A day that was rendered as a whole goes without a text that
+		// prepareDayRetry could not make again.
 		if f.kind == "audio" && f.part != "day" || deleted {
-			if _, err := db.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='pending',error='',updated_at=? WHERE station_id=? AND day=? AND part=?`,
-				stamp, station, day, f.part); err != nil {
+			if _, err := db.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='pending',error='',updated_at=? WHERE station_id=? AND day=? AND part=?
+				AND NOT (? AND part='day')`,
+				stamp, station, day, f.part, whole); err != nil {
 				return "", err
 			}
 			if _, err := db.ExecContext(ctx, `DELETE FROM go_daily_archive_files WHERE id=?`, f.id); err != nil {
