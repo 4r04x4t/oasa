@@ -251,6 +251,70 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   segment, up to an hour, was missing.
 - After a database restore, or with a new database, the last segment of every
   recording run made since the backup returns to the timeline.
+- Changing a station's identifier no longer stops recording while OASA waits
+  for running work such as a transcript or an upload; the recorder now stops
+  only for the moment the folders are renamed.
+- A queued deletion of an S3 or FTP copy no longer blocks a station identifier
+  change for 6 hours.
+- Changing a station's identifier while an hourly upload is being prepared now
+  waits for that hour instead of leaving it failed.
+- Changing a station's identifier while its recordings are being offloaded no
+  longer marks the rest of the batch as failed.
+- A management job, private copy or Archive.org upload whose last status could
+  not be saved, for example because the database was locked or the disk was
+  full, now recovers by itself instead of staying stuck until OASA is
+  restarted.
+- "Move to other storage" now copies every title log of the range, including
+  for titles-only stations, instead of refusing the range or stopping after 50
+  days.
+- "Move to another station" no longer stops early when a range starts with
+  many recordings that exist only in offload storage, and the jobs table now
+  shows how many were skipped.
+- Open pages and the recording check use far less CPU on large archives; the
+  first start after the update builds a database index once.
+- In the Hungarian interface, errors about values typed in All settings are
+  now shown in Hungarian, and the button that starts a deletion or move says
+  "Művelet indítása".
+- Titles moved to another station are now found under that station in the
+  search, also those moved earlier, and titles of a deleted station or range
+  no longer show up.
+- `oasa move-storage` now rewrites every stored path when the old directory
+  has accented characters in its path or is set through a symbolic link, and
+  it fails instead of reporting success if a path still points to the old
+  directory.
+- Retrying a failed identifier change or station deletion now stops the
+  recorder first, so the station no longer silently stops recording afterwards.
+- A station whose deletion is cancelled or fails before anything was deleted
+  keeps recording, and it also records while the deletion waits for running
+  work.
+- Uploads that still wait for Archive.org after its keys were removed can be
+  skipped, and refused or waiting deletions of private copies can be given up,
+  so they no longer block deleting the clip, day or station.
+- The confirmation for deleting a station now lists the recordings, clips,
+  days and titles of each extra stream that is deleted with it.
+- The new commands `oasa add-user` and `oasa remove-user` give somebody else a
+  login without administrator rights and take it back.
+- "Add as extra stream" works for HE-AAC streams, extra stream labels may have
+  accents, parentheses, + and /, and a refused label is explained.
+- A title keeps its real end in exports, the timeline and the title log when a
+  short reconnect in between saw no title.
+- Track statistics end a play at a gap in the title connection instead of
+  counting it until the next title; the statistics are computed again once
+  after the update, and past counts can drop slightly.
+- Searching within one station is fast again in builds without FTS5, and also
+  with FTS5 when an end date is given; it could take half a minute with 20,000
+  titles.
+- A rename, move or deletion that meets a locked database or a full disk tries
+  again by itself for about an hour instead of failing, and an identifier
+  change that fails after its folder has moved no longer lets the station
+  record under the old identifier; Retry finishes it.
+- Deleting a station together with its extra streams keeps the main station
+  recording while the job waits for running work of an extra stream.
+- Telegram `/ia` offers only Skip for uploads that wait for a missing
+  Archive.org account and counts them separately from the failures.
+- Adding an extra stream whose label gives an already used folder name now
+  says so and points to the folder name field, instead of claiming that the
+  label exists.
 
 ### Known limitations
 
