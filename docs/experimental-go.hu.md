@@ -569,8 +569,13 @@ beállításváltozások; távoli tárolással a mentés utáni felvételek az
 Az újraindexelés minden új távoli szegmenst visszaolvas, és ellenőrzi a
 SHA-256 értékét és méretét, mielőtt csak távoli sort hozna létre. Ez
 szolgáltatói kimenő forgalommal jár; a hiányzó, sérült vagy törléssel
-ütköző objektumot jelzi, és nem indexeli. Távoli törlést sem végez, amíg
-egy indexelt szegmens az objektumra hivatkozik.
+ütköző objektumot jelzi, és nem indexeli. A sérült és a törléssel ütköző
+objektumok számát a Biztonsági mentés és távoli tárolás rész, a nevüket a
+szervernapló mutatja; miattuk az újraindexelés nem ismétlődik, ezért a
+javításuk után kérjen újat. Hálózati, szolgáltatói vagy adatbázishiba után a
+teljes időszakot növekvő várakozással (1 perctől 1 óráig) próbálja újra.
+Távoli törlést sem végez, amíg egy indexelt szegmens az objektumra
+hivatkozik.
 
 Kézi visszaállítás: állítsa le az OASA-t, tegye félre a `data.db`,
 `data.db-wal` és `data.db-shm` fájlokat, és indítsa el egyszer

@@ -1956,6 +1956,172 @@ func TestReindexKeepsKnownSegments(t *testing.T) {
 	}
 }
 
+// An object that can never be re-indexed is reported and counted, but does
+// not make every pass list the range (and download the object) again.
+func TestReindexFinishesDespiteUnusableObject(t *testing.T) {
+	data := []byte("audio")
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	for _, kind := range []string{"damaged", "held deletion"} {
+		t.Run(kind, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			first := utcMidnight(*f.now).AddDate(0, 0, -4)
+			bad := offloadKey("radio", first.Add(time.Hour), 5*time.Minute, false, digest, ".mp3")
+			good := offloadKey("radio", first.Add(25*time.Hour), 5*time.Minute, false, digest, ".mp3")
+			f.s3.Put("oasa/"+good, data, "")
+			if kind == "damaged" {
+				f.s3.Put("oasa/"+bad, []byte("other"), "")
+			} else {
+				f.s3.Put("oasa/"+bad, data, "")
+				if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions(destination,object_key,station_id,reason,state,created_at,updated_at)
+					VALUES('s3',?,1,'retention','pending','x','x')`, bad); err != nil {
+					t.Fatal(err)
+				}
+			}
+			request := func() {
+				t.Helper()
+				if code, out := f.call(t, "admin", http.MethodPost, "/api/offload/reindex", `{"from_day":"`+first.Format(dayLayout)+`"}`); code != http.StatusAccepted {
+					t.Fatalf("request: %d %v", code, out)
+				}
+			}
+			restore := func() map[string]any {
+				t.Helper()
+				code, out := f.call(t, "admin", http.MethodGet, "/api/backups", "")
+				if code != http.StatusOK {
+					t.Fatalf("status: %d %v", code, out)
+				}
+				return out["restore"].(map[string]any)
+			}
+			requests := func() int {
+				t.Helper()
+				before := len(f.s3.Requests())
+				_ = f.s.OffloadPass(context.Background()) // may report the object
+				return len(f.s3.Requests()) - before
+			}
+			request()
+			if requests() == 0 {
+				t.Fatal("the requested re-index did not run")
+			}
+			if r := restore(); r["reindex_pending"] != false || r["reindexed_segments"] != 1.0 || r["reindex_skipped"] != 1.0 {
+				t.Fatalf("after the re-index: %v", r)
+			}
+			for range 4 {
+				*f.now = f.now.Add(30 * time.Second)
+				if n := requests(); n != 0 {
+					t.Fatalf("an idle pass made %d requests", n)
+				}
+			}
+			// Once the object is usable, a new request indexes it.
+			f.s3.Put("oasa/"+bad, data, "")
+			if _, err := f.s.DB.Exec(`DELETE FROM go_offload_remote_deletions`); err != nil {
+				t.Fatal(err)
+			}
+			request()
+			passOffload(t, f.s)
+			if r := restore(); r["reindex_pending"] != false || r["reindexed_segments"] != 1.0 || r["reindex_skipped"] != 0.0 {
+				t.Fatalf("after the second re-index: %v", r)
+			}
+		})
+	}
+}
+
+// A failing destination keeps the re-index pending, but it is retried with
+// back-off, not on every pass. A new request starts at once.
+func TestReindexBacksOffAfterDestinationError(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	request := func() {
+		t.Helper()
+		if code, out := f.call(t, "admin", http.MethodPost, "/api/offload/reindex", `{}`); code != http.StatusAccepted {
+			t.Fatalf("request: %d %v", code, out)
+		}
+	}
+	requests := func(wantErr bool) int {
+		t.Helper()
+		before := len(f.s3.Requests())
+		if err := f.s.OffloadPass(ctx); (err != nil) != wantErr {
+			t.Fatalf("pass: %v", err)
+		}
+		return len(f.s3.Requests()) - before
+	}
+	pending := func() string {
+		value, err := getMeta(ctx, f.s.DB, "reindex_pending")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	request()
+	f.s3.FailNext(http.MethodGet, http.StatusForbidden, "AccessDenied")
+	if n := requests(true); n != 1 || pending() != "1" {
+		t.Fatalf("after the error: %d requests, pending=%s", n, pending())
+	}
+	*f.now = f.now.Add(30 * time.Second)
+	if n := requests(false); n != 0 || pending() != "1" {
+		t.Fatalf("30 seconds later: %d requests, pending=%s", n, pending())
+	}
+	request()
+	f.s3.FailNext(http.MethodGet, http.StatusForbidden, "AccessDenied")
+	if n := requests(true); n != 1 {
+		t.Fatalf("a new request did not start at once: %d requests", n)
+	}
+	*f.now = f.now.Add(5 * time.Minute)
+	if n := requests(false); n == 0 || pending() != "0" {
+		t.Fatalf("after the back-off: %d requests, pending=%s", n, pending())
+	}
+}
+
+// failingKeyStore cannot read one object.
+type failingKeyStore struct {
+	destination.Store
+	key string
+}
+
+func (s *failingKeyStore) Get(ctx context.Context, key string, w io.Writer) (int64, error) {
+	if key == s.key {
+		return 0, errors.New("synthetic destination outage")
+	}
+	return s.Store.Get(ctx, key, w)
+}
+
+// The first day of a re-index without a requested day follows from the last
+// known upload. Segments added by a failed try do not move it.
+func TestReindexRetryKeepsItsFirstDay(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	addVerifiedOffloads(t, f.s, 1, f.now.AddDate(0, 0, -20), 1)
+	if _, err := f.s.DB.Exec(`UPDATE go_segment_offloads SET uploaded_at=?`, stamp(f.now.AddDate(0, 0, -10))); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("audio")
+	sum := sha256.Sum256(data)
+	var keys []string
+	for _, days := range []int{-9, -8} {
+		key := offloadKey("radio", f.now.AddDate(0, 0, days), 5*time.Minute, false, hex.EncodeToString(sum[:]), ".mp3")
+		f.s3.Put("oasa/"+key, data, "")
+		keys = append(keys, key)
+	}
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/offload/reindex", `{}`); code != http.StatusAccepted {
+		t.Fatalf("request: %d %v", code, out)
+	}
+	store := f.s.Offload.Store
+	f.s.Offload.Store = &failingKeyStore{Store: store, key: keys[1]}
+	if err := f.s.OffloadPass(ctx); err == nil {
+		t.Fatal("the failed readback was not reported")
+	}
+	f.s.Offload.Store = store
+	*f.now = f.now.Add(5 * time.Minute)
+	passOffload(t, f.s)
+	for _, key := range keys {
+		if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE object_key=? AND status='verified'`, key); n != 1 {
+			t.Errorf("%s was not re-indexed", key)
+		}
+	}
+	if pending, err := getMeta(ctx, f.s.DB, "reindex_pending"); err != nil || pending != "0" {
+		t.Errorf("the re-index did not finish: %q %v", pending, err)
+	}
+}
+
 func rawGet(t *testing.T, s *Server, path, rangeHeader string) (int, string) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "http://example.test"+path, nil)

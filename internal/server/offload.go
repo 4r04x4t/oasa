@@ -1602,6 +1602,34 @@ func (s *Server) offloadLocation(ctx context.Context, stationID int64) (map[int6
 	return result, rows.Err()
 }
 
+// Results for one object that a repeated re-index would only meet again.
+var (
+	errReindexDeletion = errors.New("offload reindex: remote object has a pending or failed deletion")
+	errReindexDamaged  = errors.New("offload reindex: remote object differs from its name or listed size")
+)
+
+// skippedObjects counts the unusable objects in err. ok is false when err
+// holds anything else, such as a network failure.
+func skippedObjects(err error) (n int, ok bool) {
+	if err == errReindexDeletion || err == errReindexDamaged {
+		return 1, true
+	}
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		for _, inner := range e.Unwrap() {
+			m, ok := skippedObjects(inner)
+			if !ok {
+				return 0, false
+			}
+			n += m
+		}
+		return n, true
+	case interface{ Unwrap() error }:
+		return skippedObjects(e.Unwrap())
+	}
+	return 0, false
+}
+
 // ReindexOffloaded lists the destination day by day from fromDay to today
 // and adds index rows for offloaded segments this database does not know
 // (for example those uploaded after the restored backup was made). A known
@@ -1703,7 +1731,7 @@ func (s *Server) reindexDay(ctx context.Context, stationID int64, slug, root str
 			return 0, err
 		}
 		if active != 0 {
-			failures = append(failures, errors.New("offload reindex: remote object has a pending or failed deletion"))
+			failures = append(failures, fmt.Errorf("%s: %w", o.Key, errReindexDeletion))
 			continue
 		}
 		if err := s.readBack(ctx, o, info); err != nil {
@@ -1787,7 +1815,7 @@ func (s *Server) readBack(ctx context.Context, o destination.Object, info offloa
 		return fmt.Errorf("offload reindex: readback failed: %s", destination.Message(err))
 	}
 	if n != o.Size || hex.EncodeToString(digest.Sum(nil)) != info.SHA256 {
-		return errors.New("offload reindex: remote object differs from its name or listed size")
+		return fmt.Errorf("%s: %w", o.Key, errReindexDamaged)
 	}
 	return nil
 }
@@ -1826,7 +1854,7 @@ func (s *Server) recoverKnown(ctx context.Context, stationID int64, o destinatio
 		return false, err
 	}
 	if active != 0 {
-		return false, errors.New("offload reindex: remote object has a pending or failed deletion")
+		return false, fmt.Errorf("%s: %w", o.Key, errReindexDeletion)
 	}
 	if err := s.readBack(ctx, o, info); err != nil {
 		return false, err
@@ -1861,13 +1889,22 @@ func (s *Server) recoverKnown(ctx context.Context, stationID int64, o destinatio
 	return n > 0, tx.Commit()
 }
 
-// runReindex performs a requested re-index and records its outcome.
+// runReindex performs a requested re-index and records its outcome. Objects
+// that cannot be used are counted and do not keep it pending; after any
+// other failure it is tried again with back-off.
 func (s *Server) runReindex(ctx context.Context) error {
 	now := s.clock()
-	from := now.AddDate(0, 0, -2)
-	if value, err := getMeta(ctx, s.DB, "reindex_from_day"); err != nil {
+	if next, err := getMeta(ctx, s.DB, "reindex_next_at"); err != nil {
 		return err
-	} else if day, err := time.Parse(dayLayout, value); err == nil {
+	} else if t, ok := parseStamp(next); ok && now.Before(t) {
+		return nil
+	}
+	from := now.AddDate(0, 0, -2)
+	requested, err := getMeta(ctx, s.DB, "reindex_from_day")
+	if err != nil {
+		return err
+	}
+	if day, err := time.Parse(dayLayout, requested); err == nil {
 		from = day
 	} else {
 		var last string
@@ -1884,10 +1921,19 @@ func (s *Server) runReindex(ctx context.Context) error {
 		}
 	}
 	n, err := s.ReindexOffloaded(ctx, from)
+	skipped := 0
 	if err != nil {
-		return err
+		var ok bool
+		if skipped, ok = skippedObjects(err); !ok {
+			if ctx.Err() != nil {
+				return err
+			}
+			return errors.Join(err, s.delayReindex(ctx, requested, from))
+		}
+		log.Printf("offload: re-index: %d objects skipped: %v", skipped, err)
 	}
-	for key, value := range map[string]string{"reindex_pending": "0", "reindex_from_day": "", "reindexed_segments": strconv.Itoa(n)} {
+	for key, value := range map[string]string{"reindex_pending": "0", "reindex_from_day": "", "reindex_attempts": "0", "reindex_next_at": "",
+		"reindexed_segments": strconv.Itoa(n), "reindex_skipped": strconv.Itoa(skipped)} {
 		if err := setMeta(ctx, s.DB, key, value, now); err != nil {
 			return err
 		}
@@ -1896,6 +1942,24 @@ func (s *Server) runReindex(ctx context.Context) error {
 		log.Printf("offload: %d segments re-indexed from the destination", n)
 	}
 	return nil
+}
+
+// delayReindex postpones a failed re-index. It keeps the first day, which
+// would otherwise move with the uploads and re-indexed segments of the
+// meantime, unless another request replaced requested.
+func (s *Server) delayReindex(ctx context.Context, requested string, from time.Time) error {
+	value, err := getMeta(ctx, s.DB, "reindex_attempts")
+	if err != nil {
+		return err
+	}
+	attempts, _ := strconv.Atoi(value)
+	now := s.clock()
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_offload_meta SET value=?,updated_at=? WHERE key='reindex_from_day' AND value=?`,
+		from.UTC().Format(dayLayout), stamp(now), requested); err != nil {
+		return err
+	}
+	return errors.Join(setMeta(ctx, s.DB, "reindex_attempts", strconv.Itoa(attempts+1), now),
+		setMeta(ctx, s.DB, "reindex_next_at", stamp(now.Add(backoff(attempts))), now))
 }
 
 // offloadStatusView is the cached offload state for health and the API.
@@ -2061,7 +2125,8 @@ func (s *Server) requestReindex(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		defer tx.Rollback()
 		now := s.clock()
-		err = errors.Join(setMeta(r.Context(), tx, "reindex_pending", "1", now), setMeta(r.Context(), tx, "reindex_from_day", request.FromDay, now))
+		err = errors.Join(setMeta(r.Context(), tx, "reindex_pending", "1", now), setMeta(r.Context(), tx, "reindex_from_day", request.FromDay, now),
+			setMeta(r.Context(), tx, "reindex_attempts", "0", now), setMeta(r.Context(), tx, "reindex_next_at", "", now))
 		if err == nil {
 			err = tx.Commit()
 		}

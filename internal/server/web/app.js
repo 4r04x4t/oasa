@@ -2353,6 +2353,7 @@ async function loadBackups() {
     if (o.hydrated) offload += " " + t("Downloaded for playback: {n} ({bytes} of {limit}).", { n: o.hydrated, bytes: formatBytes(o.hydrated_bytes), limit: formatBytes(o.cache_limit_bytes) });
     const d = o.remote_deletions || {};
     if (d.kept || d.deleted) offload += " " + t("Remote copies of deleted recordings: {kept} kept, {deleted} deleted.", { kept: d.kept || 0, deleted: d.deleted || 0 });
+    if (data.restore.reindex_skipped) offload += " " + t("The last re-index skipped {n} damaged objects or objects waiting for deletion; the server log lists them.", { n: data.restore.reindex_skipped });
     if (o.error) offload += " " + t(o.error);
     else if (o.last_error && (o.pending || o.failed)) offload += " " + t(o.last_error);
   }

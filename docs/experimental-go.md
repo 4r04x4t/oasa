@@ -529,7 +529,11 @@ recommended.
 
 Re-index reads each new remote segment back and checks its SHA-256 and size
 before adding a remote-only row. This uses provider egress; missing, corrupt
-or deletion-conflicted objects are reported and not indexed. A remote
+or deletion-conflicted objects are reported and not indexed. Corrupt and
+deletion-conflicted objects are counted under Backups and offload and named
+in the server log; they do not keep the re-index running, so request a new
+one after repairing them. After a network, provider or database error the
+whole range is tried again with back-off (1 minute to 1 hour). A remote
 deletion is also refused while any indexed offload references that object.
 
 Manual restore: stop OASA, move `data.db`, `data.db-wal` and `data.db-shm`
