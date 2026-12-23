@@ -551,6 +551,92 @@ func TestLaterRevisionKey(t *testing.T) {
 	}
 }
 
+// describeFor runs the description worker every five minutes for some time,
+// with the other archive workers in each round when all is set.
+func describeFor(t *testing.T, s *Server, span time.Duration, all bool) {
+	t.Helper()
+	ctx := context.Background()
+	steps := []func(context.Context) error{s.processArchiveMetadata}
+	if all {
+		steps = []func(context.Context) error{s.dailyPass, s.processArchiveUpload, s.processArchiveMetadata}
+	}
+	for end := s.clock().Add(span); s.clock().Before(end); {
+		now := s.clock().Add(5 * time.Minute)
+		s.Now = func() time.Time { return now }
+		for _, step := range steps {
+			if err := step(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// As long as the restored server's audio waits in the upload queue, nobody
+// has compared it with the item, so the item's description is left alone.
+func TestRestoredServerKeepsDescriptionWhileTheAudioWaits(t *testing.T) {
+	n, _, fake, _ := restoreOverArchivedDay(t, true, "upload,item_prefix,rights_confirmed_at,update_metadata", "1,'testradio','x',1",
+		func(fake *updatingArchive) { fake.over = true })
+	good := fake.items["testradio-20260301"].Metadata.Description
+	describeFor(t, n, 2*time.Hour, true)
+	if got := fileStates(t, n); got != "audio:pending,notes:pending" {
+		t.Fatalf("fixture: %s", got)
+	}
+	if got := fake.items["testradio-20260301"].Metadata.Description; got != good {
+		t.Fatalf("the description was replaced before the audio was compared:\n%s\n=>\n%s", good, got)
+	}
+	if status, message := metadataState(t, n); status != "pending" || message != "" {
+		t.Errorf("the description update is %s %q", status, message)
+	}
+	// The queue goes on and finds the other audio.
+	fake.over = false
+	if _, err := n.DB.Exec(`UPDATE go_daily_archive_files SET next_attempt_at=''`); err != nil {
+		t.Fatal(err)
+	}
+	describeFor(t, n, 2*time.Hour, true)
+	if got := fileStates(t, n); got != "audio:conflict,notes:conflict" {
+		t.Fatalf("after the wait: %s", got)
+	}
+	if got := fake.items["testradio-20260301"].Metadata.Description; got != good {
+		t.Fatalf("the description of the complete day was replaced:\n%s\n=>\n%s", good, got)
+	}
+}
+
+// Deleting the local files of a conflicting day does not make the other audio
+// on Archive.org this server's own.
+func TestDeletedLocalFilesKeepDescriptionOfConflictingDay(t *testing.T) {
+	n, s3, fake, _ := restoreOverArchivedDay(t, true, "upload,item_prefix,rights_confirmed_at,update_metadata,destinations", "1,'testradio','x',1,'s3'")
+	withAdmin(t, n)
+	if got := fileStates(t, n); got != "audio:conflict,notes:conflict" {
+		t.Fatalf("fixture: %s", got)
+	}
+	good, stored := fake.items["testradio-20260301"].Metadata.Description, len(s3.Objects())
+	if code, out := epgCall(t, n, "admin", http.MethodPost, "/api/daily-archive/days/1/2026-03-01/delete",
+		`{"password":"`+adminPassword+`","local":true}`); code != http.StatusOK {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	drainOps(t, n)
+	if got := fileStates(t, n); got != "audio:removed,notes:removed" || len(s3.Objects()) != stored {
+		t.Fatalf("after the deletion: %s, %d of %d private copies", got, len(s3.Objects()), stored)
+	}
+	describeFor(t, n, 2*time.Hour, false)
+	if got := fake.items["testradio-20260301"].Metadata.Description; got != good {
+		t.Fatalf("the description of the complete day was replaced:\n%s\n=>\n%s", good, got)
+	}
+	if status, message := metadataState(t, n); status != "pending" || message != foreignAudioMessage {
+		t.Errorf("the description update is %s %q", status, message)
+	}
+	// Nor may a later deletion on Archive.org take the other files.
+	files, err := n.dayFiles(context.Background(), 1, "2026-03-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if f.onArchiveOrg() {
+			t.Errorf("%s counts as uploaded by this server", f.filename)
+		}
+	}
+}
+
 // Every Retry of a conflicting day finds the private copy that was stored
 // next to the unknown one; it does not store the same file again.
 func TestRetryOfConflictingDayStoresPrivateCopiesOnce(t *testing.T) {

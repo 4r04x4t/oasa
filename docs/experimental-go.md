@@ -2345,7 +2345,10 @@ version are rebuilt from the current recordings only when the totals match
 exactly; otherwise they are "not updated automatically". While a day's audio
 is in `conflict` with a different file on Archive.org, or was skipped so that
 none of it was sent, the item's description belongs to that other file and is
-not changed, also not by "Refresh"; the day shows the reason.
+not changed, also not by "Refresh"; the day shows the reason. Deleting the
+day's local files does not change this. While all of the day's audio still
+waits in the upload queue, the description waits too, because it is not known
+yet what the item already holds.
 
 #### Later additions
 

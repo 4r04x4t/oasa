@@ -329,7 +329,8 @@ func (s *Server) opDayDelete(ctx context.Context, op *manageOp) error {
 // deleteDayLocal removes a day's local files. A day with nothing on
 // Archive.org or a private destination loses its file rows and becomes
 // 'deleted' (Retry renders it again); otherwise the rows stay, marked
-// 'removed', and the day keeps its status.
+// 'removed', and the day keeps its status. A file that never got to its
+// Archive.org item loses the item, so it does not count as uploaded later.
 func (s *Server) deleteDayLocal(ctx context.Context, op *manageOp, station int64, day string) error {
 	files, err := s.dayFiles(ctx, station, day)
 	if err != nil {
@@ -353,7 +354,8 @@ func (s *Server) deleteDayLocal(ctx context.Context, op *manageOp, station int64
 	defer tx.Rollback()
 	for _, statement := range []string{
 		`DELETE FROM go_daily_share_tokens WHERE daily_file_id IN (SELECT id FROM go_daily_archive_files WHERE station_id=? AND day=?)`,
-		`UPDATE go_daily_archive_files SET status='removing' WHERE station_id=? AND day=?
+		`UPDATE go_daily_archive_files SET item_id=CASE WHEN status IN ('conflict','skipped','local') OR status='failed' AND staged_at=''
+			THEN '' ELSE item_id END,status='removing' WHERE station_id=? AND day=?
 			AND status NOT IN ('removed','superseded','remote_deleting','remote_deleted')`,
 	} {
 		if _, err := tx.ExecContext(ctx, statement, station, day); err != nil {

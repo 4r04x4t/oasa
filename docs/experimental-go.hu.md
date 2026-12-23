@@ -2482,6 +2482,9 @@ pontos egyezés esetén állítjuk helyre; különben „nem frissül automatiku
 Amíg a nap hangfájlja `conflict` állapotú (az Archive.org-on eltérő fájl van),
 vagy kihagyták, és így semmi sem került fel belőle, az elem leírása ahhoz a
 másik fájlhoz tartozik, ezért a „Frissítés” sem módosítja; a nap jelzi az okot.
+Ezen a nap helyi fájljainak törlése sem változtat. Amíg a nap teljes
+hanganyaga még a feltöltési sorban vár, a leírás is vár, mert addig nem
+tudni, mit tartalmaz már az elem.
 
 #### Utólagos kiegészítések
 
