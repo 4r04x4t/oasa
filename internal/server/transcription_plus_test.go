@@ -694,3 +694,47 @@ func TestTranscriptionRunsJobsInParallel(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// The Clip button of a search hit covers at most 12 hours, also for a hit
+// that is longer; a longer range is no valid button and the reply that
+// carries it cannot be sent.
+func TestSearchClipButtonOfALongHitStaysWithinTwelveHours(t *testing.T) {
+	ctx := context.Background()
+	for _, hours := range []int{1, 12, 24} {
+		dir := t.TempDir()
+		db, err := OpenDatabase(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		s := New(db, dir, dir, false)
+		start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'Main','main','https://a.example/','x');
+			INSERT INTO go_epg_programmes(station_id,source_kind,external_id,title,start_epoch,end_epoch,start_time,end_time,first_seen,updated_at)
+			VALUES(1,'xmltv','a','Nonstop music',?,?,'x','x','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+			start.Unix(), start.Add(time.Duration(hours)*time.Hour).Unix()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.indexTitles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := (&TelegramCommands{App: s}).searchReply(ctx, db, "0 nonstop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		clips := 0
+		for _, row := range reply.Buttons {
+			for _, button := range row {
+				if argument, found := strings.CutPrefix(button.Data, "sclip:"); found {
+					clips++
+					if _, _, ok := telegram.ParseSearchCallback("sclip", argument); !ok {
+						t.Errorf("%d h programme: invalid clip button %q", hours, button.Data)
+					}
+				}
+			}
+		}
+		if clips != 1 {
+			t.Errorf("%d h programme: %d clip buttons in %q", hours, clips, reply.Text)
+		}
+	}
+}

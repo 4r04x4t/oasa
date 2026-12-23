@@ -468,12 +468,14 @@ func (h *searchHit) fillLinks() {
 		// times), and the timeline opens at the range's start.
 		return
 	}
-	clipEnd := end.Add(clipPadding)
-	if clipEnd.Sub(h.start) > 12*time.Hour {
-		clipEnd = h.start.Add(12 * time.Hour)
+	// A clip has at most 12 hours, counted from its padded start. The bot's
+	// buttons have whole seconds: the start is rounded down, the end up.
+	clipStart, clipEnd := h.start.Add(-clipPadding), end.Add(clipPadding)
+	if longest := clipStart.Truncate(time.Second).Add(12*time.Hour - time.Second); clipEnd.After(longest) {
+		clipEnd = longest
 	}
 	h.Clip.StationID = h.StationID
-	h.Clip.StartTime = h.start.Add(-clipPadding).UTC().Format(time.RFC3339Nano)
+	h.Clip.StartTime = clipStart.UTC().Format(time.RFC3339Nano)
 	h.Clip.EndTime = clipEnd.UTC().Format(time.RFC3339Nano)
 }
 

@@ -332,15 +332,21 @@ func (d *Dispatcher) dispatch(ctx context.Context, update AcceptedUpdate) (err e
 	return d.commit(ctx, tx, update)
 }
 
-// store validates reply and queues it, with its documents, for sending.
-func (d *Dispatcher) store(ctx context.Context, tx *sql.Tx, update AcceptedUpdate, reply Reply) error {
-	if err := reply.validate(d.fileLimit()); err != nil {
-		return err
+// checkReply reports why a reply cannot be sent.
+func (d *Dispatcher) checkReply(reply Reply) error {
+	if _, ok := d.Sender.(documentMessenger); !ok && len(reply.Documents) != 0 {
+		return errors.New("files cannot be sent")
 	}
-	if len(reply.Documents) != 0 {
-		if _, ok := d.Sender.(documentMessenger); !ok {
-			return errors.New("invalid Telegram reply")
-		}
+	return reply.validate(d.fileLimit())
+}
+
+// store queues reply, with its documents, for sending. A reply that cannot
+// be sent is replaced by an error text: an error here would leave the update
+// pending, and it would be tried again before every later command.
+func (d *Dispatcher) store(ctx context.Context, tx *sql.Tx, update AcceptedUpdate, reply Reply) error {
+	if err := d.checkReply(reply); err != nil {
+		log.Printf("Telegram dispatcher: the reply to /%s cannot be sent: %v", update.Command, err)
+		reply = Reply{Text: i18n.T(d.Language, "The answer to this command cannot be sent; details are in the server log.")}
 	}
 	buttons := ""
 	if len(reply.Buttons) != 0 {

@@ -80,3 +80,61 @@ func TestDispatchDurablyAppliesOnceAndDoesNotReplayUncertainDelivery(t *testing.
 		t.Fatalf("restart status=%s sends=%d err=%v", status, sender.calls, err)
 	}
 }
+
+// replyByCommand answers each command with a fixed reply.
+type replyByCommand map[string]Reply
+
+func (h replyByCommand) Handle(context.Context, *sql.Tx, AcceptedUpdate) (string, error) {
+	return "", errors.New("not used")
+}
+
+func (h replyByCommand) HandleReply(_ context.Context, _ *sql.Tx, u AcceptedUpdate) (Reply, error) {
+	return h[u.Command], nil
+}
+
+type recordedSender struct{ sent []string }
+
+func (s *recordedSender) SendMessage(_ context.Context, _ int64, text string) error {
+	s.sent = append(s.sent, text)
+	return nil
+}
+func (s *recordedSender) AnswerCallback(context.Context, string) error { return nil }
+
+// A reply Telegram cannot take (an invalid button, a file without a sender
+// for files) is answered with an error text. It must not stay at the head of
+// the inbox, where it would keep every later command waiting for good.
+func TestReplyThatCannotBeSentDoesNotBlockLaterCommands(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "inbox.db")+"?_busy_timeout=5000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	inbox := &Inbox{DB: db, Secret: "test-secret-123456", AllowedUsers: map[int64]bool{10: true}, AllowedChats: map[int64]bool{20: true}}
+	if err := inbox.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i, command := range []string{"jobs", "history", "stations"} {
+		if err := inbox.accept(ctx, int64(i+1), 10, 20, command, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sender := &recordedSender{}
+	dispatch := &Dispatcher{Inbox: inbox, Sender: sender, Handler: replyByCommand{
+		"jobs":     {Text: "jobs", Buttons: [][]InlineButton{{{Text: "x", Data: "sclip:1:1:99999999"}}}},
+		"history":  {Text: "history", Documents: []Document{{Path: "/tmp/a.txt", Name: "a.txt", Size: 1}}},
+		"stations": {Text: "stations"},
+	}}
+	for range 3 {
+		if err := dispatch.process(ctx); err != nil {
+			t.Error(err)
+		}
+	}
+	var completed int
+	if err := db.QueryRow(`SELECT count(*) FROM go_telegram_inbox WHERE status='completed'`).Scan(&completed); err != nil {
+		t.Fatal(err)
+	}
+	if completed != 3 || len(sender.sent) != 3 || sender.sent[0] == "jobs" || sender.sent[1] == "history" || sender.sent[2] != "stations" {
+		t.Fatalf("%d of 3 commands completed, sent %q", completed, sender.sent)
+	}
+}
