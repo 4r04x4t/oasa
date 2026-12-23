@@ -223,6 +223,21 @@ const checks = {
       if (await page.locator("#station-cancel").isVisible()) await page.locator("#station-cancel").click();
     }
   },
+
+  async applySettings({ page, get }) {
+    await page.locator("#settings-details > summary").click();
+    await page.locator("#setting-OASA_MAX_RECORDERS").fill("8");
+    await page.locator("#settings-form button", { hasText: "Save settings" }).click();
+    await page.locator("#settings-pending").waitFor({ state: "visible" });
+    const reloaded = page.waitForEvent("load");
+    await page.locator("#settings-apply").click();
+    await reloaded;
+    await page.locator("#app").waitFor({ state: "visible" });
+    await page.waitForLoadState("networkidle");
+    await sleep(500);
+    check("the page asks to apply again", await page.locator("#settings-pending").isVisible(), false);
+    check("the running worker has changes waiting", (await get("/api/settings")).restart_pending, false);
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

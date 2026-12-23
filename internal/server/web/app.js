@@ -2258,10 +2258,12 @@ async function applySettings() {
   const listen = settingsData && settingsData.settings.find((item) => item.key === "OASA_LISTEN");
   await request("/api/settings/apply", "POST", {});
   notice(t("Applying the settings…"));
-  for (let i = 0; i < 60; i++) {
+  // A restart may take 90 seconds. The old worker answers until it has stopped
+  // its recorders and still reports the waiting change; the new one does not.
+  for (let i = 0; i < 100; i++) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     try {
-      await request("/api/auth/me");
+      if ((await request("/api/settings")).restart_pending) continue;
       location.reload();
       return;
     } catch { /* still restarting, or the address changed */ }

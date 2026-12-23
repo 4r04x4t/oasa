@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,4 +180,36 @@ func TestBrowserStationFormSavesLongRetentionAndRE2Patterns(t *testing.T) {
 	app, db := uiCheckServer(t)
 	declareStations(t, db)
 	runUICheck(t, app, "stationForm")
+}
+
+// While Apply stops the recorders, the old worker still answers for a few
+// seconds. The page must wait for the restarted worker: otherwise it reloads
+// from the old one and then keeps asking for the changes to be applied.
+func TestBrowserApplyWaitsForTheRestartedWorker(t *testing.T) {
+	old, db := uiCheckServer(t)
+	next := New(db, old.Recordings, old.Exports, false)
+	accept := func(func(string) string) error { return nil }
+	env := func(string) string { return "" }
+	var serving atomic.Pointer[Server]
+	var applied atomic.Int32
+	serving.Store(old)
+	old.Settings = &SettingsHooks{Env: env, Validate: accept, Restart: func() {
+		applied.Add(1)
+		time.Sleep(4 * time.Second) // the recorders stop
+		next.AdoptSessions(old)
+		serving.Store(nil) // the port is closed
+		time.Sleep(time.Second)
+		serving.Store(next)
+	}}
+	next.Settings = &SettingsHooks{Env: env, Validate: accept, Restart: func() { applied.Add(1) }}
+	runUICheck(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := serving.Load()
+		if s == nil {
+			panic(http.ErrAbortHandler)
+		}
+		s.ServeHTTP(w, r)
+	}), "applySettings")
+	if n := applied.Load(); n != 1 {
+		t.Errorf("restarts: %d, want 1", n)
+	}
 }
