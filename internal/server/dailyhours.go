@@ -141,9 +141,8 @@ func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 					return false, nil
 				}
 				log.Printf("daily archive: station %d day %s hour %02d: %v", c.station, c.day, hour, err)
-				_, err = s.DB.ExecContext(context.Background(), `UPDATE go_daily_archive_parts SET status='failed',error=?,updated_at=?
+				return true, s.execFinal(ctx, `UPDATE go_daily_archive_parts SET status='failed',error=?,updated_at=?
 					WHERE station_id=? AND day=? AND part=?`, dayFailure(err), s.clock().Format(time.RFC3339Nano), c.station, c.day, name)
-				return true, err
 			}
 			return true, nil
 		}
@@ -191,9 +190,8 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 	spans, gaps := archive.DaySpans(segments, from, to)
 	now := s.clock()
 	if len(spans) == 0 {
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='empty',layout='',updated_at=? WHERE station_id=? AND day=? AND part=?`,
+		return s.execFinal(ctx, `UPDATE go_daily_archive_parts SET status='empty',layout='',updated_at=? WHERE station_id=? AND day=? AND part=?`,
 			now.Format(time.RFC3339Nano), station, day, part)
-		return err
 	}
 	// Hours rendered after uploading was turned off stay local, under the names
 	// of the day's item.
@@ -238,7 +236,7 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 	if err != nil {
 		return err
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.beginFinal(ctx)
 	if err != nil {
 		return err
 	}
@@ -302,6 +300,10 @@ func (s *Server) finishHourlyDays(ctx context.Context) error {
 		}
 		if err := s.finishHourlyDay(ctx, d.station, d.day, d.item, now); err != nil {
 			log.Printf("daily archive: finishing station %d day %s: %v", d.station, d.day, err)
+			if databaseLocked(err) {
+				// Nothing is wrong with the day; the next pass goes on.
+				continue
+			}
 			if err := s.setDayStatus(ctx, d.station, d.day, "failed", dayFailure(err)); err != nil {
 				return err
 			}

@@ -290,9 +290,8 @@ func (s *Server) scheduleDays(ctx context.Context) error {
 }
 
 func (s *Server) setDayStatus(ctx context.Context, station int64, day, status, message string) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET status=?,error=?,updated_at=? WHERE station_id=? AND day=?`,
+	return s.execFinal(ctx, `UPDATE go_daily_archive_days SET status=?,error=?,updated_at=? WHERE station_id=? AND day=?`,
 		status, message, s.clock().Format(time.RFC3339Nano), station, day)
-	return err
 }
 
 // renderNextDay renders the oldest pending day and reports whether there
@@ -319,9 +318,9 @@ func (s *Server) renderNextDay(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		log.Printf("daily archive: station %d day %s: %v", station, day, renderErr)
-		return true, s.setDayStatus(context.Background(), station, day, "failed", dayFailure(renderErr))
+		return true, s.setDayStatus(ctx, station, day, "failed", dayFailure(renderErr))
 	}
-	return true, s.setDayStatus(context.Background(), station, day, status, "")
+	return true, s.setDayStatus(ctx, station, day, status, "")
 }
 
 // dayFailure keeps operator-facing messages short and free of paths.
@@ -369,7 +368,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 		missing += gap.End.Sub(gap.Start)
 	}
 	_ = missing
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET recorded_seconds=?,gap_count=?,gap_seconds=? WHERE station_id=? AND day=?`,
+	if err := s.execFinal(ctx, `UPDATE go_daily_archive_days SET recorded_seconds=?,gap_count=?,gap_seconds=? WHERE station_id=? AND day=?`,
 		recorded.Seconds(), len(gaps), missing.Seconds(), station, day); err != nil {
 		return "", err
 	}
@@ -483,7 +482,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 			evidence = renderedLayoutEvidence{fileID: "day-" + random, sha256: sum, size: size}
 		}
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.beginFinal(ctx)
 	if err != nil {
 		return "", err
 	}

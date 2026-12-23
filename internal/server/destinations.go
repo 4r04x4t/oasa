@@ -959,10 +959,7 @@ func (s *Server) uploadPendingCopies(ctx context.Context, where string, args []a
 
 // setCopy changes a copy's status only if it still has the expected one.
 func (s *Server) setCopy(ctx context.Context, id, from string, set string, args ...any) error {
-	if ctx.Err() != nil {
-		ctx = context.Background()
-	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET `+set+`,updated_at=? WHERE id=? AND status=?`,
+	err := s.execFinal(ctx, `UPDATE go_destination_uploads SET `+set+`,updated_at=? WHERE id=? AND status=?`,
 		append(args, s.clock().Format(time.RFC3339Nano), id, from)...)
 	if err != nil {
 		return fmt.Errorf("save copy %s status: %w", id, err)

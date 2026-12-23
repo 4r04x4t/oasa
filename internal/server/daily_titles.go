@@ -72,7 +72,7 @@ func (s *Server) renderTitleDay(ctx context.Context, station int64, day string, 
 	if err != nil {
 		return "", err
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.beginFinal(ctx)
 	if err != nil {
 		return "", err
 	}

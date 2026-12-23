@@ -364,24 +364,23 @@ func (s *Server) processTranscript(ctx context.Context) error {
 	}
 	engine := s.Transcribers[job.Engine]
 	if engine == nil {
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='failed',error='The engine is not configured',updated_at=?
+		return s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='failed',error='The engine is not configured',updated_at=?
 			WHERE id=?`, now(), job.ID)
-		return err
 	}
 	runErr := s.transcribeChunks(ctx, engine, job)
 	var hold *holdError
 	switch {
 	case runErr == nil:
-		_, err = s.DB.ExecContext(context.Background(), `UPDATE go_transcript_jobs SET status='completed',error='',updated_at=? WHERE id=?`, now(), job.ID)
+		err = s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='completed',error='',updated_at=? WHERE id=?`, now(), job.ID)
 	case errors.As(runErr, &hold):
-		err = s.holdTranscript(context.Background(), job.ID, hold)
+		err = s.holdTranscript(ctx, job.ID, hold)
 	case ctx.Err() != nil:
 		// Shutdown: the chunk in progress was not committed.
 		status, message := "pending", ""
 		if engine.External() && job.Engine != "workers-ai" {
 			status, message = "interrupted", "Interrupted by shutdown; resuming sends the audio to the provider again"
 		}
-		_, err = s.DB.ExecContext(context.Background(), `UPDATE go_transcript_jobs SET status=?,error=?,updated_at=? WHERE id=?`,
+		err = s.execFinal(ctx, `UPDATE go_transcript_jobs SET status=?,error=?,updated_at=? WHERE id=?`,
 			status, message, now(), job.ID)
 	default:
 		log.Printf("transcript %s: %v", job.ID, runErr)
@@ -389,7 +388,7 @@ func (s *Server) processTranscript(ctx context.Context) error {
 		if len(message) > 300 {
 			message = message[:300]
 		}
-		_, err = s.DB.ExecContext(context.Background(), `UPDATE go_transcript_jobs SET status='failed',error=?,updated_at=? WHERE id=?`,
+		err = s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='failed',error=?,updated_at=? WHERE id=?`,
 			strings.ToValidUTF8(message, ""), now(), job.ID)
 	}
 	return err
@@ -461,7 +460,7 @@ func (s *Server) transcribeChunk(ctx context.Context, engine transcribe.Engine, 
 }
 
 func (s *Server) commitChunk(ctx context.Context, id string, station int64, chunk int, origin time.Time, lines []transcribe.Line) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.beginFinal(ctx)
 	if err != nil {
 		return err
 	}

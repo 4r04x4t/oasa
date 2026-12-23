@@ -348,24 +348,24 @@ func (s *Server) processNextExport(ctx context.Context) error {
 	start, e1 := time.Parse(time.RFC3339Nano, startText)
 	end, e2 := time.Parse(time.RFC3339Nano, endText)
 	if e1 != nil || e2 != nil {
-		return s.failExport(id, errors.New("invalid stored export timestamps"))
+		return s.failExport(ctx, id, errors.New("invalid stored export timestamps"))
 	}
 	opts, ext, optsErr := storedExportOptions(format, bitrate, channels, sampleRate, sourceExtension)
 	outputDir, err := filepath.Abs(s.Exports)
 	if err != nil || optsErr != nil || !safeJobID.MatchString(id) || !strings.HasPrefix(id, "go-") ||
 		filepath.Clean(path) != filepath.Join(outputDir, id+ext) {
-		return s.failExport(id, errors.New("invalid stored export destination"))
+		return s.failExport(ctx, id, errors.New("invalid stored export destination"))
 	}
 	info, err := os.Lstat(path)
 	if err == nil {
 		if !info.Mode().IsRegular() {
-			return s.failExport(id, errors.New("export destination is not a regular file"))
+			return s.failExport(ctx, id, errors.New("export destination is not a regular file"))
 		}
 		var expectedHash string
 		var expectedSize int64
 		err = s.DB.QueryRowContext(ctx, "SELECT sha256,size_bytes FROM go_export_artifacts WHERE job_id=?", id).Scan(&expectedHash, &expectedSize)
 		if errors.Is(err, sql.ErrNoRows) {
-			return s.failExport(id, errors.New("unverified export destination already exists"))
+			return s.failExport(ctx, id, errors.New("unverified export destination already exists"))
 		}
 		if err != nil {
 			return err
@@ -375,19 +375,19 @@ func (s *Server) processNextExport(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return s.failExport(id, err)
+			return s.failExport(ctx, id, err)
 		}
 		if hash != expectedHash || size != expectedSize {
-			return s.failExport(id, errors.New("existing export does not match the saved fingerprint"))
+			return s.failExport(ctx, id, errors.New("existing export does not match the saved fingerprint"))
 		}
-		_, err = s.DB.ExecContext(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", size, id)
+		err = s.execFinal(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", size, id)
 		if err == nil {
 			s.autoUploadClip(ctx, id)
 		}
 		return err
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return s.failExport(id, err)
+		return s.failExport(ctx, id, err)
 	}
 	segments, err := archive.Segments(ctx, s.DB, stationID)
 	if err == nil {
@@ -415,24 +415,22 @@ func (s *Server) processNextExport(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				_, err = s.DB.ExecContext(ctx, `INSERT INTO go_export_artifacts(job_id,sha256,size_bytes) VALUES(?,?,?)
+				return s.execFinal(ctx, `INSERT INTO go_export_artifacts(job_id,sha256,size_bytes) VALUES(?,?,?)
 					ON CONFLICT(job_id) DO UPDATE SET sha256=excluded.sha256,size_bytes=excluded.size_bytes`, id, hash, size)
-				return err
 			})
 		}
 	}
 	if ctx.Err() != nil {
-		_, updateErr := s.DB.ExecContext(context.Background(), "UPDATE export_jobs SET status='pending' WHERE id=?", id)
-		return updateErr
+		return s.execFinal(ctx, "UPDATE export_jobs SET status='pending' WHERE id=?", id)
 	}
 	if err != nil {
-		return s.failExport(id, err)
+		return s.failExport(ctx, id, err)
 	}
 	info, err = os.Stat(path)
 	if err != nil {
-		return s.failExport(id, err)
+		return s.failExport(ctx, id, err)
 	}
-	_, err = s.DB.ExecContext(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", info.Size(), id)
+	err = s.execFinal(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", info.Size(), id)
 	if err == nil {
 		s.autoUploadClip(ctx, id)
 	}
@@ -468,9 +466,9 @@ func exportFingerprint(ctx context.Context, path string) (string, int64, error) 
 	return hex.EncodeToString(digest.Sum(nil)), size, nil
 }
 
-func (s *Server) failExport(id string, cause error) error {
+func (s *Server) failExport(ctx context.Context, id string, cause error) error {
 	log.Printf("export %s failed: %v", id, cause)
-	_, err := s.DB.ExecContext(context.Background(), "UPDATE export_jobs SET status='failed',error_msg=? WHERE id=?", exportFailure(cause), id)
+	err := s.execFinal(ctx, "UPDATE export_jobs SET status='failed',error_msg=? WHERE id=?", exportFailure(cause), id)
 	if err != nil {
 		return fmt.Errorf("save export failure: %w", err)
 	}
