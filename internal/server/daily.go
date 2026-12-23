@@ -1851,7 +1851,22 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	n, _ = result.RowsAffected()
 	changed += int(n)
 	if changed == 0 {
-		return "", nil
+		// An hourly day can fail after its hours, while its notes are written:
+		// it is finished again.
+		result, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days AS d SET status='hourly',error='',updated_at=?3
+			WHERE d.station_id=?1 AND d.day=?2 AND d.status='failed'
+			AND (SELECT count(*) FROM go_daily_archive_parts p WHERE p.station_id=?1 AND p.day=?2 AND p.part LIKE 'h%'
+				AND p.status IN ('rendered','verified','empty'))=24
+			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=?1 AND f.day=?2 AND f.status IN ('failed','conflict'))
+			AND NOT EXISTS (SELECT 1 FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.station_id=?1 AND u.day=?2
+				AND u.status='failed')`, station, day, stamp)
+		if err != nil {
+			return "", err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return "", err
+		}
+		return "hourly", nil
 	}
 	var unfinished int
 	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_parts WHERE station_id=? AND day=? AND part LIKE 'h%'

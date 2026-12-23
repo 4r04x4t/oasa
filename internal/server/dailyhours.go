@@ -299,6 +299,10 @@ func (s *Server) finishHourlyDays(ctx context.Context) error {
 			continue
 		}
 		if err := s.finishHourlyDay(ctx, d.station, d.day, d.item, now); err != nil {
+			if ctx.Err() != nil {
+				// The next start finishes the day.
+				return nil
+			}
 			log.Printf("daily archive: finishing station %d day %s: %v", d.station, d.day, err)
 			if databaseLocked(err) {
 				// Nothing is wrong with the day; the next pass goes on.

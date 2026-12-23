@@ -1113,6 +1113,71 @@ func TestInterruptedHourIsRenderedAgainAfterRestart(t *testing.T) {
 	}
 }
 
+// A stop while an hourly day is being finished changes nothing about the day:
+// the next start writes its notes.
+func TestStopWhileAnHourlyDayIsFinishedDoesNotFailIt(t *testing.T) {
+	s, _, day := hourlyFixture(t)
+	at := day.Add(25*time.Hour + 16*time.Minute)
+	s.Now = func() time.Time { return at }
+	if err := s.dailyPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "hourly" {
+		t.Fatalf("before the end of the grace: %s (%s)", status, message)
+	}
+	// The worker is stopped once it has found the day to finish.
+	ctx, stop := context.WithCancel(context.Background())
+	at = day.Add(26*time.Hour + time.Minute)
+	s.Now = func() time.Time { stop(); return at }
+	if err := s.finishHourlyDays(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "hourly" || message != "" {
+		t.Errorf("after the stop the day is %s (%s)", status, message)
+	}
+	s.Now = func() time.Time { return at }
+	uploadAll(t, s)
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || !strings.Contains(fileStates(t, s), "notes:verified") {
+		t.Errorf("after the restart the day is %s (%s), files %s", status, message, fileStates(t, s))
+	}
+}
+
+// An hourly day that failed while its notes were written, after all its hours
+// were done, has no failed file or part; Retry finishes it all the same.
+func TestRetryFinishesAnHourlyDayWhoseNotesFailed(t *testing.T) {
+	s, fake, day := hourlyFixture(t)
+	ctx := context.Background()
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	blocked := filepath.Join(s.Exports, "daily", "test", "testradio-20260301-notes.txt")
+	if err := os.MkdirAll(filepath.Join(blocked, "x"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "failed" {
+		t.Fatalf("without room for the notes: %s (%s)", status, message)
+	}
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := adminPost(t, s, "/api/daily-archive/days/1/2026-03-01/retry", `{}`); code != http.StatusAccepted {
+		t.Fatalf("retry: %d %s", code, body)
+	}
+	uploadAll(t, s)
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || fake.uploadCount() != 3 {
+		t.Errorf("after the retry the day is %s (%s), uploads %v", status, message, fake.uploads)
+	}
+	// Nothing is left to retry.
+	if code, body := adminPost(t, s, "/api/daily-archive/days/1/2026-03-01/retry", `{}`); code != http.StatusConflict {
+		t.Errorf("retry of the finished day: %d %s", code, body)
+	}
+}
+
 // A day that was started with hourly uploads is finished, and its
 // remaining hours are archived, after the rule changes to daily or local.
 func TestHourlyDayFinishesAfterTheRuleChanges(t *testing.T) {
