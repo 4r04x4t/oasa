@@ -86,6 +86,18 @@ func TestBrowserDailyRuleWithUnconfiguredTargetsCanBeSwitchedOff(t *testing.T) {
 	runUICheck(t, app, "dailyRuleWithoutTargets")
 }
 
+// Turning uploading off gives up the days that still wait for it, so the form
+// asks first.
+func TestBrowserTurningUploadsOffAsksAboutWaitingDays(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckExec(t, db, `INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+		SELECT id,0,1,slug||'-radio','auto','2026-01-01','2026-01-01','2026-01-01' FROM stations`)
+	uiCheckExec(t, db, `INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at) VALUES(1,'2026-01-02','uploading','alpha-radio-20260102','x','x')`)
+	uiCheckExec(t, db, `INSERT INTO go_daily_archive_files(id,station_id,day,kind,item_id,filename,path,sha256,size_bytes,title,description,status,created_at,updated_at)
+		VALUES('f1',1,'2026-01-02','audio','alpha-radio-20260102','a.mp3','a.mp3','aa',1,'t','d','pending','x','x')`)
+	runUICheck(t, app, "dailyWithdraw")
+}
+
 // Using a button of the station list or of the settings must show its result
 // in that row, although the button still has the focus; a redraw keeps the
 // focus on its control and a profile that is chosen but not saved.

@@ -9,6 +9,7 @@ let playGeneration = 0;
 let lastTrackSecond = -1;
 let polling = false;
 let dailyRules = [];
+let dailyDays = [];
 let stationList = [];
 let dailyConfigured = false;
 let dailyIndexes = false;
@@ -1124,6 +1125,7 @@ function clockLength(seconds) {
 async function loadDaily() {
   const data = await request("/api/daily-archive");
   dailyRules = data.rules;
+  dailyDays = data.days;
   dailyConfigured = data.archive_configured;
   dailyIndexes = Boolean(data.indexes);
   $("daily-state").textContent = t(data.archive_configured
@@ -1387,6 +1389,8 @@ $("daily-form").addEventListener("submit", async (event) => {
     const copies = upload || destinations.length > 0;
     if (upload && !confirm(t("Every archived day of this station will be uploaded to Archive.org and become public. Continue?"))) return;
     const rule = dailyRules.find((item) => item.station_id === Number($("daily-station").value));
+    if (!upload && rule && rule.upload && dailyDays.some((day) => day.station_id === rule.station_id && day.files.some((file) => file.status === "pending")) &&
+      !confirm(t("Days of this station still wait to be uploaded to Archive.org. If you turn uploading off they stay on this server and will not be uploaded later either, even if you turn it on again. Continue?"))) return;
     const period = upload ? $("daily-period").value : "day";
     if (period === "hour" && !(rule && rule.period === "hour") &&
       !confirm(t("Every finished hour of this station will be uploaded to Archive.org and become public. Continue?"))) return;

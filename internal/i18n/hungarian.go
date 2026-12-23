@@ -2470,4 +2470,7 @@ var hungarian = map[string]string{
 	"OASA_ARCHIVE_ACCESS_KEY must not contain a colon":                          "Az OASA_ARCHIVE_ACCESS_KEY nem tartalmazhat kettőspontot",
 	"OASA_BACKEND_SECRET must have 32 to 256 letters, digits, - or _":           "Az OASA_BACKEND_SECRET 32–256 betűből, számjegyből, - vagy _ jelből álljon",
 	"OASA_TELEGRAM_WORKER_SECRET must have 32 to 256 characters without spaces": "Az OASA_TELEGRAM_WORKER_SECRET 32–256 karakter legyen szóköz nélkül",
+
+	"Days of this station still wait to be uploaded to Archive.org. If you turn uploading off they stay on this server and will not be uploaded later either, even if you turn it on again. Continue?": "Az állomásnak még vannak az Archive.org-ra való feltöltésre váró napjai. Ha kikapcsolja a feltöltést, ezek a kiszolgálón maradnak, és később sem töltődnek fel, akkor sem, ha újra bekapcsolja. Folytatja?",
+	"The audio is not available right now, for example because the offload destination cannot be reached":                                                                                              "A hang most nem érhető el, például mert a távoli tárolás célhelye nem érhető el",
 }

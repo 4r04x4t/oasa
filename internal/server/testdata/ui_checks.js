@@ -87,6 +87,24 @@ const checks = {
     }
   },
 
+  async dailyWithdraw({ page, get }) {
+    const asked = [];
+    page.on("dialog", (dialog) => asked.push(dialog.message()));
+    const save = async (id) => {
+      asked.length = 0;
+      await page.locator("#daily-station").selectOption(id);
+      await page.locator("#daily-upload").uncheck();
+      const answered = page.waitForResponse("**/api/daily-archive/rules");
+      await page.locator("#daily-form").evaluate((form) => form.requestSubmit());
+      await answered;
+      await sleep(500);
+      check(`upload of station ${id} after saving`, (await get("/api/daily-archive")).rules.find((r) => r.station_id === Number(id)).upload, false);
+      return asked.map((text) => text.slice(0, 53));
+    };
+    check("question while a day waits for its upload", await save("1"), ["Days of this station still wait to be uploaded to Arc"]);
+    check("question while no day waits", await save("2"), []);
+  },
+
   async tableRedraw({ page, poll, get }) {
     const focused = () => page.evaluate(() => [document.activeElement.textContent, (document.activeElement.closest("tr") || document.body).cells?.[0].textContent]);
     const row = (name) => page.locator("#station-rows tr", { hasText: name });

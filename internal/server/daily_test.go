@@ -912,3 +912,51 @@ func TestImportDoesNotPublishDaysBeforeTheScheduledOnes(t *testing.T) {
 		}
 	}
 }
+
+// While the Archive.org keys are missing, the rule of a station that uploads
+// can still be changed. It had to be saved without the upload otherwise, which
+// gives up the days that wait for the keys for good.
+func TestUploadingRuleCanBeChangedWithoutArchiveKeys(t *testing.T) {
+	s, _ := dailyFixture(t)
+	withAdmin(t, s)
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+		VALUES(1,1,1,'testradio','original','2026-03-01','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	work := dailyWork(t, s)
+	work(4)
+	save := func(fields string) (int, string) {
+		t.Helper()
+		return adminPost(t, s, "/api/daily-archive/rules", `{"station_id":1,"first_day":"2026-03-01","upload":true,"rights_confirmed":true,`+fields+`}`)
+	}
+	if code, body := save(`"enabled":false,"item_prefix":"testradio","format":"flac"`); code != http.StatusOK {
+		t.Errorf("pausing the rule and changing its format: %d %s", code, body)
+	}
+	if code, _ := save(`"enabled":true,"item_prefix":"otherradio","format":"flac"`); code != http.StatusServiceUnavailable {
+		t.Errorf("another item prefix: %d", code)
+	}
+	h := &TelegramCommands{App: s, Language: "en"}
+	if reply := dispatchTelegram(t, s.DB, h, "/ia_set 1 format original"); !strings.HasPrefix(reply, "Saved") {
+		t.Errorf("/ia_set 1 format original: %q", reply)
+	}
+	if reply := dispatchTelegram(t, s.DB, h, "/ia_set 1 prefix otherradio"); reply != "Archive.org is not configured" {
+		t.Errorf("/ia_set 1 prefix otherradio: %q", reply)
+	}
+	if code, body := save(`"enabled":true,"item_prefix":"testradio","format":"original"`); code != http.StatusOK {
+		t.Fatalf("enabling the rule: %d %s", code, body)
+	}
+	archive := &recordingArchive{}
+	s.Archive = archive
+	work(6)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || len(archive.uploads) != 2 {
+		t.Errorf("after the keys returned the day is %s (%s), uploads %v", status, message, archive.uploads)
+	}
+	// A station that did not upload before cannot begin without keys.
+	s.Archive = nil
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET upload=0`); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := save(`"enabled":true,"item_prefix":"testradio","format":"original"`); code != http.StatusServiceUnavailable {
+		t.Errorf("turning the upload on: %d", code)
+	}
+}

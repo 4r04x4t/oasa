@@ -330,6 +330,7 @@ func (h *TelegramCommands) setRule(ctx context.Context, tx *sql.Tx, argument str
 		return false, false
 	}
 	invalid := i18n.T(lang, "Invalid value. Keys: upload on|off, period day|hour, format auto|original|flac, prefix NAME, destinations ia,s3,ftp, indexes on|off, clips on|off.")
+	before := rule
 	needRights := i18n.Tf(lang, "Publishing needs your confirmation first: /ia_confirm_rights %d", id)
 	switch key {
 	case "upload":
@@ -410,8 +411,10 @@ func (h *TelegramCommands) setRule(ctx context.Context, tx *sql.Tx, argument str
 		// Without copies, nothing can be verified, so nothing is deleted.
 		rule.DeleteAfterVerify, rule.DeleteRecordings = false, false
 	}
-	if rule.Upload && (h.App.Archive == nil || !itemPrefix.MatchString(rule.ItemPrefix)) {
-		if h.App.Archive == nil {
+	// Without keys a rule that uploads to the same items can still be changed.
+	missing := h.App.Archive == nil && !(before.Upload && before.ItemPrefix == rule.ItemPrefix)
+	if rule.Upload && (missing || !itemPrefix.MatchString(rule.ItemPrefix)) {
+		if missing {
 			return i18n.T(lang, "Archive.org is not configured"), nil
 		}
 		return i18n.T(lang, invalidItemPrefixMessage), nil

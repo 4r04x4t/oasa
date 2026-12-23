@@ -2646,7 +2646,8 @@ feltöltés állomásonként választható többlet.
   visszaállításkor elvesztek), a napok, órák és későbbi fájlok továbbra is
   elkészülnek és a privát célhelyekre másolódnak, de `uploading` állapotban,
   „Az Archive.org nincs beállítva” jelzéssel várnak; a kulcsok megadása után
-  feltöltődnek.
+  feltöltődnek. A már feltöltő állomás szabálya közben is módosítható, az
+  elem-előtag kivételével.
   Ha a szabályt kikapcsolt feltöltéssel menti, azzal a nyilatkozatot
   visszavonja: a sorban még várakozó napi fájlok és indexfájlok, a hiányzó
   kulcsokra várók is, nem jelennek meg nyilvánosan, sem újrapróbálással, sem a

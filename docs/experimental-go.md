@@ -2510,7 +2510,8 @@ uploading is an extra, per-station choice.
   While the keys are missing (cleared, being replaced, or lost in a
   restore), days, hours and later files are still rendered and copied to the
   private destinations, but wait as `uploading` with "Archive.org is not
-  configured"; they are uploaded once the keys are set.
+  configured"; they are uploaded once the keys are set. The rule of a station
+  that uploads already can be changed meanwhile, except for its item prefix.
   Saving the rule with uploads off withdraws it: day files and index files
   still waiting in the queue, also those waiting for missing keys, are not
   published, neither by Retry nor when the keys are set later. They are

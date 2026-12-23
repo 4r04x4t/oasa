@@ -1640,8 +1640,19 @@ func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User
 		request.Destinations = []string{}
 	}
 	if request.Upload {
+		// Without keys nothing is sent, but a rule that uploads to the same items
+		// already can still be changed. Otherwise it had to be saved without the
+		// upload, which gives up the days that wait for the keys.
+		usable := s.Archive != nil
+		if !usable {
+			if err := s.DB.QueryRowContext(r.Context(), `SELECT EXISTS (SELECT 1 FROM go_daily_archive_rules WHERE station_id=? AND upload=1 AND item_prefix=?)`,
+				request.StationID, request.ItemPrefix).Scan(&usable); err != nil {
+				failure(w, http.StatusInternalServerError, "The daily archive settings cannot be saved")
+				return
+			}
+		}
 		switch {
-		case s.Archive == nil:
+		case !usable:
 			failure(w, http.StatusServiceUnavailable, "Archive.org is not configured")
 			return
 		case !itemPrefix.MatchString(request.ItemPrefix):
