@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -328,5 +329,39 @@ func TestCopyQueueLimitCountsOnlyOtherCopies(t *testing.T) {
 	}
 	if err := queue("daily", "day"); err != nil {
 		t.Errorf("a day file is refused: %v", err)
+	}
+}
+
+// "Delete the day files after every selected destination has verified them"
+// keeps files that were sent nowhere: with "Also upload the day metadata
+// files" off, the metadata files stay local.
+func TestDeleteAfterVerifyKeepsUnsentMetadataFiles(t *testing.T) {
+	for name, rule := range map[string]struct{ upload, destinations string }{"Archive.org": {"1", ""}, "S3": {"0", "s3"}} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := dailyFixture(t)
+			fakeDestinations(t, s, "download")
+			fake := newUpdatingArchive()
+			s.Archive, s.ArchiveIndexes = fake, true
+			if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,
+				updated_at,delete_after_verify,upload_indexes,destinations) VALUES(1,1,?,'test','original','2026-03-01','x','x',1,0,?)`,
+				rule.upload, rule.destinations); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.dailyPass(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			runCopies(t, s, 2)
+			uploadAll(t, s)
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+				t.Fatalf("status %s: %s", status, message)
+			}
+			left, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "test", "*"))
+			for i := range left {
+				left[i] = filepath.Base(left[i])
+			}
+			if got := strings.Join(left, " "); got != "test-20260301-tracks.json test-20260301.cue" {
+				t.Errorf("files left after verification: %q (uploads %v)", got, fake.uploads)
+			}
+		})
 	}
 }

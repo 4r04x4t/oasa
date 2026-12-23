@@ -2430,7 +2430,9 @@ feltöltés állomásonként választható többlet.
   másolatok) igazolta a másolatát, és csak ha minden privát másolatot
   ellenőrzőösszeggel vagy visszaolvasással igazoltunk; egy csak méret alapján
   ellenőrzött másolat mindent megtart (a nap ezt mutatja: „Nincs törölve: egy
-  másolatot csak méret alapján igazoltunk”). Bármelyik törlési lehetőség
+  másolatot csak méret alapján igazoltunk”). A sehová el nem küldött fájlok,
+  például a helyben tartott metaadatfájlok, megmaradnak. Bármelyik törlési
+  lehetőség
   bekapcsolásához a jelenlegi jelszó kell.
 - **Állapotok:** `pending`, `rendering`, `local` (kész, nincs feltöltve),
   `hourly` (órarészek folyamatban), `uploading`, `updating` (igazolt, későbbi

@@ -1183,8 +1183,13 @@ func (s *Server) verifyDayParts(ctx context.Context, station int64, day string) 
 	return windows, nil
 }
 
+// removeDayFiles removes a day's local files that are stored elsewhere: on
+// Archive.org, or, for files not meant for it, at a private destination with
+// a strongly verified copy. Files that were sent nowhere stay.
 func (s *Server) removeDayFiles(ctx context.Context, station int64, day string) error {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,path FROM go_daily_archive_files WHERE station_id=? AND day=? AND status IN ('verified','local')`, station, day)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,path FROM go_daily_archive_files f WHERE station_id=? AND day=? AND (status='verified'
+		OR status='local' AND item_id='' AND EXISTS (SELECT 1 FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.source_id=f.id
+		AND u.status='verified' AND u.verify_grade IN ('checksum','download')))`, station, day)
 	if err != nil {
 		return err
 	}

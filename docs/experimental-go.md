@@ -2298,6 +2298,7 @@ uploading is an extra, per-station choice.
   has verified its copy, and only when every private copy was verified with a
   checksum or by reading it back; a copy checked by size only keeps
   the day files (the day shows "Not deleted: a copy was verified by size only").
+  Files that were sent nowhere, such as metadata files kept local, stay.
   Turning either configured deletion option on needs the current password.
 - **States:** `pending`, `rendering`, `local` (rendered, not uploaded),
   `hourly` (hour parts in progress), `uploading`, `updating` (verified, with
