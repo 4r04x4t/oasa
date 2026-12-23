@@ -104,6 +104,11 @@ func indexFile(ctx context.Context, db *sql.DB, stationID int64, path string, st
 			// Measured packets are the audio the file holds; the manifest
 			// span only bounds it. A file holding less than its span is not
 			// stretched over it (it would claim audio it does not have).
+			if oggExtension(filepath.Ext(name)) && manifest-seconds <= joinTolerance.Seconds() {
+				// Every chain of an Ogg file adds a padded packet and a
+				// priming one; the manifest's cut points are exact.
+				seconds = manifest
+			}
 			if alignEnd && seconds < manifest {
 				start = start.Add(time.Duration((manifest - seconds) * float64(time.Second)))
 			}
@@ -151,27 +156,55 @@ func MeasureDuration(ctx context.Context, ffprobe, path string) (time.Duration, 
 	return time.Duration(seconds * float64(time.Second)), nil
 }
 
+// oggExtension reports whether files with ext are Ogg files (Opus, Vorbis),
+// which may hold several chains.
+func oggExtension(ext string) bool {
+	return strings.EqualFold(ext, ".opus") || strings.EqualFold(ext, ".ogg")
+}
+
+// lengthNeedsPackets reports whether a file with codec, written by stream
+// copy, must be measured by its packets: raw ADTS AAC has no length (ffprobe
+// guesses it from the bit rate of the first frames), and of a chained Ogg
+// file ffprobe knows only the last chain's.
+func lengthNeedsPackets(codec string) bool {
+	return codec == "aac" || codec == "opus" || codec == "vorbis"
+}
+
 // measureDuration probes a file's length. measured is true when audio was
 // counted, rather than estimated from a header or bit rate.
 func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64, measured bool, err error) {
 	name := filepath.Base(path)
-	output, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).CombinedOutput()
+	// Warnings on stderr (a chained Ogg file causes some) are not part of
+	// the number.
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path)
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
 	if err != nil {
-		return 0, false, probeFailure(ctx, path, err, output)
+		return 0, false, probeFailure(ctx, path, err, stderr.Bytes())
 	}
 	seconds, err = strconv.ParseFloat(strings.TrimSpace(string(output)), 64)
-	if ext := strings.ToLower(filepath.Ext(path)); ext == ".flac" || ext == ".aac" || strings.TrimSpace(string(output)) == "N/A" {
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".flac" || ext == ".aac" || oggExtension(ext) || strings.TrimSpace(string(output)) == "N/A" {
 		// FFmpeg's segment muxer writes no total sample count into FLAC
 		// segments, or, for the last segment of a run, the count since the run
 		// started (the recorder now rewrites its segments as standalone files,
 		// but older recordings keep these headers); raw ADTS AAC (including
 		// HE-AAC) has no length at all and ffprobe only estimates it from the
-		// bit rate. Measure the audio.
+		// bit rate; of an Ogg file with several chains (Icecast starts one at
+		// every title change, and recent FFmpeg versions copy the boundary)
+		// ffprobe knows only the last chain's length, or none. Measure the
+		// audio.
+		container, containerErr := seconds, err
 		seconds, err = packetDuration(ctx, ffprobe, path)
 		if err != nil && !errors.Is(err, ErrUnreadableMedia) {
 			return 0, false, err
 		}
 		measured = err == nil
+		if !measured && oggExtension(ext) && containerErr == nil {
+			// Without packet lengths the container's length is what is left.
+			seconds, err = container, nil
+		}
 	}
 	if err != nil || math.IsNaN(seconds) || math.IsInf(seconds, 0) || seconds <= 0 || seconds > (24*time.Hour).Seconds() {
 		return 0, false, fmt.Errorf("%w: invalid duration for %s: %q", ErrUnreadableMedia, name, output)

@@ -1511,13 +1511,16 @@ tartalmazza.
 
 **FLAC szegmensek.** Az FFmpeg nem ír megbízható hosszt a FLAC szegmensekbe
 (semmit, illetve az utolsó szegmensnél a teljes futás hosszát), ezért az
-indexelő a FLAC szegmensek hosszát a dekódolt minták számából, az ADTS AAC
-hosszát a hangcsomagok hosszából méri. Így a régebbi ffprobe hiányzó vagy
-pontatlan FLAC-csomagidőzítése is kezelhető. Ezeknél a formátumoknál a mért
-hossz elsőbbséget élvez a szegmenslistával szemben: a fesztávjánál kevesebb
-hangot tartalmazó fájl nem nyúlik rá a teljes fesztávra, a futás első
-szegmensét pedig – amelyet az
-FFmpeg akkor is 0-tól listáz, ha az első csomagja később kezdődik (láncolt
+indexelő a FLAC szegmensek hosszát a dekódolt minták számából,
+az ADTS AAC és az Ogg (Opus, Vorbis) hosszát a hangcsomagok hosszából
+méri. Az Icecast minden címváltáskor új Ogg-láncot kezd, és az újabb
+FFmpeg-verziók a lánchatárt a szegmensbe is átmásolják; ilyenkor a fájl
+fejléce csak az utolsó lánc hosszát adja meg. Így a régebbi ffprobe
+hiányzó vagy pontatlan FLAC-csomagidőzítése is kezelhető. Ezeknél
+a formátumoknál a mért hossz elsőbbséget élvez a szegmenslistával
+szemben: a fesztávjánál kevesebb hangot tartalmazó fájl nem nyúlik rá
+a teljes fesztávra, a futás első szegmensét pedig – amelyet az FFmpeg
+akkor is 0-tól listáz, ha az első csomagja később kezdődik (láncolt
 Ogg-folyam közepére csatlakozva) – a fesztávja végéhez igazítja.
 
 **A FLAC szegmensek önálló fájlként íródnak újra.** A teljes futást egy
@@ -1626,7 +1629,8 @@ közben hiányzó megosztott könyvtárak, 127-es kilépési kód), az összeoml
 jelzés, az időtúllépés és az olyan rendszerhibák, mint a „Resource temporarily
 unavailable”, csak újrapróbálást váltanak ki, így az ilyen szegmenst indexeli,
 amint az ffprobe ismét működik. A tartalma miatt 6-szor sikertelen fájlt az okkal együtt a `go_unindexable_segments` táblába jegyzi;
-ezután (a helyreállítás sem) vizsgálja újra, hacsak a fájl nem változik, az
+ezután (a helyreállítás sem) vizsgálja újra, hacsak a fájl nem változik (a
+korábbi verziók által lánchatár miatt feladott Ogg-fájlokat újra megpróbálja), az
 idővonal (`unindexable` a `/api/timeshift/timeline` válaszában, sorok a
 szegmenstáblázatban) pedig mutatja az idejét, a fájlt és az okot. Egy futás
 végén (leállítás, folyam vége, újracsatlakozás) a végső indexelést és mentést

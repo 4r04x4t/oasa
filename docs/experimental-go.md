@@ -1423,7 +1423,10 @@ other load are not included.
 
 **FLAC segments.** FFmpeg writes no reliable duration into FLAC segments
 (none, or for the last segment the length of the whole run), so the indexer
-measures FLAC from decoded sample counts and ADTS AAC from packet lengths.
+measures FLAC from decoded sample counts, and ADTS AAC and Ogg (Opus, Vorbis)
+from packet lengths. Icecast starts a new Ogg chain at every title change, and
+recent FFmpeg versions copy the boundary into the segment, whose header then
+gives the length of the last chain only.
 This also handles older ffprobe versions with missing or inaccurate FLAC
 packet timing. For these formats the measured length wins over the segment
 list: a file holding less audio than its span is not stretched over it, and
@@ -1537,7 +1540,8 @@ upgrade, exit status 127), a crash or signal, a timeout and system errors such
 as "Resource temporarily unavailable" are only retried, so such a segment is
 indexed once ffprobe works again. A file that fails because of its content 6
 times is recorded in `go_unindexable_segments` with the reason; it is not probed again (also not by
-recovery) unless the file changes, and the timeline (`unindexable` in
+recovery) unless the file changes (Ogg files that earlier versions gave up on
+because of a chain boundary are tried again), and the timeline (`unindexable` in
 `/api/timeshift/timeline`, rows in the segment table) shows its time, file and
 reason. When a run ends (stop, end of stream, reconnect), its final indexing
 and salvage are retried for about 15 seconds while the database is locked, and
