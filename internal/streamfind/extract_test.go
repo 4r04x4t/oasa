@@ -157,6 +157,11 @@ func TestExtractReadsUnicodeEscapedAddresses(t *testing.T) {
 		`<script>window.__NUXT__={player:{stream:"https:\u002F\u002Fice.example.org\u002Flive"}}</script>`:     "https://ice.example.org/live",
 		`<script>window.__NUXT__={player:{stream:"https:\u002f\u002fice.example.org\u002flive"}}</script>`:     "https://ice.example.org/live",
 		`<script id="__NEXT_DATA__">{"streamUrl":"https://ice.example.org/live?sid=1\u0026token=ab"}</script>`: "https://ice.example.org/live?sid=1&token=ab",
+		// An escaped & must not become an HTML entity with the parameter after it.
+		`<script>{"streamUrl":"https://ice.example.org/live.mp3?lang=hu\u0026region=eu"}</script>`:      "https://ice.example.org/live.mp3?lang=hu&region=eu",
+		`<script>{"streamUrl":"https://ice.example.org/live.mp3?token=ab\u0026timestamp=12"}</script>`:  "https://ice.example.org/live.mp3?token=ab&timestamp=12",
+		`<script>{"streamUrl":"https://ice.example.org/live.mp3?lang=hu\u0026amp;region=eu"}</script>`:  "https://ice.example.org/live.mp3?lang=hu&region=eu",
+		`<script>{"streamUrl":"https://ice.example.org/live.mp3?lang=hu\u0026#038;region=eu"}</script>`: "https://ice.example.org/live.mp3?lang=hu&region=eu",
 	} {
 		candidates, _, _ := extract(base, page)
 		ok := false

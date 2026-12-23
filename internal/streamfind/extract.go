@@ -41,10 +41,16 @@ var (
 	ignoredHosts = regexp.MustCompile(`(?i)(^|\.)(facebook\.com|twitter\.com|x\.com|instagram\.com|youtube\.com|youtu\.be|tiktok\.com|linkedin\.com|google\.com|googleapis\.com|gstatic\.com|googletagmanager\.com|google-analytics\.com|doubleclick\.net|apple\.com|spotify\.com|w3\.org|schema\.org|cloudflare\.com|jsdelivr\.net|jquery\.com|unpkg\.com|fonts\.)$`)
 )
 
+// escapedEntity is a whole HTML entity whose & is escaped, as \u0026amp; is.
+// Any other escaped & starts a parameter: \u0026region= is not the entity
+// &reg.
+var escapedEntity = regexp.MustCompile(`\\u0026(#?[0-9A-Za-z]+;)`)
+
 // unescapePage undoes the escaping commonly found around URLs in HTML
 // attributes and inline JSON/JavaScript.
 func unescapePage(text string) string {
-	text = strings.NewReplacer(`\/`, `/`, `\u002F`, `/`, `\u002f`, `/`, `\u0026`, `&`, `\u003A`, `:`, `\u003a`, `:`,
+	text = escapedEntity.ReplaceAllString(text, `&$1`)
+	text = strings.NewReplacer(`\/`, `/`, `\u002F`, `/`, `\u002f`, `/`, `\u0026`, `&amp;`, `\u003A`, `:`, `\u003a`, `:`,
 		`\u003D`, `=`, `\u003d`, `=`, `\x2F`, `/`, `\x2f`, `/`).Replace(text)
 	return html.UnescapeString(text)
 }
