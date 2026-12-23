@@ -695,9 +695,12 @@ tömbön kívül, hogy az változatlanul használható maradjon: `observed_serve
 `station_options` állomás-azonosító (slug) szerint, ezekkel: `track_stats`
 (bekapcsolás, `strip_qualifiers`, `min_seconds`, `ignore`), `transcription`
 (az automatikus átiratkészítés szabálya; a napi időablak UTC-ben,
-`window_start_utc` és `window_end_utc`) és `llm` (automatikus napi
+`window_start_utc` és `window_end_utc`), `llm` (automatikus napi
 összefoglaló, fordítási célnyelvek, az összefoglaló nyelve, és hogy az
-összefoglaló bekerül-e a jegyzetbe). Csak az alapértéktől eltérő
+összefoglaló bekerül-e a jegyzetbe) és `observed_mount` (`server`, `mount` és
+`title_source`: a kapcsolat egy figyelt szerver csatolási pontjával; az itt még
+nem látott csatolási pont offline, amíg egy lekérdezés meg nem találja). Csak az
+alapértéktől eltérő
 beállítások, illetve a mentett szabályok kerülnek bele. Az állomás
 User-Agentje, időzónája, helye, rögzítési módja, címfájl-formátuma,
 címsorrendje és cím-kizárólistája az állomás része.

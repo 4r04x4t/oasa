@@ -464,6 +464,7 @@ func (s *Server) importConfig(w http.ResponseWriter, r *http.Request, user User)
 		return
 	}
 	if diff.Applied {
+		s.importedLinks(r.Context(), diff)
 		if len(diff.Settings) > 0 {
 			s.settingsChanged.Store(true)
 		}

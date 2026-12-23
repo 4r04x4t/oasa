@@ -650,8 +650,11 @@ The document also carries what `OASA_STATIONS` does not, outside the
 `station_options`, keyed by station slug, with `track_stats` (enabled,
 `strip_qualifiers`, `min_seconds`, `ignore`), `transcription` (the automatic
 transcription rule; its daily window is in UTC, `window_start_utc` and
-`window_end_utc`) and `llm` (automatic day summaries, translation targets,
-summary language and whether summaries go into the notes). Only options
+`window_end_utc`), `llm` (automatic day summaries, translation targets,
+summary language and whether summaries go into the notes) and
+`observed_mount` (`server`, `mount` and `title_source`: the link to a mount of
+an observed server; a mount this server has not seen yet is taken as offline
+until a poll finds it). Only options
 that differ from the defaults, or rules that were saved, are exported. The
 station User-Agent, time zone, location, capture mode, title log format,
 title order and title ignore list are part of each station.
