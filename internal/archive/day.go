@@ -71,6 +71,8 @@ func RenderDay(ctx context.Context, root, destination, format string, spans []Sp
 	var total time.Duration
 	var list strings.Builder
 	list.WriteString("ffconcat version 1.0\n")
+	dir := filepath.Dir(destination)
+	cuts := "" // the directory for cut Ogg parts
 	starts := map[string]float64{}
 	stationID := spans[0].Segment.StationID
 	var lastEnd time.Time
@@ -88,6 +90,31 @@ func RenderDay(ctx context.Context, root, destination, format string, spans []Sp
 		if err != nil {
 			return 0, fmt.Errorf("segment %d: %w", span.Segment.ID, err)
 		}
+		ogg := oggExtension(filepath.Ext(path))
+		if ogg && span.Offset > 0 {
+			// An inpoint makes FFmpeg seek, and after a seek it reads only
+			// the first chain of a chained Ogg file: cut the part first.
+			if cuts == "" {
+				// The concat list needs absolute paths.
+				abs, err := filepath.Abs(dir)
+				if err != nil {
+					return 0, err
+				}
+				if cuts, err = os.MkdirTemp(abs, ".day-cut-*"); err != nil {
+					return 0, err
+				}
+				defer os.RemoveAll(cuts)
+			}
+			part := filepath.Join(cuts, fmt.Sprintf("part-%05d%s", i, filepath.Ext(path)))
+			ok, err := cutPart(ctx, ffmpeg, ffprobe, path, part, span)
+			if err != nil {
+				return 0, fmt.Errorf("segment %d: %w", span.Segment.ID, err)
+			}
+			if !ok {
+				continue
+			}
+			path, span.Offset = part, 0
+		}
 		// Segments normally start at timestamp 0, but FLAC segments keep the
 		// run's timestamps; in- and outpoints are file timestamps.
 		start, ok := starts[path]
@@ -97,13 +124,15 @@ func RenderDay(ctx context.Context, root, destination, format string, spans []Sp
 			}
 			starts[path] = start
 		}
-		fmt.Fprintf(&list, "file '%s'\ninpoint %.6f\noutpoint %.6f\n", strings.ReplaceAll(path, "'", `'\''`),
-			start+span.Offset.Seconds(), start+(span.Offset+span.Length).Seconds())
+		fmt.Fprintf(&list, "file '%s'\n", strings.ReplaceAll(path, "'", `'\''`))
+		if !ogg {
+			fmt.Fprintf(&list, "inpoint %.6f\n", start+span.Offset.Seconds())
+		}
+		fmt.Fprintf(&list, "outpoint %.6f\n", start+(span.Offset+span.Length).Seconds())
 	}
 	if total > 25*time.Hour {
 		return 0, errors.New("day exceeds 25 hours")
 	}
-	dir := filepath.Dir(destination)
 	listFile, err := os.CreateTemp(dir, ".day-*.ffconcat")
 	if err != nil {
 		return 0, err
@@ -171,7 +200,8 @@ func startTime(ctx context.Context, ffprobe, path string) (float64, error) {
 	}
 	value := strings.TrimSpace(strings.SplitN(string(output), "\n", 2)[0])
 	start, err := strconv.ParseFloat(strings.TrimSuffix(value, ","), 64)
-	if err != nil || start < 0 || math.IsNaN(start) {
+	// Vorbis and Opus begin with priming audio before 0.
+	if err != nil || start < -1 || math.IsNaN(start) {
 		return 0, fmt.Errorf("invalid segment start time %q", value)
 	}
 	return start, nil
@@ -195,7 +225,7 @@ func probeFile(ctx context.Context, ffprobe, path string) (float64, string, erro
 		return 0, "", errors.New("rendered day has no audio stream")
 	}
 	seconds, err := strconv.ParseFloat(result.Format.Duration, 64)
-	if err != nil || strings.EqualFold(filepath.Ext(path), ".flac") && seconds <= 0 {
+	if err != nil || lengthNeedsPackets(result.Streams[0].Codec) || strings.EqualFold(filepath.Ext(path), ".flac") && seconds <= 0 {
 		if seconds, err = packetDuration(ctx, ffprobe, path); err != nil {
 			return 0, "", err
 		}

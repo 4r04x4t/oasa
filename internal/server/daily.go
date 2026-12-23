@@ -119,7 +119,7 @@ func (s *Server) RunDailyArchive(ctx context.Context, interval time.Duration) er
 	if s.Exports != "" {
 		temps, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "*", ".day-*"))
 		for _, temp := range temps {
-			_ = os.Remove(temp)
+			_ = os.RemoveAll(temp) // .day-cut-* are directories
 		}
 	}
 	ticker := time.NewTicker(interval)
@@ -282,6 +282,8 @@ func dayFailure(err error) string {
 		return "The day contains recordings in more than one format; use FLAC"
 	case strings.Contains(text, "ffmpeg day rendering failed"):
 		return "Rendering the day failed; details are in the server log"
+	case errors.Is(err, errRecordingsMissing):
+		return msgRecordingsMissing
 	case errors.Is(err, errCopyQueueFull):
 		return "The upload queue is full"
 	}
@@ -312,6 +314,10 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if err != nil {
 		return "", err
 	}
+	segments, lost, err := s.archivableSegments(ctx, segments, start, timeRange{start, end})
+	if err != nil {
+		return "", err
+	}
 	spans, gaps := archive.DaySpans(segments, start, end)
 	var recorded, missing time.Duration
 	for _, span := range spans {
@@ -335,6 +341,14 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 			return s.renderTitleDay(ctx, station, day, start, name, slug, description, rule)
 		}
 		return "empty", nil
+	}
+	if lost > 0 {
+		if ok, err := missingAccepted(ctx, s.DB, station, day); err != nil {
+			return "", err
+		} else if !ok {
+			return "", errRecordingsMissing
+		}
+		log.Printf("daily archive: station %d day %s: %d missing recordings are left out as gaps", station, day, lost)
 	}
 	compact := strings.ReplaceAll(day, "-", "")
 	item := slug + "-" + compact
@@ -1683,8 +1697,9 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	}
 	stamp := now.Format(time.RFC3339Nano)
 	if kept == 0 && period != "hour" && (status == "failed" || status == "empty" || status == "skipped" || status == "deleted") {
-		_, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='pending',error='',updated_at=? WHERE station_id=? AND day=?`,
-			stamp, station, day)
+		_, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='pending',accept_missing=max(accept_missing,error=?),error='',updated_at=?
+			WHERE station_id=? AND day=?`,
+			msgRecordingsMissing, stamp, station, day)
 		return "pending", err
 	}
 	if kept == 0 && period == "hour" && (status == "failed" || status == "skipped") {
@@ -1694,18 +1709,18 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 		return "", nil
 	}
 	changed := 0
-	rows, err := db.QueryContext(ctx, `SELECT id,path,sha256,size_bytes,part,kind FROM go_daily_archive_files f WHERE station_id=? AND day=? AND status='failed'
+	rows, err := db.QueryContext(ctx, `SELECT id,path,filename,sha256,size_bytes,part,kind FROM go_daily_archive_files f WHERE station_id=? AND day=? AND status='failed'
 		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision)`,
 		station, day)
 	if err != nil {
 		return "", err
 	}
-	type failedFile struct{ id, path, sum, part, kind string }
+	type failedFile struct{ id, path, filename, sum, part, kind string }
 	var failed []failedFile
 	for rows.Next() {
 		var f failedFile
 		var size int64
-		if err := rows.Scan(&f.id, &f.path, &f.sum, &size, &f.part, &f.kind); err != nil {
+		if err := rows.Scan(&f.id, &f.path, &f.filename, &f.sum, &size, &f.part, &f.kind); err != nil {
 			rows.Close()
 			return "", err
 		}
@@ -1728,6 +1743,12 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 			changed++
 			continue
 		}
+		if rebuilt, err := s.rebuildDayFile(ctx, db, station, day, f.id, f.kind, f.filename, f.path, stamp); err != nil {
+			return "", err
+		} else if rebuilt {
+			changed++
+			continue
+		}
 		// The local copy is gone or changed: an hour or late part is
 		// rendered again from the recordings.
 		if f.kind == "audio" && f.part != "day" {
@@ -1740,6 +1761,11 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 			}
 			changed++
 		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days SET accept_missing=1 WHERE station_id=? AND day=? AND EXISTS (
+		SELECT 1 FROM go_daily_archive_parts p WHERE p.station_id=go_daily_archive_days.station_id AND p.day=go_daily_archive_days.day
+		AND p.status='failed' AND p.error=?)`, station, day, msgRecordingsMissing); err != nil {
+		return "", err
 	}
 	result, err := db.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status=CASE WHEN EXISTS (SELECT 1 FROM go_daily_archive_files f
 		WHERE f.station_id=go_daily_archive_parts.station_id AND f.day=go_daily_archive_parts.day AND f.part=go_daily_archive_parts.part

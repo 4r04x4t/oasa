@@ -547,6 +547,12 @@ async function loadStations() {
     }
     const status = cell(row, station.maintenance_op ? t("Maintenance: {phase}", { phase: opPhaseLabel(station.maintenance_phase) })
       : t(station.recorder_error || station.recorder_state || "unknown"));
+    if (station.recovery_error) {
+      const recovery = document.createElement("small");
+      recovery.className = "recovery-error";
+      recovery.textContent = " · " + t(station.recovery_error);
+      status.appendChild(recovery);
+    }
     if (station.source) {
       const source = document.createElement("small");
       source.className = "source-format";

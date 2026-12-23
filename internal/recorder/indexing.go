@@ -87,14 +87,17 @@ func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {
 }
 
 // knownUnindexable reports whether path was given up on and has not changed
-// since. Databases without the table (minimal test schemas) have none.
+// since. Ogg files given up on because ffprobe's warnings were read as part of
+// their length are tried again: they are measured correctly now. Databases
+// without the table (minimal test schemas) have none.
 func knownUnindexable(ctx context.Context, db *sql.DB, path string) bool {
 	info, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
 	var attempts int
-	err = db.QueryRowContext(ctx, `SELECT attempts FROM go_unindexable_segments WHERE filepath=? AND size_bytes=? AND mtime_ns=?`,
+	err = db.QueryRowContext(ctx, `SELECT attempts FROM go_unindexable_segments WHERE filepath=? AND size_bytes=? AND mtime_ns=?
+		AND reason NOT LIKE '%: invalid duration for %[ogg @ %'`,
 		path, info.Size(), info.ModTime().UnixNano()).Scan(&attempts)
 	return err == nil && attempts >= unindexableAfter
 }

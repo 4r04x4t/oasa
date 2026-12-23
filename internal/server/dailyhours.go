@@ -169,6 +169,18 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 	if err != nil {
 		return err
 	}
+	segments, lost, err := s.archivableSegments(ctx, segments, start, timeRange{from, to})
+	if err != nil {
+		return err
+	}
+	if lost > 0 {
+		if ok, err := missingAccepted(ctx, s.DB, station, day); err != nil {
+			return err
+		} else if !ok {
+			return errRecordingsMissing
+		}
+		log.Printf("daily archive: station %d day %s hour %02d: %d missing recordings are left out as gaps", station, day, hour, lost)
+	}
 	spans, gaps := archive.DaySpans(segments, from, to)
 	now := s.clock()
 	if len(spans) == 0 {

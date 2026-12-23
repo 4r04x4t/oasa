@@ -660,10 +660,13 @@ are not checked against `OASA_LLM_TARGETS` of the importing server.
 
 A recording goes into a unique run directory; finalized FFmpeg segments are
 indexed after verification. If the media clock and the observed UTC time
-diverge, or recovery is incomplete, some files may remain unindexed; check
-the server log and the interface status. Timestamps are estimated arrival
-times, not authoritative broadcast times. A clip cannot be exported across a
-gap; one export may be at most 12 hours and 256 segments.
+diverge, or recovery is incomplete, some files may remain unindexed. After an
+incomplete recovery the stations table and Telegram `/stations` show
+"Incomplete recordings need review", and the server log names the run
+directories; the files stay where they are, and the next start tries again.
+Timestamps are estimated arrival times, not authoritative broadcast times. A
+clip cannot be exported across a gap; one export may be at most 12 hours and
+256 segments.
 Go recovery does not index, by guessing, old files that were not indexed
 before and whose finalization is not verified; it keeps the existing old
 index.
@@ -1460,7 +1463,10 @@ other load are not included.
 
 **FLAC segments.** FFmpeg writes no reliable duration into FLAC segments
 (none, or for the last segment the length of the whole run), so the indexer
-measures FLAC from decoded sample counts and ADTS AAC from packet lengths.
+measures FLAC from decoded sample counts, and ADTS AAC and Ogg (Opus, Vorbis)
+from packet lengths. Icecast starts a new Ogg chain at every title change, and
+recent FFmpeg versions copy the boundary into the segment, whose header then
+gives the length of the last chain only.
 This also handles older ffprobe versions with missing or inaccurate FLAC
 packet timing. For these formats the measured length wins over the segment
 list: a file holding less audio than its span is not stretched over it, and
@@ -1552,14 +1558,21 @@ most the segment currently being written, never earlier ones. The recorder:
   time check, and copies the readable part of the partial segment to a
   separate `salvaged-*.ext` file (without modifying the original file) and
   indexes that. Previously, the last segment was missing from the timeline
-  after every stop.
+  after every stop. When the media clock was no longer trusted at the end (for
+  example after an HLS source paused for longer than the tolerance), the last
+  segment is copied the same way, up to the last trusted time;
+- on Linux, lets the kernel kill FFmpeg when the OASA process dies without a
+  clean stop (`kill -9`, out of memory, a crash), so that no orphan goes on
+  recording beside the next start. On other systems, end such an FFmpeg by
+  hand.
 
 Salvaged segments are marked `salvaged` on the timeline; they can be played
 and clipped, but they do not count as verified finalized, so they cannot be
 published as original segments. Their timing may extend at most 2 seconds
-beyond the last persistently saved media time; if it would extend further,
-or there is no saved time anchor, the recorder does not index them by
-guessing. An old `.m4a` (MP4) partial segment cannot be salvaged, so new AAC
+beyond the last persistently saved media time; of a segment that extends
+further, only the audio up to that time is indexed, and without a saved time
+anchor the recorder does not index anything by guessing. An old `.m4a` (MP4)
+partial segment cannot be salvaged, so new AAC
 recordings use the ADTS `.aac` container; existing `.m4a` files remain
 readable.
 
@@ -1574,17 +1587,26 @@ upgrade, exit status 127), a crash or signal, a timeout and system errors such
 as "Resource temporarily unavailable" are only retried, so such a segment is
 indexed once ffprobe works again. A file that fails because of its content 6
 times is recorded in `go_unindexable_segments` with the reason; it is not probed again (also not by
-recovery) unless the file changes, and the timeline (`unindexable` in
+recovery) unless the file changes (Ogg files that earlier versions gave up on
+because of a chain boundary are tried again), and the timeline (`unindexable` in
 `/api/timeshift/timeline`, rows in the segment table) shows its time, file and
 reason. When a run ends (stop, end of stream, reconnect), its final indexing
-and salvage are retried for about 15 seconds while the database is locked, and
+and salvage are retried for about 15 seconds while the database is locked.
+What still fails (a longer lock, a broken ffprobe, a full disk) is tried again
+while the station goes on recording, after 5 s, 10 s, 20 s … and at most every
+10 minutes, and at the next start.
 SQLite transactions start as `IMMEDIATE`, so a lock makes them wait instead of
 failing. This also holds for the Telegram commands; `/top` and `/plays`, which
 read the track statistics for up to 2 seconds, are answered before the
 command's transaction begins, so they do not hold the write lock and delay
 indexing.
-Startup recovery indexes every segment a previous run left unindexed;
-segments already finalized and unchanged are skipped.
+Startup recovery indexes every segment a previous run left unindexed, and the
+salvaged ends of runs that a database restored from a backup, or a new one,
+does not know. Segments whose files no longer exist are only counted in the
+server log. Segments already finalized and unchanged are skipped, and so are
+copies downloaded from the offload storage into a run directory that has no
+other files. The directories of connection attempts that never received audio
+are removed.
 
 ### Recovering old FLAC segments
 
@@ -2326,6 +2348,13 @@ uploading is an extra, per-station choice.
   directly. Every gap is listed with its UTC start and end, its length and the
   position in the file where it falls. A day without any recording is marked
   `empty`.
+- **Missing recordings:** when the files of some of the day's recordings are
+  gone and have no verified offloaded copy (for example after a restore onto a
+  new disk), the day fails with "Some recordings of this day are missing on
+  this server". Retry then archives the rest of the day, with the missing part
+  as a gap; nothing incomplete is archived or uploaded before that. When every
+  recording of the day is missing, its volume is probably not mounted, and the
+  day keeps failing. Hours of an hourly rule follow the same rule.
 - **Notes and description:** the notes file (`…-notes.txt`) lists coverage,
   file format, source and encoding, every gap and every observed title with
   its UTC time and position in the file (titles during a gap are marked "not
@@ -2390,7 +2419,8 @@ uploading is an extra, per-station choice.
   `skipped_duplicate` or `conflict`. Failed, empty or skipped days can be
   retried, and verified days with failed files, parts or descriptions too;
   pending, failed or hourly days can be skipped. A retry never uploads a
-  verified file again: it queues failed files whose local copy is unchanged
+  verified file again: it queues failed files whose local copy is unchanged,
+  makes notes and metadata files whose local copy is gone again from the database
   and renders failed parts again; only a day without any file on Archive.org
   is rendered again completely. Unfinished and failed private copies are
   replaced, while a verified private copy is never overwritten: identical

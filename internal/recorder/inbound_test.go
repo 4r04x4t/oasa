@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -63,4 +64,39 @@ func TestStartGateRefusesBeforeAnythingStarts(t *testing.T) {
 	if len(m.runs) != 0 {
 		t.Fatal("a refused start left a run behind")
 	}
+}
+
+// Closed segments may be removed, rewritten or downloaded again while the
+// run goes on; only audio written for the first time counts.
+func TestWrittenAudioNeverShrinksOrCountsTwice(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, size int) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, size), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var written writtenAudio
+	expect := func(step string, want int64) {
+		t.Helper()
+		if got, err := written.measure(dir, ".mp3"); err != nil || got != want {
+			t.Errorf("%s: %d bytes, want %d (%v)", step, got, want, err)
+		}
+	}
+	expect("nothing yet", 0)
+	write("segment-000000000.mp3", 1000)
+	write("segments.csv", 50)
+	expect("first segment", 1000)
+	write("segment-000000001.mp3", 300)
+	expect("second segment", 1300)
+	if err := os.Remove(filepath.Join(dir, "segment-000000000.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	expect("local copy removed", 1300)
+	write("segment-000000001.mp3", 700)
+	expect("second segment grows", 1700)
+	write("segment-000000000.mp3", 1000)
+	expect("downloaded again", 1700)
+	write("salvaged-000000001.mp3", 700)
+	expect("salvaged copy", 1700)
 }

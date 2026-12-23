@@ -707,10 +707,13 @@ importáló szerver `OASA_LLM_TARGETS` beállításával.
 
 A felvétel egyedi futáskönyvtárba kerül, a lezárt FFmpeg-szegmenseket
 ellenőrzés után indexeli. A médiaóra és a megfigyelt UTC közti eltérés vagy
-hiányos helyreállítás esetén egyes fájlok index nélkül maradhatnak;
-ellenőrizze a kiszolgálónaplót és a felület állapotát. Az időpontok becsült
-beérkezési időt jelentenek, nem hiteles adásidőt. Szüneten át nem lehet
-részletet exportálni; egy export legfeljebb 12 óra és 256 szegmens lehet.
+hiányos helyreállítás esetén egyes fájlok index nélkül maradhatnak. Hiányos
+helyreállítás után az állomások táblázata és a Telegram `/stations` parancsa a
+„Hiányos felvételeket kell ellenőrizni” üzenetet mutatja, a kiszolgálónapló
+pedig megnevezi a futáskönyvtárakat; a fájlok a helyükön maradnak, és a
+következő indítás újra próbálkozik. Az időpontok becsült beérkezési időt
+jelentenek, nem hiteles adásidőt. Szüneten át nem lehet részletet exportálni;
+egy export legfeljebb 12 óra és 256 szegmens lehet.
 A korábban nem indexelt, lezárásukat nem igazoló régi fájlokat a Go
 helyreállítás nem indexeli találgatással; a meglévő régi indexet megőrzi.
 
@@ -1550,13 +1553,16 @@ tartalmazza.
 
 **FLAC szegmensek.** Az FFmpeg nem ír megbízható hosszt a FLAC szegmensekbe
 (semmit, illetve az utolsó szegmensnél a teljes futás hosszát), ezért az
-indexelő a FLAC szegmensek hosszát a dekódolt minták számából, az ADTS AAC
-hosszát a hangcsomagok hosszából méri. Így a régebbi ffprobe hiányzó vagy
-pontatlan FLAC-csomagidőzítése is kezelhető. Ezeknél a formátumoknál a mért
-hossz elsőbbséget élvez a szegmenslistával szemben: a fesztávjánál kevesebb
-hangot tartalmazó fájl nem nyúlik rá a teljes fesztávra, a futás első
-szegmensét pedig – amelyet az
-FFmpeg akkor is 0-tól listáz, ha az első csomagja később kezdődik (láncolt
+indexelő a FLAC szegmensek hosszát a dekódolt minták számából,
+az ADTS AAC és az Ogg (Opus, Vorbis) hosszát a hangcsomagok hosszából
+méri. Az Icecast minden címváltáskor új Ogg-láncot kezd, és az újabb
+FFmpeg-verziók a lánchatárt a szegmensbe is átmásolják; ilyenkor a fájl
+fejléce csak az utolsó lánc hosszát adja meg. Így a régebbi ffprobe
+hiányzó vagy pontatlan FLAC-csomagidőzítése is kezelhető. Ezeknél
+a formátumoknál a mért hossz elsőbbséget élvez a szegmenslistával
+szemben: a fesztávjánál kevesebb hangot tartalmazó fájl nem nyúlik rá
+a teljes fesztávra, a futás első szegmensét pedig – amelyet az FFmpeg
+akkor is 0-tól listáz, ha az első csomagja később kezdődik (láncolt
 Ogg-folyam közepére csatlakozva) – a fesztávja végéhez igazítja.
 
 **A FLAC szegmensek önálló fájlként íródnak újra.** A teljes futást egy
@@ -1644,13 +1650,20 @@ A felvétel önálló szegmensfájlokból áll, ezért egy hiba legfeljebb az é
   szegmenst indexeli, a félkész szegmens olvasható részét pedig külön
   `salvaged-*.ext` fájlba másolja (az eredeti fájlt nem módosítja) és azt
   indexeli. Korábban minden leállás után az utolsó szegmens kimaradt az
-  idővonalból.
+  idővonalból. Ha a médiaóra a végén már nem volt megbízható (például egy HLS
+  forrás a tűréshatárnál hosszabb szünete után), az utolsó szegmenst ugyanígy,
+  az utolsó megbízható időpontig másolja át;
+- Linuxon a kernellel leállíttatja az FFmpeget, ha az OASA folyamata szabályos
+  leállítás nélkül szűnik meg (`kill -9`, memóriahiány, összeomlás), így nem
+  marad árva folyamat, amely a következő indítás mellett tovább rögzítene. Más
+  rendszeren az ilyen FFmpeget kézzel kell leállítani.
 
 A mentett szegmensek az idővonalon `salvaged` jelölést kapnak, lejátszhatók
 és kivághatók, de nem számítanak igazoltan lezártnak, ezért eredeti
 szegmensként nem tehetők közzé. Időzítésük legfeljebb 2 másodperccel
-nyúlhat túl az utolsó tartósan mentett médiaidőn; ha ennél tovább tartana,
-vagy nincs mentett időhorgony, a rögzítő nem indexeli találgatással.
+nyúlhat túl az utolsó tartósan mentett médiaidőn; az ennél tovább tartó
+szegmensből csak az eddig az időpontig tartó hangot indexeli, mentett
+időhorgony nélkül pedig a rögzítő semmit nem indexel találgatással.
 Régi `.m4a` (MP4) félkész szegmens nem menthető, ezért új AAC-felvétel
 ADTS `.aac` tárolót használ; a meglévő `.m4a` fájlok olvashatók maradnak.
 
@@ -1665,19 +1678,28 @@ közben hiányzó megosztott könyvtárak, 127-es kilépési kód), az összeoml
 jelzés, az időtúllépés és az olyan rendszerhibák, mint a „Resource temporarily
 unavailable”, csak újrapróbálást váltanak ki, így az ilyen szegmenst indexeli,
 amint az ffprobe ismét működik. A tartalma miatt 6-szor sikertelen fájlt az okkal együtt a `go_unindexable_segments` táblába jegyzi;
-ezután (a helyreállítás sem) vizsgálja újra, hacsak a fájl nem változik, az
+ezután (a helyreállítás sem) vizsgálja újra, hacsak a fájl nem változik (a
+korábbi verziók által lánchatár miatt feladott Ogg-fájlokat újra megpróbálja), az
 idővonal (`unindexable` a `/api/timeshift/timeline` válaszában, sorok a
 szegmenstáblázatban) pedig mutatja az idejét, a fájlt és az okot. Egy futás
 végén (leállítás, folyam vége, újracsatlakozás) a végső indexelést és mentést
-zárolt adatbázis esetén kb. 15 másodpercig újrapróbálja, és az SQLite
+zárolt adatbázis esetén kb. 15 másodpercig újrapróbálja. Ami így sem sikerül
+(hosszabb zárolás, hibás ffprobe, betelt lemez), azt az állomás további
+rögzítése közben 5 s, 10 s, 20 s … múlva, legfeljebb 10 percenként, valamint a
+következő indításkor újra megpróbálja. Az SQLite
 tranzakciók `IMMEDIATE` módban indulnak, így a zárolás miatt várnak, nem
 hibáznak. Ez a Telegram-parancsokra is érvényes; a `/top` és a `/plays`
 parancsra, amelyek akár 2 másodpercig olvassák a műsorszám-statisztikát, a
 szerver még a parancs tranzakciójának megkezdése előtt válaszol, így ezek nem
 tartják az írási zárat, és nem késleltetik az indexelést.
 Induláskor a helyreállítás minden olyan szegmenst indexel, amelyet
-egy korábbi futás indexeletlenül hagyott; a már véglegesített, változatlan
-szegmenseket kihagyja.
+egy korábbi futás indexeletlenül hagyott, valamint a futások mentett végét, ha
+egy biztonsági mentésből visszaállított vagy új adatbázis nem ismeri. Azokat a
+szegmenseket, amelyek fájlja már nem létezik, csak megszámolja a
+kiszolgálónaplóban. Kihagyja a már véglegesített, változatlan szegmenseket,
+valamint a távoli tárhelyről letöltött másolatokat az olyan futáskönyvtárban,
+amelyben nincs más fájl. Az olyan csatlakozási kísérletek könyvtárait, amelyek
+nem kaptak hangot, eltávolítja.
 
 ### Régi FLAC-szegmensek helyreállítása
 
@@ -2455,6 +2477,14 @@ feltöltés állomásonként választható többlet.
 - **Hézagok:** semmit nem töltünk ki csenddel; a következő rögzített rész
   közvetlenül következik. Minden hézag szerepel UTC kezdetével és végével,
   hosszával és a fájlbeli helyével. A felvétel nélküli nap állapota `empty`.
+- **Hiányzó felvételek:** ha a nap egyes felvételeinek fájljai eltűntek, és
+  nincs igazolt távoli másolatuk (például új lemezre végzett visszaállítás
+  után), a nap sikertelen lesz: „A nap egyes felvételei hiányoznak erről a
+  szerverről”. Az Újra gomb ezután a nap többi részét archiválja, a hiányzó
+  rész hézagként szerepel; előtte semmi hiányos nem kerül archiválásra vagy
+  feltöltésre. Ha a nap minden felvétele hiányzik, a kötetük valószínűleg nincs
+  csatolva, ezért a nap továbbra is sikertelen marad. Az óránkénti szabály
+  óráira ugyanez érvényes.
 - **Jegyzet és leírás:** a jegyzetfájl (`…-notes.txt`) tartalmazza a
   lefedettséget, a fájlformátumot, a forrást és a kódolást, minden hézagot és
   minden megfigyelt címet UTC idővel és fájlbeli helyével (a hézag alatti
@@ -2526,7 +2556,8 @@ feltöltés állomásonként választható többlet.
   kihagyott nap újrapróbálható, és az az igazolt nap is, amelynek fájlja,
   része vagy leírása sikertelen; a várakozó, sikertelen vagy óránkénti nap
   kihagyható. Az újrapróbálás igazolt fájlt sosem tölt fel újra: a változatlan
-  helyi példányú sikertelen fájlokat sorba állítja, a sikertelen részeket
+  helyi példányú sikertelen fájlokat sorba állítja, az eltűnt jegyzet- és
+  metaadatfájlokat az adatbázisból újra elkészíti, a sikertelen részeket
   újra összeállítja; teljesen csak az a nap készül újra, amelynek egyetlen
   fájlja sincs az Archive.org-on. A befejezetlen és sikertelen
   privát másolatok helyére újak kerülnek, igazolt privát másolatot viszont

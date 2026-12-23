@@ -839,7 +839,12 @@ func (s *Server) scanLateAudio(ctx context.Context, rule dailyRule, day string, 
 	var spans []archive.Span
 	var gaps []archive.Gap
 	for _, gap := range uncoveredGaps(timeRange{start, start.AddDate(0, 0, 1)}, parts, false) {
-		found, missing := archive.DaySpans(segments, gap.start, gap.end)
+		// Recordings that are missing on this server cannot be added.
+		lost, _, err := s.lostSegments(ctx, segments, gap)
+		if err != nil {
+			return err
+		}
+		found, missing := archive.DaySpans(withoutSegments(segments, lost), gap.start, gap.end)
 		spans = append(spans, found...)
 		gaps = append(gaps, missing...)
 	}

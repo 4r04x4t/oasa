@@ -182,6 +182,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	// The refresh that last produced a programme; updated_at says when the
 	// programme last changed.
 	{"go_epg_programmes", "refresh_pass", "TEXT NOT NULL DEFAULT ''"},
+	// An administrator retried a day that had failed because recordings are
+	// missing on this server: the rest of the day is archived.
+	{"go_daily_archive_days", "accept_missing", "INTEGER NOT NULL DEFAULT 0 CHECK(accept_missing IN (0,1))"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
