@@ -424,8 +424,8 @@ func leaveMaintenance(ctx context.Context, exec sqlExecer, station int64) error 
 }
 
 // stationBusy reports whether background work still uses the station's
-// files: a running clip, a day being rendered, a running transcript, or an
-// upload in progress.
+// files: a running clip, a day being rendered, a running transcript, an
+// upload in progress, or a download of a segment stored only remotely.
 func (s *Server) stationBusy(ctx context.Context, station int64) (bool, error) {
 	var busy int
 	err := s.DB.QueryRowContext(ctx, `SELECT
@@ -436,7 +436,10 @@ func (s *Server) stationBusy(ctx context.Context, station int64) (bool, error) {
 		(SELECT count(*) FROM go_archive_jobs j JOIN export_jobs e ON e.id=j.export_id WHERE e.station_id=?1 AND j.status='uploading') +
 		(SELECT count(*) FROM go_daily_archive_files WHERE station_id=?1 AND status='uploading') +
 		(SELECT count(*) FROM go_destination_uploads WHERE station_id=?1 AND status IN ('uploading','deleting'))`, station).Scan(&busy)
-	return busy > 0, err
+	if err != nil || busy > 0 {
+		return busy > 0, err
+	}
+	return s.hydratingStation(ctx, station)
 }
 
 // quiesceStation stops the station's recorder and waits until nothing uses

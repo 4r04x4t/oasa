@@ -1650,6 +1650,59 @@ func TestOffloadHydrationKeepsMinimumFreeSpace(t *testing.T) {
 	release()
 }
 
+// A segment that was deleted while its download waited for a free slot does
+// not bring its folder back.
+func TestOffloadHydrationOfDeletedSegmentCreatesNothing(t *testing.T) {
+	f := offloadServer(t, "s3")
+	f.s.Offload.DeleteLocal = true
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	m := f.s.offloadMem()
+	for range cap(m.slots) {
+		m.slots <- struct{}{}
+	}
+	done := make(chan struct{})
+	go func() {
+		release, err := f.s.materialize(context.Background(), []archive.Segment{{ID: id, Path: path}})
+		if err == nil {
+			release()
+		}
+		close(done)
+	}()
+	waitForDownloads(t, f.s, 1)
+	time.Sleep(200 * time.Millisecond) // it waits for the slot now
+	if _, err := f.s.DB.Exec(`DELETE FROM segments WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(f.s.Recordings, "radio")
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	for range cap(m.slots) {
+		<-m.slots
+	}
+	<-done
+	if exists(folder) {
+		t.Fatal("the folder is back")
+	}
+}
+
+// waitForDownloads waits until n segments are being downloaded or wait for a
+// download slot.
+func waitForDownloads(t *testing.T, s *Server, n int) {
+	t.Helper()
+	m := s.offloadMem()
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		m.hydrateMu.Lock()
+		running := len(m.hydrating)
+		m.hydrateMu.Unlock()
+		if running == n {
+			return
+		}
+	}
+	t.Fatalf("%d downloads did not start", n)
+}
+
 func TestOffloadHydrationExistingDestination(t *testing.T) {
 	for _, mode := range []string{"matching", "different", "symlink"} {
 		t.Run(mode, func(t *testing.T) {

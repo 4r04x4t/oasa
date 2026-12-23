@@ -1472,12 +1472,12 @@ func (s *Server) hydrate(ctx context.Context, id int64) error {
 			switch h.state {
 			case "present", "hydrated":
 				if _, statErr := os.Stat(h.stored); statErr != nil && h.status == "verified" {
-					err = s.download(ctx, id, h)
+					err = s.download(ctx, id)
 				}
 			case "removing":
 				retry = true
 			default:
-				err = s.download(ctx, id, h)
+				err = s.download(ctx, id)
 			}
 		}
 		m.hydrateMu.Lock()
@@ -1492,7 +1492,30 @@ func (s *Server) hydrate(ctx context.Context, id int64) error {
 	return errHydrate
 }
 
-func (s *Server) download(ctx context.Context, id int64, h hydrateRow) error {
+// hydratingStation reports whether a segment of the station is being
+// downloaded or waits for a download slot.
+func (s *Server) hydratingStation(ctx context.Context, station int64) (bool, error) {
+	m := s.offloadMem()
+	m.hydrateMu.Lock()
+	ids := make([]int64, 0, len(m.hydrating))
+	for id := range m.hydrating {
+		ids = append(ids, id)
+	}
+	m.hydrateMu.Unlock()
+	for _, id := range ids {
+		var owner int64
+		err := s.DB.QueryRowContext(ctx, `SELECT station_id FROM segments WHERE id=?`, id).Scan(&owner)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		if err == nil && owner == station {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Server) download(ctx context.Context, id int64) error {
 	m := s.offloadMem()
 	select {
 	case m.slots <- struct{}{}:
@@ -1500,6 +1523,15 @@ func (s *Server) download(ctx context.Context, id int64, h hydrateRow) error {
 		return ctx.Err()
 	}
 	defer func() { <-m.slots }()
+	// The segment may have been deleted or moved while this waited; its old
+	// folder must not come back.
+	h, ok, err := s.hydrateState(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: the segment was deleted", errHydrate)
+	}
 	store := s.offloadStore(h.dest)
 	if store == nil {
 		return fmt.Errorf("%w: the destination %s is not configured", errHydrate, h.dest)
