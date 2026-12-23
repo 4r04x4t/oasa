@@ -1161,6 +1161,19 @@ func (s *Server) recoverInterruptedRemoval(ctx context.Context, id int64) error 
 	return s.completeRemoval(ctx, id, previous, nil, true, nil)
 }
 
+// hydrationLimit is OASA_OFFLOAD_CACHE. It also applies while offload is off,
+// because remote-only segments are downloaded as long as their destination
+// is configured.
+func (s *Server) hydrationLimit() int64 {
+	if s.Offload != nil && s.Offload.CacheBytes > 0 {
+		return s.Offload.CacheBytes
+	}
+	if s.OffloadCache > 0 {
+		return s.OffloadCache
+	}
+	return 1 << 30
+}
+
 // evictHydrated removes downloaded copies older than an hour, then the
 // oldest ones while the cache exceeds its limit.
 func (s *Server) evictHydrated(ctx context.Context) error {
@@ -1190,10 +1203,7 @@ func (s *Server) evictHydrated(ctx context.Context) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	limit := int64(1 << 30)
-	if s.Offload != nil && s.Offload.CacheBytes > 0 {
-		limit = s.Offload.CacheBytes
-	}
+	limit := s.hydrationLimit()
 	now := s.clock()
 	var failures []error
 	for _, c := range list {

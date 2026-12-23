@@ -1557,6 +1557,33 @@ func TestOffloadHydratesAndEvicts(t *testing.T) {
 	}
 }
 
+// OASA_OFFLOAD_CACHE also bounds the copies that are downloaded while offload
+// is off and the destination is still configured.
+func TestOffloadCacheLimitAppliesWithoutOffload(t *testing.T) {
+	f := offloadServer(t, "s3")
+	f.s.Offload.DeleteLocal = true
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	var segs []archive.Segment
+	for i := range 2 {
+		id, path := addOffloadSegment(t, f.s, start.Add(time.Duration(i)*5*time.Minute), bytes.Repeat([]byte{byte(i + 1)}, 4000), false)
+		segs = append(segs, archive.Segment{ID: id, Path: path})
+	}
+	passOffload(t, f.s)
+	f.s.Offload, f.s.OffloadCache = nil, 5000
+	for _, seg := range segs {
+		release, err := f.s.materialize(context.Background(), []archive.Segment{seg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		*f.now = f.now.Add(time.Minute)
+	}
+	passOffload(t, f.s)
+	if exists(segs[0].Path) || !exists(segs[1].Path) {
+		t.Fatalf("downloaded copies: first %v, second %v", exists(segs[0].Path), exists(segs[1].Path))
+	}
+}
+
 func TestOffloadHydrationExistingDestination(t *testing.T) {
 	for _, mode := range []string{"matching", "different", "symlink"} {
 		t.Run(mode, func(t *testing.T) {

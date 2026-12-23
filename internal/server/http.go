@@ -164,7 +164,9 @@ type Server struct {
 	backupTick time.Duration
 	// Offload copies segments to a private destination; nil turns it off.
 	Offload *OffloadConfig
-	offload offloadMemory
+	// OffloadCache bounds the downloaded copies while Offload is nil.
+	OffloadCache int64
+	offload      offloadMemory
 	// offloadPoll overrides the offload worker's 30-second poll in tests.
 	offloadPoll time.Duration
 	// opMu runs one archive management job step at a time.
