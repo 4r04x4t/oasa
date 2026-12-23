@@ -3268,7 +3268,10 @@ első percekben magasabbnak látszik.
 
 Az elutasított indítás az állomásnál látszik („Nem indult el: elérte a
 rögzítési kapacitás korlátját”), és a tartós indítási kérés 30
-másodpercenként újrapróbálja, így a kapacitás felszabadulásakor elindul. A
+másodpercenként újrapróbálja, így a kapacitás felszabadulásakor elindul. Az
+az állomás, amelynél csak az „Indítás szerverindításkor” van bejelölve, akkor
+kap ilyen kérést, ha induláskor egy korlát elutasítja; onnantól a szerverrel
+együtt indul, amíg le nem állítja, akkor is, ha a jelölést közben törli. A
 futó felvételt korlát miatt sosem állítjuk le, és a futó rögzítő
 újracsatlakozását sem korlátozzuk. A CPU-érték mért, nem előrejelzett: a még
 csatlakozó rögzítők mellett induló újabb rögzítő egy ideig a korlát fölé
@@ -3543,7 +3546,9 @@ lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállít�
 - `stop` (alapértelmezés): az új felvételeket és részleteket a rendszer
   elutasítja, a korlát fölötti rögzítők szabályosan leállnak; semmi sem
   törlődik. A rögzítési szándék megmarad, így amint lesz hely, vagy a
-  korlátot megemelik, újraindulnak.
+  korlátot megemelik, újraindulnak. Az az állomás, amelynél csak az „Indítás
+  szerverindításkor” volt bejelölve, ekkor mentett indítási kérést kap, így
+  az is újraindul; ha azt szeretné, hogy ne induljon el, állítsa le kézzel.
 - `delete-oldest`: a legrégebbi megfelelő helyi szegmensek eltávolítása a
   távoli másolat visszaellenőrzése után, amíg a használat a korlát 99%-a alá
   nem csökken. A távoli példány és az index megmarad. Az

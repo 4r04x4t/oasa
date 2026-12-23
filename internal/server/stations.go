@@ -215,6 +215,16 @@ func recordIntent(ctx context.Context, exec sqlExecer, id int64, desired bool) e
 	return nil
 }
 
+// KeepRecordingIntent saves a start request for a station that records, or
+// should, without one ("Start when the server starts"), so it is started
+// again after a cap or limit stopped or refused it. A saved start or stop
+// request stays as it is.
+func KeepRecordingIntent(ctx context.Context, exec sqlExecer, id int64) error {
+	_, err := exec.ExecContext(ctx, `INSERT INTO go_station_intents(station_id,desired,last_attempt,error)
+		SELECT id,1,0,'' FROM stations WHERE id=? ON CONFLICT(station_id) DO NOTHING`, id)
+	return err
+}
+
 // setRecordingIntent starts or stops a station together with its extra
 // streams, in one transaction.
 func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool) error {

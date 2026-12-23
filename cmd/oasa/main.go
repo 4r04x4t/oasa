@@ -1008,6 +1008,13 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		for _, id := range ids {
 			if err := manager.Start(id); err != nil {
 				log.Printf("station %d could not start: %v", id, err)
+				if errors.Is(err, recorder.ErrCapReached) || errors.Is(err, recorder.ErrCapacity) {
+					// Refused only for now: with a saved start request it
+					// is tried again until there is room.
+					if err := server.KeepRecordingIntent(ctx, db, id); err != nil {
+						log.Printf("station %d: the start request could not be saved: %v", id, err)
+					}
+				}
 			}
 		}
 	}

@@ -479,6 +479,14 @@ func (m *UsageMeter) setBlocks(blocks map[string]bool) {
 	m.mu.Unlock()
 }
 
+// block refuses new work in scope at once, before setBlocks replaces the
+// scopes at the end of the check.
+func (m *UsageMeter) block(scope string) {
+	m.mu.Lock()
+	m.blocks[scope] = true
+	m.mu.Unlock()
+}
+
 // Blocked reports whether scope ("storage" or "in") refuses new work for
 // station (0: any station).
 func (m *UsageMeter) Blocked(scope string, station int64) bool {

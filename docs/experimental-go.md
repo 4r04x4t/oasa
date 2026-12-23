@@ -3089,7 +3089,10 @@ A new recorder start is refused when a limit is reached:
 
 A refused start is shown on the station ("Not started: the recorder capacity
 limit is reached") and retried every 30 seconds through its durable start
-request, so it starts once capacity is free. Running recordings are never
+request, so it starts once capacity is free. A station that only has "Start
+when the server starts" gets such a request when a limit or a cap refuses it
+at startup; from then on it starts with the server until you stop it, also if
+you clear that box. Running recordings are never
 stopped because of a limit, and reconnects of a running recorder are not
 limited. The CPU figure is measured, not predicted: a recorder that starts
 while others are still connecting can push the total above the limit for a
@@ -3355,6 +3358,9 @@ programme guide, database and other files. At 100% the action
 - `stop` (default): new recordings and clips are refused and the recorders
   over the cap are stopped cleanly; nothing is deleted. Their recording
   intent stays, so they start again once there is room or the cap is raised.
+  A station that only had "Start when the server starts" gets a saved start
+  request then, so it starts again too; stop it by hand if it should stay
+  off.
 - `delete-oldest`: oldest eligible local segment copies are removed after
   offload readback until use is below 99% of the cap. Remote copies and
   indexes remain. It needs `OASA_RETENTION_DELETE=true`. Everything

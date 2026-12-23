@@ -611,10 +611,14 @@ func (s *Server) activeRecorders(ids []int64) []int64 {
 	return active
 }
 
-// stopForCap stops running recorders cleanly. Their recording intent stays,
-// so they start again once the cap allows it.
+// stopForCap stops running recorders cleanly. Their recording intent stays
+// (an autostarted station gets one), so they start again once the cap
+// allows it.
 func (s *Server) stopForCap(ctx context.Context, ids []int64, why string) {
 	for _, id := range s.activeRecorders(ids) {
+		if err := KeepRecordingIntent(ctx, s.DB, id); err != nil {
+			log.Printf("usage caps: the start request of station %d could not be saved: %v", id, err)
+		}
 		stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err := s.Recorders.Stop(stopCtx, id)
 		cancel()
@@ -668,13 +672,16 @@ func (s *Server) applyCapActions(ctx context.Context, meters []capMeter) error {
 			// stop, or nothing could be freed: refuse new recordings and
 			// clips, and stop the recorders over the cap.
 			blocks[scope] = true
+			s.Usage.block(scope)
 			var ids []int64
 			if c.StationID > 0 {
 				ids = []int64{c.StationID}
 			}
 			s.stopForCap(ctx, ids, "storage cap")
 		case "data_in", "station_in":
-			blocks["in:"+strconv.FormatInt(c.StationID, 10)] = true
+			scope := "in:" + strconv.FormatInt(c.StationID, 10)
+			blocks[scope] = true
+			s.Usage.block(scope)
 			if cfg.Enforce == usage.EnforceStop {
 				var ids []int64
 				if c.StationID > 0 {
