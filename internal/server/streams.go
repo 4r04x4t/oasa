@@ -21,8 +21,12 @@ import (
 // daily archive and retention) linked to the main station. Starting or
 // stopping the main station also starts or stops its streams.
 
-var streamLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$`)
+// streamLabel is the form of a label. It is display text, so it may have
+// accents and the parentheses of names such as "AAC (HE-AAC) 64k".
+var streamLabel = regexp.MustCompile(`^[\pL\pN][\pL\pM\pN ._()+/-]{0,39}$`)
 
+// labelSlug makes the end of a folder name from a label; "" when the label
+// has no ASCII letter or digit.
 func labelSlug(label string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(label) {
@@ -53,8 +57,12 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 		return
 	}
 	request.Label = strings.TrimSpace(request.Label)
+	if !streamLabel.MatchString(request.Label) {
+		failure(w, http.StatusBadRequest, "Invalid stream label: use 1 to 40 letters, digits, spaces or . _ ( ) + / - and start with a letter or digit")
+		return
+	}
 	u, err := url.Parse(request.StreamURL)
-	if !streamLabel.MatchString(request.Label) || labelSlug(request.Label) == "" || err != nil || len(request.StreamURL) > 2048 ||
+	if err != nil || len(request.StreamURL) > 2048 ||
 		(u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
 		return
@@ -62,6 +70,10 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	request.Slug = strings.TrimSpace(request.Slug)
 	if request.Slug != "" && !stationSlug.MatchString(request.Slug) {
 		failure(w, http.StatusBadRequest, "Invalid stream folder name")
+		return
+	}
+	if request.Slug == "" && labelSlug(request.Label) == "" {
+		failure(w, http.StatusBadRequest, "No folder name can be made from this label; enter one in the folder name field")
 		return
 	}
 	if request.UserAgent != nil {

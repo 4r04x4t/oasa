@@ -1096,7 +1096,10 @@ A kiegészítő stream külön állomássorként tárolódik (`<azonosító>-<c�
 az API-ban `slug`, más, egyedi mappanevet választ betűkből, számjegyekből,
 `-` és `_` jelekből), a fő állomáshoz kapcsolva, saját rögzítővel,
 idővonallal, metaadatokkal, profillal, napi archívum-szabállyal és
-megőrzéssel. Hozzáadáskor a fő állomás szegmenshosszát, megőrzését és
+megőrzéssel. A címke 1–40 betű (ékezetes is), számjegy, szóköz vagy
+`. _ ( ) + / -` jel lehet, és betűvel vagy számjeggyel kezdődik; a mappanévbe
+csak az ASCII betűi és számjegyei kerülnek, ezért az ilyen nélküli címkéhez
+külön mappanevet kell megadni. Hozzáadáskor a fő állomás szegmenshosszát, megőrzését és
 leírását veszi át. A fő állomás indítása vagy leállítása a kiegészítő
 streameket is indítja vagy leállítja (a rögzítés közben hozzáadott stream
 azonnal indul); minden stream külön is indítható és leállítható. Kiegészítő

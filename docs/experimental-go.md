@@ -1029,8 +1029,11 @@ add one, and the stream finder's results offer "Add as extra stream".
 An extra stream is stored as its own station row (`<slug>-<label>`, named
 "Station (label)"; the optional "Extra stream folder name" field, `slug` in
 the API, chooses another unique folder name of letters, digits, `-` and `_`),
-linked to the main station, with its own recorder,
-timeline, metadata, profile, daily archive rule and retention. It copies the
+linked to the main station, with its own recorder, timeline, metadata, profile,
+daily archive rule and retention. A label has 1 to 40 letters (also accented
+ones), digits, spaces or `. _ ( ) + / -`, starting with a letter or digit; the
+folder name keeps its ASCII letters and digits, so a label without any needs
+its own folder name. The stream copies the
 main station's segment length, retention and description when added. Starting
 or stopping the main station starts or stops its extra streams too (a stream
 added while the station records starts immediately); each stream can still be
