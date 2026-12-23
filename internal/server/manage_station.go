@@ -261,7 +261,7 @@ func renameFolder(root, oldName, newName string) error {
 // any more. A failure lifts the maintenance and the station records again, so
 // a retried job has to wait and stop the recorder once more.
 func (s *Server) restartUnprotected(ctx context.Context, op *manageOp) error {
-	if op.Phase != "maintenance" && op.Phase != "wait" {
+	if op.Phase == "" || !unchangedPhase(op.Phase) {
 		return nil
 	}
 	owner, _, err := underMaintenance(ctx, s.DB, op.StationID)
@@ -307,7 +307,7 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 			return err
 		}
 	}
-	if op.Phase == "maintenance" {
+	if op.Phase == "maintenance" || op.Phase == "stopping" {
 		if err := s.quiesceStation(ctx, op, station); err != nil {
 			return err
 		}
@@ -315,7 +315,8 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 			return err
 		}
 	}
-	if op.Phase == "wait" {
+	started := op.Phase == "wait"
+	if started {
 		// Saved before the first folder moves: from here on the station may be
 		// half renamed, so it stays in maintenance until the job is done.
 		if err := s.setPhase(ctx, op, "renaming"); err != nil {
@@ -324,8 +325,11 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 	}
 	if op.Phase == "renaming" {
 		if err := renameFolder(s.Recordings, p.OldSlug, p.NewSlug); err != nil {
-			if _, statErr := os.Lstat(filepath.Join(s.Recordings, p.OldSlug)); statErr == nil {
-				// Nothing was moved: the station may record again.
+			_, oldErr := os.Lstat(filepath.Join(s.Recordings, p.OldSlug))
+			_, newErr := os.Lstat(filepath.Join(s.Recordings, p.NewSlug))
+			if oldErr == nil && (started || errors.Is(newErr, fs.ErrNotExist)) {
+				// Nothing was moved: the station may record again. With both
+				// folders, an earlier attempt may have moved the recordings.
 				return errors.Join(err, s.setPhase(ctx, op, "wait"))
 			}
 			return err
@@ -677,7 +681,7 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 			return err
 		}
 	}
-	if op.Phase == "maintenance" || op.Phase == "wait" {
+	if unchangedPhase(op.Phase) {
 		// The extra streams first: their own running work can take hours, and
 		// this station keeps recording until then.
 		for _, child := range p.Children {
@@ -694,7 +698,7 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 			}
 		}
 	}
-	if op.Phase == "maintenance" {
+	if op.Phase == "maintenance" || op.Phase == "stopping" {
 		if err := s.quiesceStation(ctx, op, station); err != nil {
 			return err
 		}

@@ -1597,6 +1597,13 @@ func (s *Server) download(ctx context.Context, id int64) error {
 		return ctx.Err()
 	}
 	defer func() { <-m.slots }()
+	// Once the station's folder is about to be renamed or deleted no download may
+	// begin: it would bring the old folder back. An earlier one is waited for.
+	if moving, err := s.stationMoving(ctx, id); err != nil {
+		return err
+	} else if moving {
+		return fmt.Errorf("%w: its station is being renamed or deleted", errHydrate)
+	}
 	// The segment may have been deleted or moved while this waited; its old
 	// folder must not come back.
 	h, ok, err := s.hydrateState(ctx, id)

@@ -310,7 +310,7 @@ func (s *Server) opAction(w http.ResponseWriter, r *http.Request, user User, res
 			failure(w, http.StatusConflict, "A running operation cannot be cancelled")
 			return
 		}
-		if op.Phase != "" && op.Phase != "maintenance" && op.Phase != "wait" {
+		if !unchangedPhase(op.Phase) {
 			failure(w, http.StatusConflict, "This operation has already changed files; use Retry to finish it")
 			return
 		}

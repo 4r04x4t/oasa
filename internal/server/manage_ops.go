@@ -213,7 +213,7 @@ func (s *Server) managementPass(ctx context.Context) error {
 		return err
 	}
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM go_station_maintenance WHERE op_id IN
-		(SELECT id FROM go_manage_ops WHERE status IN ('cancelled','completed') OR (status='failed' AND phase IN ('','maintenance','wait')))
+		(SELECT id FROM go_manage_ops WHERE status IN ('cancelled','completed') OR (status='failed' AND phase IN ('','maintenance','stopping','wait')))
 		OR op_id NOT IN (SELECT id FROM go_manage_ops)`); err != nil {
 		return err
 	}
@@ -255,7 +255,7 @@ func (s *Server) expireOps(ctx context.Context) error {
 
 // cancelOp cancels a job that has not started (awaiting confirmation or
 // pending), and removes the maintenance of a station job that has not
-// changed anything yet.
+// changed anything yet. A job that went on since op was read is not cancelled.
 func (s *Server) cancelOp(ctx context.Context, op manageOp, actorKind, actor, reason string) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -263,7 +263,7 @@ func (s *Server) cancelOp(ctx context.Context, op manageOp, actorKind, actor, re
 	}
 	defer tx.Rollback()
 	result, err := tx.ExecContext(ctx, `UPDATE go_manage_ops SET status='cancelled',error=?,updated_at=? WHERE id=?
-		AND status IN ('awaiting_confirmation','pending')`, reason, stamp(s.clock()), op.ID)
+		AND status IN ('awaiting_confirmation','pending') AND phase=?`, reason, stamp(s.clock()), op.ID, op.Phase)
 	if err != nil {
 		return err
 	}
@@ -284,7 +284,7 @@ func (s *Server) cancelOp(ctx context.Context, op manageOp, actorKind, actor, re
 			return err
 		}
 	}
-	if op.Phase == "" || op.Phase == "maintenance" || op.Phase == "wait" {
+	if unchangedPhase(op.Phase) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM go_station_maintenance WHERE op_id=?`, op.ID); err != nil {
 			return err
 		}
@@ -484,17 +484,39 @@ func (s *Server) stationBusy(ctx context.Context, station int64) (bool, error) {
 	return s.hydratingStation(ctx, station)
 }
 
+// unchangedPhase reports whether a rename or deletion of a station in this
+// phase has not changed anything yet.
+func unchangedPhase(phase string) bool {
+	return phase == "" || phase == "maintenance" || phase == "stopping" || phase == "wait"
+}
+
+// stationMoving reports whether the files of a segment's station are about to
+// be renamed or deleted, or were already: from the phase "stopping" on.
+func (s *Server) stationMoving(ctx context.Context, segment int64) (bool, error) {
+	var moving bool
+	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM segments g JOIN go_station_maintenance m ON m.station_id=g.station_id
+		JOIN go_manage_ops o ON o.id=m.op_id WHERE g.id=? AND o.phase NOT IN ('','maintenance'))`, segment).Scan(&moving)
+	return moving, err
+}
+
 // quiesceStation waits until nothing uses the station's files and then stops
 // its recorder. The recorder stops last, because the work can take hours and
 // the audio of that time cannot be recorded again; no new work starts while
-// the station is in maintenance.
+// the station is in maintenance. Downloads for playback do begin until the phase
+// "stopping"; one that runs then lets the recorder go on and is waited for again.
 func (s *Server) quiesceStation(ctx context.Context, op *manageOp, station int64) error {
 	if err := s.waitStationIdle(ctx, station); err != nil {
+		return err
+	}
+	if err := s.setPhase(ctx, op, "stopping"); err != nil {
 		return err
 	}
 	if s.Recorders != nil {
 		state, _, _ := s.Recorders.Snapshot(station)
 		if state != "stopped" && state != "failed" && state != "unavailable" && state != "" {
+			if err := s.waitStationIdle(ctx, station); err != nil {
+				return errors.Join(err, s.setPhase(ctx, op, "maintenance"))
+			}
 			stopCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			err := s.Recorders.Stop(stopCtx, station)
 			cancel()

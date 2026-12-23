@@ -363,3 +363,204 @@ func TestRetriedStationRenameWaitsAgain(t *testing.T) {
 	wait(5*time.Hour, "pending")
 	wait(2*time.Hour, "failed")
 }
+
+// playingRecorder runs onSnapshot and onStop when the management job looks at
+// or stops the recorder.
+type playingRecorder struct {
+	fakeRecorder
+	onSnapshot, onStop func()
+}
+
+func (r *playingRecorder) Snapshot(id int64) (string, string, string) {
+	if r.onSnapshot != nil {
+		r.onSnapshot()
+	}
+	return r.fakeRecorder.Snapshot(id)
+}
+
+func (r *playingRecorder) Stop(ctx context.Context, id int64) error {
+	if r.onStop != nil {
+		r.onStop()
+	}
+	return r.fakeRecorder.Stop(ctx, id)
+}
+
+// renameWhilePlaying is a recording station with one segment that is stored
+// only at the offload destination, and a rename that no worker has run yet.
+func renameWhilePlaying(t *testing.T) (s *Server, rec *playingRecorder, segment int64, op string) {
+	t.Helper()
+	s = offloadServer(t, "s3").s
+	segment, _ = addOffloadSegment(t, s, time.Date(2026, 3, 2, 1, 0, 0, 0, time.UTC), []byte("remote audio"), false)
+	s.Offload.DeleteLocal = true
+	passOffload(t, s)
+	if _, local, _, _ := offloadRowState(t, s.DB, segment); local != "removed" {
+		t.Fatalf("the segment is %s", local)
+	}
+	rec = &playingRecorder{fakeRecorder: fakeRecorder{state: "recording"}}
+	s.Recorders = rec
+	if err := s.setRecordingIntent(context.Background(), 1, true); err != nil {
+		t.Fatal(err)
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"radio-new"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	return s, rec, segment, out["op_id"].(string)
+}
+
+// A player asks for an offloaded segment while the recorder stops for a rename.
+// The job must not wait for that download with the recorder already stopped.
+func TestPlaybackWhileTheRecorderStopsDoesNotDelayTheRename(t *testing.T) {
+	s, rec, segment, op := renameWhilePlaying(t)
+	store := &heldGetStore{Store: s.Offload.Store, resume: make(chan struct{})}
+	s.Offload.Store = store
+	played := make(chan int, 1)
+	rec.onStop = func() {
+		go func() {
+			code, _ := rawGet(t, s, "/api/timeshift/segment/"+stationIDText(segment), "")
+			played <- code
+		}()
+		select {
+		case code := <-played: // refused at once
+			played <- code
+		case <-time.After(5 * time.Second):
+		}
+	}
+	if err := s.managementPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if status, phase, message := opState(t, s, op); status != "completed" {
+		t.Errorf("rename: %s/%s %q with the recorder %s", status, phase, message, rec.state)
+	}
+	close(store.resume)
+	if code := <-played; code == http.StatusOK || exists(filepath.Join(s.Recordings, "radio")) {
+		t.Errorf("playback %d, old folder there: %v", code, exists(filepath.Join(s.Recordings, "radio")))
+	}
+	// Afterwards the segment plays from the new folder.
+	rec.onStop = nil
+	if code, _ := rawGet(t, s, "/api/timeshift/segment/"+stationIDText(segment), ""); code != http.StatusOK {
+		t.Errorf("playback after the rename: %d", code)
+	}
+}
+
+// A download that began just before the job stops the recorder is waited for
+// while the station still records.
+func TestRecorderGoesOnWhileARenameWaitsForPlayback(t *testing.T) {
+	s, rec, segment, op := renameWhilePlaying(t)
+	m := s.offloadMem()
+	playing := make(chan struct{})
+	rec.onSnapshot = func() {
+		if _, phase, _ := opState(t, s, op); phase == "stopping" {
+			m.hydrateMu.Lock()
+			m.hydrating[segment] = playing
+			m.hydrateMu.Unlock()
+		}
+	}
+	for range 2 {
+		if _, err := s.DB.Exec(`UPDATE go_manage_ops SET not_before=''`); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.managementPass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if status, phase, _ := opState(t, s, op); status != "pending" || phase != "maintenance" || rec.state != "recording" {
+			t.Fatalf("while a segment is played: job %s/%s, recorder %s", status, phase, rec.state)
+		}
+	}
+	rec.onSnapshot = nil
+	m.hydrateMu.Lock()
+	delete(m.hydrating, segment)
+	m.hydrateMu.Unlock()
+	drainOps(t, s)
+	if status, phase, message := opState(t, s, op); status != "completed" || rec.stops != 1 {
+		t.Errorf("rename: %s/%s %q after %d stops", status, phase, message, rec.stops)
+	}
+}
+
+// The recordings folder has moved, but that could not be saved, and somebody
+// plays an offloaded segment before the next attempt. That must not bring the
+// old folder back: the job could not go on then, and the station would record
+// under the old identifier.
+func TestPlaybackBetweenTheAttemptsOfARenameKeepsTheOldFolderAway(t *testing.T) {
+	ctx := context.Background()
+	s, rec, segment, op := renameWhilePlaying(t)
+	local, _ := addOffloadSegment(t, s, time.Date(2026, 3, 2, 2, 0, 0, 0, time.UTC), []byte("local audio"), false)
+	if _, err := s.DB.Exec(`CREATE TRIGGER refuse_phase BEFORE UPDATE ON go_manage_ops WHEN NEW.phase='recordings-dir' AND OLD.phase!=NEW.phase
+		BEGIN SELECT RAISE(ABORT,'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.managementPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, phase, _ := opState(t, s, op); status != "failed" || phase != "renaming" || !exists(filepath.Join(s.Recordings, "radio-new")) {
+		t.Fatalf("half renamed: job %s/%s", status, phase)
+	}
+	if code, _ := rawGet(t, s, "/api/timeshift/segment/"+stationIDText(segment), ""); code == http.StatusOK || exists(filepath.Join(s.Recordings, "radio")) {
+		t.Errorf("playback while half renamed: %d, old folder there: %v", code, exists(filepath.Join(s.Recordings, "radio")))
+	}
+	retry := func() {
+		t.Helper()
+		if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ops/"+op+"/retry", `{}`); code != http.StatusOK {
+			t.Fatalf("retry: %d %v", code, out)
+		}
+		drainOps(t, s)
+		if err := s.managementPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.reconcileRecorderIntents(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.DB.Exec(`DROP TRIGGER refuse_phase`); err != nil {
+		t.Fatal(err)
+	}
+	// Even if the old folder is there again, the station does not record into it.
+	old := filepath.Join(s.Recordings, "radio")
+	if err := os.Mkdir(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	retry()
+	if status, phase, _ := opState(t, s, op); status != "failed" || phase != "renaming" || rec.state != "stopped" {
+		t.Errorf("with both folders: job %s/%s, recorder %s", status, phase, rec.state)
+	}
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	retry()
+	if status, phase, message := opState(t, s, op); status != "completed" || rec.state != "recording" {
+		t.Fatalf("retry: %s/%s %q, recorder %s", status, phase, message, rec.state)
+	}
+	for _, id := range []int64{local, segment} {
+		if code, _ := rawGet(t, s, "/api/timeshift/segment/"+stationIDText(id), ""); code != http.StatusOK {
+			t.Errorf("segment %d plays with %d after the rename", id, code)
+		}
+	}
+}
+
+// Cancel looks at the job first. When the worker deletes the first recordings
+// meanwhile, the job is not cancelled any more.
+func TestCancelDoesNotStopAJobThatWentOn(t *testing.T) {
+	ctx := context.Background()
+	s := manageServer(t)
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/delete", `{"password":"`+adminPassword+`","confirm_slug":"radio"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	id := out["op_id"].(string)
+	before, err := loadOp(ctx, s.DB, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.enterMaintenance(ctx, 1, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`UPDATE go_manage_ops SET phase='archive-history' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.cancelOp(ctx, before, "user", "admin", "test"); err != errNotCancellable {
+		t.Errorf("cancel with the job as it was before: %v", err)
+	}
+	if status, phase, _ := opState(t, s, id); status != "pending" || count(t, s, `SELECT count(*) FROM go_station_maintenance`) != 1 {
+		t.Errorf("the job is %s/%s", status, phase)
+	}
+}

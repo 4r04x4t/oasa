@@ -3330,7 +3330,8 @@ vissza; kétség esetén előbb készítsen mentést.
   (részlet, átirat, feltöltés, éppen készülő nap vagy óra, távoli hang
   letöltése) befejeződnek; ez órákig is tarthat, és az állomás közben tovább
   rögzít. Ezután az állomás rögzítése rövid időre leáll, és a feladat végén
-  újraindul. Ha a várakozás 6 óránál tovább tart, a feladat sikertelen lesz, és
+  újraindul; a csak a távoli tárhelyen lévő hang ebben a pillanatban nem
+  játszható le. Ha a várakozás 6 óránál tovább tart, a feladat sikertelen lesz, és
   semmi sem változik. Nem
   módosítható az azonosító az `OASA_STATIONS`-ban megadott állomásoknál (ott
   módosítsa), foglalt vagy már létező mappájú azonosítóra, és ha az állomás

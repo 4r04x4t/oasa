@@ -3154,7 +3154,8 @@ make a backup first if in doubt.
   finished (a clip, a transcript, an upload, a day or hour being rendered, a
   download of offloaded audio); that can take hours, and the station keeps
   recording meanwhile. Then the station stops recording for a moment and starts
-  again when the job is done.
+  again when the job is done; audio that is only in the offload storage cannot be
+  played in that moment.
   After 6 hours of waiting the job fails and nothing is renamed.
   Identifier changes are refused for stations declared in
   `OASA_STATIONS` (change them there), for an identifier already in use or
