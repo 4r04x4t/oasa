@@ -130,9 +130,15 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	if err != nil {
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
-			if request.Slug != "" {
+			// Different labels can give the same folder name.
+			var same int
+			labelErr := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM go_station_streams WHERE parent_id=? AND label=?`, parent, request.Label).Scan(&same)
+			switch {
+			case request.Slug != "":
 				failure(w, http.StatusConflict, "A station or stream with this folder name already exists")
-			} else {
+			case labelErr == nil && same == 0:
+				failure(w, http.StatusConflict, "The folder name made from this label is already in use; enter another one in the folder name field")
+			default:
 				failure(w, http.StatusConflict, "A stream with this label already exists")
 			}
 		} else {

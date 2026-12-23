@@ -1186,6 +1186,7 @@ var hungarian = map[string]string{
 	"{start} – {end}: recorded file {file} could not be indexed after {attempts} attempts: {reason}": "{start} – {end}: a(z) {file} rögzített fájl {attempts} kísérlet után sem indexelhető: {reason}",
 	// extra stream labels
 	"No folder name can be made from this label; enter one in the folder name field":                              "Ebből a címkéből nem képezhető mappanév; adjon meg egyet a mappanév mezőben",
+	"The folder name made from this label is already in use; enter another one in the folder name field":          "Az ebből a címkéből képzett mappanév már foglalt; adjon meg másikat a mappanév mezőben",
 	"Invalid stream label: use 1 to 40 letters, digits, spaces or . _ ( ) + / - and start with a letter or digit": "Érvénytelen streamcímke: 1–40 betű, számjegy, szóköz vagy . _ ( ) + / - jel lehet, és betűvel vagy számjeggyel kell kezdődnie",
 	// threads-and-rate-limits
 	"Performance":                 "Teljesítmény",

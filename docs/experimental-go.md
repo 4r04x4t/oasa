@@ -1032,8 +1032,8 @@ the API, chooses another unique folder name of letters, digits, `-` and `_`),
 linked to the main station, with its own recorder, timeline, metadata, profile,
 daily archive rule and retention. A label has 1 to 40 letters (also accented
 ones), digits, spaces or `. _ ( ) + / -`, starting with a letter or digit; the
-folder name keeps its ASCII letters and digits, so a label without any needs
-its own folder name. The stream copies the
+folder name keeps its ASCII letters and digits, so a label without any, or one
+whose folder name is taken, needs its own folder name. The stream copies the
 main station's segment length, retention and description when added. Starting
 or stopping the main station starts or stops its extra streams too (a stream
 added while the station records starts immediately); each stream can still be
