@@ -1362,7 +1362,9 @@ Csatolási pontonként megőrzi a hallgatási címet, a nevet, a leírást, a
 műfajt, a kodeket és a tartalomtípust, a bitrátát, a mintavételi
 frekvenciát, a csatornák számát, a hallgatókat, a csúcsot, az aktuális címet,
 a stream indulását és az állomás webcímét, valamint az első és utolsó
-észlelés idejét. A lekérdezés feltételes kéréseket használ (ETag,
+észlelés idejét. A nem érvényes UTF-8 cím (a SHOUTcast v1 a forrás által
+küldött bájtokat ismétli) a streamek címeihez hasonlóan Windows-1252, majd
+Latin-1 szerint olvasódik. A lekérdezés feltételes kéréseket használ (ETag,
 Last-Modified), ha a szerver támogatja; hiba után minden alkalommal
 megduplázza a várakozást, legfeljebb 30 percig (de sosem vár kevesebbet
 magánál az időköznél); az állapotoldalt 2 MiB-ban

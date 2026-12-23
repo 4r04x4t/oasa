@@ -1284,7 +1284,9 @@ after three errors in a row (the server may have been upgraded).
 For each mount OASA keeps the listen URL, name, description, genre, codec and
 content type, bitrate, sample rate, channels, listeners, peak, current title,
 stream start and the station's web address, plus when it was first and last
-seen. Polling uses conditional requests (ETag, Last-Modified) when the server
+seen. A title that is not valid UTF-8 (SHOUTcast v1 repeats the bytes the
+source sent) is read as Windows-1252, then Latin-1, like the titles of a
+stream. Polling uses conditional requests (ETag, Last-Modified) when the server
 supports them, doubles the wait after each error up to 30 minutes (never
 waiting less than the interval itself), caps a
 status page at 2 MiB and uses the stream finder's timeouts and address rules:
