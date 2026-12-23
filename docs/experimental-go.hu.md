@@ -2408,6 +2408,9 @@ feltöltés állomásonként választható többlet.
   elkészülnek és a privát célhelyekre másolódnak, de `uploading` állapotban,
   „Az Archive.org nincs beállítva” jelzéssel várnak; a kulcsok megadása után
   feltöltődnek.
+  Ha egy állomásnál kikapcsolja a feltöltést, a napjai nem töltődnek fel
+  tovább: a még el nem küldött fájlok ezen a kiszolgálón maradnak, akkor is,
+  ha később megadja a kulcsokat vagy újra bekapcsolja a feltöltést.
 - **Privát másolatok:** minden szabály a napi fájlokat a beállított
   [S3-tárolóba vagy FTP-kiszolgálóra](#privát-másolatok-s3-és-ftp) is
   másolhatja („Minden nap másolása az S3-tárolóba (privát)”, „Minden nap

@@ -349,7 +349,8 @@ func (s *Server) nextArchiveCandidate(ctx context.Context, now time.Time) (archi
 	stamp := copyStamp(now)
 	var start, end string
 	// Daily rows of one item are ordered so the derive-carrying file (the
-	// notes) goes last; only the latest revision of a name is uploaded.
+	// notes) goes last; only the latest revision of a name is uploaded, and
+	// nothing once uploading was turned off (see keepWaitingFiles).
 	err := s.DB.QueryRowContext(ctx, `SELECT kind,id,source_id,item_id,filename,title,description,station_id,day,part,file_kind,revision,derive,
 		start_time,end_time FROM (
 		SELECT 'export' AS kind,j.id,j.export_id AS source_id,j.item_id,j.filename,j.title,j.description,COALESCE(e.station_id,0) AS station_id,
@@ -362,6 +363,7 @@ func (s *Server) nextArchiveCandidate(ctx context.Context, now time.Time) (archi
 		UNION ALL
 		SELECT 'daily',f.id,f.id,f.item_id,f.filename,f.title,f.description,f.station_id,f.day,f.part,f.kind,f.revision,f.derive,
 			'','',f.created_at,f.derive FROM go_daily_archive_files f WHERE f.status='pending' AND f.next_attempt_at<=?
+			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_rules r WHERE r.station_id=f.station_id AND r.upload=0)
 			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day
 				AND n.filename=f.filename AND n.revision>f.revision)
 		UNION ALL

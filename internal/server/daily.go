@@ -175,7 +175,7 @@ func (s *Server) dailyPass(ctx context.Context) error {
 			break
 		}
 	}
-	for _, step := range []func(context.Context) error{s.finishHourlyDays, s.completeParts, s.completeDays} {
+	for _, step := range []func(context.Context) error{s.keepWaitingFiles, s.finishHourlyDays, s.completeParts, s.completeDays} {
 		if err := step(ctx); err != nil {
 			return err
 		}
@@ -1050,6 +1050,33 @@ func (d dayInfo) description() string {
 	return out
 }
 
+// keepWaitingFiles keeps the day files that still waited for Archive.org when
+// uploading was turned off for their station on this server, as if they had
+// been rendered after that. Files that were already sent are still verified.
+func (s *Server) keepWaitingFiles(ctx context.Context) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	const off = `station_id IN (SELECT station_id FROM go_daily_archive_rules WHERE upload=0)`
+	now := s.clock().Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_files SET status='local',item_id='',error='',updated_at=?
+		WHERE status='pending' AND `+off, now); err != nil {
+		return err
+	}
+	// A day without any other file for Archive.org has no item. finishHourlyDay
+	// does the same for hourly days.
+	if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_days AS d SET item_id='',updated_at=?,
+		status=CASE WHEN d.status='uploading' AND NOT EXISTS (SELECT 1 FROM go_destination_uploads u WHERE u.source_kind='daily'
+			AND u.station_id=d.station_id AND u.day=d.day AND u.status NOT IN ('superseded','deleted')) THEN 'local' ELSE d.status END
+		WHERE d.status IN ('uploading','failed') AND d.item_id!='' AND d.`+off+`
+		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=d.station_id AND f.day=d.day AND f.item_id!='')`, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // completeDays marks uploading or updating days verified once every file
 // (the latest revision of each name) is satisfied: Archive.org (when
 // chosen) verified it, or it already was there, and every selected
@@ -1129,11 +1156,13 @@ func (s *Server) completeDays(ctx context.Context) error {
 				return err
 			}
 		case r.satisfied == r.total && r.copiesVerified == r.copies:
-			// Older revisions are superseded once the newest is verified.
+			// Older revisions are superseded once the newest is verified, but one
+			// that is on Archive.org not by a revision that stayed on this server.
 			if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_files SET status='superseded',updated_at=?
 				WHERE station_id=? AND day=? AND status IN ('verified','failed','staged','uncertain','pending','local') AND EXISTS (SELECT 1 FROM go_daily_archive_files n
 				WHERE n.station_id=go_daily_archive_files.station_id AND n.day=go_daily_archive_files.day
-				AND n.filename=go_daily_archive_files.filename AND n.revision>go_daily_archive_files.revision)`,
+				AND n.filename=go_daily_archive_files.filename AND n.revision>go_daily_archive_files.revision
+				AND (n.item_id!='' OR go_daily_archive_files.item_id='' OR go_daily_archive_files.status!='verified'))`,
 				now.Format(time.RFC3339Nano), r.station, r.day); err != nil {
 				return err
 			}

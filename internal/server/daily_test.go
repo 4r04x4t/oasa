@@ -481,6 +481,97 @@ func TestHoursAndTitlesWithoutArchiveKeysWaitForThem(t *testing.T) {
 	}
 }
 
+// Days that wait for missing Archive.org keys stay on this server once
+// uploading is turned off for the station: setting the keys later, perhaps for
+// another station, does not publish them, and they can be deleted.
+func TestWaitingDayIsNotPublishedAfterUploadingWasTurnedOff(t *testing.T) {
+	for dest, want := range map[string]string{"": "local", "s3": "verified"} {
+		t.Run("copies="+dest, func(t *testing.T) {
+			s, _ := dailyFixture(t)
+			withAdmin(t, s)
+			fakeDestinations(t, s, "download")
+			if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,
+				delete_after_verify,rights_confirmed_at,updated_at,destinations) VALUES(1,1,1,'testradio','original','2026-03-01',1,'x','x',?)`, dest); err != nil {
+				t.Fatal(err)
+			}
+			work := dailyWork(t, s)
+			work(3)
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "uploading" {
+				t.Fatalf("without keys the day is %s (%s)", status, message)
+			}
+			destinations := `[]`
+			if dest != "" {
+				destinations = `["` + dest + `"]`
+			}
+			if code, body := adminPost(t, s, "/api/daily-archive/rules", `{"station_id":1,"enabled":true,"upload":false,"format":"original",
+				"first_day":"2026-03-01","delete_after_verify":true,"destinations":`+destinations+`}`); code != http.StatusOK {
+				t.Fatalf("save %d %s", code, body)
+			}
+			// The queue may run before the next pass settles the day.
+			archive := &recordingArchive{}
+			s.Archive = archive
+			if err := s.processArchiveUpload(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			work(6)
+			if len(archive.uploads) != 0 {
+				t.Errorf("published after uploading was turned off: %v", archive.uploads)
+			}
+			var item string
+			_ = s.DB.QueryRow(`SELECT item_id FROM go_daily_archive_days`).Scan(&item)
+			if status, message := dayStatus(t, s, "2026-03-01"); status != want || message != "" || item != "" {
+				t.Errorf("the day is %s (%s) with item %q, want %s", status, message, item, want)
+			}
+			// Without another copy the files stay, whatever the rule says.
+			files, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "test", "*"))
+			if kept := map[string]int{"": 2, "s3": 0}[dest]; len(files) != kept {
+				t.Errorf("day files on this server: %v, want %d", files, kept)
+			}
+			if n, err := s.archiveJobsInFlight(context.Background(), 1); err != nil || n != 0 {
+				t.Errorf("the station cannot be deleted: %d uploads in flight, %v", n, err)
+			}
+			if code, body := adminPost(t, s, "/api/daily-archive/days/1/2026-03-01/delete", `{"password":"`+adminPassword+`","local":true}`); code != http.StatusOK {
+				t.Errorf("delete the day: %d %s", code, body)
+			}
+		})
+	}
+}
+
+// The same for later files of a published day. Its files on Archive.org stay
+// known, although newer revisions of them stay on this server.
+func TestLaterFilesStayLocalAfterUploadingWasTurnedOff(t *testing.T) {
+	s, fake, day := uploadingFixture(t, "late_transcripts=1")
+	ctx := context.Background()
+	s.ArchiveRemoteDelete = true
+	s.Archive = &takedownArchive{updatingArchive: fake}
+	uploads := fake.uploadCount()
+	llmDayFixture(t, s, day)
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE kind='notes' AND revision=2 AND status='pending'`); n != 1 {
+		t.Fatalf("%d new revisions of the notes are queued: %s", n, fileStates(t, s))
+	}
+	if code, body := adminPost(t, s, "/api/daily-archive/rules",
+		`{"station_id":1,"enabled":true,"upload":false,"format":"original","first_day":"2026-03-01"}`); code != http.StatusOK {
+		t.Fatalf("save %d %s", code, body)
+	}
+	uploadAll(t, s)
+	uploadAll(t, s)
+	if fake.uploadCount() != uploads {
+		t.Errorf("published after uploading was turned off: %v", fake.uploads[uploads:])
+	}
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Errorf("the published day is %s (%s)", status, message)
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE kind='notes' AND revision=1 AND status='verified'`); n != 1 {
+		t.Errorf("the notes on Archive.org are no longer known: %s", fileStates(t, s))
+	}
+	if listed := listedDays(t, s)[0]; listed["uploaded"] != true || listed["remote_deletable"] != true {
+		t.Errorf("the list no longer offers to delete the day on Archive.org: %v", listed)
+	}
+}
+
 // Earlier versions closed such a day as local or verified. Retry uploads
 // its files, but only where the rule still uploads and the keys are set.
 func TestRetryUploadsDayClosedWithoutArchiveKeys(t *testing.T) {

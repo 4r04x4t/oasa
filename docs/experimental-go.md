@@ -2279,6 +2279,9 @@ uploading is an extra, per-station choice.
   restore), days, hours and later files are still rendered and copied to the
   private destinations, but wait as `uploading` with "Archive.org is not
   configured"; they are uploaded once the keys are set.
+  Turning uploading off for a station stops the upload of its days: files
+  that were not sent yet stay on this server, also when the keys are set or
+  uploading is turned on again later.
 - **Private copies:** each rule can also copy every day file to the
   configured [S3 storage or FTP server](#private-copies-s3-and-ftp) ("Copy
   each day to S3 storage (private)", "Copy each day to the FTP server
