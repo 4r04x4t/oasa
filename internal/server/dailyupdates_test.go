@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1109,5 +1110,187 @@ func TestInterruptedHourIsRenderedAgainAfterRestart(t *testing.T) {
 	uploadAll(t, s)
 	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
 		t.Errorf("the day is stuck: %s (%s)", status, message)
+	}
+}
+
+// A day that was started with hourly uploads is finished, and its
+// remaining hours are archived, after the rule changes to daily or local.
+func TestHourlyDayFinishesAfterTheRuleChanges(t *testing.T) {
+	for name, rule := range map[string]string{
+		"daily": `{"station_id":1,"enabled":true,"upload":true,"item_prefix":"testradio","format":"original","first_day":"2026-03-01","rights_confirmed":true,"period":"day"}`,
+		"local": `{"station_id":1,"enabled":true,"upload":false,"format":"original","first_day":"2026-03-01"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, day := hourlyFixture(t)
+			ctx := context.Background()
+			s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if code, body := adminPost(t, s, "/api/daily-archive/rules", rule); code != http.StatusOK {
+				t.Fatalf("save %d %s", code, body)
+			}
+			for days := 1; days <= 3; days++ {
+				at := day.Add(time.Duration(days)*24*time.Hour + 3*time.Hour)
+				s.Now = func() time.Time { return at }
+				if err := s.dailyPass(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			uploadAll(t, s)
+			if status, message := dayStatus(t, s, "2026-03-01"); status == "hourly" {
+				t.Errorf("two days after its end the day is still %q (%s)", status, message)
+			}
+			// 10 s in hour 00, then 00:59:59-01:00:01 and 01:00:10-01:00:12.
+			var recorded float64
+			_ = s.DB.QueryRow(`SELECT COALESCE(sum(recorded_seconds),0) FROM go_daily_archive_parts WHERE station_id=1 AND day='2026-03-01'`).Scan(&recorded)
+			if recorded < 13.5 {
+				t.Errorf("only %.1f of 14 recorded seconds were archived", recorded)
+			}
+			if from, ok, err := dailyProtectFrom(ctx, s.DB, 1); err != nil || !ok || from.Before(day.AddDate(0, 0, 1)) {
+				t.Errorf("retention still keeps everything from %v (%v %v)", from, ok, err)
+			}
+		})
+	}
+}
+
+// Hours queued before uploading was turned off settle the day; the hours
+// after it stay on this server, and nothing else is sent to Archive.org.
+func TestHourlyDayKeepsLaterHoursLocalWhenUploadingIsTurnedOff(t *testing.T) {
+	const local = `{"station_id":1,"enabled":true,"upload":false,"format":"original","first_day":"2026-03-01"}`
+	for name, uploaded := range map[string]bool{"after the first hour": true, "before the first hour": false} {
+		t.Run(name, func(t *testing.T) {
+			s, fake, day := hourlyFixture(t)
+			ctx := context.Background()
+			s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+			if uploaded {
+				if err := s.dailyPass(ctx); err != nil {
+					t.Fatal(err)
+				}
+				uploadAll(t, s)
+			} else if err := s.scheduleHours(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if code, body := adminPost(t, s, "/api/daily-archive/rules", local); code != http.StatusOK {
+				t.Fatalf("save %d %s", code, body)
+			}
+			s.Now = func() time.Time { return day.Add(27 * time.Hour) }
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			uploadAll(t, s)
+			for i := 0; i < 3; i++ {
+				if err := s.processArchiveMetadata(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var item string
+			var public, kept int
+			if err := s.DB.QueryRow(`SELECT item_id,(SELECT count(*) FROM go_daily_archive_files WHERE item_id!=''),
+				(SELECT count(*) FROM go_daily_archive_files WHERE item_id='' AND status='local') FROM go_daily_archive_days
+				WHERE day='2026-03-01'`).Scan(&item, &public, &kept); err != nil {
+				t.Fatal(err)
+			}
+			// The files are the two hours with recordings and the notes.
+			want, status, files := 0, "local", 3
+			if uploaded {
+				want, status, files = 1, "verified", 2
+			}
+			if fake.uploadCount() != want || len(fake.writes) != 0 || public != want || kept != files || (item != "") != uploaded {
+				t.Errorf("uploads %v, %d description writes, item %q, %d public and %d local files", fake.uploads, len(fake.writes), item, public, kept)
+			}
+			if got, message := dayStatus(t, s, "2026-03-01"); got != status {
+				t.Errorf("the day is %q (%s), want %q", got, message, status)
+			}
+			if hours, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "test", "testradio-20260301-h0[01].mp3")); len(hours) != 2 {
+				t.Errorf("hour files on this server: %v", hours)
+			}
+		})
+	}
+}
+
+// Retry uploads and renders failed hours again after the rule has changed to
+// daily.
+func TestRetryOfAFailedHourAfterTheRuleChanges(t *testing.T) {
+	s, fake, day := hourlyFixture(t)
+	ctx := context.Background()
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_files SET status='failed',error='refused'`); err != nil {
+		t.Fatal(err)
+	}
+	real := s.FFmpeg
+	s.FFmpeg = filepath.Join(t.TempDir(), "missing")
+	s.Now = func() time.Time { return day.Add(27 * time.Hour) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.FFmpeg = real
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET period='day'`); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := s.retryDay(ctx, 1, "2026-03-01", s.clock()); err != nil || status != "hourly" {
+		t.Fatalf("retry: %q %v", status, err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || fake.uploadCount() != 3 {
+		t.Errorf("the day is %q (%s), uploads %v", status, message, fake.uploads)
+	}
+}
+
+// Hourly days that wait for an administrator because one hour failed must
+// not keep the due hours of other stations from being rendered.
+func TestHourlyRenderingGoesOnBehindFiftyDaysWithAFailedHour(t *testing.T) {
+	f := destServer(t)
+	s := f.s
+	tx, err := s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO stations(id,name,slug,stream_url,segment_minutes,created_at) VALUES(2,'Two','two','https://two.example/',5,'x')`)
+	for station := 1; station <= 2; station++ {
+		exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at,period)
+			VALUES(?,1,1,?,'original','2026-01-01','x','x','hour')`, station, fmt.Sprintf("prefix%d", station))
+	}
+	first := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 50; i++ {
+		day := first.AddDate(0, 0, i).Format(dayLayout)
+		exec(`INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at) VALUES(1,?,'hourly','x','x','x')`, day)
+		for hour := 0; hour < 24; hour++ {
+			status := "verified"
+			if hour == 7 {
+				status = "failed"
+			}
+			exec(`INSERT INTO go_daily_archive_parts(station_id,day,part,window_start,window_end,status,created_at,updated_at)
+				VALUES(1,?,?,'x','x',?,'x','x')`, day, fmt.Sprintf("h%02d", hour), status)
+		}
+	}
+	exec(`INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at) VALUES(2,'2026-03-01','hourly','x','x','x')`)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 24; i++ {
+		if found, err := s.renderNextHour(context.Background()); err != nil || !found {
+			t.Fatalf("hour %d of 24 due hours of station 2 is not rendered (found work: %t, %v)", i, found, err)
+		}
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_daily_archive_parts WHERE station_id=2 AND status='empty'`); n != 24 {
+		t.Fatalf("%d of 24 hours of station 2 are done", n)
+	}
+	// The failed hours still wait for Retry or Skip.
+	if found, err := s.renderNextHour(context.Background()); err != nil || found {
+		t.Fatalf("a failed hour was rendered again: %t %v", found, err)
 	}
 }

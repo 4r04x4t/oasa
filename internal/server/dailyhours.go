@@ -65,11 +65,18 @@ func (s *Server) scheduleHours(ctx context.Context) error {
 }
 
 // renderNextHour renders the oldest finished hour of an hourly day that
-// has no part yet (or a pending one) and reports whether there was one.
+// has no part yet (or a pending one) and reports whether there was one. A
+// day in progress is finished hour by hour even if its rule has changed to
+// daily or local archiving since.
 func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
+	// Days whose hours were all handled wait for the end of the day or, with
+	// a failed hour, for an administrator; they may be many and must not
+	// hold up the others.
 	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,d.day FROM go_daily_archive_days d
-		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1 AND r.period='hour'
-		WHERE d.status='hourly' AND `+stationActive("d.station_id")+` ORDER BY d.day,d.station_id LIMIT 50`)
+		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1
+		WHERE d.status='hourly' AND (SELECT count(*) FROM go_daily_archive_parts p WHERE p.station_id=d.station_id AND p.day=d.day
+			AND p.part LIKE 'h%' AND p.status!='pending')<24
+		AND `+stationActive("d.station_id")+` ORDER BY d.day,d.station_id`)
 	if err != nil {
 		return false, err
 	}
@@ -150,11 +157,12 @@ func dayTitle(name, day string) string {
 }
 
 func (s *Server) renderHour(ctx context.Context, station int64, day string, hour int) error {
-	var name, slug, destinations string
+	var name, slug, destinations, item string
 	var rule dailyRule
-	if err := s.DB.QueryRowContext(ctx, `SELECT s.name,s.slug,r.upload,r.item_prefix,r.format,r.destinations
-		FROM stations s JOIN go_daily_archive_rules r ON r.station_id=s.id WHERE s.id=?`, station).
-		Scan(&name, &slug, &rule.Upload, &rule.ItemPrefix, &rule.Format, &destinations); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `SELECT s.name,s.slug,r.upload,r.item_prefix,r.format,r.destinations,d.item_id
+		FROM stations s JOIN go_daily_archive_rules r ON r.station_id=s.id JOIN go_daily_archive_days d ON d.station_id=s.id
+		WHERE s.id=? AND d.day=?`, station, day).
+		Scan(&name, &slug, &rule.Upload, &rule.ItemPrefix, &rule.Format, &destinations, &item); err != nil {
 		return err
 	}
 	rule.StationID, rule.Destinations = station, parseDestinationList(destinations)
@@ -176,7 +184,15 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 			now.Format(time.RFC3339Nano), station, day, part)
 		return err
 	}
-	item := rule.ItemPrefix + "-" + start.Format("20060102")
+	// Hours rendered after uploading was turned off stay local, under the names
+	// of the day's item.
+	itemID := ""
+	if rule.Upload {
+		item = rule.ItemPrefix + "-" + start.Format("20060102")
+		itemID = item
+	} else if item == "" {
+		item = slug + "-" + start.Format("20060102")
+	}
 	ext, err := archive.DayExtension(rule.Format, spans)
 	if err != nil {
 		return err
@@ -229,7 +245,7 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 	if rule.Upload {
 		status = "pending"
 	}
-	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: item,
+	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: itemID,
 		Filename: filepath.Base(path), Path: path, SHA256: sum, Size: size, Title: dayTitle(name, day), Status: status, Part: part, NoDerive: true},
 		rule, now); err != nil {
 		return err
@@ -323,7 +339,25 @@ func (s *Server) finishHourlyDay(ctx context.Context, station int64, day, item s
 	if err := s.writeDayMetaRevisions(ctx, station, day, item, &info); err != nil {
 		return err
 	}
-	if err := s.setDayStatus(ctx, station, day, "uploading", ""); err != nil {
+	// Uploading may have been turned off during the day. completeDays still
+	// waits for the hours queued before that; a day without any is like
+	// other local days.
+	var rule dailyRule
+	var destinations string
+	var public bool
+	if err := s.DB.QueryRowContext(ctx, `SELECT upload,destinations,EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=r.station_id
+		AND f.day=? AND f.item_id!='') FROM go_daily_archive_rules r WHERE station_id=?`, day, station).
+		Scan(&rule.Upload, &destinations, &public); err != nil {
+		return err
+	}
+	rule.Destinations = parseDestinationList(destinations)
+	status, _ := dayStatuses(rule)
+	if public {
+		status = "uploading"
+	} else if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET item_id='' WHERE station_id=? AND day=?`, station, day); err != nil {
+		return err
+	}
+	if err := s.setDayStatus(ctx, station, day, status, ""); err != nil || !rule.Upload || !public {
 		return err
 	}
 	// The interim description covered only the hours done so far.

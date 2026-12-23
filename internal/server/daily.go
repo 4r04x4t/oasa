@@ -1827,7 +1827,7 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE station_id=? AND day=? AND status='pending'`, station, day).Scan(&pendingFiles)
 	next := status
 	switch {
-	case period == "hour" && (unfinished > 0 || status == "hourly"):
+	case unfinished > 0 || status == "hourly":
 		next = "hourly"
 	case status == "verified" || status == "updating":
 		next = "verified"

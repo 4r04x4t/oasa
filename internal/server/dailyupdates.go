@@ -577,6 +577,8 @@ func (s *Server) writeDayFileRevision(ctx context.Context, station int64, day, k
 	rule.StationID, rule.Destinations = station, parseDestinationList(destinations)
 	if !publish {
 		item, rule.Upload, rule.Destinations = "", false, nil
+	} else if !rule.Upload {
+		item = ""
 	}
 	revision := latest + 1
 	local := filename
