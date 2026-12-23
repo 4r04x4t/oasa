@@ -231,6 +231,18 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return name, argument, ok
 	}
 	fields := strings.Fields(text)
+	if len(fields) > 0 {
+		// The message with the keys is deleted even when it is malformed, so
+		// /ia_keys is accepted whatever its length; the handler validates it.
+		// The argument is cleared once the command ran.
+		name, target, hasTarget := strings.Cut(fields[0], "@")
+		if strings.EqualFold(name, "/ia_keys") && (!hasTarget || botName != "" && strings.EqualFold(target, botName)) {
+			if len(fields) == 3 && len(text) <= 4096 {
+				return "ia_keys", fields[1] + " " + fields[2], true
+			}
+			return "ia_keys", "", true
+		}
+	}
 	if len(fields) == 0 || (len(fields) > 4 && !freeTextCommand(fields[0], len(fields))) || len(text) > 4096 || !strings.HasPrefix(fields[0], "/") {
 		return "", "", false
 	}
@@ -266,14 +278,6 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return name, strings.Join(fields[1:], " "), true
 	case "ia_retry", "ia_skip":
 		return name, argument, len(fields) == 2 && safeExportIDPattern.MatchString(argument)
-	case "ia_keys":
-		// /ia_keys ACCESS SECRET is always accepted, so the message holding
-		// the keys is deleted even when it is malformed; the handler
-		// validates it. The argument is cleared once the command ran.
-		if len(fields) == 3 {
-			return name, fields[1] + " " + fields[2], true
-		}
-		return name, "", true
 	case "delete_clip":
 		return name, argument, len(fields) == 2 && shareIDPattern.MatchString(argument)
 	case "delete_day":
