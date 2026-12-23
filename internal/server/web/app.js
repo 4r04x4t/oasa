@@ -92,6 +92,12 @@ function notice(text) {
   if ($("notice").textContent !== text) $("notice").textContent = text;
 }
 
+// A message belongs to the last action. Pressing a button starts a new one
+// and clears it, so that an answer given twice is shown and announced again.
+document.addEventListener("click", (event) => {
+  if (event.target.closest("button")) notice("");
+}, true);
+
 function showLogin() {
   authenticated = false;
   stopLiveReload();
@@ -114,7 +120,8 @@ async function request(path, method = "GET", body) {
   let data;
   try { data = await response.json(); } catch { data = {}; }
   if (!response.ok) {
-    if (response.status === 401) showLogin();
+    // A mistyped current password is a 401 too, but the session goes on.
+    if (response.status === 401 && data.detail !== "Wrong current password") showLogin();
     throw new Error(data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status }));
   }
   return data;
@@ -1640,10 +1647,11 @@ $("logout").addEventListener("click", async () => {
 
 $("credentials-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const form = event.currentTarget;
   try {
     await request("/api/auth/credentials", "POST", { current_password: $("current-password").value,
       new_identifier: $("new-identifier").value, new_password: $("new-password").value });
-    event.currentTarget.reset();
+    form.reset();
     showLogin();
     notice(t("Login details changed; log in again."));
   } catch (err) { notice(err.message); }
