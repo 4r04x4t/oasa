@@ -367,6 +367,50 @@ func TestParseHTMLSpringForward(t *testing.T) {
 	}
 }
 
+// A show that the page lists wholly within the skipped hour was not on air:
+// it must not take the place of the show at the end of that hour. One that
+// lasts longer starts when the clocks go on.
+func TestParseHTMLSkippedHour(t *testing.T) {
+	zones := map[time.Time]*time.Location{time.Date(2027, 3, 28, 0, 0, 0, 0, time.UTC): budapest(t)}
+	if newYork, err := time.LoadLocation("America/New_York"); err == nil {
+		zones[time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC)] = newYork
+	}
+	for _, c := range []struct{ name, page, want string }{
+		{"hourly starts", `<li>00:00 <b>Night</b></li><li>01:00 <b>One</b></li><li>02:00 <b>Late jazz</b></li><li>03:00 <b>Dawn</b></li><li>06:00 <b>Morning</b></li><li>07:00 <b>News</b></li>`,
+			"00:00-01:00 Night, 01:00-03:00 One, 03:00-06:00 Dawn, 06:00-07:00 Morning, 07:00-08:00 News"},
+		{"half-hour starts", `<li>00:00 <b>Night</b></li><li>02:00 <b>Late news</b></li><li>02:30 <b>Late jazz</b></li><li>03:00 <b>Dawn</b></li><li>06:00 <b>Morning</b></li>`,
+			"00:00-03:00 Night, 03:00-06:00 Dawn, 06:00-07:00 Morning"},
+		{"half-hour list with ends", `<li>00:00-01:00 <b>Night</b></li><li>01:00-02:00 <b>One</b></li><li>02:00-02:30 <b>Late news</b></li><li>02:30-03:00 <b>Late jazz</b></li><li>03:00-06:00 <b>Dawn</b></li>`,
+			"00:00-01:00 Night, 01:00-03:00 One, 03:00-06:00 Dawn"},
+		{"longer than the skipped hour", `<li>01:00 <b>One</b></li><li>02:00 <b>Late jazz</b></li><li>04:00 <b>Dawn</b></li><li>06:00 <b>Morning</b></li>`,
+			"01:00-03:00 One, 03:00-04:00 Late jazz, 04:00-06:00 Dawn, 06:00-07:00 Morning"},
+		{"longer, with ends", `<li>01:00-02:30 <b>One</b></li><li>02:30-04:00 <b>Late jazz</b></li><li>04:00-06:00 <b>Dawn</b></li>`,
+			"01:00-03:00 One, 03:00-04:00 Late jazz, 04:00-06:00 Dawn"},
+		{"last show of the page", `<li>01:00 <b>One</b></li><li>02:30 <b>Late jazz</b></li>`, "01:00-03:00 One, 03:00-04:00 Late jazz"},
+	} {
+		for day, loc := range zones {
+			list, err := ParseHTML([]byte(c.page), HTMLConfig{Item: `<li>(.*?)</li>`, Start: `^(\d\d:\d\d)`, End: `-(\d\d:\d\d)`, Title: `<b>(.*?)</b>`}, day, loc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, p := range Merge(Normalize(list, Window{})) {
+				got = append(got, p.Start.In(loc).Format("15:04")+"-"+p.End.In(loc).Format("15:04")+" "+p.Title)
+			}
+			if guide := strings.Join(got, ", "); guide != c.want {
+				t.Errorf("%s, %s:\n got %s\nwant %s", c.name, loc, guide, c.want)
+			}
+		}
+	}
+	// Pages with dates, not sorted by time: the show after the one in the
+	// skipped hour is a day earlier and says nothing about its end.
+	dated := `<li>2027-03-28 02:00 <b>Late jazz</b></li><li>2027-03-28 03:00 <b>Dawn</b></li><li>2027-03-28 02:30 <b>Repeat</b></li><li>2027-03-27 10:00 <b>Talk</b></li>`
+	list, err := ParseHTML([]byte(dated), HTMLConfig{Item: `<li>(.*?)</li>`, Start: `^(\S+ \d\d:\d\d)`, Title: `<b>(.*?)</b>`, TimeLayout: "2006-01-02 15:04"}, time.Now(), budapest(t))
+	if err != nil || len(list) != 3 || list[0].Title != "Dawn" || list[1].Title != "Repeat" || list[2].Title != "Talk" {
+		t.Errorf("dated page: %v %+v", err, list)
+	}
+}
+
 // XMLTV allows a zone name ("BST") after the time and times without seconds.
 // The result must not depend on the server's own zone; a name that neither
 // the source's zone nor the fixed list knows drops the programme instead of

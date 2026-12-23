@@ -31,11 +31,31 @@ func field(re *regexp.Regexp, block []byte, limit int) string {
 	return htmlText(string(capture(re, match)), limit)
 }
 
+// asWritten is the date and clock time of t as if it were in UTC.
+func asWritten(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+}
+
+// afterGap returns when the clocks go on if they skip the written time, so
+// that time.Date moved it to t, shortly before or after the gap.
+func afterGap(t, written time.Time) (time.Time, bool) {
+	written = asWritten(written)
+	from, until := t.ZoneBounds()
+	for _, resume := range []time.Time{from, until} {
+		if !resume.IsZero() && written.Before(asWritten(resume)) &&
+			!written.Before(asWritten(resume.Add(-time.Second)).Add(time.Second)) {
+			return resume, true
+		}
+	}
+	return time.Time{}, false
+}
+
 // ParseHTML applies extraction rules to a schedule page for day (a calendar
 // date in loc). Clock-only times are placed on that date; a start earlier
 // than the previous one rolls over to the next day, and an end not after
 // its start is on the following day. A missing end is taken from the next
-// start and marked as estimated.
+// start and marked as estimated. A time in the hour that the clocks skip
+// means the end of that hour.
 func ParseHTML(page []byte, cfg HTMLConfig, day time.Time, loc *time.Location) ([]Programme, error) {
 	if loc == nil {
 		loc = time.UTC
@@ -70,6 +90,10 @@ func ParseHTML(page []byte, cfg HTMLConfig, day time.Time, loc *time.Location) (
 	var out []Programme
 	rollover := 0
 	var previous time.Time
+	// skipped is set when the last programme has no end and starts in the hour
+	// that the clocks skip: the end of that hour, as written. A programme that
+	// ends by then is left out, as it would take the place of the one after it.
+	var skipped time.Time
 	for _, match := range item.FindAllSubmatch(page, maxHTMLItems) {
 		block := capture(item, match)
 		title := field(rules[2], block, maxTitle)
@@ -87,7 +111,15 @@ func ParseHTML(page []byte, cfg HTMLConfig, day time.Time, loc *time.Location) (
 			start, _, _ = parseLocal(startText, layout, date.AddDate(0, 0, rollover), loc)
 			written = written.AddDate(0, 0, 1)
 		}
+		if !skipped.IsZero() && !written.Before(previous) && !written.After(skipped) {
+			out = out[:len(out)-1]
+		}
 		previous = written
+		skipped = time.Time{}
+		resume, inGap := afterGap(start, written)
+		if inGap {
+			start, skipped = resume, asWritten(resume)
+		}
 		p := Programme{Title: title, Start: start, Description: field(rules[3], block, maxDescription),
 			URL: field(rules[4], block, maxURL), ExternalID: "s:" + strconv.FormatInt(start.Unix(), 10)}
 		if endText := field(rules[1], block, 64); endText != "" {
@@ -95,6 +127,15 @@ func ParseHTML(page []byte, cfg HTMLConfig, day time.Time, loc *time.Location) (
 				endWritten, _, _ := parseLocal(endText, layout, written, time.UTC)
 				if endClockOnly && !endWritten.After(written) {
 					end, _, _ = parseLocal(endText, layout, written.AddDate(0, 0, 1), loc)
+					endWritten = endWritten.AddDate(0, 0, 1)
+				}
+				lost := inGap && !endWritten.After(skipped)
+				skipped = time.Time{}
+				if lost {
+					continue
+				}
+				if resume, inGap := afterGap(end, endWritten); inGap {
+					end = resume
 				}
 				p.End = end
 			}
