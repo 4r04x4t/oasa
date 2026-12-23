@@ -570,7 +570,8 @@ func ParseIcecastHTML(base *url.URL, body []byte) ([]Mount, error) {
 // ---- SHOUTcast v2 /statistics?json=1 and /stats?sid=N&json=1 ----
 
 // ParseShoutcast2 reads both SHOUTcast v2 JSON forms: the "streams" array of
-// /statistics and the single stream object of /stats?sid=N.
+// /statistics and the single stream object of /stats?sid=N. /statistics also
+// lists configured streams that are off the air; those are left out.
 func ParseShoutcast2(base *url.URL, body []byte) ([]Mount, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(bytes.TrimSpace(body), &doc); err != nil {
@@ -595,6 +596,9 @@ func ParseShoutcast2(base *url.URL, body []byte) ([]Mount, error) {
 	}
 	mounts := make([]Mount, 0, len(streams))
 	for i, s := range streams {
+		if strings.TrimSpace(str(s, "streamstatus")) == "0" && num(s, "backupstatus") != 1 {
+			continue // no source connected, not even a backup one
+		}
 		sid := num(s, "id")
 		if n, err := strconv.Atoi(base.Query().Get("sid")); single && sid == 0 && err == nil && n > 0 {
 			// /stats?sid=N describes stream N.

@@ -1346,7 +1346,10 @@ oldalú előtt):
   hibás JSON-t (és a címekben escape nélküli idézőjeleket) kijavítja, és egy
   forrást és forráslistát is olvas;
 - SHOUTcast v2 `/statistics?json=1`, majd `/stats?sid=1&json=1`; egy
-  `…/stats?sid=N` cím közvetlenül az N. streamet figyeli;
+  `…/stats?sid=N` cím közvetlenül az N. streamet figyeli. Az a beállított
+  stream, amelyhez nem csatlakozik forrás (`streamstatus` 0, és tartalék forrás
+  sincs), nincs adásban: nem kerül a listára, a korábban látott csatolási pont
+  pedig nem elérhető lesz;
 - régebbi Icecast `status.xsl` (a HTML-táblázat, csak a „Mount Point”
   fejlécek és a „Címke:” cellák alapján);
 - SHOUTcast v1 `/7.html`;

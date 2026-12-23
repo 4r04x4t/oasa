@@ -1270,7 +1270,9 @@ wins over one whose page is empty):
   for empty fields (and unescaped quotes in titles) is repaired, and both a
   single source and a list of sources are read;
 - SHOUTcast v2 `/statistics?json=1`, then `/stats?sid=1&json=1`; an address
-  `…/stats?sid=N` observes stream N directly;
+  `…/stats?sid=N` observes stream N directly. A configured stream with no source
+  connected (`streamstatus` 0, and no backup source) is off the air: it is not
+  listed, and a mount seen before goes offline;
 - older Icecast `status.xsl` (the HTML table, read only by its "Mount Point"
   headings and "Label:" cells);
 - SHOUTcast v1 `/7.html`;
