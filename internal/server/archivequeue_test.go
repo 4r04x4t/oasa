@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 )
 
@@ -485,6 +488,85 @@ func TestDayWithdrawnFromArchiveOrgIsNotDeletedLocally(t *testing.T) {
 	}
 	if fake.uploadCount() != 0 {
 		t.Fatalf("withdrawn files were published later: %v", fake.uploads)
+	}
+}
+
+// A day that was withdrawn before anything of it was sent stays private when
+// uploading is turned on again: later titles, transcripts and recordings do
+// not create a public item without its audio.
+func TestWithdrawnDayIsNotPublishedByLaterAdditions(t *testing.T) {
+	for _, titlesOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("titlesOnly=%v", titlesOnly), func(t *testing.T) {
+			ctx := context.Background()
+			s, day := dailyFixture(t)
+			fake := newUpdatingArchive()
+			s.Archive, s.ArchiveIndexes = fake, true
+			s.ArchiveUpdates = ArchiveUpdatePolicy{Days: 14, MetadataPerDay: 50}
+			s3, _ := fakeDestinations(t, s, "download")
+			if titlesOnly {
+				if _, err := s.DB.Exec(`DELETE FROM segments; INSERT INTO go_station_options(station_id,capture,updated_at) VALUES(1,'metadata','x')`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rule := dailyRule{StationID: 1, Enabled: true, Upload: true, ItemPrefix: "testradio", Format: "original", FirstDay: "2026-03-01",
+				RightsConfirmedAt: "2026-02-01T00:00:00Z", Destinations: []string{"s3"}, UpdateMetadata: true, UploadIndexes: true,
+				LateTranscripts: true, LateAudio: true}
+			save := func() {
+				t.Helper()
+				if _, err := saveRule(ctx, s.DB, rule, s.clock()); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.dailyPass(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save()
+			withdrawn := rule
+			rule.Upload, rule.RightsConfirmedAt = false, ""
+			save()
+			rule = withdrawn
+			save()
+			if open := count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE status!='skipped'`); open != 0 {
+				t.Fatalf("fixture: %s", fileStates(t, s))
+			}
+			runCopies(t, s, 10)
+			copies := len(s3.Objects())
+			// Everything that adds to a day: a new station name, a transcript
+			// with a summary and a recording for the gap at its end.
+			if _, err := s.DB.Exec(`UPDATE stations SET name='Renamed Radio'`); err != nil {
+				t.Fatal(err)
+			}
+			if !titlesOnly {
+				llmDayFixture(t, s, day)
+				path := filepath.Join(s.Recordings, "test", "run-1", "late.mp3")
+				if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:sample_rate=44100:duration=12",
+					"-c:a", "libmp3lame", "-b:a", "64k", path).CombinedOutput(); err != nil {
+					t.Fatalf("fixture: %v %s", err, out)
+				}
+				if err := archive.IndexFileAt(ctx, s.DB, s.Recordings, 1, path, day.Add(20*time.Second), 12*time.Second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			describeFor(t, s, 2*time.Hour, true)
+			if fake.uploadCount() != 0 || len(fake.items) != 0 {
+				t.Fatalf("published without the withdrawn audio: %v", fake.uploads)
+			}
+			// The additions are kept here and with the private copies.
+			if added := count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE status='local'`); added == 0 {
+				t.Errorf("no addition was stored: %s", fileStates(t, s))
+			}
+			if late := count(t, s, `SELECT count(*) FROM go_daily_archive_files WHERE part='late01' AND kind='audio'`); !titlesOnly && late != 1 {
+				t.Errorf("%d later recordings", late)
+			}
+			runCopies(t, s, 20)
+			describeFor(t, s, 10*time.Minute, true)
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || len(s3.Objects()) <= copies {
+				t.Errorf("day %s %q with %d private copies, %d before the additions", status, message, len(s3.Objects()), copies)
+			}
+			if fake.uploadCount() != 0 {
+				t.Errorf("published later: %v", fake.uploads)
+			}
+		})
 	}
 }
 

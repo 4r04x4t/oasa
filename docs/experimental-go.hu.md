@@ -2393,8 +2393,11 @@ feltöltés állomásonként választható többlet.
   meg nyilvánosan, újrapróbálással sem. `skipped` állapotba kerülnek, a nap a
   helyi fájlokkal és a privát másolatokkal befejeződik, és az ilyen nap helyi
   fájljait soha semmi nem törli automatikusan. A feltöltés újbóli bekapcsolása
-  a későbbi napokra érvényes, a kihagyott fájlokra nem. A már küldés alatt
-  álló fájl feltöltése befejeződik.
+  a későbbi napokra érvényes, a kihagyott fájlokra nem. Az olyan nap
+  utólagos kiegészítései (új címek, átiratok, előkerült felvételek), amelynek
+  a teljes hanganyagát visszavonta, szintén csak helyben és a privát
+  másolatokban maradnak meg, így nem jelenik meg nyilvános elem a hanganyaga
+  nélkül. A már küldés alatt álló fájl feltöltése befejeződik.
 - **Privát másolatok:** minden szabály a napi fájlokat a beállított
   [S3-tárolóba vagy FTP-kiszolgálóra](#privát-másolatok-s3-és-ftp) is
   másolhatja („Minden nap másolása az S3-tárolóba (privát)”, „Minden nap

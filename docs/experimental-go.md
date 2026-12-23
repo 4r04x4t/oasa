@@ -2264,8 +2264,11 @@ uploading is an extra, per-station choice.
   still waiting in the queue are not published, also not by Retry. They are
   marked `skipped`, the day finishes with its local files and private copies,
   and the local files of such a day are never deleted automatically. Turning
-  uploads on again covers later days, not the skipped files. A file already
-  being sent finishes.
+  uploads on again covers later days, not the skipped files. Later additions
+  to a day whose audio was withdrawn completely (new titles, transcripts,
+  recovered recordings) also stay local and in the private copies, so no
+  public item appears without its audio. A file already being sent
+  finishes.
 - **Private copies:** each rule can also copy every day file to the
   configured [S3 storage or FTP server](#private-copies-s3-and-ftp) ("Copy
   each day to S3 storage (private)", "Copy each day to the FTP server
