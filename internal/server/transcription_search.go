@@ -66,6 +66,22 @@ func deleteSearchDocs(ctx context.Context, q execQuerier, kind, ref string) erro
 	return err
 }
 
+// deleteTitleDocs removes the texts of a station's track titles of [a,b);
+// call it before the titles themselves are deleted.
+func deleteTitleDocs(ctx context.Context, q execQuerier, station int64, a, b float64) error {
+	backend, err := searchBackend(ctx, q)
+	if err != nil {
+		return err
+	}
+	const docs = `SELECT id FROM go_search_docs WHERE kind='track' AND ref IN (SELECT CAST(id AS TEXT)
+		FROM metadata_logs WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<?)`
+	if _, err := q.ExecContext(ctx, `DELETE FROM `+backend+` WHERE rowid IN (`+docs+`)`, station, a, b); err != nil {
+		return err
+	}
+	_, err = q.ExecContext(ctx, `DELETE FROM go_search_docs WHERE id IN (`+docs+`)`, station, a, b)
+	return err
+}
+
 // RunSearchIndex keeps the search index of track and programme titles up to
 // date, adds transcript lines stored before the index existed, and removes
 // entries whose source was deleted.
@@ -277,7 +293,8 @@ func (s *Server) backfillTranscripts(ctx context.Context) error {
 }
 
 // cleanupSearchIndex removes entries whose transcript, track or programme
-// no longer exists (deleted stations, retention, replaced programmes).
+// no longer exists (deleted stations, retention, replaced programmes), and
+// corrects the station of titles that an earlier version moved without it.
 func (s *Server) cleanupSearchIndex(ctx context.Context) error {
 	backend, err := searchBackend(ctx, s.DB)
 	if err != nil {
@@ -297,6 +314,10 @@ func (s *Server) cleanupSearchIndex(ctx context.Context) error {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM go_search_docs WHERE id IN (`+orphans+`)`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE go_search_docs SET station_id=m.station_id FROM metadata_logs m
+		WHERE go_search_docs.kind='track' AND m.id=CAST(go_search_docs.ref AS INTEGER) AND m.station_id<>go_search_docs.station_id`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -404,8 +425,10 @@ func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]search
 		order = " ORDER BY " + rank + ",d.start_epoch DESC"
 	}
 	args = append(args, limit)
-	rows, err := q.QueryContext(ctx, `SELECT d.kind,d.ref,d.station_id,COALESCE(s.name,''),d.start_epoch,d.end_epoch,`+snippet+`,`+rank+`
-		FROM `+backend+` JOIN go_search_docs d ON d.id=`+backend+`.rowid LEFT JOIN stations s ON s.id=d.station_id
+	// The entries of a deleted station stay until the next cleanup; the join
+	// with its row leaves them out at once.
+	rows, err := q.QueryContext(ctx, `SELECT d.kind,d.ref,d.station_id,s.name,d.start_epoch,d.end_epoch,`+snippet+`,`+rank+`
+		FROM `+backend+` JOIN go_search_docs d ON d.id=`+backend+`.rowid JOIN stations s ON s.id=d.station_id
 		WHERE `+strings.Join(where, " AND ")+order+` LIMIT ?`, args...)
 	if err != nil {
 		return nil, err

@@ -238,6 +238,9 @@ func (s *Server) deleteMetadataRange(ctx context.Context, station int64, start, 
 	}
 	defer tx.Rollback()
 	a, b := epochSeconds(start), epochSeconds(end)
+	if err := deleteTitleDocs(ctx, tx, station, a, b); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM metadata_logs WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<?`, station, a, b); err != nil {
 		return err
 	}
@@ -622,6 +625,11 @@ func moveMetadata(ctx context.Context, db *sql.DB, from, to int64, intervals []t
 	defer tx.Rollback()
 	for _, r := range intervals {
 		a, b := epochSeconds(r.start), epochSeconds(r.end)
+		// The search index holds the station of each title too.
+		if _, err := tx.ExecContext(ctx, `UPDATE go_search_docs SET station_id=? WHERE kind='track' AND ref IN (SELECT CAST(id AS TEXT)
+			FROM metadata_logs WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<?)`, to, from, a, b); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE metadata_logs SET station_id=? WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<?`,
 			to, from, a, b); err != nil {
 			return err
