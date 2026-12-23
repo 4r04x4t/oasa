@@ -947,8 +947,8 @@ same 256 KiB, so each result says whether track titles are available: yes
 (with a sample), sent but empty, only the station name or a web address, or
 none. Titles in Ogg comments (FLAC, Vorbis, Opus) and in HLS (EXT-X-DATERANGE
 tags, or ID3 tags in a segment, for which one media playlist and 32 KiB of
-one segment are read) are also reported, with the note that OASA records ICY
-titles only. ICY names and titles in Latin-1 are shown correctly. HLS masters
+one segment are read) count as available too: the title connection stores them.
+ICY names and titles in Latin-1 are shown correctly. HLS masters
 show the best variant's bit rate (`AVERAGE-BANDWIDTH` is no longer mistaken
 for `BANDWIDTH`) and all variants. FLAC is shown with its container ("FLAC in
 Ogg, lossless") and "bit rate unknown" when the stream does not say.
@@ -1599,8 +1599,8 @@ system failure.
 
 The ICY StreamTitle is watched by a separate connection; the buffering of the
 two connections may differ, so timing is approximate. Historical titles are
-shown only within verified metadata coverage. HLS timed ID3 and external
-recognition are not implemented; many stations provide no titles at all. The
+shown only within verified metadata coverage. External
+recognition is not implemented; many stations provide no titles at all. The
 raw title and the recognizable artist/title remain in the log. A clip's share
 link is an expiring bearer secret: anyone who obtains it can download the
 clip. Do not share it for confidential content with people who are not

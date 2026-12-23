@@ -1007,8 +1007,8 @@ első StreamTitle értéket, így minden találat jelzi, vannak-e számcímek: i
 (mintával), küldi, de üresek, csak az állomás neve vagy webcím, vagy nincsenek.
 Az Ogg-megjegyzésekben (FLAC, Vorbis, Opus) és a HLS-ben (EXT-X-DATERANGE
 címkék, illetve egy szegmens ID3-címkéi; ehhez egy médialistát és egy szegmens
-első 32 KiB-ját olvassa) lévő címeket is jelzi, azzal a megjegyzéssel, hogy az
-OASA csak ICY-címeket rögzít. A Latin-1 kódolású ICY-neveket és -címeket
+első 32 KiB-ját olvassa) lévő címek is elérhetőnek számítanak: a címkapcsolat
+ezeket is tárolja. A Latin-1 kódolású ICY-neveket és -címeket
 helyesen jeleníti meg. A HLS mesterlistáknál a legjobb változat bitrátáját
 (az `AVERAGE-BANDWIDTH` értéket már nem keveri össze a `BANDWIDTH` értékkel)
 és az összes változatot mutatja. A FLAC a tárolójával jelenik meg („FLAC
@@ -1694,7 +1694,7 @@ ellen csak a mentés véd.
 
 Az ICY StreamTitle-t külön kapcsolat figyeli; a két kapcsolat pufferelése
 eltérhet, ezért az időzítés hozzávetőleges. A történeti cím csak igazolt
-metaadat-lefedettségen belül jelenik meg. HLS timed ID3 és külső felismerés
+metaadat-lefedettségen belül jelenik meg. Külső felismerés
 nincs megvalósítva; sok adó egyáltalán nem szolgáltat címet. A nyers cím
 és a felismerhető előadó/cím a naplóban marad. A részlet megosztási linkje
 lejáró bearer titok: bárki letöltheti, aki megszerzi. Ne ossza meg

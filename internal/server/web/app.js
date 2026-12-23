@@ -1773,9 +1773,9 @@ function finderTitles(c) {
     case "icy-empty": return t("Track titles: sent, but empty");
     case "icy-station": return t("Track titles: only the station name or address") + sample;
     case "icy-unknown": return t("Track titles: announced, none seen during the check");
-    case "ogg": return t("Track titles in Ogg comments; OASA records ICY titles only") + sample;
-    case "hls-daterange": return t("Track titles in the HLS playlist; OASA records ICY titles only");
-    case "hls-id3": return t("Track titles in HLS ID3 tags; OASA records ICY titles only");
+    case "ogg": return t("Track titles: yes, in Ogg comments") + sample;
+    case "hls-daterange": return t("Track titles: yes, in the HLS playlist");
+    case "hls-id3": return t("Track titles: yes, in HLS ID3 tags");
     case "none": return t("Track titles: none");
     default: return "";
   }
@@ -1802,7 +1802,7 @@ function finderVariant(c, groupName) {
   const titles = finderTitles(c);
   if (titles) {
     const line = document.createElement("small");
-    line.className = c.metadata === "icy" ? "finder-titles ok" : "finder-titles";
+    line.className = ["icy", "ogg", "hls-daterange", "hls-id3"].includes(c.metadata) ? "finder-titles ok" : "finder-titles";
     line.textContent = titles;
     item.appendChild(line);
   }
