@@ -299,7 +299,7 @@ go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./int
 ```
 
 CI fails if `gofmt -l` prints any files. It also runs
-`OASA_BROWSER_TEST=1 go test -count=1 -timeout 5m -run '^TestBrowserArchivePlaybackAndSharing$' -v ./internal/server/...`
+`OASA_BROWSER_TEST=1 go test -count=1 -timeout 15m -run '^TestBrowser' -v ./internal/server/...`
 with its configured Playwright/Chromium environment; see the workflow before
 reproducing it. Run focused tests during development, then the applicable
 full gate. Add focused race, FFmpeg/ffprobe version/codec, local container,

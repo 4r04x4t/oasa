@@ -225,13 +225,15 @@ real-service tests and golden-file updates are not part of CI. No credentials
 or cloud services are required. Test output is not filtered, so failures retain
 their exit status and diagnostics. `.tmp` contains disposable local test files.
 
-A separate 10-minute browser smoke job uses Node.js 22, Playwright 1.65.2 and
+A separate browser job of at most 25 minutes uses Node.js 22, Playwright 1.65.2 and
 its matching Chromium, installed explicitly with system dependencies. It runs
-only `TestBrowserArchivePlaybackAndSharing` with `OASA_BROWSER_TEST=1` and a
-5-minute test timeout, not the full suite again. English and Hungarian run
-sequentially in one job: login/logout, settings persistence, station editing,
+only the tests whose names begin with `TestBrowser`, with `OASA_BROWSER_TEST=1`
+and a 15-minute test timeout, not the full suite again.
+`TestBrowserArchivePlaybackAndSharing` is a smoke test in English and Hungarian,
+one after the other: login/logout, settings persistence, station editing,
 archive timelines, playback across segments, track boundaries, clip creation
-and sharing, downloads and time zones. The app binds only to loopback, uses
+and sharing, downloads and time zones. The other tests check single parts of the
+interface in English. The app binds only to loopback, uses
 synthetic audio and a temporary database with a random password, and rejects
 non-fixture browser requests. Browser profiles, recordings and credentials
 are not uploaded as artifacts.
@@ -241,8 +243,8 @@ or set `PLAYWRIGHT_EXECUTABLE_PATH` to an explicitly installed compatible
 Chromium. Then run:
 
 ```sh
-OASA_BROWSER_TEST=1 go test -count=1 -timeout 5m \
-  -run '^TestBrowserArchivePlaybackAndSharing$' -v ./internal/server/...
+OASA_BROWSER_TEST=1 go test -count=1 -timeout 15m \
+  -run '^TestBrowser' -v ./internal/server/...
 ```
 
 Chromium's temporary socket path must be short; if the checkout path is long,

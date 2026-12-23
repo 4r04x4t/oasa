@@ -239,14 +239,16 @@ felhős szolgáltatások nem szükségesek. A tesztkimenet nincs szűrve, így a
 hibakód és a hiba részletei megmaradnak. A `.tmp` eldobható helyi
 tesztfájlokat tárol.
 
-Külön, 10 perces böngészős smoke job fut Node.js 22-vel, Playwright
+Külön, legfeljebb 25 perces böngészős job fut Node.js 22-vel, Playwright
 1.65.2-vel és a hozzá tartozó Chromiummal, kifejezetten telepített
-rendszerfüggőségekkel. Csak a `TestBrowserArchivePlaybackAndSharing`
-tesztet futtatja, `OASA_BROWSER_TEST=1` mellett, 5 perces tesztidőkorláttal,
-nem ismétli meg a teljes tesztkészletet. Az angol és magyar ellenőrzések
-egymás után, egy jobban futnak: be- és kijelentkezés, beállítások megőrzése,
+rendszerfüggőségekkel. Csak a `TestBrowser` kezdetű teszteket futtatja
+`OASA_BROWSER_TEST=1` mellett, 15 perces tesztidőkorláttal,
+nem ismétli meg a teljes tesztkészletet. A `TestBrowserArchivePlaybackAndSharing`
+smoke teszt angolul, majd magyarul
+fut: be- és kijelentkezés, beállítások megőrzése,
 állomásszerkesztés, archív idővonal, szegmenseken átívelő lejátszás,
-számhatárok, részletkészítés és megosztás, letöltés és időzónák.
+számhatárok, részletkészítés és megosztás, letöltés és időzónák. A többi teszt a
+felület egyes részeit ellenőrzi angolul.
 Az alkalmazás csak loopback címen figyel, szintetikus hangot és ideiglenes
 adatbázist használ véletlen jelszóval; a böngésző nem kérhet le külső címet.
 Böngészőprofil, felvétel és hitelesítő adat nem kerül a feltöltött
@@ -257,8 +259,8 @@ Helyben telepítse globálisan a Playwright 1.65.2-t, és használja a
 adjon meg egy kifejezetten telepített, kompatibilis Chromiumot:
 
 ```sh
-OASA_BROWSER_TEST=1 go test -count=1 -timeout 5m \
-  -run '^TestBrowserArchivePlaybackAndSharing$' -v ./internal/server/...
+OASA_BROWSER_TEST=1 go test -count=1 -timeout 15m \
+  -run '^TestBrowser' -v ./internal/server/...
 ```
 
 A Chromium ideiglenes socketútvonalának rövidnek kell lennie; hosszú
