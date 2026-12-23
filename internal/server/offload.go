@@ -86,6 +86,9 @@ type offloadMemory struct {
 		lastFail string
 	}
 	skip map[int64]bool
+	// lastRemoval is the last segment removeLocalCopies tried when it reached
+	// its limit.
+	lastRemoval int64
 }
 
 func (s *Server) offloadMem() *offloadMemory {
@@ -309,7 +312,7 @@ func (s *Server) OffloadPass(ctx context.Context) error {
 			failures = append(failures, fmt.Errorf("upload: %w", err))
 		}
 		if c.DeleteLocal {
-			if err := s.removeLocalCopies(ctx); err != nil {
+			if err := s.removeLocalCopies(ctx, 1000); err != nil {
 				failures = append(failures, fmt.Errorf("local removal: %w", err))
 			}
 		}
@@ -576,51 +579,69 @@ func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 }
 
 // removeLocalCopies removes verified local copies older than LocalKeep that
-// nothing protects and nobody uses.
-func (s *Server) removeLocalCopies(ctx context.Context) error {
+// nothing protects and nobody uses. One pass tries at most limit removals,
+// because each reads the remote copy back; the next pass goes on after the
+// last one tried.
+func (s *Server) removeLocalCopies(ctx context.Context, limit int) error {
 	c := s.Offload
 	now := s.clock()
+	m := s.offloadMem()
 	rows, err := s.DB.QueryContext(ctx, `SELECT o.segment_id,g.station_id,g.start_time,COALESCE(g.end_time,'')
 		FROM go_segment_offloads o JOIN segments g ON g.id=o.segment_id
 		WHERE o.status='verified' AND o.local_state='present' AND o.verify_grade IN ('checksum','download')
-		ORDER BY o.segment_id LIMIT 1000`)
+		ORDER BY o.segment_id<=?,o.segment_id`, m.lastRemoval)
 	if err != nil {
 		return err
 	}
-	byStation := map[int64][]retentionCandidate{}
+	m.lastRemoval = 0
+	type localCopy struct {
+		station int64
+		cand    retentionCandidate
+	}
+	var list []localCopy
 	for rows.Next() {
-		var cand retentionCandidate
-		var station int64
+		var item localCopy
 		var startText, endText string
-		if err := rows.Scan(&cand.id, &station, &startText, &endText); err != nil {
+		if err := rows.Scan(&item.cand.id, &item.station, &startText, &endText); err != nil {
 			rows.Close()
 			return err
 		}
 		var okS, okE bool
-		cand.start, okS = parseStoredTime(startText)
-		cand.end, okE = parseStoredTime(endText)
-		if !okS || !okE || !cand.end.Before(now.Add(-c.LocalKeep)) {
+		item.cand.start, okS = parseStoredTime(startText)
+		item.cand.end, okE = parseStoredTime(endText)
+		if !okS || !okE || !item.cand.end.Before(now.Add(-c.LocalKeep)) {
 			continue
 		}
-		byStation[station] = append(byStation[station], cand)
+		list = append(list, item)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
 	var failures []error
-	for station, list := range byStation {
-		protections, err := loadProtections(ctx, s.DB, station, now)
-		if err != nil {
-			failures = append(failures, err)
+	stations := map[int64]*retentionProtections{} // nil: unknown, everything is kept
+	tried := 0
+	for _, item := range list {
+		if ctx.Err() != nil {
+			return errors.Join(append(failures, ctx.Err())...)
+		}
+		protections, ok := stations[item.station]
+		if !ok {
+			if p, err := loadProtections(ctx, s.DB, item.station, now); err != nil {
+				failures = append(failures, err)
+			} else {
+				protections = &p
+			}
+			stations[item.station] = protections
+		}
+		if protections == nil || protections.protects(item.cand) {
 			continue
 		}
-		for _, cand := range list {
-			if protections.protects(cand) {
-				continue
-			}
-			if err := s.removeLocal(ctx, cand.id); err != nil {
-				failures = append(failures, fmt.Errorf("segment %d: %w", cand.id, err))
-			}
+		if err := s.removeLocal(ctx, item.cand.id); err != nil {
+			failures = append(failures, fmt.Errorf("segment %d: %w", item.cand.id, err))
+		}
+		if tried++; tried >= limit {
+			m.lastRemoval = item.cand.id
+			break
 		}
 	}
 	return errors.Join(failures...)

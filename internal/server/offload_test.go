@@ -278,6 +278,90 @@ func TestOffloadLocalRemovalRules(t *testing.T) {
 	}
 }
 
+// addVerifiedOffloads indexes n 5-minute segments of station from first on,
+// all with a verified offload and a local copy (their files do not exist).
+func addVerifiedOffloads(t *testing.T, s *Server, station int64, first time.Time, n int) {
+	t.Helper()
+	tx, err := s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range n {
+		start, name := first.Add(time.Duration(i)*5*time.Minute), fmt.Sprintf("verified-%d-%d.mp3", station, i)
+		result, err := tx.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+			VALUES(?,?,?,?,?,300,5,'mp3','completed','x')`, station, name, filepath.Join(s.Recordings, "verified", name),
+			start.Format(time.RFC3339Nano), start.Add(5*time.Minute).Format(time.RFC3339Nano))
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, _ := result.LastInsertId()
+		if _, err := tx.Exec(`INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,verify_grade,created_at)
+			VALUES(?,'s3',?,5,?,'verified','checksum','x')`, id, "segments/verified/"+name, strings.Repeat("a", 64)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A failed archive day protects everything its station recorded from that
+// day on. However many copies that is, the unprotected copies of the other
+// stations are still removed.
+func TestOffloadLocalRemovalPassesProtectedCopies(t *testing.T) {
+	f := offloadServer(t, "s3")
+	f.s.Offload.DeleteLocal = true
+	first := time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC)
+	for _, statement := range []string{
+		`INSERT INTO stations(id,name,slug,stream_url,segment_minutes,created_at) VALUES(2,'Two','two','https://two.example/',5,'x')`,
+		`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,format,first_day,updated_at) VALUES(2,1,0,'original','2026-02-10','x')`,
+		`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(2,'2026-02-10','failed','x','x')`,
+	} {
+		if _, err := f.s.DB.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const protected = 1200
+	addVerifiedOffloads(t, f.s, 2, first, protected)
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("other station"), false)
+	passOffload(t, f.s)
+	if status, local, _, message := offloadRowState(t, f.s.DB, id); status != "verified" || local != "removed" || exists(path) {
+		t.Fatalf("the unprotected copy stays behind the protected ones: %s %s %q", status, local, message)
+	}
+	if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads o JOIN segments g ON g.id=o.segment_id
+		WHERE g.station_id=2 AND o.local_state='present'`); n != protected {
+		t.Fatalf("%d of %d protected copies kept", n, protected)
+	}
+}
+
+// One pass tries a limited number of removals. Copies whose removal fails
+// every time must not use up that limit in every pass.
+func TestOffloadLocalRemovalPassesFailingCopies(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	const limit = 3
+	addVerifiedOffloads(t, f.s, 1, time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC), limit)
+	// A held remote deletion of the same object refuses the removal.
+	if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions(destination,object_key,station_id,reason,state,created_at,updated_at)
+		SELECT destination,object_key,1,'retention','pending','x','x' FROM go_segment_offloads`); err != nil {
+		t.Fatal(err)
+	}
+	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("free to go"), false)
+	passOffload(t, f.s)
+	for range 2 {
+		if err := f.s.removeLocalCopies(ctx, limit); err == nil {
+			t.Fatal("the refused removals were not reported")
+		}
+	}
+	if status, local, _, message := offloadRowState(t, f.s.DB, id); status != "verified" || local != "removed" || exists(path) {
+		t.Fatalf("the removable copy stays behind the failing ones: %s %s %q", status, local, message)
+	}
+	if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE local_state='present'`); n != limit {
+		t.Fatalf("%d copies kept", n)
+	}
+}
+
 func TestOffloadFinishesInterruptedRemoval(t *testing.T) {
 	f := offloadServer(t, "s3")
 	id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
