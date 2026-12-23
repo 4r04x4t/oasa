@@ -3537,8 +3537,9 @@ jelszót kér; a korlát emeléséhez vagy törléséhez nem kell.
 
 **Helyi tárhely.** Az `OASA_STORAGE_CAP` (pl. `50GiB`) az `OASA_STORAGE`
 alatti összes adatot korlátozza; egy állomásnak saját korlátja is lehet. A
-méretet az adatkönyvtár 10 percenkénti (korlát közelében percenkénti)
-bejárása és a bejárás óta indexelt szegmensek mérete adja, típusonként
+méretet az adatkönyvtár 10 percenkénti (korlát közelében percenkénti, és
+művelet futtatása előtt mindig megismételt) bejárása és a bejárás óta
+indexelt helyi szegmensek mérete adja, típusonként
 kimutatva: felvételek, címnaplók, részletek és exportok, napi fájlok és
 indexek, biztonsági mentések, Műsorújság, adatbázis és egyéb fájlok. 100%-nál
 lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállítása):

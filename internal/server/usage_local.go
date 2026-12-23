@@ -240,7 +240,10 @@ func (s *Server) measureLocal(ctx context.Context, force bool) error {
 	m.mu.Lock()
 	since := m.local.walkSegment
 	m.mu.Unlock()
-	rows, err := s.DB.QueryContext(ctx, `SELECT station_id,COALESCE(sum(size_bytes),0) FROM segments WHERE id>? GROUP BY station_id`, since)
+	// Segments without a local file, such as those a re-index added, take no
+	// space here.
+	rows, err := s.DB.QueryContext(ctx, `SELECT station_id,COALESCE(sum(size_bytes),0) FROM segments WHERE id>?
+		AND NOT EXISTS (SELECT 1 FROM go_segment_offloads o WHERE o.segment_id=segments.id AND o.local_state='removed') GROUP BY station_id`, since)
 	if err != nil {
 		return err
 	}
@@ -974,14 +977,25 @@ func (s *Server) UsagePass(ctx context.Context, notifier LivenessNotifier) error
 		m.stations = stations
 		m.mu.Unlock()
 	}
-	near := false
-	for _, c := range s.capMeters() {
-		if (c.Kind == "local" || c.Kind == "station_storage") && c.Level >= usage.LevelHigh {
-			near = true
+	near := func() bool {
+		for _, c := range s.capMeters() {
+			if (c.Kind == "local" || c.Kind == "station_storage") && c.Level >= usage.LevelHigh {
+				return true
+			}
 		}
+		return false
 	}
-	if err := s.measureLocal(ctx, near); err != nil {
+	force := near()
+	if err := s.measureLocal(ctx, force); err != nil {
 		failures = append(failures, fmt.Errorf("measure storage: %w", err))
+	} else if local := m.Local(); !force && near() && local.WalkedAt.Before(local.MeasuredAt) {
+		// The sizes added since the last walk brought the use near a cap.
+		// They can be too high (the walk also counted the part of a segment
+		// that was being written), so no cap acts on them without a new
+		// walk.
+		if err := s.measureLocal(ctx, true); err != nil {
+			failures = append(failures, fmt.Errorf("measure storage: %w", err))
+		}
 	}
 	if err := s.reconcileStored(ctx); err != nil {
 		failures = append(failures, err)

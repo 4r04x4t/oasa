@@ -3349,8 +3349,9 @@ also needs the password; raising or removing the cap does not.
 
 **Local storage.** `OASA_STORAGE_CAP` (e.g. `50GiB`) caps everything under
 `OASA_STORAGE`; a station can have its own cap. The size is measured by a
-walk of the data directory every 10 minutes (every minute near a cap), plus
-the sizes of segments indexed since the walk, and is reported per kind:
+walk of the data directory every 10 minutes (every minute near a cap, and
+always before an action runs), plus the sizes of the local segments indexed
+since the walk, and is reported per kind:
 recordings, title logs, clips and exports, day files and indexes, backups,
 programme guide, database and other files. At 100% the action
 (`OASA_STORAGE_CAP_ACTION`, or the station's own) runs:
