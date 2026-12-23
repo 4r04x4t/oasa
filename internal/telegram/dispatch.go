@@ -414,7 +414,11 @@ func (d *Dispatcher) sendNextReply(ctx context.Context) (bool, error) {
 		err = d.Sender.SendMessage(ctx, update.ChatID, reply)
 	}
 	if err == nil && update.CallbackID != "" {
-		err = d.Sender.AnswerCallback(ctx, update.CallbackID)
+		// The reply has arrived. A tap that waited too long can no longer be
+		// answered, which must not cost the user the files of the reply.
+		if err := d.Sender.AnswerCallback(ctx, update.CallbackID); err != nil {
+			log.Printf("Telegram dispatcher: a button tap could not be answered: %v", err)
+		}
 	}
 
 	if err != nil {
@@ -423,7 +427,7 @@ func (d *Dispatcher) sendNextReply(ctx context.Context) (bool, error) {
 		failErr := d.failDocuments(context.Background(), update.ID, "Not sent: the reply before it was not confirmed")
 		return true, errors.Join(errors.New("Telegram reply delivery failed or is unknown"), updateErr, failErr)
 	}
-	_, err = d.Inbox.DB.ExecContext(ctx, `UPDATE go_telegram_inbox SET status=CASE WHEN EXISTS
+	_, err = d.Inbox.DB.ExecContext(context.Background(), `UPDATE go_telegram_inbox SET status=CASE WHEN EXISTS
 		(SELECT 1 FROM go_telegram_documents d WHERE d.update_id=go_telegram_inbox.update_id AND d.status='ready')
 		THEN 'attaching' ELSE 'completed' END,reply='',error='' WHERE update_id=?`, update.ID)
 	return true, err
