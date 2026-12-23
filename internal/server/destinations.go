@@ -120,6 +120,19 @@ func revisionKey(key string, n int) string {
 	return strings.TrimSuffix(key, ext) + ".r" + strconv.Itoa(n) + ext
 }
 
+// laterRevisionKey is the name n revisions after key: a.r2.mp3 follows
+// a.mp3, and a.r3.mp3 follows a.r2.mp3.
+func laterRevisionKey(key string, n int) string {
+	ext := filepath.Ext(key)
+	base, revision := strings.TrimSuffix(key, ext), 1
+	if i := strings.LastIndex(base, ".r"); i > 0 {
+		if r, err := strconv.Atoi(base[i+2:]); err == nil && r > 1 {
+			base, revision = base[:i], r
+		}
+	}
+	return revisionKey(base+ext, revision+n)
+}
+
 // exportRemoteKey is clips/<slug>/<YYYY-MM-DD>/<export-id><ext>.
 func exportRemoteKey(ctx context.Context, q rowQuerier, exportID string) (string, error) {
 	var slug, start, outputPath string
@@ -1022,6 +1035,11 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 		return s.holdCopy(ctx, c.id, "pending", c.dest)
 	}
 	defer release()
+	if c.kind == "daily" && c.sha == "" {
+		if done, err := s.keepUnknownCopy(ctx, d, &c, src); err != nil || done {
+			return err
+		}
+	}
 	// Reading the file takes time: the station's files may be on the move
 	// since (a rename or a deletion).
 	result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uploading',md5=?,sha256=?,size_bytes=?,error='',
@@ -1070,6 +1088,65 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	}
 	stamp := s.clock().Format(time.RFC3339Nano)
 	return s.setCopy(ctx, c.id, "uploading", "status='verified',verify_grade=?,verified_at=?,error=''", grade, stamp)
+}
+
+// keepUnknownCopy looks at the name of a day file's copy before anything is
+// sent there. A database restored from an older backup does not know the
+// copies made after that backup, and they may be the better ones. The same
+// content is adopted (done); next to different content the copy gets the next
+// free .rN name. Names this database sent something to are its own: an
+// unfinished or failed copy there is replaced.
+func (s *Server) keepUnknownCopy(ctx context.Context, d Destination, c *copyRow, src uploadSource) (bool, error) {
+	want := destination.Fingerprint{Size: src.Size, MD5: src.MD5, SHA256: src.SHA256}
+	key := c.key
+	for n := 1; n < 100; n++ {
+		var active, sent int
+		if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(sum(status NOT IN ('failed','deleted','superseded')),0),
+			COALESCE(sum(status!='deleted' AND sha256!=''),0) FROM go_destination_uploads WHERE destination=? AND remote_key=? AND id!=?`,
+			c.dest, key, c.id).Scan(&active, &sent); err != nil {
+			return true, err
+		}
+		if n == 1 && sent > 0 {
+			return false, nil
+		}
+		if active == 0 {
+			object, err := d.Stat(ctx, key)
+			grade, same, found := "", false, err == nil
+			if err == nil && object.Size == src.Size {
+				grade, same, err = destination.Verify(ctx, d, key, want, "")
+			}
+			switch {
+			case ctx.Err() != nil:
+				return true, ctx.Err()
+			case same:
+				log.Printf("destination copy %s (%s): the same file is already stored; it is not sent again", c.id, c.dest)
+				return true, s.setCopy(ctx, c.id, "pending", `remote_key=?,md5=?,sha256=?,size_bytes=?,status='verified',verify_grade=?,
+					verified_at=?,error=''`, key, src.MD5, src.SHA256, src.Size, grade, s.clock().Format(time.RFC3339Nano))
+			case errors.Is(err, destination.ErrNotFound):
+				if key == c.key {
+					return false, nil
+				}
+				log.Printf("destination copy %s (%s): another version of the file is already stored; it is kept", c.id, c.dest)
+				c.key = key
+				return false, s.setCopy(ctx, c.id, "pending", "remote_key=?", key)
+			case destination.CapReached(err):
+				return true, s.holdCopy(ctx, c.id, "pending", c.dest)
+			case err != nil:
+				log.Printf("destination copy %s (%s): looking for an earlier copy: %v", c.id, c.dest, err)
+				if !destination.Permanent(err) {
+					return true, s.retryLater(ctx, *c, "pending", err)
+				}
+				if n > 1 || found {
+					return true, s.setCopy(ctx, c.id, "pending", "status='failed',error=?", destination.Message(err))
+				}
+				// S3 answers "forbidden" for a missing object without the
+				// right to list; otherwise the upload tells what is wrong.
+				return false, nil
+			}
+		}
+		key = laterRevisionKey(c.key, n)
+	}
+	return true, s.setCopy(ctx, c.id, "pending", "status='failed',error=?", "Another copy uses this name")
 }
 
 // verifyDestinationCopy checks an uncertain copy: verified copies are kept,

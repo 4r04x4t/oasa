@@ -2311,6 +2311,11 @@ uploading is an extra, per-station choice.
   is rendered again completely. Unfinished and failed private copies are
   replaced, while a verified private copy is never overwritten: identical
   content keeps it, different content is copied as `<name>.r2<ext>` (r3, …).
+  This also covers copies that the database does not know after a restore
+  from an older backup: before a day file is sent for the first time, OASA
+  looks at its name at the destination, takes over the same content and keeps
+  different content. With the FTP check `size`, a file of the same size counts
+  as the same.
   A retry is refused while a copy of the day is uploading or being deleted.
 
 #### Keeping uploaded days up to date
@@ -2337,7 +2342,10 @@ again and writes at once, regardless of the rule option, but still within the
 one-minute gap and the 24-hour cap. A change of the station location rewrites
 an uploaded day only on an explicit refresh. Days uploaded before this
 version are rebuilt from the current recordings only when the totals match
-exactly; otherwise they are "not updated automatically".
+exactly; otherwise they are "not updated automatically". While a day's audio
+is in `conflict` with a different file on Archive.org, or was skipped so that
+none of it was sent, the item's description belongs to that other file and is
+not changed, also not by "Refresh"; the day shows the reason.
 
 #### Later additions
 

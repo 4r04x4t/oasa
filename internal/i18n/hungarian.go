@@ -1694,6 +1694,7 @@ var hungarian = map[string]string{
 	"Description updates are turned off (OASA_ARCHIVE_METADATA_LIMIT is 0)":                                                    "A leírásfrissítés ki van kapcsolva (OASA_ARCHIVE_METADATA_LIMIT értéke 0)",
 	"The archived layout cannot be reconstructed; not updated automatically":                                                   "Az archivált felépítés nem állítható helyre; nem frissül automatikusan",
 	"The description update is waiting to be tried again":                                                                      "A leírásfrissítés újrapróbálásra vár",
+	"The item on Archive.org holds other audio than this server's day, so its description is not changed":                      "Az Archive.org elemben más hang van, mint ezen a szerveren ehhez a naphoz, ezért a leírása nem változik",
 	"The description update failed after several attempts":                                                                     "A leírásfrissítés több próbálkozás után sem sikerült",
 	"Archive.org rejected the keys; the queue is paused":                                                                       "Az Archive.org elutasította a kulcsokat; a sor szünetel",
 	"More than 20 later additions; no more are added":                                                                          "Több mint 20 utólagos kiegészítés; több nem kerül hozzáadásra",

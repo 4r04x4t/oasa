@@ -388,6 +388,17 @@ func (s *Server) metadataBudget(ctx context.Context, now time.Time) (bool, error
 	return count < s.ArchiveUpdates.MetadataPerDay && now.Sub(last) >= metadataMinGap, nil
 }
 
+// foreignDayAudio is the SQL predicate that the Archive.org item of m holds
+// other audio than this database rendered for the day, for example a more
+// complete day uploaded after the backup it was restored from: a file is in
+// conflict, or none was sent because an administrator skipped it. The item's
+// description belongs to that audio and is left alone; the update waits.
+const foreignDayAudio = `EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=m.station_id AND f.day=m.day AND f.kind='audio'
+	AND (f.status='conflict' OR f.status='skipped' AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files v WHERE v.station_id=f.station_id
+		AND v.day=f.day AND v.kind='audio' AND v.status IN ('staged','uncertain','verified','removed'))))`
+
+const foreignAudioMessage = "The item on Archive.org holds other audio than this server's day, so its description is not changed"
+
 // processArchiveMetadata does at most one Archive.org metadata action: the
 // initial read of a day's item, or one paced description write.
 func (s *Server) processArchiveMetadata(ctx context.Context) error {
@@ -446,6 +457,10 @@ func (s *Server) processArchiveMetadata(ctx context.Context) error {
 			"Description updates are turned off (OASA_ARCHIVE_METADATA_LIMIT is 0)", nowText)
 		return err
 	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_metadata AS m SET error=CASE WHEN error=?1 THEN '' ELSE ?1 END,updated_at=?2
+		WHERE status='pending' AND (error=?1)!=(`+foreignDayAudio+`)`, foreignAudioMessage, nowText); err != nil {
+		return err
+	}
 	if ok, err := s.metadataBudget(ctx, now); err != nil || !ok {
 		return err
 	}
@@ -459,7 +474,7 @@ func (s *Server) processArchiveMetadata(ctx context.Context) error {
 	err = s.DB.QueryRowContext(ctx, `SELECT station_id,day,item_id,desired_json,desired_sha256,forced,attempts FROM go_daily_archive_metadata m
 		WHERE status='pending' AND next_attempt_at<=? AND desired_json!='' AND (forced=1 OR (desired_at<=? AND NOT EXISTS (
 			SELECT 1 FROM go_archive_metadata_writes w WHERE w.item_id=m.item_id AND w.outcome IN ('ok','nochange') AND w.written_at>?)))
-		AND (?='' OR item_id NOT IN (SELECT item_id FROM go_archive_puts WHERE sent_at>?))
+		AND (?='' OR item_id NOT IN (SELECT item_id FROM go_archive_puts WHERE sent_at>?)) AND NOT `+foreignDayAudio+`
 		ORDER BY forced DESC,desired_at,day DESC LIMIT 1`,
 		stamp, copyStamp(now.Add(-metadataSettle)), copyStamp(now.Add(-metadataItemGap)), spacing, spacing).
 		Scan(&station, &day, &item, &desiredJSON, &desired, &forced, &attempts)

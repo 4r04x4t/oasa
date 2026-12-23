@@ -1,13 +1,21 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/destination"
+	"onlineaudiostreamarchiver/internal/destination/destinationtest"
 )
 
 func dailyCopies(t *testing.T, s *Server, statuses string) int {
@@ -262,5 +270,277 @@ func TestDailyRuleDestinationsAndPassword(t *testing.T) {
 	}
 	if rules, _ := s.dailyRules(ctx, s.DB); rules[0].DeleteRecordings || len(rules[0].Destinations) != 0 {
 		t.Fatalf("local rule kept deletion: %+v", rules[0])
+	}
+}
+
+// restoreOverArchivedDay archives a whole day with rule, then puts back a
+// database from before the archiving, and lets the workers archive the day
+// again. With lost, the restored database knows only the first two of the
+// five segments.
+func restoreOverArchivedDay(t *testing.T, lost bool, columns, values string) (n *Server, s3 *destinationtest.FakeS3, fake *updatingArchive, before map[string][]byte) {
+	t.Helper()
+	ctx := context.Background()
+	s, day := dailyFixture(t)
+	fake = newUpdatingArchive()
+	s.Archive = fake
+	s.ArchiveUpdates = ArchiveUpdatePolicy{Days: 14, MetadataPerDay: 50}
+	s3, _ = fakeDestinations(t, s, "download")
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,format,first_day,updated_at,` + columns + `)
+		VALUES(1,1,'original','2026-03-01','x',` + values + `)`); err != nil {
+		t.Fatal(err)
+	}
+	// The backup is made before the day is archived.
+	restored := t.TempDir()
+	if err := SnapshotDatabase(ctx, s.DB, filepath.Join(restored, "data.db")); err != nil {
+		t.Fatal(err)
+	}
+	archiveDay := func(s *Server) {
+		t.Helper()
+		if err := s.dailyPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		uploadAll(t, s)
+		runCopies(t, s, 10)
+		if err := s.dailyPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archiveDay(s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("the day was not archived: %s %s", status, message)
+	}
+	before = map[string][]byte{}
+	for key, data := range s3.Objects() {
+		before[key] = append([]byte(nil), data...)
+	}
+	// Restore onto an empty disk.
+	if err := RestoreFixup(ctx, restored, "s3", "backups/oasa-20260301T200000Z.sqlite.gz.enc"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDatabase(ctx, restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if lost {
+		if _, err := db.Exec(`DELETE FROM segments WHERE start_time>=?`, day.Add(4*time.Second).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(s.Exports); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.Exports, 0700); err != nil {
+		t.Fatal(err)
+	}
+	n = New(db, s.Recordings, s.Exports, false)
+	n.Now, n.Archive, n.ArchiveUpdates, n.Destinations = s.Now, fake, s.ArchiveUpdates, s.Destinations
+	archiveDay(n)
+	return n, s3, fake, before
+}
+
+// A day file that is already at the destination is never overwritten by a
+// different version, also when the restored database does not know it.
+func TestRestoredServerDoesNotOverwritePrivateDayCopy(t *testing.T) {
+	n, s3, _, before := restoreOverArchivedDay(t, true, "upload,destinations", "0,'s3'")
+	after := s3.Objects()
+	if len(before) != 2 {
+		t.Fatalf("%d private copies", len(before))
+	}
+	for key, data := range before {
+		if !bytes.Equal(after[key], data) {
+			t.Errorf("%s was overwritten: %d bytes before the restore, %d bytes after it", key, len(data), len(after[key]))
+		}
+		if len(after[revisionKey(key, 2)]) == 0 {
+			t.Errorf("the new version was not stored as %s", revisionKey(key, 2))
+		}
+	}
+	if status, message := dayStatus(t, n, "2026-03-01"); status != "verified" {
+		t.Errorf("day %s %s", status, message)
+	}
+}
+
+// The same content is taken over as the day's verified copy.
+func TestRestoredServerAdoptsUnchangedPrivateDayCopy(t *testing.T) {
+	n, s3, _, before := restoreOverArchivedDay(t, false, "upload,destinations", "0,'s3'")
+	if after := s3.Objects(); len(before) != 2 || len(after) != len(before) {
+		t.Errorf("%d private copies before the restore, %d after it", len(before), len(after))
+	}
+	puts := 0
+	for _, request := range s3.Requests() {
+		if strings.HasPrefix(request, http.MethodPut) {
+			puts++
+		}
+	}
+	if puts != len(before) {
+		t.Errorf("%d uploads of %d files", puts, len(before))
+	}
+	if verified := dailyCopies(t, n, "verified"); verified != len(before) {
+		t.Errorf("%d verified copies", verified)
+	}
+	if status, message := dayStatus(t, n, "2026-03-01"); status != "verified" {
+		t.Errorf("day %s %s", status, message)
+	}
+}
+
+// When the day on Archive.org is a different, more complete version (the new
+// files are in conflict), its public description must stay as it is, also
+// after the new files were skipped.
+func TestRestoredServerKeepsDescriptionOfConflictingDay(t *testing.T) {
+	n, _, fake, _ := restoreOverArchivedDay(t, true, "upload,item_prefix,rights_confirmed_at,update_metadata", "1,'testradio','x',1")
+	ctx := context.Background()
+	if status, message := dayStatus(t, n, "2026-03-01"); status != "failed" {
+		t.Fatalf("day %s %s", status, message)
+	}
+	good := fake.items["testradio-20260301"].Metadata.Description
+	at := n.Now()
+	for _, state := range []string{"conflict", "skipped"} {
+		if state == "skipped" {
+			var id string
+			if err := n.DB.QueryRow(`SELECT id FROM go_daily_archive_files WHERE kind='audio' AND status='conflict'`).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if code, body := adminPost(t, n, "/api/daily-archive/files/"+id+"/resolve", `{"action":"skip"}`); code != http.StatusAccepted {
+				t.Fatalf("skip: %d %s", code, body)
+			}
+		}
+		for i := 0; i < 20; i++ {
+			at = at.Add(5 * time.Minute)
+			now := at
+			n.Now = func() time.Time { return now }
+			if err := n.processArchiveMetadata(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := fake.items["testradio-20260301"].Metadata.Description; got != good {
+			t.Fatalf("%s: the description of the complete day was replaced by that of the partial one:\n%s\n=>\n%s", state, good, got)
+		}
+		if status, message := metadataState(t, n); status != "pending" || message != foreignAudioMessage {
+			t.Errorf("%s: the description update is %s %q", state, status, message)
+		}
+	}
+}
+
+// statHookStore runs hook at the first look for an earlier copy.
+type statHookStore struct {
+	Destination
+	once sync.Once
+	hook func()
+}
+
+func (d *statHookStore) Stat(ctx context.Context, key string) (destination.Object, error) {
+	d.once.Do(d.hook)
+	return d.Destination.Stat(ctx, key)
+}
+
+// A day file whose private copy is being prepared while the station gets a
+// new identifier is not sent from a folder that is going away: it is copied
+// from the new one afterwards.
+func TestPrivateCopyPreparedDuringStationRenameIsSent(t *testing.T) {
+	for _, finished := range []bool{false, true} {
+		t.Run(fmt.Sprintf("finished=%v", finished), func(t *testing.T) {
+			ctx := context.Background()
+			s, _ := dailyFixture(t)
+			withAdmin(t, s)
+			s3, _ := fakeDestinations(t, s, "download")
+			if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,format,first_day,updated_at,upload,destinations)
+				VALUES(1,1,'original','2026-03-01','x',0,'s3')`); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			s.Destinations["s3"] = &statHookStore{Destination: s.Destinations["s3"], hook: func() {
+				if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"renamed"}`); code != http.StatusAccepted {
+					t.Errorf("rename: %d %v", code, out)
+				}
+				if finished {
+					drainOps(t, s)
+				} else if err := s.enterMaintenance(ctx, 1, "op-test"); err != nil {
+					t.Error(err)
+				}
+			}}
+			runCopies(t, s, 1)
+			if stored, waiting := len(s3.Objects()), dailyCopies(t, s, "pending"); stored != 0 || waiting != 2 {
+				t.Errorf("%d copies were sent and %d wait while the station is renamed", stored, waiting)
+			}
+			if err := leaveMaintenance(ctx, s.DB, 1); err != nil {
+				t.Fatal(err)
+			}
+			drainOps(t, s)
+			runCopies(t, s, 5)
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || len(s3.Objects()) != 2 {
+				t.Errorf("day %s %q with %d copies", status, message, len(s3.Objects()))
+			}
+		})
+	}
+}
+
+// lookStore answers the look for an earlier copy with look.
+type lookStore struct {
+	Destination
+	look func(key string) (destination.Object, error)
+}
+
+func (d *lookStore) Stat(_ context.Context, key string) (destination.Object, error) {
+	return d.look(key)
+}
+
+// Nothing is sent before the look at the destination was answered, nor over
+// another version when the next name cannot be looked at. Without the right
+// to look, the upload goes on as before.
+func TestPrivateDayCopyWaitsForTheLookAtTheDestination(t *testing.T) {
+	s, _ := dailyFixture(t)
+	s3, _ := fakeDestinations(t, s, "download")
+	plain := s.Destinations["s3"]
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,format,first_day,updated_at,upload,destinations)
+		VALUES(1,1,'original','2026-03-01','x',0,'s3')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	refused := &destination.Error{Permanent: true, Message: "refused"}
+	for _, c := range []struct {
+		name    string
+		look    func(key string) (destination.Object, error)
+		status  string
+		objects int
+	}{
+		{"no answer", func(string) (destination.Object, error) {
+			return destination.Object{}, &destination.Error{Message: "no answer"}
+		}, "pending", 0},
+		{"next name refused", func(key string) (destination.Object, error) {
+			if strings.Contains(key, ".r2.") {
+				return destination.Object{}, refused
+			}
+			return destination.Object{Key: key, Size: 1}, nil
+		}, "failed", 0},
+		{"refused", func(string) (destination.Object, error) { return destination.Object{}, refused }, "uncertain", 2},
+	} {
+		if _, err := s.DB.Exec(`UPDATE go_destination_uploads SET status='pending',error='',next_attempt_at=''`); err != nil {
+			t.Fatal(err)
+		}
+		s.Destinations["s3"] = &lookStore{Destination: plain, look: c.look}
+		runCopies(t, s, 2)
+		if n := dailyCopies(t, s, c.status); n != 2 || len(s3.Objects()) != c.objects {
+			t.Errorf("%s: %d copies are %s, %d objects", c.name, n, c.status, len(s3.Objects()))
+		}
+	}
+}
+
+func TestLaterRevisionKey(t *testing.T) {
+	for _, c := range []struct {
+		key  string
+		n    int
+		want string
+	}{{"daily/a/2026/a.mp3", 1, "daily/a/2026/a.r2.mp3"}, {"daily/a/2026/a.r2.txt", 1, "daily/a/2026/a.r3.txt"},
+		{"daily/a/2026/a.r4.txt", 3, "daily/a/2026/a.r7.txt"}, {"daily/a.radio/2026/a.radio.mp3", 2, "daily/a.radio/2026/a.radio.r3.mp3"}} {
+		if got := laterRevisionKey(c.key, c.n); got != c.want {
+			t.Errorf("%s + %d = %s, want %s", c.key, c.n, got, c.want)
+		}
 	}
 }

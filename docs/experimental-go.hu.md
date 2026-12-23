@@ -2446,7 +2446,11 @@ feltöltés állomásonként választható többlet.
   fájlja sincs az Archive.org-on. A befejezetlen és sikertelen
   privát másolatok helyére újak kerülnek, igazolt privát másolatot viszont
   sosem írunk felül: azonos tartalomnál megmarad, eltérőnél
-  `<név>.r2<kiterjesztés>` (r3, …) néven készül másolat. Amíg a nap egy
+  `<név>.r2<kiterjesztés>` (r3, …) néven készül másolat. Ez azokra a
+  másolatokra is igaz, amelyekről egy régebbi mentés visszaállítása után az
+  adatbázis nem tud: egy napi fájl első elküldése előtt az OASA megnézi a
+  nevét a célhelyen, az azonos tartalmat átveszi, az eltérőt megtartja. `size`
+  ellenőrzésű FTP-nél az azonos méretű fájl azonosnak számít. Amíg a nap egy
   másolata feltöltés vagy törlés alatt áll, az újrapróbálás nem lehetséges.
 
 #### Feltöltött napok naprakészen tartása
@@ -2475,6 +2479,9 @@ de a percenkénti időközön és a 24 órás korláton belül. Az állomás hel
 változása egy feltöltött napot csak kifejezett frissítéskor ír át. Az e
 verzió előtt feltöltött napok felépítését a jelenlegi felvételekből csak
 pontos egyezés esetén állítjuk helyre; különben „nem frissül automatikusan”.
+Amíg a nap hangfájlja `conflict` állapotú (az Archive.org-on eltérő fájl van),
+vagy kihagyták, és így semmi sem került fel belőle, az elem leírása ahhoz a
+másik fájlhoz tartozik, ezért a „Frissítés” sem módosítja; a nap jelzi az okot.
 
 #### Utólagos kiegészítések
 
