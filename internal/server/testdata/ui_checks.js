@@ -86,6 +86,69 @@ const checks = {
       check(`${name}: the target cannot be ticked once it is off`, await page.locator(box).isEnabled(), false);
     }
   },
+
+  async tableRedraw({ page, poll, get }) {
+    const focused = () => page.evaluate(() => [document.activeElement.textContent, (document.activeElement.closest("tr") || document.body).cells?.[0].textContent]);
+    const row = (name) => page.locator("#station-rows tr", { hasText: name });
+    const toggle = row("Alpha").getByRole("button").first();
+    check("button before", await toggle.textContent(), "Start recording");
+    await toggle.click();
+    await sleep(1000);
+    await poll();
+    check("station records on the server", (await get("/api/stations")).stations.find((s) => s.name === "Alpha").is_running, true);
+    check("button after starting and one poll", await toggle.textContent(), "Stop recording");
+    check("focus after starting and one poll", await focused(), ["Stop recording", "Alpha"]);
+
+    // The list must not lose a chosen profile, and must keep the focus in
+    // its row when another row appears above it.
+    await row("Beta").locator("select").selectOption("music-96");
+    await row("Beta").getByRole("button", { name: "Save profile" }).focus();
+    await page.evaluate(() => request("/api/stations", "POST", { name: "Aardvark", slug: "aardvark", description: "",
+      stream_url: "https://invalid.example/c", mode: "bypass", transcode_codec: "mp3", bitrate: "128k", segment_minutes: 5, retention_days: 30 }));
+    await poll();
+    check("first row after another station was added", await page.locator("#station-rows tr").first().locator("td").first().textContent(), "Aardvark");
+    check("focus after another station was added", await focused(), ["Save profile", "Beta"]);
+    check("chosen profile after one poll", await row("Beta").locator("select").inputValue(), "music-96");
+
+    await page.locator("#settings-details > summary").click();
+    const setting = page.locator(".setting", { has: page.locator("#setting-OASA_MAX_RECORDERS") });
+    check("setting before", [await setting.locator("input").inputValue(), await setting.locator(".source").textContent()], ["7", "saved here"]);
+    await setting.getByRole("button", { name: "Use default" }).click();
+    await sleep(1000);
+    const stored = (await get("/api/settings")).settings.find((item) => item.key === "OASA_MAX_RECORDERS");
+    check("setting on the server", stored.source, "default");
+    check("setting after Use default", [await setting.locator("input").inputValue(), await setting.locator(".source").textContent()], [stored.value, "default"]);
+  },
+
+  async unsavedInput({ page, poll }) {
+    await page.evaluate(() => { for (const details of document.querySelectorAll("details")) details.open = true; });
+    await poll();
+    const forms = [["daily archive", "#daily-enabled"], ["storage caps", "#usage-storage-cap"],
+      ["automatic transcription", "#auto-titles"], ["automatic summaries", "#llm-auto-summarize"]];
+    for (const [name, selector] of forms) {
+      const input = page.locator(selector);
+      const box = (await input.getAttribute("type")) === "checkbox";
+      const value = () => (box ? input.isChecked() : input.inputValue());
+      if (box) await input.check(); else await input.fill("50GiB");
+      await page.evaluate(() => document.activeElement.blur());
+      await poll();
+      check(`${name}: unsaved input after one poll`, await value(), box ? true : "50GiB");
+    }
+    // Choosing another station shows that station's stored settings.
+    await page.locator("#daily-station").selectOption("2");
+    check("daily archive: input after choosing another station", await page.locator("#daily-enabled").isChecked(), false);
+    // Unsaved input must not move to another station when its own is gone.
+    await page.locator("#daily-enabled").check();
+    await page.evaluate(() => document.activeElement.blur());
+    await page.route("**/api/stations", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      return route.fulfill({ response, json: { ...data, stations: data.stations.filter((station) => station.id !== 2) } });
+    });
+    await poll();
+    check("daily archive: [station, enabled] after the chosen station was deleted",
+      [await page.locator("#daily-station").inputValue(), await page.locator("#daily-enabled").isChecked()], ["1", false]);
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

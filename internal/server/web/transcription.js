@@ -123,10 +123,10 @@ async function loadAutoRule() {
   if (!station) { $("auto-transcription").hidden = true; return; }
   $("auto-transcription").hidden = false;
   const form = $("auto-form");
-  if (autoRuleStation === station && form.contains(document.activeElement)) return;
   const data = await request(`/api/transcription/auto?station_id=${encodeURIComponent(station)}`);
-  if ($("station-select").value !== station) return;
+  if ($("station-select").value !== station || (autoRuleStation === station && formInUse(form))) return;
   autoRuleStation = station;
+  delete form.dataset.unsaved;
   $("auto-enabled").checked = data.enabled;
   $("auto-mode").value = data.mode;
   $("auto-language").value = data.language;

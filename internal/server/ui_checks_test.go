@@ -80,3 +80,30 @@ func TestBrowserDailyRuleWithUnconfiguredTargetsCanBeSwitchedOff(t *testing.T) {
 		VALUES(1,1,1,'alpha-radio','auto','2026-01-01','2026-01-01','','2026-01-01'),(2,1,0,'','auto','2026-01-01','','s3','2026-01-01')`)
 	runUICheck(t, app, "dailyRuleWithoutTargets")
 }
+
+// Using a button of the station list or of the settings must show its result
+// in that row, although the button still has the focus; a redraw keeps the
+// focus on its control and a profile that is chosen but not saved.
+func TestBrowserTablesAreRedrawnAfterTheirOwnButtonIsUsed(t *testing.T) {
+	app, db := uiCheckServer(t)
+	app.Recorders = &fakeRecorder{state: "stopped"}
+	app.Settings = &SettingsHooks{Env: func(string) string { return "" }, Validate: func(func(string) string) error { return nil }, Restart: func() {}}
+	uiCheckExec(t, db, `INSERT INTO go_settings(key,value,updated_at) VALUES('OASA_MAX_RECORDERS','7','2026-01-01')`)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			_ = app.reconcileRecorderIntents(ctx)
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	defer func() { cancel(); <-done }()
+	runUICheck(t, app, "tableRedraw")
+}
+
+// Unsaved input must survive the 10-second poll when the focus is elsewhere.
+func TestBrowserPollKeepsUnsavedFormInput(t *testing.T) {
+	app, _ := uiCheckServer(t)
+	runUICheck(t, app, "unsavedInput")
+}

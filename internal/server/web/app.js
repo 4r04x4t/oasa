@@ -136,6 +136,53 @@ function button(text, fn) {
   return el;
 }
 
+// redrawRows empties a table body that is about to be drawn again and
+// returns a function to call afterwards: it puts the focus back on the same
+// control of the same row (data-key), or on the row when the control is
+// gone, and keeps the choices made in the rows' lists. It returns null, and
+// the rows have to stay, while one of their fields is in use or one of
+// their buttons is pressed down.
+function redrawRows(rows) {
+  const active = rows.contains(document.activeElement) ? document.activeElement : null;
+  if (rows.matches(":active") || (active && active.matches("input, select"))) return null;
+  const keyOf = (element) => element.closest("tr").dataset.key;
+  const nameOf = (control) => control.dataset.control || control.textContent;
+  const named = (row, name) => Array.from(row.querySelectorAll("a, button")).filter((control) => nameOf(control) === name);
+  const focus = active && { key: keyOf(active), name: nameOf(active), nth: named(active.closest("tr"), nameOf(active)).indexOf(active) };
+  const chosen = new Map();
+  for (const select of rows.querySelectorAll("select")) {
+    if (select.value !== select.dataset.drawn) chosen.set(keyOf(select), select.value);
+  }
+  rows.replaceChildren();
+  return () => {
+    for (const select of rows.querySelectorAll("select")) {
+      select.dataset.drawn = select.value;
+      if (chosen.has(keyOf(select))) select.value = chosen.get(keyOf(select));
+    }
+    const row = focus && focus.key && Array.from(rows.children).find((other) => other.dataset.key === focus.key);
+    if (!row) return;
+    const control = named(row, focus.name)[focus.nth];
+    if (control && !control.disabled) { control.focus({ preventScroll: true }); return; }
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+  };
+}
+
+// The poll does not refill a form that is in use or has unsaved input.
+// Choosing the station whose settings a form shows is not input.
+for (const id of ["daily-form", "usage-form", "auto-form", "llm-auto-form"]) {
+  for (const type of ["input", "change"]) {
+    $(id).addEventListener(type, (event) => {
+      if (!["daily-station", "usage-station"].includes(event.target.id)) $(id).dataset.unsaved = "1";
+    });
+  }
+}
+
+function formInUse(form) {
+  const active = form.contains(document.activeElement) ? document.activeElement : null;
+  return form.dataset.unsaved === "1" || Boolean(active && active.matches("input, select"));
+}
+
 // ---- Time zones (helpers in time.js) ----
 
 function zoneOf(stationId) {
@@ -433,6 +480,9 @@ function copyStreamButton(station) {
   const el = document.createElement("button");
   el.type = "button";
   el.textContent = label();
+  el.dataset.control = "copy";
+  const left = (copiedUntil.get(station.id) || 0) - Date.now();
+  if (left > 0) setTimeout(() => { el.textContent = label(); }, left + 100);
   el.setAttribute("aria-label", t("Copy the stream URL of {name}", { name: station.name }));
   el.addEventListener("click", async () => {
     try {
@@ -470,10 +520,11 @@ async function loadStations() {
   // switch) it would show "All stations" alone until the next poll.
   if (typeof fillSearchStations === "function") fillSearchStations();
   syncInputZone();
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const station of groupStreams(data.stations)) {
     const row = document.createElement("tr");
+    row.dataset.key = String(station.id);
     if (station.parent_id) {
       row.className = "extra-stream";
       cell(row, "↳ " + t("Extra stream: {label}", { label: station.stream_label }));
@@ -539,6 +590,7 @@ async function loadStations() {
       notice(t("Action accepted."));
       await loadStations();
     });
+    toggle.dataset.control = "toggle";
     toggle.disabled = Boolean(station.maintenance_op);
     actions.appendChild(toggle);
     if (station.stream_url) actions.appendChild(copyStreamButton(station));
@@ -598,6 +650,7 @@ async function loadStations() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 async function loadTimeline() {
@@ -826,10 +879,10 @@ async function loadClips() {
   const data = await request("/api/exports");
   const rows = $("clip-rows");
   const available = [];
-  const preserveRows = rows.contains(document.activeElement);
-  if (!preserveRows) rows.replaceChildren();
+  const refocus = redrawRows(rows);
   for (const job of data.jobs) {
     const row = document.createElement("tr");
+    row.dataset.key = job.id;
     const label = clipFormatLabel(job);
     cell(row, job.title || job.output_filename || job.id);
     cell(row, label);
@@ -868,8 +921,9 @@ async function loadClips() {
       remove.className = "danger";
       actions.append(remove);
     }
-    if (!preserveRows) rows.appendChild(row);
+    if (refocus) rows.appendChild(row);
   }
+  if (refocus) refocus();
   updateOptions($("publish-clip"), available);
   updateOptions($("send-clip"), available);
 }
@@ -887,10 +941,11 @@ async function loadTranscripts() {
   const chosen = $("transcript-engine").value;
   $("transcript-warning").hidden = !engines.some((engine) => engine.external && (engine.name === chosen || chosen === "auto"));
   const rows = $("transcript-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const job of data.jobs) {
     const row = document.createElement("tr");
+    row.dataset.key = job.id;
     const start = Date.parse(job.start_time);
     const end = Date.parse(job.end_time);
     cell(row, Number.isNaN(start) || Number.isNaN(end) ? `${job.start_time} – ${job.end_time}`
@@ -925,6 +980,7 @@ async function loadTranscripts() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 async function loadPublishing() {
@@ -989,13 +1045,16 @@ async function loadDaily() {
   if (queue.skipped_duplicates) extras.push(t("Skipped because already on Archive.org: {count} files ({size}).", { count: queue.skipped_duplicates, size: formatBytes(queue.bytes_saved) }));
   if (extras.length) $("daily-state").textContent += " " + extras.join(" ");
   renderDailyDestinations(data.destinations || []);
+  // Unsaved input belongs to the chosen station and goes when that is gone.
+  const chosenStation = $("daily-station").value;
   updateOptions($("daily-station"), Array.from($("station-select").options).map((option) => [option.value, option.textContent]));
-  if (!$("daily-form").contains(document.activeElement)) fillDailyForm();
+  if ($("daily-station").value !== chosenStation || !formInUse($("daily-form"))) fillDailyForm();
   const rows = $("daily-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const day of data.days) {
     const row = document.createElement("tr");
+    row.dataset.key = `${day.station_id}/${day.day}`;
     cell(row, day.day);
     cell(row, day.station);
     const recorded = new Date(day.recorded_seconds * 1000).toISOString().slice(11, 19);
@@ -1118,9 +1177,11 @@ async function loadDaily() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 function fillDailyForm() {
+  delete $("daily-form").dataset.unsaved;
   const id = Number($("daily-station").value);
   const rule = dailyRules.find((item) => item.station_id === id);
   $("daily-enabled").checked = rule ? rule.enabled : false;
@@ -1308,11 +1369,12 @@ async function loadDestinations() {
   const admin = currentUser && currentUser.role === "admin";
   for (const field of $("send-form").querySelectorAll("input,select,button")) field.disabled = !configured.length || !admin;
   const rows = $("upload-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const copy of uploads.uploads || []) {
     if (copy.destination === "archiveorg") continue;
     const row = document.createElement("tr");
+    row.dataset.key = copy.id;
     cell(row, destinationName(copy.destination));
     cell(row, copySource(copy.source));
     cell(row, copy.target);
@@ -1337,6 +1399,7 @@ async function loadDestinations() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 $("send-type").addEventListener("change", () => {
@@ -1420,10 +1483,11 @@ async function loadUploads() {
     bytes.appendChild(row);
   }
   const stations = $("uploads-stations");
-  if (!stations.contains(document.activeElement)) {
-    stations.replaceChildren();
+  const refocusStations = redrawRows(stations);
+  if (refocusStations) {
     for (const u of data.stations || []) {
       const row = document.createElement("tr");
+      row.dataset.key = String(u.station_id);
       cell(row, u.parent_id ? "↳ " + u.name : u.name);
       cell(row, u.local_only ? t("local only") : u.destinations.map(destinationName).join(" + "));
       const frequency = [];
@@ -1450,6 +1514,7 @@ async function loadUploads() {
       if (isAdmin()) actions.appendChild(button(t("Edit"), () => openDailyRule(u.station_id)));
       stations.appendChild(row);
     }
+    refocusStations();
   }
   const recent = $("uploads-recent");
   recent.replaceChildren();
@@ -1469,10 +1534,11 @@ async function loadUploads() {
     recent.appendChild(li);
   }
   const failures = $("uploads-failures");
-  if (failures.contains(document.activeElement)) return;
-  failures.replaceChildren();
+  const refocus = redrawRows(failures);
+  if (!refocus) return;
   for (const f of data.failures || []) {
     const row = document.createElement("tr");
+    row.dataset.key = f.id;
     cell(row, t(uploadKinds[f.kind] || f.kind));
     cell(row, f.target);
     cell(row, f.error ? t(f.error) : t(f.status));
@@ -1493,6 +1559,7 @@ async function loadUploads() {
     }
     failures.appendChild(row);
   }
+  refocus();
 }
 
 $("uploads-pause").addEventListener("click", async () => {
@@ -1560,8 +1627,13 @@ $("login-form").addEventListener("submit", async (event) => {
 });
 
 $("logout").addEventListener("click", async () => {
-  try { await request("/api/auth/logout", "POST", {}); showLogin(); notice(t("Logged out.")); }
-  catch (err) { notice(err.message); }
+  try {
+    await request("/api/auth/logout", "POST", {});
+    showLogin();
+    // The next user sees the stored settings, not this unsaved input.
+    for (const form of document.querySelectorAll("form[data-unsaved]")) delete form.dataset.unsaved;
+    notice(t("Logged out."));
+  } catch (err) { notice(err.message); }
 });
 
 $("credentials-form").addEventListener("submit", async (event) => {
@@ -2044,7 +2116,9 @@ function settingInput(item) {
   return input;
 }
 
-function renderSettings(data) {
+// renderSettings draws the settings. While one of them is in use only a save
+// draws them again; the focus then stays on the same setting.
+function renderSettings(data, saved) {
   settingsData = data;
   const loadError = $("settings-load-error");
   loadError.hidden = !data.load_error;
@@ -2052,7 +2126,10 @@ function renderSettings(data) {
   $("settings-pending").hidden = !data.restart_pending;
   $("settings-apply").disabled = !data.can_apply;
   const groups = $("settings-groups");
-  if (groups.contains(document.activeElement)) return;
+  const active = groups.contains(document.activeElement) ? document.activeElement : null;
+  if (active && !saved) return;
+  const setting = active && active.closest(".setting");
+  const inUse = setting && setting.querySelector("[data-key]").id;
   groups.replaceChildren();
   let fieldset = null;
   let current = "";
@@ -2111,6 +2188,7 @@ function renderSettings(data) {
   }
   loadTelegramPanel().catch(() => {});
   loadDestinationsPanel().catch(() => {});
+  if (inUse && $(inUse)) $(inUse).focus({ preventScroll: true });
 }
 
 async function loadDestinationsPanel() {
@@ -2167,7 +2245,7 @@ async function saveSettings(extra) {
   await request("/api/settings", "POST", body);
   $("settings-password").value = "";
   notice(t("Settings saved. Apply them to take effect."));
-  await loadSettings();
+  renderSettings(await request("/api/settings"), true);
 }
 
 async function applySettings() {
@@ -2916,10 +2994,11 @@ async function loadEPGSources() {
   updateOptions($("epg-station"), stationList.map((station) => [String(station.id), station.name]));
   if (editing) $("epg-station").value = String((epgSources.find((s) => String(s.id) === editing) || {}).station_id || "");
   const rows = $("epg-source-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const source of epgSources) {
     const row = document.createElement("tr");
+    row.dataset.key = String(source.id);
     cell(row, source.station);
     const kind = cell(row, epgKindLabel(source.kind));
     if (source.label) {
@@ -2952,11 +3031,13 @@ async function loadEPGSources() {
         enabled: !source.enabled, priority: source.priority, refresh_seconds: source.refresh_seconds, user_agent: source.user_agent });
       await loadEPGSources();
     });
+    toggle.dataset.control = "toggle";
     const remove = button(t("Delete"), () => deleteEPGSource(source));
     remove.disabled = source.declared;
     actions.append(edit, toggle, remove);
     rows.appendChild(row);
   }
+  refocus();
 }
 
 $("epg-kind").addEventListener("change", () => showEPGKindFields($("epg-kind").value));
@@ -3157,10 +3238,11 @@ async function loadManagement() {
   const offloadOption = $("manage-action").querySelector('option[value="offload"]');
   if (offloadOption) offloadOption.disabled = !data.offload_configured;
   const rows = $("manage-op-rows");
-  if (!rows.contains(document.activeElement)) {
-    rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (refocus) {
     for (const op of data.ops) {
       const row = document.createElement("tr");
+      row.dataset.key = op.id;
       cell(row, opKindLabel(op.kind));
       cell(row, op.kind === "clip-delete" || op.kind === "day-delete" ? `${op.station || ""} ${op.target}` : (op.station || op.target || ""));
       let status = opStatusLabel(op.status);
@@ -3183,6 +3265,7 @@ async function loadManagement() {
       }
       rows.appendChild(row);
     }
+    refocus();
   }
   if (data.ops.some((op) => op.status === "pending" || op.status === "running")) {
     manageTimer = setTimeout(() => {

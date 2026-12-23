@@ -71,8 +71,8 @@ function renderObserverServers() {
   $("observer-form").hidden = !data.can_edit;
   $("observer-state").textContent = data.polling ? "" : t("Observing servers is turned off in the settings; the servers are kept but not polled.");
   const rows = $("observer-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   if (!data.servers.length) {
     const row = document.createElement("tr");
     cell(row, t("No observed servers yet.")).colSpan = 4;
@@ -80,6 +80,7 @@ function renderObserverServers() {
   }
   for (const s of data.servers) {
     const row = document.createElement("tr");
+    row.dataset.key = String(s.id);
     const name = cell(row, s.label || s.base_url);
     const address = document.createElement("small");
     address.setAttribute("translate", "no");
@@ -124,6 +125,7 @@ function renderObserverServers() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 function mainStations() {
@@ -165,8 +167,8 @@ async function loadObserverMounts(id) {
   $("observer-mounts-heading").textContent = t("Mounts of {name}", { name: data.server.label || data.server.base_url });
   $("observer-mounts-note").textContent = t("Titles come from the status page every {seconds} seconds, so a title change is seen up to that much later.", { seconds: data.server.interval_seconds });
   const rows = $("observer-mount-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   if (!data.mounts.length) {
     const row = document.createElement("tr");
     cell(row, t("No mounts seen yet.")).colSpan = 5;
@@ -191,10 +193,12 @@ async function loadObserverMounts(id) {
       if (m) rows.appendChild(observerMountRow(m, data.spark_hours));
     }
   }
+  refocus();
 }
 
 function observerMountRow(m, hours) {
   const row = document.createElement("tr");
+  row.dataset.key = String(m.id);
   if (!m.online) row.className = "observer-offline";
   const name = cell(row, m.name || m.mount);
   const path = document.createElement("small");
