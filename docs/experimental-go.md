@@ -290,7 +290,9 @@ The bot can list and send finished clips and daily archive days:
 - `/days ID [PAGE]` lists a station's archived days with their status,
   recorded time and gaps; a day's button opens it.
 - `/day ID YYYY-MM-DD` shows a day's summary (UTC day), then sends the notes
-  file and the audio, for example `/day 1 2026-12-09`.
+  file and the audio, for example `/day 1 2026-12-09`. It sends at most 3
+  files, transcripts and the like only when there is room; the others are in
+  the web interface.
 - `/metalog ID YYYY-MM-DD [tracklist|timestamps]` sends a day's titles as a
   TXT file, rendered from the database in the chosen format (default: the
   station's choice), for example `/metalog 1 2026-12-09 tracklist`.

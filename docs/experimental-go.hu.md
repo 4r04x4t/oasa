@@ -311,7 +311,9 @@ A bot listázni és küldeni tudja a kész részleteket és a napi archívum nap
 - `/days ID [OLDAL]` egy állomás archivált napjait listázza állapottal,
   rögzített idővel és kimaradásokkal; a nap gombja megnyitja a napot.
 - `/day ID ÉÉÉÉ-HH-NN` a nap összefoglalóját mutatja (UTC-nap), majd elküldi
-  a jegyzetfájlt és a hangot, például `/day 1 2026-12-09`.
+  a jegyzetfájlt és a hangot, például `/day 1 2026-12-09`. Legfeljebb 3 fájlt
+  küld, átiratot és hasonlót csak akkor, ha belefér; a többi a webes felületen
+  érhető el.
 - `/metalog ID ÉÉÉÉ-HH-NN [tracklist|timestamps]` egy nap címeit küldi
   TXT-fájlként, az adatbázisból a választott formátumban (alapértelmezés: az
   állomás beállítása), például `/metalog 1 2026-12-09 tracklist`.

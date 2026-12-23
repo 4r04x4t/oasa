@@ -338,7 +338,8 @@ func (h *TelegramCommands) getDay(ctx context.Context, tx *sql.Tx, u telegram.Ac
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT id,kind,filename,path,sha256,size_bytes,status,item_id FROM go_daily_archive_files f
 		WHERE station_id=? AND day=? AND status!='superseded' AND kind!='meta' AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n
-		WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision) ORDER BY kind DESC,filename`, id, day)
+		WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision)
+		ORDER BY CASE kind WHEN 'notes' THEN 0 WHEN 'audio' THEN 1 ELSE 2 END,kind,filename`, id, day)
 	if err != nil {
 		return telegram.Reply{}, err
 	}
@@ -360,11 +361,9 @@ func (h *TelegramCommands) getDay(ctx context.Context, tx *sql.Tx, u telegram.Ac
 	}
 	reply := telegram.Reply{}
 	var state deliveryState
+	unsent := 0
 	for _, file := range files {
-		label := i18n.T(h.Language, "Audio")
-		if file.kind == "notes" {
-			label = i18n.T(h.Language, "Notes")
-		}
+		label := dayFileLabel(h.Language, file.kind)
 		f := downloadFile{Name: file.filename, ShareTable: "go_daily_share_tokens", ShareTarget: file.id,
 			Caption: limitCaption(name + " – " + day + " (UTC)")}
 		if file.item != "" && (file.status == "verified" || file.status == "removed") {
@@ -379,8 +378,18 @@ func (h *TelegramCommands) getDay(ctx context.Context, tx *sql.Tx, u telegram.Ac
 		if err == nil {
 			info, err = os.Stat(path)
 		}
-		if err != nil || info.Size() != file.size || len(reply.Documents) == 3 {
+		if err != nil || info.Size() != file.size {
 			lines = append(lines, label+": "+h.missingFile(f))
+			continue
+		}
+		if len(reply.Documents) == 3 {
+			// A day in hourly parts has many files: name their Archive.org
+			// copies, but make no share link for each of the others.
+			if f.ArchiveItem != "" {
+				lines = append(lines, label+": "+h.missingFile(f))
+			} else {
+				unsent++
+			}
 			continue
 		}
 		f.Path, f.Size = path, file.size
@@ -395,6 +404,10 @@ func (h *TelegramCommands) getDay(ctx context.Context, tx *sql.Tx, u telegram.Ac
 		if doc != nil {
 			reply.Documents = append(reply.Documents, *doc)
 		}
+	}
+	if unsent > 0 {
+		lines = append(lines, i18n.Tf(h.Language,
+			"Files not sent: %d. The bot sends at most 3 at a time; download the others in the web interface, in the Archive section.", unsent))
 	}
 	reply.Text = telegramText(h.Language, lines[0], lines[1:])
 	return reply, nil

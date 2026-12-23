@@ -444,6 +444,16 @@ func (h *TelegramCommands) refreshDay(ctx context.Context, tx *sql.Tx, argument 
 	return i18n.T(h.Language, "The update of this day on Archive.org has been queued."), nil
 }
 
+// dayFileLabel is the shown name of a kind of daily archive file.
+func dayFileLabel(language, kind string) string {
+	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles", "summary": "Summary",
+		"translation": "Translation"}
+	if labels[kind] == "" {
+		return kind
+	}
+	return i18n.T(language, labels[kind])
+}
+
 // dayUpdateLines are the /day lines about hourly progress, files by their
 // latest revision and the Archive.org description.
 func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station int64, day, status string) ([]string, error) {
@@ -463,18 +473,13 @@ func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station in
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles", "summary": "Summary",
-		"translation": "Translation"}
 	for rows.Next() {
 		var kind, part, fileStatus string
 		if err := rows.Scan(&kind, &part, &fileStatus); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		label := i18n.T(language, labels[kind])
-		if labels[kind] == "" {
-			label = kind
-		}
+		label := dayFileLabel(language, kind)
 		if strings.HasPrefix(part, "late") {
 			label = i18n.Tf(language, "Later addition %s", strings.TrimLeft(strings.TrimPrefix(part, "late"), "0"))
 		}
