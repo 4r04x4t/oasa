@@ -226,7 +226,7 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 		return err
 	}
 	status := "local"
-	if rule.Upload && s.Archive != nil {
+	if rule.Upload {
 		status = "pending"
 	}
 	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: item,

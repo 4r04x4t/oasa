@@ -978,7 +978,7 @@ async function loadDaily() {
   dailyIndexes = Boolean(data.indexes);
   $("daily-state").textContent = t(data.archive_configured
     ? "A day is archived {hours} hours after it ends (UTC). Archive.org uploads are available."
-    : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured, so days are kept locally only.", { hours: data.grace_hours });
+    : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured: days are kept locally, and those to be uploaded there wait for its keys.", { hours: data.grace_hours });
   $("daily-upload").disabled = !data.archive_configured;
   const extras = [];
   if (data.metadata_limit > 0) extras.push(t("Archive.org description updates in the last 24 hours: {count} of {limit}.", { count: data.metadata_writes_24h, limit: data.metadata_limit }));
@@ -1084,7 +1084,7 @@ async function loadDaily() {
       link.textContent = "Archive.org";
       actions.append(link, " ");
     }
-    const retryable = ["failed", "empty", "skipped", "deleted"].includes(day.status) ||
+    const retryable = day.unpublished || ["failed", "empty", "skipped", "deleted"].includes(day.status) ||
       (["verified", "updating", "hourly"].includes(day.status) && (day.files.some((file) => file.status === "failed") ||
         (day.parts || []).some((part) => part.status === "failed") || (metadata && metadata.status === "failed")));
     if (currentUser && currentUser.role === "admin" && day.item_id && ["verified", "updating"].includes(day.status)) {

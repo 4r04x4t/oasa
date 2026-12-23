@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -367,7 +368,6 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	}
 	compact := strings.ReplaceAll(day, "-", "")
 	item := slug + "-" + compact
-	upload := rule.Upload && s.Archive != nil
 	if rule.Upload {
 		item = rule.ItemPrefix + "-" + compact
 	}
@@ -438,7 +438,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if override := dayTitleOverride(ctx, s.DB, station, day); override != "" {
 		title = override
 	}
-	status, fileStatus := dayStatuses(upload, rule)
+	status, fileStatus := dayStatuses(rule)
 	metaFiles, err := s.dayMetaFiles(ctx, station, day, dir, item, &info)
 	if err != nil {
 		return "", err
@@ -1353,6 +1353,9 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 		TitleOverride   bool   `json:"title_override"`
 		Uploaded        bool   `json:"uploaded"`
 		RemoteDeletable bool   `json:"remote_deletable"`
+		// Unpublished is true when Retry uploads files that were kept local
+		// because the Archive.org keys were missing (see unsentDayFile).
+		Unpublished bool `json:"unpublished"`
 	}
 	var days []dayRow
 	for rows.Next() {
@@ -1426,6 +1429,12 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 			d.StationID, d.Day).Scan(&onArchive, &deletable)
 		d.Uploaded = onArchive > 0
 		d.RemoteDeletable = deletable > 0 && s.ArchiveRemoteDelete
+		if s.Archive != nil {
+			_ = s.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE station_id=? AND day=? AND `+unsentDayFile+`)`,
+				d.StationID, d.Day).Scan(&d.Unpublished)
+		} else if d.Error == "" && slices.ContainsFunc(d.Files, func(f dayFile) bool { return f.Status == "pending" }) {
+			d.Error = "Archive.org is not configured"
+		}
 	}
 	if days == nil {
 		days = []dayRow{}
@@ -1693,12 +1702,18 @@ func (s *Server) dailyDayAction(w http.ResponseWriter, r *http.Request, user Use
 	http.NotFound(w, r)
 }
 
+// unsentDayFile selects the files f of a rule that uploads to Archive.org
+// which earlier versions kept local because the keys were missing.
+const unsentDayFile = `(f.status='local' AND f.item_id!='' AND EXISTS (SELECT 1 FROM go_daily_archive_rules r
+	WHERE r.station_id=f.station_id AND r.upload=1 AND r.rights_confirmed_at!=''))`
+
 // retryDay resets what failed on a day and returns its new status, or ""
 // when nothing can be retried. Verified files are never uploaded again: a
 // full re-render happens only for days without any file already on
 // Archive.org; otherwise failed files are queued again when their local
 // copy is unchanged, failed parts are rendered again and failed metadata
-// writes are tried again.
+// writes are tried again. Files kept local because the Archive.org keys were
+// missing are queued too, once the keys are set.
 func (s *Server) retryDay(ctx context.Context, station int64, day string, now time.Time) (string, error) {
 	return s.retryDayWith(ctx, s.DB, station, day, now)
 }
@@ -1728,13 +1743,14 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	if kept == 0 && period == "hour" && (status == "failed" || status == "skipped") {
 		status = "hourly"
 	}
-	if status != "failed" && status != "verified" && status != "updating" && status != "uploading" && status != "hourly" {
+	if status != "failed" && status != "verified" && status != "updating" && status != "uploading" && status != "hourly" && status != "local" {
 		return "", nil
 	}
 	changed := 0
-	rows, err := db.QueryContext(ctx, `SELECT id,path,sha256,size_bytes,part,kind FROM go_daily_archive_files f WHERE station_id=? AND day=? AND status='failed'
+	rows, err := db.QueryContext(ctx, `SELECT id,path,sha256,size_bytes,part,kind,status='local' FROM go_daily_archive_files f
+		WHERE station_id=? AND day=? AND (status='failed' OR ? AND `+unsentDayFile+`)
 		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision)`,
-		station, day)
+		station, day, s.Archive != nil)
 	if err != nil {
 		return "", err
 	}
@@ -1743,7 +1759,8 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	for rows.Next() {
 		var f failedFile
 		var size int64
-		if err := rows.Scan(&f.id, &f.path, &f.sum, &size, &f.part, &f.kind); err != nil {
+		var unsent bool
+		if err := rows.Scan(&f.id, &f.path, &f.sum, &size, &f.part, &f.kind, &unsent); err != nil {
 			rows.Close()
 			return "", err
 		}
@@ -1752,7 +1769,9 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 				f.path = ""
 			}
 		}
-		failed = append(failed, f)
+		if !unsent || f.path == "" {
+			failed = append(failed, f)
+		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return "", err
@@ -1864,10 +1883,11 @@ func dailyUploadMetadata(title, description, day, station string) internetarchiv
 }
 
 // dayStatuses are a rendered day's status and its files' status: a day
-// waits ("uploading") for Archive.org and for every selected destination.
-func dayStatuses(upload bool, rule dailyRule) (string, string) {
+// waits ("uploading") for Archive.org, also while its keys are missing, and
+// for every selected destination.
+func dayStatuses(rule dailyRule) (string, string) {
 	switch {
-	case upload:
+	case rule.Upload:
 		return "uploading", "pending"
 	case len(rule.Destinations) > 0:
 		return "uploading", "local"

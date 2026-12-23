@@ -362,6 +362,32 @@ func TestEmptyDayIsNotRendered(t *testing.T) {
 	}
 }
 
+// dailyWork runs every worker a day needs, passes times and ten minutes
+// apart, and returns the clock to use.
+func dailyWork(t *testing.T, s *Server) func(passes int) {
+	t.Helper()
+	ctx := context.Background()
+	now := s.Now()
+	s.Now = func() time.Time { return now }
+	return func(passes int) {
+		t.Helper()
+		for i := 0; i < passes; i++ {
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.destinationPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if s.Archive != nil {
+				if err := s.processArchiveUpload(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now = now.Add(10 * time.Minute)
+		}
+	}
+}
+
 // listedDays returns the days of GET /api/daily-archive.
 func listedDays(t *testing.T, s *Server) []map[string]any {
 	t.Helper()
@@ -372,6 +398,132 @@ func listedDays(t *testing.T, s *Server) []map[string]any {
 		t.Fatalf("%d %s %v", w.Code, w.Body, err)
 	}
 	return body.Days
+}
+
+// A day of a rule that uploads to Archive.org, rendered while the keys are
+// missing, was not published: it waits, its files are kept, and it is
+// uploaded once the keys are back.
+func TestDayRenderedWithoutArchiveKeysWaitsForThem(t *testing.T) {
+	for _, dest := range []string{"s3", ""} {
+		t.Run("copies="+dest, func(t *testing.T) {
+			s, _ := dailyFixture(t)
+			fakeDestinations(t, s, "download")
+			if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,
+				delete_after_verify,rights_confirmed_at,updated_at,destinations) VALUES(1,1,1,'testradio','original','2026-03-01',1,'x','x',?)`, dest); err != nil {
+				t.Fatal(err)
+			}
+			work := dailyWork(t, s)
+			work(4)
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "uploading" || message != "" {
+				t.Errorf("a day that was never published is %s (%q)", status, message)
+			}
+			if day := listedDays(t, s)[0]; day["error"] != "Archive.org is not configured" {
+				t.Errorf("the list does not say what the day waits for: %v", day)
+			}
+			if files, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "test", "*")); len(files) != 2 {
+				t.Errorf("day files before Archive.org verified them: %v", files)
+			}
+			archive := &recordingArchive{}
+			s.Archive = archive
+			work(6)
+			sort.Strings(archive.uploads)
+			if got := strings.Join(archive.uploads, " "); got != "testradio-20260301/testradio-20260301-notes.txt testradio-20260301/testradio-20260301.mp3" {
+				t.Errorf("uploads after the keys returned: %q", got)
+			}
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || message != "" {
+				t.Errorf("the published day is %s (%q)", status, message)
+			}
+			if files, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "test", "*")); len(files) != 0 {
+				t.Errorf("day files kept after verification: %v", files)
+			}
+		})
+	}
+}
+
+// The same for the hours of an hourly day and for a titles-only day.
+func TestHoursAndTitlesWithoutArchiveKeysWaitForThem(t *testing.T) {
+	s, fake, day := hourlyFixture(t)
+	s.Archive = nil
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET delete_after_verify=1`); err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	work := dailyWork(t, s)
+	work(3)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "uploading" {
+		t.Errorf("an hourly day that was never uploaded is %q (%s)", status, message)
+	}
+	if hours, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "test", "*.mp3")); len(hours) != 2 {
+		t.Errorf("hour files before Archive.org verified them: %v", hours)
+	}
+	s.Archive = fake
+	work(8)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || fake.uploadCount() != 3 {
+		t.Errorf("with the keys back the hourly day is %q (%s), uploads %v", status, message, fake.uploads)
+	}
+
+	s, _ = dailyFixture(t)
+	if _, err := s.DB.Exec(`DELETE FROM segments`); err != nil {
+		t.Fatal(err)
+	}
+	if err := setTitleOptions(context.Background(), s.DB, 1, titleOptions{Capture: "metadata"}, s.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+		VALUES(1,1,1,'testradio','original','2026-03-01','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	dailyWork(t, s)(2)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "uploading" || fileStates(t, s) != "notes:pending" {
+		t.Errorf("a titles-only day that was never uploaded is %q (%s) with %s", status, message, fileStates(t, s))
+	}
+}
+
+// Earlier versions closed such a day as local or verified. Retry uploads
+// its files, but only where the rule still uploads and the keys are set.
+func TestRetryUploadsDayClosedWithoutArchiveKeys(t *testing.T) {
+	for _, closed := range []string{"local", "verified"} {
+		t.Run(closed, func(t *testing.T) {
+			ctx := context.Background()
+			s, _, _ := renderedDay(t, "")
+			for _, statement := range []string{`UPDATE go_daily_archive_files SET status='local'`,
+				`UPDATE go_daily_archive_days SET status='` + closed + `'`} {
+				if _, err := s.DB.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			refused := func(why string) {
+				t.Helper()
+				if next, err := s.retryDay(ctx, 1, "2026-03-01", s.Now()); err != nil || next != "" {
+					t.Fatalf("%s: retry gives %q %v", why, next, err)
+				}
+				if listed, _ := listedDays(t, s)[0]["unpublished"].(bool); listed {
+					t.Fatalf("%s: the day is offered for uploading", why)
+				}
+			}
+			fake := s.Archive
+			s.Archive = nil
+			refused("without keys")
+			s.Archive = fake
+			if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET upload=0`); err != nil {
+				t.Fatal(err)
+			}
+			refused("upload off")
+			if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET upload=1`); err != nil {
+				t.Fatal(err)
+			}
+			if listed, _ := listedDays(t, s)[0]["unpublished"].(bool); !listed {
+				t.Error("the list does not offer Retry")
+			}
+			if next, err := s.retryDay(ctx, 1, "2026-03-01", s.Now()); err != nil || next == "" {
+				t.Fatalf("retry gives %q %v", next, err)
+			}
+			uploadAll(t, s)
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || fileStates(t, s) != "audio:verified,notes:verified" {
+				t.Errorf("the day is %s (%s) with files %s", status, message, fileStates(t, s))
+			}
+		})
+	}
 }
 
 // Retry and Skip exist only in the list of archived days, and a failed day

@@ -598,7 +598,7 @@ func (s *Server) writeDayFileRevision(ctx context.Context, station int64, day, k
 		return false, err
 	}
 	status := "local"
-	if item != "" && rule.Upload && s.Archive != nil {
+	if item != "" && rule.Upload {
 		status = "pending"
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -984,7 +984,7 @@ func (s *Server) renderLatePart(ctx context.Context, station int64, day, part st
 		return err
 	}
 	status := "local"
-	if upload && s.Archive != nil && item != "" {
+	if upload && item != "" {
 		status = "pending"
 	}
 	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: item,

@@ -2395,6 +2395,11 @@ feltöltés állomásonként választható többlet.
   Archive.org kulcsok és jognyilatkozat kell; ezt a megerősítés idejével
   tároljuk, és minden mentésnél újra meg kell adni, ha a feltöltés be van
   kapcsolva. A jognyilatkozat csak ehhez a nyilvános feltöltéshez kell.
+  Amíg a kulcsok hiányoznak (törölték vagy cserélik őket, vagy egy
+  visszaállításkor elvesztek), a napok, órák és későbbi fájlok továbbra is
+  elkészülnek és a privát célhelyekre másolódnak, de `uploading` állapotban,
+  „Az Archive.org nincs beállítva” jelzéssel várnak; a kulcsok megadása után
+  feltöltődnek.
 - **Privát másolatok:** minden szabály a napi fájlokat a beállított
   [S3-tárolóba vagy FTP-kiszolgálóra](#privát-másolatok-s3-és-ftp) is
   másolhatja („Minden nap másolása az S3-tárolóba (privát)”, „Minden nap
@@ -2450,6 +2455,10 @@ feltöltés állomásonként választható többlet.
   sosem írunk felül: azonos tartalomnál megmarad, eltérőnél
   `<név>.r2<kiterjesztés>` (r3, …) néven készül másolat. Amíg a nap egy
   másolata feltöltés vagy törlés alatt áll, az újrapróbálás nem lehetséges.
+  Az a nap is újrapróbálható, amelyet egy korábbi verzió az Archive.org
+  kulcsok hiányában `local` vagy `verified` állapottal lezárt: ha a kulcsok
+  megvannak és a szabály továbbra is feltölt, az el nem küldött fájlok
+  feltöltődnek, ha a helyi példányuk változatlan.
 - **Lista:** az oldal és a `GET /api/daily-archive` az összes állomás
   legújabb 100 napját mutatja, valamint kortól függetlenül a `failed` és
   `hourly` napokat (a 400 legrégebbit), mert ezek az újrapróbálásig,

@@ -2267,6 +2267,10 @@ uploading is an extra, per-station choice.
   rights confirmation, which is stored with the time of confirmation and has
   to be given again whenever the rule is saved with uploads on. The rights
   confirmation is needed only for this public upload.
+  While the keys are missing (cleared, being replaced, or lost in a
+  restore), days, hours and later files are still rendered and copied to the
+  private destinations, but wait as `uploading` with "Archive.org is not
+  configured"; they are uploaded once the keys are set.
 - **Private copies:** each rule can also copy every day file to the
   configured [S3 storage or FTP server](#private-copies-s3-and-ftp) ("Copy
   each day to S3 storage (private)", "Copy each day to the FTP server
@@ -2314,6 +2318,10 @@ uploading is an extra, per-station choice.
   replaced, while a verified private copy is never overwritten: identical
   content keeps it, different content is copied as `<name>.r2<ext>` (r3, …).
   A retry is refused while a copy of the day is uploading or being deleted.
+  Days that an earlier version closed as `local` or `verified` while the
+  Archive.org keys were missing can be retried too: with the keys set and
+  the rule still uploading, their unsent files are uploaded if the local
+  copies are unchanged.
 - **List:** the page and `GET /api/daily-archive` show the newest 100 days of
   all stations, and `failed` and `hourly` days whatever their age (the 400
   oldest), because these keep the station's recordings until they are

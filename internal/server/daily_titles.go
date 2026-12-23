@@ -32,7 +32,6 @@ func (s *Server) renderTitleDay(ctx context.Context, station int64, day string, 
 	}
 	compact := strings.ReplaceAll(day, "-", "")
 	item := slug + "-" + compact
-	upload := rule.Upload && s.Archive != nil
 	if rule.Upload {
 		item = rule.ItemPrefix + "-" + compact
 	}
@@ -56,7 +55,7 @@ func (s *Server) renderTitleDay(ctx context.Context, station int64, day string, 
 		fmt.Fprintf(&b, "<p>%s</p>", html.EscapeString(about))
 	}
 	b.WriteString("<p>Times are observation times in UTC. A line with \"-\" marks a time without a title.</p>")
-	status, fileStatus := dayStatuses(upload, rule)
+	status, fileStatus := dayStatuses(rule)
 	itemID := ""
 	if rule.Upload {
 		itemID = item
