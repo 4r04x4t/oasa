@@ -349,6 +349,44 @@ const checks = {
     });
     check("the message covers a control that was scrolled to", covered, false);
   },
+
+  async recordingStart({ page }) {
+    await loadDay(page, "2026-03-01");
+    const resolved = async (act) => {
+      const answered = page.waitForResponse("**/api/timeshift/resolve?*");
+      await act();
+      const response = await answered;
+      return [response.status(), (await response.json()).offset_seconds < 0.01];
+    };
+    await page.locator("#segments-details").evaluate((details) => { details.open = true; });
+    const row = page.locator("#segment-rows tr").filter({ has: page.getByRole("button", { name: "Start", exact: true }) }).first();
+    await row.getByRole("button", { name: "Play", exact: true }).click();
+    check("Play of the segment", await resolved(() => page.locator("#play").click()), [200, true]);
+    await row.getByRole("button", { name: "Start", exact: true }).click();
+    await row.getByRole("button", { name: "End", exact: true }).click();
+    await page.locator("#clip-form button").last().click();
+    await sleep(1000);
+    check("clip of the segment", (await page.locator("#clip-rows tr").count()), 1);
+
+    const bar = page.locator("#tl-bar");
+    await bar.scrollIntoViewIfNeeded();
+    const box = await bar.boundingBox();
+    const x = (hours) => box.x + (box.width * hours) / 24;
+    const y = box.y + 14;
+    check("a click in the gap before the recording", await resolved(() => page.mouse.click(x(5), y)), [200, true]);
+    // Both edges of a new selection snap to the recording, which lasts from
+    // 10:00:20.123456789 to 13:00:40.987654321.
+    await page.locator("#tl-clear").click();
+    await page.mouse.move(x(10) + 3, y);
+    await page.mouse.down();
+    await page.mouse.move(x(13) - 2, y, { steps: 5 });
+    await page.mouse.up();
+    await sleep(500);
+    const times = {};
+    for (const id of ["clip-start", "clip-end", "transcript-start", "transcript-end"]) times[id] = (await page.locator(`#${id}`).inputValue()).slice(11);
+    check("times of the snapped selection", times,
+      { "clip-start": "10:00:20.124", "clip-end": "13:00:40.987", "transcript-start": "10:00:21", "transcript-end": "13:00:40" });
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

@@ -294,3 +294,12 @@ func TestBrowserAnswersToAnActionAreVisibleWhereItWasStarted(t *testing.T) {
 	app, _ := uiCheckServer(t)
 	runUICheck(t, app, "noticeInView")
 }
+
+// Recordings start at nanosecond instants, but browsers keep milliseconds.
+// Playing, clipping and transcribing from the very start of a recording must
+// not ask for a moment before its audio.
+func TestBrowserPlaysAndClipsFromTheStartOfARecording(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckProgramme(t, db, [2]string{"2026-03-01T10:00:20.123456789Z", "2026-03-01T13:00:40.987654321Z"})
+	runUICheck(t, app, "recordingStart")
+}
