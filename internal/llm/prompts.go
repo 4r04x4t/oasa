@@ -97,6 +97,11 @@ type Summary struct {
 	Topics []string `json:"topics"`
 }
 
+// pointMarker is the list marker of a bullet point: a bullet, or a one- or
+// two-digit number with a point or bracket. Anything after it, such as a
+// year, a time or a count, belongs to the point.
+var pointMarker = regexp.MustCompile(`^(?:[-•*]+\s*|\d{1,2}[.)](?:\s+|$))`)
+
 // ParseSummary reads the SUMMARY / POINTS / TOPICS format leniently; a
 // model answer that ignores the format becomes the summary text.
 func ParseSummary(answer string) Summary {
@@ -127,7 +132,7 @@ func ParseSummary(answer string) Summary {
 		}
 		switch section {
 		case "points":
-			point := strings.TrimSpace(strings.TrimLeft(trimmed, "-•*0123456789.) "))
+			point := strings.TrimSpace(pointMarker.ReplaceAllString(trimmed, ""))
 			if point != "" && len(s.Points) < 8 {
 				s.Points = append(s.Points, point)
 			}

@@ -442,3 +442,27 @@ func TestParseSummaryAndLanguages(t *testing.T) {
 		t.Fatal("unknown language accepted")
 	}
 }
+
+// Only the list marker of a bullet point is removed, never a year, time or
+// count the point starts with.
+func TestParseSummaryKeepsLeadingNumbersOfPoints(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{"- 1956-os forradalom megemlékezés", "1956-os forradalom megemlékezés"},
+		{"- 14:05 interview with the mayor", "14:05 interview with the mayor"},
+		{"- 3 people were injured in Győr", "3 people were injured in Győr"},
+		{"• 2026. évi költségvetés", "2026. évi költségvetés"},
+		{"2. 14:05 interview with the mayor", "14:05 interview with the mayor"},
+		// List markers are still removed.
+		{"1. first", "first"},
+		{"10) tenth", "tenth"},
+		{"- dash", "dash"},
+		{"* star", "star"},
+		{"---", ""},
+		{"1.", ""},
+	} {
+		s := ParseSummary("SUMMARY: A day.\nPOINTS:\n" + c.line + "\nTOPICS: a, b, c")
+		if got := strings.Join(s.Points, "|"); got != c.want {
+			t.Errorf("%q becomes %q, want %q", c.line, got, c.want)
+		}
+	}
+}
