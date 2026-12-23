@@ -121,6 +121,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With the new `OASA_FRONTEND_TRUSTED_PROXIES` variable, `oasa-frontend` counts
   each visitor's own address behind an HTTPS proxy, so a stranger's failed
   logins no longer lock everyone out.
+- "Create clip" on a partly recorded programme, and dragging over the timeline,
+  now always fill in the clip's start and end, and the form holds exactly the
+  first recorded part up to the first gap.
+- Administrators now see all active share links in the web interface, including
+  those made by the Telegram bot, and can revoke each one.
+- Changing the login details now confirms success and returns to the login page,
+  and a mistyped current password no longer throws you out of the session.
+- A daily archive rule can be changed or switched off again after its
+  Archive.org keys or its S3/FTP destination were removed: the ticked target can
+  now be unticked.
+- Lists in the web interface now show the result of a button right away, and
+  unsaved input in the daily archive, cap, transcription and summary forms is no
+  longer wiped by the automatic refresh.
+- Choosing another station in the Archive section now clears the previous
+  station's transcript, downloads and summary, and summaries or translations can
+  no longer be requested for the wrong station.
+- The "Archived days" table shows a completely recorded day as 24:00:00 and
+  names summary and translation files instead of calling them all "Notes".
+- The station form accepts retention periods up to 3650 days and every ignore
+  pattern the server accepts, so stations declared with such values can be
+  edited again.
+- After "Apply now" the page waits for the restarted worker, so it no longer
+  keeps asking to apply changes that are already in effect.
+- "The original language" always shows the original transcript again, and a
+  language without a translation no longer keeps showing the previous one.
+- The stream finder now says that track titles in Ogg comments, HLS playlists
+  and HLS ID3 tags are available, instead of claiming that OASA records ICY
+  titles only.
+- The timeline of the running day goes on reloading every 60 seconds after the
+  tab was in the background or after a reload failed.
+- The settings page shows a setting as on when the environment enables it with
+  `1`, `t`, `TRUE` or `True`, so an enabled deletion or private-network access
+  is no longer shown as off.
+- The caps form in Data and storage shows "S3: count other objects daily" as on
+  when the environment enables it as `yes`, `1` or `TRUE`.
+- Confirmations and error messages stay visible at the top of the window
+  wherever you are on the page, and the same message is shown again when an
+  action is repeated.
+- The day's transcript pane shows the automatic translations of its transcripts,
+  and the summary card opens in the language the station's summaries are written
+  in.
+- A queued summary or translation of a day appears by itself when it is
+  finished, and a failed translation is reported in the pane.
+- The summary and translation controls of a day work even when the language
+  model status arrives after the day was loaded.
+- "Collect titles only" works for every mount, also for several with non-Latin
+  or identical names; a taken identifier gets a number and the page shows the
+  identifier used.
+- Playing, clipping or transcribing from the very start of a recording works in
+  the web interface; it is no longer refused as a time without audio.
 
 ### Known limitations
 
