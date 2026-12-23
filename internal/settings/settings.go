@@ -289,6 +289,27 @@ func Lookup(saved map[string]string, env func(string) string) func(string) strin
 	}
 }
 
+// botSettings are the settings that startup refuses without a bot token.
+var botSettings = map[string]bool{"OASA_TELEGRAM_SECRET": true, "OASA_TELEGRAM_WORKER_SECRET": true, "OASA_TELEGRAM_BOT_NAME": true,
+	"OASA_TELEGRAM_USERS": true, "OASA_TELEGRAM_CHATS": true, "OASA_TELEGRAM_ADMINS": true, "OASA_TELEGRAM_ALERT_CHATS": true}
+
+// Effective is Lookup for checking and running a configuration. A bot token
+// that was cleared on the settings page turns the bot off: its other
+// settings, which stay saved or come from the environment, are ignored.
+// Without a token anywhere they are still refused, as a forgotten token.
+func Effective(saved map[string]string, env func(string) string) func(string) string {
+	get := Lookup(saved, env)
+	if token, ok := saved["OASA_TELEGRAM_TOKEN"]; !ok || token != "" || Locked(env, "OASA_TELEGRAM_TOKEN") {
+		return get
+	}
+	return func(key string) string {
+		if botSettings[key] {
+			return ""
+		}
+		return get(key)
+	}
+}
+
 // Source tells where the effective value of key comes from.
 func Source(saved map[string]string, env func(string) string, key string) string {
 	if _, ok := saved[key]; ok && !Locked(env, key) {

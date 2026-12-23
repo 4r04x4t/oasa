@@ -170,7 +170,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, user User)
 	if sensitive && !s.requireConfirmation(w, r, user, request.Password, "Enter your current password to change protected settings") {
 		return
 	}
-	if err := s.Settings.Validate(after); err != nil {
+	if err := s.Settings.Validate(settings.Effective(next, env)); err != nil {
 		failure(w, http.StatusBadRequest, err.Error())
 		return
 	}

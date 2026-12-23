@@ -705,7 +705,7 @@ func serve(ctx context.Context, envCfg config) error {
 			case err != nil:
 				loadError = "The saved settings cannot be read; the environment settings are used: " + err.Error()
 			case len(saved) > 0:
-				if c, err := settingsFrom(oasasettings.Lookup(saved, os.Getenv)); err != nil {
+				if c, err := settingsFrom(oasasettings.Effective(saved, os.Getenv)); err != nil {
 					loadError = "The saved settings are invalid; the environment settings are used: " + err.Error()
 				} else {
 					cfg = c

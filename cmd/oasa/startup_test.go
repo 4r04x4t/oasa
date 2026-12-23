@@ -271,3 +271,44 @@ func TestInterruptedJobsAreReleasedWithoutTheirService(t *testing.T) {
 		t.Errorf("interrupted Archive.org upload: %q %v", status, err)
 	}
 }
+
+// "Without a token the bot is off": clearing only the token on the settings
+// page turns the bot off, although the user and chat lists are still set and
+// the cloud image locks the relay secret. Other settings can still be saved
+// afterwards. Webhook mode sends nothing to Telegram by itself, so the test
+// makes no outside connection.
+func TestClearingTheTokenTurnsTheBotOff(t *testing.T) {
+	w := startWorker(t, t.TempDir(), map[string]string{
+		"OASA_TELEGRAM_TOKEN": "123456:abcdefghijklmnopqrstuvwxyzABCDEFGHI", "OASA_TELEGRAM_MODE": "webhook",
+		"OASA_TELEGRAM_SECRET": "webhook-secret-0123456789", "OASA_TELEGRAM_USERS": "1001", "OASA_TELEGRAM_CHATS": "1001",
+		"OASA_TELEGRAM_WORKER_SECRET": strings.Repeat("w", 48),
+		"OASA_LOCKED_SETTINGS":        "OASA_LISTEN,OASA_SECURE_COOKIES,OASA_BACKEND_SECRET,OASA_TELEGRAM_WORKER_SECRET"})
+	if code, out := w.call(http.MethodPost, "/api/settings", `{"values":{"OASA_TELEGRAM_TOKEN":""},"password":"test-passphrase-long"}`); code != http.StatusOK {
+		t.Fatalf("the bot cannot be turned off by clearing its token: %d %v", code, out)
+	}
+	if code, out := w.call(http.MethodPost, "/api/usage/caps", `{"settings":{"OASA_DATA_CAP_IN":"5GiB"},"password":"test-passphrase-long"}`); code != http.StatusOK {
+		t.Errorf("a data cap cannot be saved with the bot turned off: %d %v", code, out)
+	}
+	if code, _ := w.call(http.MethodPost, "/api/settings/apply", `{}`); code != http.StatusAccepted {
+		t.Fatal("apply refused")
+	}
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		code, out := w.call(http.MethodGet, "/api/settings", "")
+		if code != http.StatusOK || out["restart_pending"] != false {
+			if time.Now().After(deadline) {
+				t.Fatalf("the worker did not come back: %d %v", code, out["restart_pending"])
+			}
+			continue
+		}
+		if out["load_error"] != "" {
+			t.Fatalf("the cleared token is refused at the next start: %v", out["load_error"])
+		}
+		// The page still shows the stored lists.
+		for _, view := range out["settings"].([]any) {
+			if view := view.(map[string]any); view["key"] == "OASA_TELEGRAM_USERS" && view["value"] != "1001" {
+				t.Fatalf("the user list is lost: %v", view)
+			}
+		}
+		break
+	}
+}

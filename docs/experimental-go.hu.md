@@ -281,6 +281,9 @@ hiba: a worker megvárja, amíg felszabadul.
   írhatók: az oldal csak azt mutatja, be vannak-e állítva. A mentett értékek,
   a titkokat is beleértve, az adatkönyvtár adatbázisában vannak; ennek
   megfelelően védje azt és a mentéseit.
+- A bot token törlése kikapcsolja a Telegram-botot, akkor is, ha a token a
+  környezetből származik. A többi Telegram-beállítás megmarad, de új token
+  megadásáig nincs érvényben.
 - A „Műsorújság” csoportban van az `OASA_EPG` (alapból be; amíg nincs forrás,
   semmi sem töltődik le), az `OASA_EPG_REFRESH` (alapból `6h`, `15m`–`168h`),
   az `OASA_EPG_DAYS_AHEAD` (alapból 2, 0–14) és az `OASA_EPG_ALLOW_PRIVATE`

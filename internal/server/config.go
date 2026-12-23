@@ -296,7 +296,7 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 		next[key], changed[key] = value, value
 	}
 	if len(changed) > 0 && validate != nil {
-		if err := validate(settings.Lookup(next, env)); err != nil {
+		if err := validate(settings.Effective(next, env)); err != nil {
 			return diff, err
 		}
 	}

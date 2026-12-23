@@ -262,6 +262,9 @@ is not such a failure: the worker waits until it is free.
   write-only: the page shows whether they are set, never their value.
   Saved values, including secrets, are stored in the database in the data
   directory; protect it and its backups accordingly.
+- Clearing the bot token turns the Telegram bot off, also when the token
+  comes from the environment. The other Telegram settings stay stored and
+  are ignored until a token is set again.
 - The "Programme guide" group holds `OASA_EPG` (on by default; nothing is
   fetched until a source is added), `OASA_EPG_REFRESH` (default `6h`,
   `15m`–`168h`), `OASA_EPG_DAYS_AHEAD` (default 2, 0–14) and

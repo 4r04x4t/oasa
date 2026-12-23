@@ -563,7 +563,7 @@ func (h *TelegramCommands) saveArchiveKeys(ctx context.Context, tx *sql.Tx, upda
 		}
 		next[key] = cleaned
 	}
-	if err := h.App.Settings.Validate(settings.Lookup(next, env)); err != nil {
+	if err := h.App.Settings.Validate(settings.Effective(next, env)); err != nil {
 		return i18n.T(lang, "The keys were not saved: the settings are not valid."), nil
 	}
 	stamp := h.now().Format(time.RFC3339Nano)
