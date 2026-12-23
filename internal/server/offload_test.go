@@ -236,6 +236,108 @@ func TestOffloadRetriesAndLocalChanges(t *testing.T) {
 	}
 }
 
+// putHookStore calls hook once, during the first upload.
+type putHookStore struct {
+	destination.Store
+	hook func()
+}
+
+func (s *putHookStore) Put(ctx context.Context, key, path string, want destination.Fingerprint,
+	onPart func(destination.MultipartState) error) (destination.Receipt, error) {
+	receipt, err := s.Store.Put(ctx, key, path, want, onPart)
+	if hook := s.hook; hook != nil {
+		s.hook = nil
+		hook()
+	}
+	return receipt, err
+}
+
+// Segments that wait for their upload while the station gets a new
+// identifier are uploaded from their new folder.
+func TestOffloadBatchSurvivesStationRename(t *testing.T) {
+	f := offloadServer(t, "s3")
+	s := f.s
+	var ids []int64
+	for i := range 4 {
+		id, _ := addOffloadSegment(t, s, time.Date(2026, 3, 2, 1, 5*i, 0, 0, time.UTC), []byte(strings.Repeat("a", 1000+i)), false)
+		ids = append(ids, id)
+	}
+	var op string
+	s.Offload.Store = &putHookStore{s.Offload.Store, func() {
+		code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"radio-one"}`)
+		if code != http.StatusAccepted {
+			t.Errorf("rename: %d %v", code, out)
+			return
+		}
+		op = out["op_id"].(string)
+		if err := s.managementPass(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}}
+	passOffload(t, s)
+	drainOps(t, s)
+	if status, phase, message := opState(t, s, op); status != "completed" {
+		t.Fatalf("rename: %s/%s %q", status, phase, message)
+	}
+	passOffload(t, s)
+	for _, id := range ids {
+		var path string
+		if err := s.DB.QueryRow(`SELECT filepath FROM segments WHERE id=?`, id).Scan(&path); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(path, "/radio-one/") || !exists(path) {
+			t.Fatalf("segment %d is not at %s", id, path)
+		}
+		if status, _, _, message := offloadRowState(t, s.DB, id); status != "verified" {
+			t.Errorf("segment %d is %s (%q) although its audio is unchanged", id, status, message)
+		}
+	}
+}
+
+// The same holds for segments that are only being queued: neither a finished
+// rename nor one in progress makes them failed.
+func TestOffloadQueueingSurvivesStationRename(t *testing.T) {
+	for name, meanwhile := range map[string]string{
+		"finished":    `UPDATE segments SET filepath=replace(filepath,'/run-1/','/run-2/') WHERE id=2`,
+		"in progress": `INSERT INTO go_station_maintenance(station_id,op_id,since) VALUES(1,'op','x')`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := offloadServer(t, "s3")
+			start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+			first, _ := addOffloadSegment(t, f.s, start, []byte("first"), false)
+			second, path := addOffloadSegment(t, f.s, start.Add(5*time.Minute), []byte("second"), false)
+			if first != 1 || second != 2 {
+				t.Fatalf("fixture: segments %d and %d", first, second)
+			}
+			// The second file moves after both paths were read.
+			moved := strings.Replace(path, "/run-1/", "/run-2/", 1)
+			if err := os.MkdirAll(filepath.Dir(moved), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path, moved); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.DB.Exec(`CREATE TRIGGER meanwhile AFTER INSERT ON go_segment_offloads WHEN NEW.segment_id=1 BEGIN ` + meanwhile + `; END`); err != nil {
+				t.Fatal(err)
+			}
+			passOffload(t, f.s)
+			if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE status='failed'`); n != 0 {
+				t.Fatal("the moved segment is failed")
+			}
+			for _, statement := range []string{`DELETE FROM go_station_maintenance`,
+				`UPDATE segments SET filepath=replace(filepath,'/run-1/','/run-2/') WHERE id=2`} {
+				if _, err := f.s.DB.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			passOffload(t, f.s)
+			if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE status='verified'`); n != 2 {
+				t.Fatalf("%d of 2 segments are uploaded", n)
+			}
+		})
+	}
+}
+
 // Pending rows of a destination that is no longer configured stay queued
 // and say why, but do not keep new segments from the configured one.
 func TestOffloadUploadsDespiteBacklogOfUnconfiguredDestination(t *testing.T) {

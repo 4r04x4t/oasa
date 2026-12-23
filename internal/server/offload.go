@@ -415,23 +415,17 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 		if m.skip[cand.id] || !cand.okStart || !cand.okE || !cand.end.After(cand.start) {
 			continue
 		}
-		insert := func(key, sha string, size int64, status, message string) error {
-			result, err := s.DB.ExecContext(ctx, `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,error,created_at)
-				VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, cand.id, c.Destination, key, size, sha, status, message, stamp(now))
-			if err != nil {
-				return err
-			}
-			if n, _ := result.RowsAffected(); n == 0 {
-				// Another segment has the same object name; keep it local.
-				m.skip[cand.id] = true
-				log.Printf("offload: segment %d has the same object name as another segment; it stays local", cand.id)
-			}
-			return nil
+		// A segment that was moved or deleted, or whose station is being
+		// changed, since the list was read is looked at again in a later pass.
+		fail := func() error {
+			_, err := s.DB.ExecContext(ctx, `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,error,created_at)
+				SELECT g.id,?,?,0,'','failed',?,? FROM segments g WHERE g.id=? AND g.filepath=? AND `+stationActive("g.station_id")+`
+				ON CONFLICT DO NOTHING`, c.Destination, fmt.Sprintf("failed/%d", cand.id), msgLocalChanged, stamp(now), cand.id, cand.stored)
+			return err
 		}
-		failKey := fmt.Sprintf("failed/%d", cand.id)
 		path, err := archive.SafePath(s.Recordings, cand.stored)
 		if err != nil {
-			if err := insert(failKey, "", 0, "failed", msgLocalChanged); err != nil {
+			if err := fail(); err != nil {
 				return err
 			}
 			continue
@@ -439,7 +433,7 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 		info, err := os.Stat(path)
 		if err != nil || (!cand.salvaged && (info.Size() != cand.fSize || info.ModTime().UnixNano() != cand.fMtime)) ||
 			(cand.salvaged && cand.size > 0 && info.Size() != cand.size) {
-			if err := insert(failKey, "", 0, "failed", msgLocalChanged); err != nil {
+			if err := fail(); err != nil {
 				return err
 			}
 			continue
@@ -449,7 +443,7 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := insert(failKey, "", 0, "failed", msgLocalChanged); err != nil {
+			if err := fail(); err != nil {
 				return err
 			}
 			continue
@@ -459,8 +453,15 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 			m.skip[cand.id] = true
 			continue
 		}
-		if err := insert(key, sha, size, "pending", ""); err != nil {
+		result, err := s.DB.ExecContext(ctx, `INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,error,created_at)
+			VALUES(?,?,?,?,?,'pending','',?) ON CONFLICT DO NOTHING`, cand.id, c.Destination, key, size, sha, stamp(now))
+		if err != nil {
 			return err
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			// Another segment has the same object name; keep it local.
+			m.skip[cand.id] = true
+			log.Printf("offload: segment %d has the same object name as another segment; it stays local", cand.id)
 		}
 		queued++
 	}
@@ -533,9 +534,12 @@ func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 	if store == nil {
 		return nil
 	}
+	// A segment that was moved or deleted, or whose station is being changed,
+	// since the row was read stays pending for a later pass.
 	fail := func(message string) error {
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET status='failed',error=? WHERE segment_id=? AND status='pending'`,
-			message, r.id)
+		_, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET status='failed',error=? WHERE segment_id=? AND status='pending'
+			AND EXISTS (SELECT 1 FROM segments g WHERE g.id=segment_id AND g.filepath=? AND `+stationActive("g.station_id")+`)`,
+			message, r.id, r.stored)
 		return err
 	}
 	path, err := archive.SafePath(s.Recordings, r.stored)
