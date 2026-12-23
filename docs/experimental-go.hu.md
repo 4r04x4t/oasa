@@ -2981,8 +2981,12 @@ vissza; kétség esetén előbb készítsen mentést.
   (ugyanazon ütemezett soron, mint a Frissítés) ott is frissül. Üres cím
   visszaállítja a generált címet. A régi elemazonosítók nem változnak.
 - **Állomások:** a név azonnal; az azonosító (és vele a `recordings/<az>`,
-  `exports/daily/<az>` és `exports/index/<az>` mappanév) feladatként. Az
-  állomás rögzítése rövid időre leáll, és a feladat végén újraindul. Nem
+  `exports/daily/<az>` és `exports/index/<az>` mappanév) feladatként. A
+  feladat először megvárja, amíg az állomás fájljait használó futó munkák
+  (részlet, átirat, feltöltés, éppen készülő nap vagy óra) befejeződnek; ez
+  órákig is tarthat, és az állomás közben tovább rögzít. Ezután az állomás
+  rögzítése rövid időre leáll, és a feladat végén újraindul. Ha a várakozás
+  6 óránál tovább tart, a feladat sikertelen lesz, és semmi sem változik. Nem
   módosítható az azonosító az `OASA_STATIONS`-ban megadott állomásoknál (ott
   módosítsa), foglalt vagy már létező mappájú azonosítóra, és ha az állomás
   egyes felvételei a mappáján kívül vannak (régi elrendezés). A kiegészítő
@@ -3111,9 +3115,9 @@ táblázata) haladásjelzéssel, a sikerteleneknél Újra, a fájlokat még nem
 módosítóknál Mégse gombbal. Minden feladat rögzíti a befejezett fázist;
 összeomlás vagy újraindítás után onnan folytatódik, és egy lépés
 megismétlése ártalmatlan. Az azonosító módosítása és az állomás törlése
-**karbantartásba** teszi az állomást: rögzítése leáll, és minden háttérfolyamat
-kihagyja, amíg a feladat be nem fejeződik (vagy még a módosítások előtt meg
-nem hiúsul).
+**karbantartásba** teszi az állomást: minden háttérfolyamat kihagyja, amíg a
+feladat be nem fejeződik (vagy még a módosítások előtt meg nem hiúsul). A
+rögzítés törléskor azonnal, átnevezéskor csak az utolsó lépés idejére áll le.
 
 A műveleti napló (Archívumkezelés → Műveleti napló, `GET /api/audit`)
 rögzíti, ki kérte és ki erősítette meg az egyes műveleteket és hogyan

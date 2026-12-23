@@ -1956,7 +1956,6 @@ var hungarian = map[string]string{
 	"Station deletion":          "Állomás törlése",
 	"Station identifier change": "Állomásazonosító módosítása",
 	"Station renamed":           "Állomás átnevezve",
-	"stopping the station":      "az állomás leállítása",
 	"Storage destination":       "Tárhely",
 	"system":                    "rendszer",
 	"Target station":            "Célállomás",

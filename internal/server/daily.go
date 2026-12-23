@@ -116,6 +116,10 @@ func (s *Server) RunDailyArchive(ctx context.Context, interval time.Duration) er
 	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='pending',error='',updated_at=? WHERE status='rendering'`, now); err != nil {
 		return err
 	}
+	// An interrupted hour is rendered again, like an interrupted day.
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='pending',error='',updated_at=? WHERE status='rendering'`, now); err != nil {
+		return err
+	}
 	if s.Exports != "" {
 		temps, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "*", ".day-*"))
 		for _, temp := range temps {

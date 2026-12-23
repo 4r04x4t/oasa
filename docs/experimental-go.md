@@ -2821,8 +2821,12 @@ make a backup first if in doubt.
   identifiers are not renamed.
 - **Stations:** the name at once; the identifier (and with it the folder
   name `recordings/<id>`, `exports/daily/<id>` and `exports/index/<id>`) as
-  a job. The station stops recording for a moment and starts again when the
-  job is done. Identifier changes are refused for stations declared in
+  a job. The job first waits until running work on the station's files has
+  finished (a clip, a transcript, an upload, a day or hour being rendered);
+  that can take hours, and the station keeps recording meanwhile. Then the
+  station stops recording for a moment and starts again when the job is done.
+  After 6 hours of waiting the job fails and nothing is renamed.
+  Identifier changes are refused for stations declared in
   `OASA_STATIONS` (change them there), for an identifier already in use or
   whose folder exists, and when some recordings of the station are stored
   outside its folder (older layouts). Extra streams keep their identifiers.
@@ -2941,8 +2945,9 @@ progress, Retry for failed jobs and Cancel for jobs that have not started
 changing files. Each job records the phase it finished; after a crash or
 restart it continues from there, and repeating a step is harmless. Renaming
 an identifier and deleting a station put the station in **maintenance**:
-its recording stops and every background worker skips it until the job is
-done (or fails before changing anything).
+every background worker skips it until the job is done (or fails before
+changing anything). For a deletion its recording stops at once, for a rename
+only for the last step.
 
 The audit log (Archive management → Audit log, `GET /api/audit`) records who
 asked for and confirmed each action and how it ended, plus automatic

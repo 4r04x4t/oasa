@@ -424,24 +424,32 @@ func leaveMaintenance(ctx context.Context, exec sqlExecer, station int64) error 
 }
 
 // stationBusy reports whether background work still uses the station's
-// files: a running clip, a day being rendered, a running transcript, or an
-// upload in progress.
+// files: a running clip, a day or an hour being rendered, a running
+// transcript, or an upload in progress. A queued deletion of a private copy
+// uses only the remote key, and the copy worker skips stations in
+// maintenance, so waiting for one would never end.
 func (s *Server) stationBusy(ctx context.Context, station int64) (bool, error) {
 	var busy int
 	err := s.DB.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM export_jobs WHERE station_id=?1 AND status='running') +
 		(SELECT count(*) FROM go_daily_archive_days WHERE station_id=?1 AND status='rendering') +
+		(SELECT count(*) FROM go_daily_archive_parts WHERE station_id=?1 AND status='rendering') +
 		(SELECT count(*) FROM go_transcript_jobs WHERE station_id=?1 AND status='running') +
 		(SELECT count(*) FROM go_archive_segment_jobs j JOIN segments g ON g.id=j.segment_id WHERE g.station_id=?1 AND j.status='uploading') +
 		(SELECT count(*) FROM go_archive_jobs j JOIN export_jobs e ON e.id=j.export_id WHERE e.station_id=?1 AND j.status='uploading') +
 		(SELECT count(*) FROM go_daily_archive_files WHERE station_id=?1 AND status='uploading') +
-		(SELECT count(*) FROM go_destination_uploads WHERE station_id=?1 AND status IN ('uploading','deleting'))`, station).Scan(&busy)
+		(SELECT count(*) FROM go_destination_uploads WHERE station_id=?1 AND status='uploading')`, station).Scan(&busy)
 	return busy > 0, err
 }
 
-// quiesceStation stops the station's recorder and waits until nothing uses
-// its files. It fails after 6 hours of waiting.
+// quiesceStation waits until nothing uses the station's files and then stops
+// its recorder. The recorder stops last, because the work can take hours and
+// the audio of that time cannot be recorded again; no new work starts while
+// the station is in maintenance.
 func (s *Server) quiesceStation(ctx context.Context, op *manageOp, station int64) error {
+	if err := s.waitStationIdle(ctx, op, station); err != nil {
+		return err
+	}
 	if s.Recorders != nil {
 		state, _, _ := s.Recorders.Snapshot(station)
 		if state != "stopped" && state != "failed" && state != "unavailable" && state != "" {
@@ -456,6 +464,13 @@ func (s *Server) quiesceStation(ctx context.Context, op *manageOp, station int64
 			}
 		}
 	}
+	// Work claimed at the moment maintenance began may show only now.
+	return s.waitStationIdle(ctx, op, station)
+}
+
+// waitStationIdle retries the job until nothing uses the station's files. It
+// fails after 6 hours of waiting.
+func (s *Server) waitStationIdle(ctx context.Context, op *manageOp, station int64) error {
 	busy, err := s.stationBusy(ctx, station)
 	if err != nil {
 		return err
