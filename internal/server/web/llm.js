@@ -142,10 +142,10 @@ async function loadLLMAutoRule() {
   $("llm-auto").hidden = !station || !usable;
   if ($("llm-auto").hidden) return;
   const form = $("llm-auto-form");
-  if (llmAutoStation === station && form.contains(document.activeElement)) return;
   const data = await request(`/api/llm/auto?station_id=${encodeURIComponent(station)}`);
-  if ($("station-select").value !== station) return;
+  if ($("station-select").value !== station || (llmAutoStation === station && formInUse(form))) return;
   llmAutoStation = station;
+  delete form.dataset.unsaved;
   $("llm-auto-summarize").checked = data.summarize_day;
   $("llm-auto-notes").checked = data.in_notes;
   $("llm-auto-language").value = data.summary_language || "";
