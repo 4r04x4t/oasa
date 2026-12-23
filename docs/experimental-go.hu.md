@@ -257,7 +257,8 @@ alatt találnak, csoportosítva, a forrásukkal együtt: itt mentve,
 környezetből vagy alapértelmezés. Az itt mentett érték felülírja a környezetet
 (`oasa.env`); az „Alapértelmezés” vagy „Környezeti érték” törli a mentett
 értéket. Mentéskor a teljes beállítást ugyanazokkal a szabályokkal
-ellenőrizzük, mint induláskor; az **Alkalmazás** ezután folyamaton belül
+ellenőrizzük, mint induláskor, azt is, hogy a megadott programok és
+modellfájlok léteznek-e; az **Alkalmazás** ezután folyamaton belül
 újraindítja a workert (a felvételek néhány másodpercre megállnak, majd
 folytatódnak; a bejelentkezés megmarad). A következő futás csak akkor indul,
 amikor az előző rögzítői és háttérmunkásai leálltak: a sima leállítás 30
@@ -267,10 +268,10 @@ sosem futnak egyszerre. A még tartó letöltések és lejátszások kapcsolata
 mindkét esetben 3 másodperc után megszakad. Ha egy háttérmunkás az OASA
 futása közben hibával leáll, a hiba a naplóba kerül, és a munkás 1 másodperc
 és 1 perc közötti szünet után újraindul; a felvétel nem szakad meg. Ha a
-mentett értékekkel az
-indulás valaha sikertelen, a worker csak a környezettel indul, és az oldal, valamint
-a szervernapló megmutatja az okát. Ha induláskor egy másik program zárolva
-tartja az adatbázist, az nem ilyen hiba: a worker megvárja, amíg felszabadul.
+mentett értékekkel az indulás valaha sikertelen, a worker csak a
+környezettel indul, és az oldal, valamint a szervernapló megmutatja az okát.
+Ha induláskor egy másik program zárolva tartja az adatbázist, az nem ilyen
+hiba: a worker megvárja, amíg felszabadul.
 
 - A 🔒 jelű beállításokhoz (figyelési cím, biztonságos sütik,
   programútvonalak, törlés, privát hálózati stream-keresés, külső átírás,

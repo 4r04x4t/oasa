@@ -430,6 +430,47 @@ func checkTelegram(c config) error {
 	return nil
 }
 
+// checkStartup makes the checks of run that settingsFrom leaves out: the
+// programs and files must exist on this machine, and the clients must accept
+// their settings. The settings page uses it, because a value that the next
+// run refuses would make that run ignore every saved setting. It is not part
+// of settingsFrom, which also checks a configuration made for another
+// machine.
+func checkStartup(c config) error {
+	for _, tool := range []struct{ key, path string }{{"OASA_FFMPEG", c.ffmpeg}, {"OASA_FFPROBE", c.ffprobe}} {
+		if _, err := exec.LookPath(tool.path); err != nil {
+			return fmt.Errorf("%s: the program cannot be found or run", tool.key)
+		}
+	}
+	if c.whisperCLI != "" {
+		if _, err := transcribe.NewWhisperCPP(c.whisperCLI, c.whisperModel, c.whisperThreads); err != nil {
+			return errors.New("OASA_WHISPER_CLI must be a program and OASA_WHISPER_MODEL a model file that exist on this machine")
+		}
+	}
+	if c.transcribeURL != "" {
+		if _, err := transcribe.NewOpenAICompatible(c.transcribeURL, c.transcribeKey, c.transcribeModel); err != nil {
+			return errors.New("OASA_TRANSCRIBE_API_URL must be an HTTPS address without credentials or query, OASA_TRANSCRIBE_API_KEY " +
+				"8 to 512 characters without spaces and OASA_TRANSCRIBE_API_MODEL at most 128 characters")
+		}
+	}
+	if c.archiveAccess != "" {
+		if _, err := internetarchive.New(c.archiveAccess, c.archiveSecret); err != nil {
+			return errors.New("OASA_ARCHIVE_ACCESS_KEY must not contain a colon")
+		}
+	}
+	if c.backendSecret != "" {
+		if _, err := server.BackendHandler(http.NotFoundHandler(), c.backendSecret); err != nil {
+			return errors.New("OASA_BACKEND_SECRET must have 32 to 256 letters, digits, - or _")
+		}
+	}
+	if c.telegramToken != "" && c.telegramMode == "webhook" && c.telegramWorkerSecret != "" {
+		if _, err := telegram.WorkerHandler(&telegram.Inbox{}, c.telegramWorkerSecret); err != nil {
+			return errors.New("OASA_TELEGRAM_WORKER_SECRET must have 32 to 256 characters without spaces")
+		}
+	}
+	return nil
+}
+
 // checkStationDestinations refuses OASA_STATIONS rules that copy to an
 // unconfigured destination, or that delete files after an FTP copy that is
 // only checked by size.
@@ -655,10 +696,10 @@ func serve(ctx context.Context, envCfg config) error {
 		return err
 	}
 	var previous *server.Server
-	useSaved := true
+	var startupError error // of the saved settings; nil: use them
 	for {
 		cfg, loadError := envCfg, ""
-		if useSaved {
+		if startupError == nil {
 			saved, err := readSettings(ctx, envCfg.storage)
 			switch {
 			case err != nil:
@@ -671,7 +712,7 @@ func serve(ctx context.Context, envCfg config) error {
 				}
 			}
 		} else {
-			loadError = "The saved settings failed at startup; the environment settings are used. Check the server log."
+			loadError = "The saved settings failed at startup; the environment settings are used. The reason given: " + startupError.Error()
 		}
 		listener, err := net.Listen("tcp", cfg.listen)
 		if err != nil && cfg.listen != envCfg.listen {
@@ -700,7 +741,7 @@ func serve(ctx context.Context, envCfg config) error {
 				log.Printf("stopping for the settings change: %v", err)
 			}
 			log.Printf("applying the saved settings")
-			useSaved = true
+			startupError = nil
 		case server.DatabaseBusy(err):
 			// The settings are not at fault: start again with the same ones.
 			log.Printf("starting: %v; trying again", err)
@@ -709,9 +750,8 @@ func serve(ctx context.Context, envCfg config) error {
 				return nil
 			case <-time.After(time.Second):
 			}
-		case err != nil && useSaved && loadError == "" && time.Since(started) < time.Minute:
-			log.Printf("startup with the saved settings failed: %v; starting with the environment settings", err)
-			useSaved = false
+		case err != nil && startupError == nil && loadError == "" && time.Since(started) < time.Minute:
+			startupError = err
 		default:
 			return err
 		}
@@ -812,8 +852,11 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			if (strings.TrimSpace(get("OASA_WORKERS_AI_ACCOUNT")) == "") != (get("OASA_WORKERS_AI_TOKEN") == "") {
 				return errors.New("OASA_WORKERS_AI_ACCOUNT and OASA_WORKERS_AI_TOKEN must be configured together")
 			}
-			_, err := settingsFrom(get)
-			return err
+			c, err := settingsFrom(get)
+			if err != nil {
+				return err
+			}
+			return checkStartup(c)
 		}}
 	if hooks.previous != nil {
 		app.AdoptSessions(*hooks.previous)

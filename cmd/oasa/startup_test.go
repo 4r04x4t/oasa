@@ -191,3 +191,54 @@ func TestLockedDatabaseAtStartupKeepsTheSavedSettings(t *testing.T) {
 		})
 	}
 }
+
+// Saving checks the configuration with the same rules as startup: a value
+// that the next run would refuse makes that run ignore every saved setting,
+// so it is refused when it is saved.
+func TestSavingRefusesSettingsThatStartupRefuses(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	w := startWorker(t, t.TempDir(), nil)
+	for name, values := range map[string]map[string]string{
+		"OASA_FFMPEG":  {"OASA_FFMPEG": missing},
+		"OASA_FFPROBE": {"OASA_FFPROBE": missing},
+		"OASA_WHISPER": {"OASA_WHISPER_CLI": missing, "OASA_WHISPER_MODEL": missing},
+		"OASA_TRANSCRIBE_API_URL": {"OASA_TRANSCRIBE_API_URL": "http://127.0.0.1:9/v1/audio/transcriptions",
+			"OASA_TRANSCRIBE_API_KEY": "0123456789", "OASA_TRANSCRIBE_API_MODEL": "whisper-1"},
+		"OASA_BACKEND_SECRET":     {"OASA_BACKEND_SECRET": "short", "OASA_SECURE_COOKIES": "true"},
+		"OASA_ARCHIVE_ACCESS_KEY": {"OASA_ARCHIVE_ACCESS_KEY": "ab:cd", "OASA_ARCHIVE_SECRET_KEY": "0123456789"},
+		"OASA_TELEGRAM_WORKER_SECRET": {"OASA_TELEGRAM_TOKEN": "123456:abcdefghijklmnopqrstuvwxyzABCDEFGHI", "OASA_TELEGRAM_SECRET": "webhook-secret-0123456789",
+			"OASA_TELEGRAM_USERS": "1001", "OASA_TELEGRAM_CHATS": "1001", "OASA_TELEGRAM_WORKER_SECRET": strings.Repeat("w", 300)},
+	} {
+		body, _ := json.Marshal(map[string]any{"values": values, "password": "test-passphrase-long"})
+		code, out := w.call(http.MethodPost, "/api/settings", string(body))
+		if detail, _ := out["detail"].(string); code != http.StatusBadRequest || !strings.Contains(detail, name) {
+			t.Errorf("%s: startup refuses this value, saving it answers %d %v", name, code, out)
+		}
+		if code != http.StatusOK {
+			continue
+		}
+		// Saved by mistake: undo it, so the cases do not affect each other.
+		var keys []string
+		for key := range values {
+			keys = append(keys, key)
+		}
+		body, _ = json.Marshal(map[string]any{"reset": keys, "password": "test-passphrase-long"})
+		if code, out := w.call(http.MethodPost, "/api/settings", string(body)); code != http.StatusOK {
+			t.Fatalf("%s: reset: %d %v", name, code, out)
+		}
+	}
+}
+
+// When the saved settings fail at startup, the settings page says why, not
+// only that they did.
+func TestSettingsPageNamesTheStartupFailure(t *testing.T) {
+	storage := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "missing-ffmpeg")
+	prepareDatabase(t, storage, `INSERT INTO go_settings(key,value,updated_at) VALUES('OASA_FFMPEG','`+missing+`','x')`)
+	w := startWorker(t, storage, nil)
+	_, out := w.call(http.MethodGet, "/api/settings", "")
+	if message, _ := out["load_error"].(string); !strings.HasPrefix(message, "The saved settings failed at startup; the environment settings are used. The reason given: ") ||
+		!strings.Contains(message, missing) {
+		t.Fatalf("load_error does not name the failure: %q", message)
+	}
+}

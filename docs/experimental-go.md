@@ -241,7 +241,8 @@ Admins find every runtime setting under **Settings → All settings**, grouped,
 with its source: saved here, from the environment, or the default. A value
 saved here overrides the environment (`oasa.env`); "Use default" or "Use
 environment" removes the saved value. Saving checks the whole configuration
-with the same rules as startup; **Apply** then restarts the worker
+with the same rules as startup, including that the configured programs and
+model files exist; **Apply** then restarts the worker
 in-process (recordings pause for a few seconds and resume; you stay logged
 in). The next run starts only after the previous one's recorders and
 background workers have stopped: a plain shutdown gives them 30 seconds, a

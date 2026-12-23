@@ -442,7 +442,7 @@ var hungarian = map[string]string{
 	"The saved listen address cannot be used ({0}); the environment settings are used":               "A mentett figyelési cím nem használható ({0}); a környezeti beállítások vannak érvényben",
 	"The saved settings are invalid; the environment settings are used: {0}":                         "A mentett beállítások érvénytelenek; a környezeti beállítások vannak érvényben: {0}",
 	"The saved settings cannot be read; the environment settings are used: {0}":                      "A mentett beállítások nem olvashatók; a környezeti beállítások vannak érvényben: {0}",
-	"The saved settings failed at startup; the environment settings are used. Check the server log.": "A mentett beállításokkal az indulás sikertelen volt; a környezeti beállítások vannak érvényben. Nézze meg a szervernaplót.",
+	"The saved settings failed at startup; the environment settings are used. The reason given: {0}": "A mentett beállításokkal az indulás sikertelen volt; a környezeti beállítások vannak érvényben. A megadott ok: {0}",
 	"The search failed; check the address or try again later":                                        "A keresés nem sikerült; ellenőrizze a címet vagy próbálja később",
 	"The segment cannot be read":                                                                     "A szegmens nem olvasható",
 	"The segment format is not supported":                                                            "A szegmens formátuma nem támogatott",
@@ -2342,4 +2342,12 @@ var hungarian = map[string]string{
 	"Invalid encoding settings":                                                                  "Érvénytelen kódolási beállítások",
 	"The test message could not be delivered: send /start to the bot from each alert chat first": "A tesztüzenet nem kézbesíthető: először küldje el a /start parancsot a botnak minden riasztási csevegőből",
 	"OASA_WORKERS_AI_ACCOUNT and OASA_WORKERS_AI_TOKEN must be configured together":              "Az OASA_WORKERS_AI_ACCOUNT és az OASA_WORKERS_AI_TOKEN csak együtt adható meg",
+
+	// Values that startup refuses (checkStartup in cmd/oasa).
+	"{0}: the program cannot be found or run":                                                           "{0}: a program nem található vagy nem futtatható",
+	"OASA_WHISPER_CLI must be a program and OASA_WHISPER_MODEL a model file that exist on this machine": "Az OASA_WHISPER_CLI egy programot, az OASA_WHISPER_MODEL egy modellfájlt adjon meg, amely létezik ezen a gépen",
+	"OASA_TRANSCRIBE_API_URL must be an HTTPS address without credentials or query, OASA_TRANSCRIBE_API_KEY 8 to 512 characters without spaces and OASA_TRANSCRIBE_API_MODEL at most 128 characters": "Az OASA_TRANSCRIBE_API_URL HTTPS cím legyen hitelesítő adat és lekérdezés nélkül, az OASA_TRANSCRIBE_API_KEY 8–512 karakter szóköz nélkül, az OASA_TRANSCRIBE_API_MODEL pedig legfeljebb 128 karakter",
+	"OASA_ARCHIVE_ACCESS_KEY must not contain a colon":                          "Az OASA_ARCHIVE_ACCESS_KEY nem tartalmazhat kettőspontot",
+	"OASA_BACKEND_SECRET must have 32 to 256 letters, digits, - or _":           "Az OASA_BACKEND_SECRET 32–256 betűből, számjegyből, - vagy _ jelből álljon",
+	"OASA_TELEGRAM_WORKER_SECRET must have 32 to 256 characters without spaces": "Az OASA_TELEGRAM_WORKER_SECRET 32–256 karakter legyen szóköz nélkül",
 }
