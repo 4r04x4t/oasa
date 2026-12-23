@@ -2332,6 +2332,8 @@ var hungarian = map[string]string{
 	"{0} must be a whole number of operations, or empty":                                                 "A(z) {0} a műveletek egész száma legyen, vagy üres",
 	"{0} must be a size such as 9GB, or empty":                                                           "A(z) {0} méret legyen, például 9GB, vagy üres",
 	"OASA_S3_RECONCILE must be true or false":                                                            "Az OASA_S3_RECONCILE értéke true vagy false lehet",
+	"Workers AI cannot be reached; no audio was sent":                                                    "A Workers AI nem érhető el; az OASA nem küldött hangot",
+	"This Workers AI account may not use the speech recognition model":                                   "Ez a Workers AI-fiók nem használhatja a beszédfelismerő modellt",
 	"Workers AI refused the token; check that it has the Workers AI permission":                          "A Workers AI visszautasította a tokent; ellenőrizze, hogy megvan-e a Workers AI jogosultsága",
 	"Invalid station name": "Érvénytelen állomásnév",
 	"Invalid station identifier: use letters, digits, hyphens and underscores":                   "Érvénytelen állomásazonosító: használjon betűket, számokat, kötőjeleket és aláhúzásokat",

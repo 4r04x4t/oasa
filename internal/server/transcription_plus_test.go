@@ -905,3 +905,131 @@ func TestAutomaticTranscriptionQueueIsSharedByStations(t *testing.T) {
 		t.Fatalf("of the places freed by 40 finished jobs station 1 got %d and station 2 got %d", one, two)
 	}
 }
+
+// A Workers AI part that was refused because of the token, or that was never
+// sent (no connection, or its audio could not be rendered), uses no Neurons: the
+// reservation is returned and other work keeps its budget.
+func TestUnprocessedWorkersAIPartReturnsItsNeurons(t *testing.T) {
+	for name, prepare := range map[string]func(*testing.T, *Server, *transcribe.WorkersAI){
+		"refused token": func(t *testing.T, _ *Server, engine *transcribe.WorkersAI) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}`))
+			}))
+			t.Cleanup(api.Close)
+			engine.BaseURL = api.URL
+		},
+		"not reachable": func(_ *testing.T, _ *Server, engine *transcribe.WorkersAI) {
+			api := httptest.NewServer(http.NotFoundHandler())
+			engine.BaseURL = api.URL
+			api.Close()
+		},
+		"audio not rendered": func(_ *testing.T, s *Server, _ *transcribe.WorkersAI) { s.FFmpeg = "/bin/false" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, origin := transcriptServer(t)
+			clock := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
+			s.Now = func() time.Time { return clock }
+			ctx := context.Background()
+			fake, engine := newFakeWorkers(t)
+			prepare(t, s, engine)
+			// The budget holds two 2-second parts of 1.56 Neurons.
+			budget := &aibudget.Budget{DB: s.DB, Daily: 4, Now: s.Now}
+			s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine}
+			s.Transcription = &TranscriptionConfig{Order: []string{"workers-ai"}, Budget: budget, MinScore: 0.5}
+			var ids []string
+			for i := time.Duration(0); i < 3; i++ {
+				ids = append(ids, createTranscript(t, s, transcriptRequest(origin, i*2*time.Second, (i+1)*2*time.Second, "hu", "workers-ai")))
+				if err := s.processTranscript(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fake.count() != 0 {
+				t.Fatalf("%d parts were processed", fake.count())
+			}
+			if used, err := budget.Status(ctx); err != nil || used.Used != 0 {
+				t.Errorf("%.2f of %.0f Neurons stay booked although nothing was processed (%v)", used.Used, used.Limit, err)
+			}
+			if status, until, reason, _, _ := jobHold(t, s, ids[2]); status != "failed" {
+				t.Errorf("the third job is %s until %s (%s) instead of reporting the failure", status, until, reason)
+			}
+		})
+	}
+}
+
+// workersErrorServer answers every request with one Workers AI error.
+func workersErrorServer(t *testing.T, status int, body string) (string, *int) {
+	t.Helper()
+	calls := new(int)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		*calls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(api.Close)
+	return api.URL, calls
+}
+
+const (
+	workersError3036 = `{"success":false,"errors":[{"code":3036,"message":"You have used up your daily free allocation of 10,000 neurons."}]}`
+	workersError3041 = `{"success":false,"errors":[{"code":3041,"message":"The account is not allowed to access this model"}]}`
+)
+
+// Error 3036 is Workers AI's published code for a used-up daily free
+// allocation: the audio is not sent again before 00:00 UTC, and the next
+// automatic job takes the next engine.
+func TestWorkersAIAllocationCode3036HoldsUntilTheReset(t *testing.T) {
+	s, origin := transcriptServer(t)
+	clock := time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return clock }
+	ctx := context.Background()
+	url, calls := workersErrorServer(t, http.StatusTooManyRequests, workersError3036)
+	_, engine := newFakeWorkers(t)
+	engine.BaseURL = url
+	local := &fakeEngine{name: "local"}
+	budget := &aibudget.Budget{DB: s.DB, Daily: 9500, Now: s.Now}
+	s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine, "local": local}
+	s.Transcription = &TranscriptionConfig{Order: []string{"workers-ai", "local"}, Budget: budget, MinScore: 0.5}
+	id := createTranscript(t, s, transcriptRequest(origin, 0, 2*time.Second, "hu", "auto"))
+	for clock.Day() == 1 {
+		if err := s.processTranscript(ctx); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(10 * time.Minute)
+	}
+	clock = time.Date(2026, 1, 1, 23, 59, 0, 0, time.UTC)
+	if status, until, reason, _, _ := jobHold(t, s, id); *calls != 1 || status != "pending" || reason != "daily_budget" || until != "2026-01-02T00:00:00Z" {
+		t.Errorf("sent %d times between 13:00 and midnight; job %s, held until %s (%s)", *calls, status, until, reason)
+	}
+	if status, err := budget.Status(ctx); err != nil || status.Left != 0 {
+		t.Errorf("the day is not treated as exhausted: %+v %v", status, err)
+	}
+	next := createTranscript(t, s, transcriptRequest(origin, 2*time.Second, 4*time.Second, "hu", "auto"))
+	if err := s.processTranscript(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _, _, chosen := jobHold(t, s, next); status != "completed" || chosen != "local" {
+		t.Errorf("the next automatic job is %s with %s, not completed with the local engine", status, chosen)
+	}
+}
+
+// Error 3041 (the account may not use this model) does not go away by
+// waiting: the job fails with a message instead of being sent every 10
+// minutes.
+func TestWorkersAIModelRefusal3041IsNotRetried(t *testing.T) {
+	s, origin := transcriptServer(t)
+	ctx := context.Background()
+	url, _ := workersErrorServer(t, http.StatusForbidden, workersError3041)
+	_, engine := newFakeWorkers(t)
+	engine.BaseURL = url
+	s.Transcribers = map[string]transcribe.Engine{"workers-ai": engine}
+	s.Transcription = &TranscriptionConfig{Order: []string{"workers-ai"}, Budget: &aibudget.Budget{DB: s.DB, Daily: 9500, Now: s.Now}, MinScore: 0.5}
+	id := createTranscript(t, s, transcriptRequest(origin, 0, 2*time.Second, "hu", "workers-ai"))
+	if err := s.processTranscript(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, until, reason, _, _ := jobHold(t, s, id); status != "failed" {
+		t.Errorf("job %s, held until %s (%s)", status, until, reason)
+	}
+}

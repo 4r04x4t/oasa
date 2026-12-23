@@ -1932,7 +1932,10 @@ about 200 minutes, a safety margin for estimation errors): before sending a
 part it books 46.63 Neurons per audio minute, and when the budget is used up
 the job waits (`daily_budget`) until 00:00 UTC. A 429 or "capacity exceeded"
 answer is not counted; the job waits (`rate_limited`, the provider's
-Retry-After or 10 minutes) and continues. If Cloudflare reports the free
+Retry-After or 10 minutes) and continues. A part that Workers AI did not
+process is not counted either: the token or the model was refused, no
+connection was made, or the audio could not be prepared. Such a job fails with
+the reason and an administrator resumes it. If Cloudflare reports the free
 allocation as used up, OASA treats the day as exhausted. Refunds and
 corrections go back to the UTC day the Neurons were booked on, so a request
 that finishes after midnight cannot free up the new day's budget. The audio is sent as

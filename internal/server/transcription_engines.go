@@ -110,11 +110,14 @@ func (s *Server) reserveChunk(ctx context.Context, engine string, audio time.Dur
 	return reserved, nil
 }
 
-// chunkFailure converts an engine error: a busy provider or a used-up free
-// allocation holds the job, and their reservation is returned.
-func (s *Server) chunkFailure(ctx context.Context, reserved aibudget.Reservation, err error) error {
+// chunkFailure converts the error of a chunk: a busy provider or a used-up free
+// allocation holds the job. The reservation is returned when the provider did
+// not process the chunk; after any other failure of a sent chunk it is kept,
+// because the audio may have been processed.
+func (s *Server) chunkFailure(ctx context.Context, reserved aibudget.Reservation, sent bool, err error) error {
 	budget := s.workersBudget()
 	var busy *transcribe.RetryLaterError
+	var unprocessed *transcribe.UnprocessedError
 	switch {
 	case errors.As(err, &busy):
 		if budget != nil {
@@ -127,6 +130,10 @@ func (s *Server) chunkFailure(ctx context.Context, reserved aibudget.Reservation
 			_ = budget.Exhaust(context.WithoutCancel(ctx))
 		}
 		return &holdError{until: aibudget.NextReset(s.clock()), reason: "daily_budget"}
+	case !sent || errors.As(err, &unprocessed):
+		if budget != nil {
+			_ = budget.Refund(context.WithoutCancel(ctx), reserved)
+		}
 	}
 	return err
 }

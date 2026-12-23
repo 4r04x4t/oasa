@@ -2043,7 +2043,10 @@ hibákra): minden rész elküldése előtt hangpercenként 46,63 Neuront foglal 
 és ha a keret elfogyott, a feladat 00:00 UTC-ig vár (`daily_budget`). A 429-es
 vagy „kapacitás túllépve” válasz nem számít bele; a feladat vár
 (`rate_limited`, a szolgáltató Retry-After értékéig vagy 10 percig), majd
-folytatódik. Ha a Cloudflare jelzi, hogy az ingyenes keret elfogyott, az OASA
+folytatódik. Az a rész sem számít bele, amelyet a Workers AI nem dolgozott fel:
+elutasította a tokent vagy a modellt, nem jött létre kapcsolat, vagy a hangot
+nem lehetett előkészíteni. Az ilyen feladat az ok megadásával hibára fut, és
+adminisztrátor folytathatja. Ha a Cloudflare jelzi, hogy az ingyenes keret elfogyott, az OASA
 az aznapi keretet kimerültnek tekinti. A visszatérítések és helyesbítések
 arra az UTC-napra kerülnek, amelyre a Neuronokat lefoglalta, így egy éjfél
 után befejeződő kérés nem szabadít fel keretet az új napon. A hang 16 kHz mono 32 kbit/s MP3

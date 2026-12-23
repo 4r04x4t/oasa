@@ -97,7 +97,8 @@ func (e *BudgetHoldError) Error() string {
 var ErrDailyAllocation = errors.New("the Workers AI free daily allocation is used up")
 
 // ErrModelNotFree reports that a Workers AI model is not available on the
-// Workers Free plan (HTTP 403, error 5035). The fix is choosing a free model.
+// Workers Free plan (HTTP 403, error 5035) or not to this account (3041). The
+// fix is choosing a free model.
 var ErrModelNotFree = errors.New("this Workers AI model is not available on the free plan; choose a free model in OASA_LLM_MODEL_WORKERS_AI, for example " + DefaultWorkersAIModel)
 
 // ErrTokenPermission reports that Workers AI refused the API token (HTTP 401,
