@@ -469,12 +469,15 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The archive index cannot be read")
 		return
 	}
-	spans, err := archive.Resolve(segments, target, target.Add(time.Nanosecond))
+	span, err := archive.At(segments, target)
 	if err != nil {
 		failure(w, http.StatusNotFound, "No audio at this time")
 		return
 	}
-	segment := spans[0].Segment
+	segment := span.Segment
+	// Between two segments of continuous recording, playback starts with the
+	// next one.
+	target = segment.Start.Add(span.Offset)
 	predecessors := make(map[string]time.Time, len(segments))
 	for _, candidate := range segments {
 		key := candidate.End.UTC().Format(time.RFC3339Nano)
@@ -513,7 +516,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"segment_id": segment.ID,
 		"start_time": segment.Start.UTC().Format(time.RFC3339Nano), "end_time": segment.End.UTC().Format(time.RFC3339Nano),
-		"offset_seconds": spans[0].Offset.Seconds(), "stream_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10),
+		"offset_seconds": span.Offset.Seconds(), "stream_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10),
 		"track": currentTrack, "track_status": trackStatus, "programme": programme})
 }
 

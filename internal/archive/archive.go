@@ -81,7 +81,9 @@ func Segments(ctx context.Context, db interface {
 
 // Resolve returns exact segment offsets for a half-open wall-clock interval.
 // Segments may overlap; uncovered time is always reported rather than silently
-// compressing a gap out of the result.
+// compressing a gap out of the result. Segments at most joinTolerance apart
+// count as continuous recording, as in DaySpans: the boundaries of one
+// uninterrupted recording differ by rounding.
 func Resolve(segments []Segment, start, end time.Time) ([]Span, error) {
 	if !end.After(start) {
 		return nil, errors.New("end must be later than start")
@@ -91,10 +93,11 @@ func Resolve(segments []Segment, start, end time.Time) ([]Span, error) {
 	cursor := start
 	var spans []Span
 	for cursor.Before(end) {
-		var best *Segment
+		var best, next *Segment
 		for i := range sorted {
 			s := &sorted[i]
 			if s.Start.After(cursor) {
+				next = s
 				break
 			}
 			if s.End.After(cursor) && (best == nil || s.End.After(best.End)) {
@@ -102,6 +105,13 @@ func Resolve(segments []Segment, start, end time.Time) ([]Span, error) {
 			}
 		}
 		if best == nil {
+			if next != nil && next.Start.Before(end) && next.Start.Sub(cursor) <= joinTolerance {
+				cursor = next.Start
+				continue
+			}
+			if len(spans) > 0 && end.Sub(cursor) <= joinTolerance {
+				break
+			}
 			return nil, fmt.Errorf("%w at %s", ErrGap, cursor.Format(time.RFC3339Nano))
 		}
 		stop := best.End
@@ -112,6 +122,20 @@ func Resolve(segments []Segment, start, end time.Time) ([]Span, error) {
 		cursor = stop
 	}
 	return spans, nil
+}
+
+// At returns the recording from one moment on: at its offset in the segment
+// that holds it, or, when it falls between two segments of continuous
+// recording (at the end of one, for example), at the start of the next.
+func At(segments []Segment, at time.Time) (Span, error) {
+	spans, err := Resolve(segments, at, at.Add(time.Nanosecond))
+	if errors.Is(err, ErrGap) {
+		spans, err = Resolve(segments, at, at.Add(joinTolerance+time.Nanosecond))
+	}
+	if err != nil {
+		return Span{}, err
+	}
+	return spans[0], nil
 }
 
 // SafePath confines existing files to root, including after resolving symlinks.

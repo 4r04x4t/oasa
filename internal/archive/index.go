@@ -180,24 +180,43 @@ func measureDuration(ctx context.Context, ffprobe, path string) (seconds float64
 }
 
 // packetDuration measures audio without relying on timestamps, which may
-// restart at chain boundaries in FLAC copied from an Ogg stream.
+// restart at chain boundaries in FLAC copied from an Ogg stream. Packet
+// lengths are added up in the stream's time base: ffprobe rounds
+// duration_time to microseconds, which adds up to 56 ms over an hour of AAC
+// at 48 kHz.
 func packetDuration(ctx context.Context, ffprobe, path string) (float64, error) {
 	if strings.EqualFold(filepath.Ext(path), ".flac") {
 		return flacDuration(ctx, ffprobe, path)
 	}
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "a:0",
-		"-show_entries", "packet=duration_time", "-of", "csv=p=0", path)
+		"-show_entries", "packet=duration:stream=codec_name,time_base", "-of", "csv=p=0", path)
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if err != nil {
 		return 0, probeFailure(ctx, path, err, stderr.Bytes())
 	}
-	var total float64
-	seen := false
-	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		length, err := strconv.ParseFloat(strings.TrimSuffix(strings.TrimSpace(line), ","), 64)
-		if err != nil || length < 0 || math.IsNaN(length) || math.IsInf(length, 0) {
+	var total, num, den int64 // packet lengths, and the time base num/den
+	codec := ""
+	seen, unknown := false, false
+	for _, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSuffix(strings.TrimSpace(line), ",")
+		if line == "" {
+			continue
+		}
+		if line == "N/A" {
+			unknown = true
+			continue
+		}
+		if name, base, ok := strings.Cut(line, ","); ok {
+			codec = name
+			if n, err := fmt.Sscanf(base, "%d/%d", &num, &den); n != 2 || err != nil || num <= 0 || den <= 0 {
+				return 0, fmt.Errorf("%w: unreadable time base %q", ErrUnreadableMedia, line)
+			}
+			continue
+		}
+		length, err := strconv.ParseInt(line, 10, 64)
+		if err != nil || length < 0 || total > math.MaxInt64-length {
 			return 0, fmt.Errorf("%w: unreadable packet timing %q", ErrUnreadableMedia, line)
 		}
 		total += length
@@ -206,7 +225,12 @@ func packetDuration(ctx context.Context, ffprobe, path string) (float64, error) 
 	if !seen {
 		return 0, fmt.Errorf("%w: no audio packets", ErrUnreadableMedia)
 	}
-	return total, nil
+	// Older ffprobe versions know no length for the first packets of an Ogg
+	// chain, which hold no audio of their own.
+	if den == 0 || unknown && codec != "opus" && codec != "vorbis" {
+		return 0, fmt.Errorf("%w: unreadable packet timing", ErrUnreadableMedia)
+	}
+	return float64(total) * float64(num) / float64(den), nil
 }
 
 // Older ffprobe versions can report missing or incorrect FLAC packet

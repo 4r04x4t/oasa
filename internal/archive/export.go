@@ -268,7 +268,8 @@ func exportCopy(ctx context.Context, root, output, ext string, spans []Span, ffm
 }
 
 // spanGraph returns FFmpeg input arguments and a filter graph labelled [out]
-// that concatenates contiguous spans of one station's segments.
+// that concatenates contiguous spans (as Resolve returns them) of one
+// station's segments.
 func spanGraph(root string, spans []Span) ([]string, string, time.Duration, error) {
 	var total time.Duration
 	var args []string
@@ -284,7 +285,7 @@ func spanGraph(root string, spans []Span) ([]string, string, time.Duration, erro
 			return nil, "", 0, errors.New("invalid segment span")
 		}
 		spanStart := span.Segment.Start.Add(span.Offset)
-		if span.Segment.StationID != stationID || i > 0 && !spanStart.Equal(lastEnd) {
+		if span.Segment.StationID != stationID || i > 0 && (spanStart.Before(lastEnd) || spanStart.Sub(lastEnd) > joinTolerance) {
 			return nil, "", 0, errors.New("segment spans must be contiguous and belong to one station")
 		}
 		lastEnd = spanStart.Add(span.Length)

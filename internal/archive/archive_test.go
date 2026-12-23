@@ -41,7 +41,7 @@ func TestSegmentsAndResolve(t *testing.T) {
 	if err != nil || len(spans) != 2 || spans[0].Offset != time.Second || spans[1].Length != time.Second {
 		t.Fatalf("spans = %+v, %v", spans, err)
 	}
-	segments[1].Start = segments[1].Start.Add(time.Millisecond)
+	segments[1].Start = segments[1].Start.Add(60 * time.Millisecond)
 	if _, err := Resolve(segments, start, start.Add(2*time.Second)); !errors.Is(err, ErrGap) {
 		t.Fatalf("expected gap, got %v", err)
 	}
