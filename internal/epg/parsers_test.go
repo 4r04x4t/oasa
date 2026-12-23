@@ -319,3 +319,50 @@ func TestValidateConfigRefusals(t *testing.T) {
 		t.Errorf("stream defaults: %s %v", out, err)
 	}
 }
+
+// Clock times are compared as written: on the day the clocks go forward a
+// show listed in the skipped hour must neither become a 24-hour programme
+// that hides the rest of the day nor push the later shows to the next day.
+func TestParseHTMLSpringForward(t *testing.T) {
+	budapest := budapest(t)
+	newYork, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	withEnds := `<li>00:00-02:00 <b>Night</b></li><li>02:00-03:00 <b>Late jazz</b></li><li>03:00-06:00 <b>Dawn</b></li>` +
+		`<li>06:00-12:00 <b>Morning</b></li><li>12:00-18:00 <b>Afternoon</b></li><li>18:00-23:00 <b>Evening</b></li><li>23:00-01:00 <b>Late</b></li>`
+	startsOnly := `<li>00:00 <b>Night</b></li><li>02:30 <b>Late jazz</b></li><li>03:00 <b>Dawn</b></li><li>06:00 <b>Morning</b></li>` +
+		`<li>23:00 <b>Evening</b></li><li>01:00 <b>After midnight</b></li>`
+	for _, c := range []struct {
+		name, page, end string
+		day             time.Time
+		want            map[string]string
+	}{
+		{"ends, Budapest", withEnds, `-(\d\d:\d\d)`, time.Date(2027, 3, 28, 0, 0, 0, 0, budapest),
+			map[string]string{"Night": "28 00:00", "Dawn": "28 03:00", "Morning": "28 06:00", "Afternoon": "28 12:00", "Evening": "28 18:00", "Late": "28 23:00"}},
+		{"ends, New York", withEnds, `-(\d\d:\d\d)`, time.Date(2027, 3, 14, 0, 0, 0, 0, newYork),
+			map[string]string{"Night": "14 00:00", "Dawn": "14 03:00", "Morning": "14 06:00", "Afternoon": "14 12:00", "Evening": "14 18:00", "Late": "14 23:00"}},
+		{"starts only, Budapest", startsOnly, "", time.Date(2027, 3, 28, 0, 0, 0, 0, budapest),
+			map[string]string{"Night": "28 00:00", "Dawn": "28 03:00", "Morning": "28 06:00", "Evening": "28 23:00", "After midnight": "29 01:00"}},
+		{"starts only, New York", startsOnly, "", time.Date(2027, 3, 14, 0, 0, 0, 0, newYork),
+			map[string]string{"Night": "14 00:00", "Dawn": "14 03:00", "Morning": "14 06:00", "Evening": "14 23:00", "After midnight": "15 01:00"}},
+	} {
+		cfg := HTMLConfig{Item: `<li>(.*?)</li>`, Start: `^(\d\d:\d\d)`, End: c.end, Title: `<b>(.*?)</b>`}
+		list, err := ParseHTML([]byte(c.page), cfg, c.day, c.day.Location())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, p := range Merge(Normalize(list, Window{})) {
+			got[p.Title] = p.Start.In(c.day.Location()).Format("02 15:04")
+			if length := p.End.Sub(p.Start); length > 20*time.Hour {
+				t.Errorf("%s: %s lasts %s", c.name, p.Title, length)
+			}
+		}
+		for title, start := range c.want {
+			if got[title] != start {
+				t.Errorf("%s: %s starts %q in the merged guide, want %s", c.name, title, got[title], start)
+			}
+		}
+	}
+}

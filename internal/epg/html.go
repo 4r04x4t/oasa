@@ -63,7 +63,10 @@ func ParseHTML(page []byte, cfg HTMLConfig, day time.Time, loc *time.Location) (
 	if rules[0] == nil || rules[2] == nil {
 		return nil, errors.New("the start and title rules are required")
 	}
-	date := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, loc)
+	// Calendar dates and clock times are compared as written, in UTC, which
+	// has no clock changes: time.Date moves a time in the skipped spring hour,
+	// so as an instant it could look later than the next one.
+	date := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
 	var out []Programme
 	rollover := 0
 	var previous time.Time
@@ -78,17 +81,20 @@ func ParseHTML(page []byte, cfg HTMLConfig, day time.Time, loc *time.Location) (
 		if err != nil {
 			continue
 		}
-		if clockOnly && !previous.IsZero() && start.Before(previous) {
+		written, _, _ := parseLocal(startText, layout, date.AddDate(0, 0, rollover), time.UTC)
+		if clockOnly && !previous.IsZero() && written.Before(previous) {
 			rollover++
 			start, _, _ = parseLocal(startText, layout, date.AddDate(0, 0, rollover), loc)
+			written = written.AddDate(0, 0, 1)
 		}
-		previous = start
+		previous = written
 		p := Programme{Title: title, Start: start, Description: field(rules[3], block, maxDescription),
 			URL: field(rules[4], block, maxURL), ExternalID: "s:" + strconv.FormatInt(start.Unix(), 10)}
 		if endText := field(rules[1], block, 64); endText != "" {
-			if end, endClockOnly, err := parseLocal(endText, layout, start, loc); err == nil {
-				if endClockOnly && !end.After(start) {
-					end, _, _ = parseLocal(endText, layout, start.In(loc).AddDate(0, 0, 1), loc)
+			if end, endClockOnly, err := parseLocal(endText, layout, written, loc); err == nil {
+				endWritten, _, _ := parseLocal(endText, layout, written, time.UTC)
+				if endClockOnly && !endWritten.After(written) {
+					end, _, _ = parseLocal(endText, layout, written.AddDate(0, 0, 1), loc)
 				}
 				p.End = end
 			}
