@@ -164,7 +164,7 @@ type Manager struct {
 	// titles: TitleSourceStatus (with the linked mount's current title, ""
 	// when none) opens no audio connection and takes the titles from
 	// ObserveStatusTitle; anything else reads the stream. It is consulted
-	// at every start.
+	// at every start and every few seconds while such a station runs.
 	TitleSource func(ctx context.Context, stationID int64) (source, current string, err error)
 	// OnIndexed is passed to every worker: it is called after new segments
 	// were indexed.

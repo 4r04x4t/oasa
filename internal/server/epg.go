@@ -684,6 +684,9 @@ func (s *Server) refreshXMLTV(ctx context.Context, src epgSource, cache *epgFetc
 func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.Programme, now time.Time, derived bool, staleFrom time.Time) (int, error) {
 	pass := now.UTC().Format(time.RFC3339Nano) + "#" + fmt.Sprint(rand.Int64())
 	stamp := now.UTC().Format(time.RFC3339Nano)
+	// The search index reads changes in the order of updated_at, so it is the
+	// time of this transaction; now is from before a download.
+	changed := time.Now().UTC().Format(time.RFC3339Nano)
 	var first, last, end time.Time
 	for i, p := range list {
 		if i == 0 || p.Start.Before(first) {
@@ -696,16 +699,19 @@ func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.
 			end = p.End
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO go_epg_programmes(station_id,source_id,source_kind,source_label,priority,external_id,
-			title,subtitle,description,category,url,start_epoch,end_epoch,start_time,end_time,end_estimated,observed,first_seen,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-			ON CONFLICT(source_id,external_id) DO UPDATE SET station_id=excluded.station_id,source_kind=excluded.source_kind,
+			title,subtitle,description,category,url,start_epoch,end_epoch,start_time,end_time,end_estimated,observed,first_seen,updated_at,refresh_pass)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT(source_id,external_id) DO UPDATE SET updated_at=CASE WHEN station_id=excluded.station_id AND title=excluded.title
+			AND subtitle=excluded.subtitle AND description=excluded.description AND category=excluded.category AND url=excluded.url
+			AND start_epoch=excluded.start_epoch AND end_epoch=excluded.end_epoch THEN updated_at ELSE excluded.updated_at END,
+			refresh_pass=excluded.refresh_pass,station_id=excluded.station_id,source_kind=excluded.source_kind,
 			source_label=excluded.source_label,priority=excluded.priority,title=excluded.title,subtitle=excluded.subtitle,
 			description=excluded.description,category=excluded.category,url=excluded.url,start_epoch=excluded.start_epoch,
 			end_epoch=excluded.end_epoch,start_time=excluded.start_time,end_time=excluded.end_time,end_estimated=excluded.end_estimated,
-			observed=excluded.observed,updated_at=excluded.updated_at`,
+			observed=excluded.observed`,
 			src.StationID, src.ID, src.Kind, src.Label, src.Priority, p.ExternalID, p.Title, p.Subtitle, p.Description, p.Category, p.URL,
 			epochSeconds(p.Start), epochSeconds(p.End), p.Start.UTC().Format(time.RFC3339Nano), p.End.UTC().Format(time.RFC3339Nano),
-			p.EndEstimated, p.Observed, stamp, pass)
+			p.EndEstimated, p.Observed, stamp, changed, pass)
 		if err != nil {
 			return 0, err
 		}
@@ -713,7 +719,7 @@ func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.
 	var replaced int64
 	if !derived && !staleFrom.IsZero() {
 		result, err := tx.ExecContext(ctx, `DELETE FROM go_epg_programmes WHERE source_id=? AND start_epoch>=? AND start_epoch<?
-			AND end_epoch>? AND updated_at<>? AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.ref='programme:'||go_epg_programmes.id)`,
+			AND end_epoch>? AND refresh_pass<>? AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.ref='programme:'||go_epg_programmes.id)`,
 			src.ID, epochSeconds(staleFrom), epochSeconds(end), epochSeconds(first), pass)
 		if err != nil {
 			return 0, err
@@ -726,11 +732,11 @@ func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.
 	var err error
 	switch {
 	case derived:
-		result, err = tx.ExecContext(ctx, `DELETE FROM go_epg_programmes WHERE source_id=? AND start_epoch>=? AND updated_at<>?`,
+		result, err = tx.ExecContext(ctx, `DELETE FROM go_epg_programmes WHERE source_id=? AND start_epoch>=? AND refresh_pass<>?`,
 			src.ID, epochSeconds(staleFrom), pass)
 	case len(list) > 0:
 		result, err = tx.ExecContext(ctx, `DELETE FROM go_epg_programmes WHERE source_id=? AND start_epoch>? AND start_epoch>=?
-			AND start_epoch<=? AND updated_at<>?`, src.ID, epochSeconds(now), epochSeconds(first), epochSeconds(last), pass)
+			AND start_epoch<=? AND refresh_pass<>?`, src.ID, epochSeconds(now), epochSeconds(first), epochSeconds(last), pass)
 	default:
 		return 0, nil
 	}

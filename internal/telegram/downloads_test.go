@@ -542,3 +542,49 @@ func (b *buttonRecorder) SendMessageWithButtons(_ context.Context, _ int64, _ st
 	*b.buttons = buttons
 	return nil
 }
+
+// expiredTapSender delivers messages, but Telegram no longer accepts the
+// answer to the button tap; answering calls back first.
+type expiredTapSender struct {
+	fileSender
+	answering func()
+}
+
+func (s *expiredTapSender) AnswerCallback(context.Context, string) error {
+	s.answering()
+	return errors.New("Telegram request rejected (HTTP 400): Bad Request: query is too old and response timeout expired or query ID is invalid")
+}
+
+// A tap that waited behind a long upload can no longer be answered. The
+// reply was delivered all the same, so its file must follow, also when the
+// worker is stopped at that moment.
+func TestExpiredButtonTapStillSendsThePromisedFile(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		inbox := &Inbox{AllowedUsers: map[int64]bool{10: true}, AllowedChats: map[int64]bool{10: true}, Admins: map[int64]bool{10: true}}
+		db := openInbox(t, inbox)
+		clip := writeFile(t, t.TempDir(), "clip.mp3", "clip content")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		sender := &expiredTapSender{answering: func() {
+			if stopped {
+				cancel()
+			}
+		}}
+		d := &Dispatcher{Inbox: inbox, Handler: &replyHandler{reply: Reply{Text: "Sending as a file (0.0 MB).", Documents: []Document{clip}}}, Sender: sender}
+		if err := inbox.accept(ctx, 1, 10, 10, "get", "go-1", "tap"); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.process(ctx); err != nil {
+			t.Error(err)
+		}
+		// The next start settles what the last run left behind.
+		if err := d.recover(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		drain(t, d, 2)
+		document, _, _ := docStatus(t, db, 1, 1)
+		if got := strings.Join(sender.calls, ","); got != "text,doc:clip.mp3" || document != "sent" || inboxStatus(t, db, 1) != "completed" {
+			t.Errorf("stopped=%v: calls %q, texts %q; update %s, document %s", stopped, got, sender.texts, inboxStatus(t, db, 1), document)
+		}
+	}
+}

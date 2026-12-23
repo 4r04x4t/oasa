@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/aibudget"
+	"onlineaudiostreamarchiver/internal/epg"
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/limits"
+	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
@@ -1232,4 +1234,201 @@ func TestAutomaticTranscriptsAfterARefusedToken(t *testing.T) {
 			t.Error("the job with a finished part does not wait")
 		}
 	})
+}
+
+// The Clip button of a search hit covers at most 12 hours, also for a hit
+// that is longer; a longer range is no valid button and the reply that
+// carries it cannot be sent.
+func TestSearchClipButtonOfALongHitStaysWithinTwelveHours(t *testing.T) {
+	ctx := context.Background()
+	for _, hours := range []int{1, 12, 24} {
+		dir := t.TempDir()
+		db, err := OpenDatabase(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		s := New(db, dir, dir, false)
+		start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'Main','main','https://a.example/','x');
+			INSERT INTO go_epg_programmes(station_id,source_kind,external_id,title,start_epoch,end_epoch,start_time,end_time,first_seen,updated_at)
+			VALUES(1,'xmltv','a','Nonstop music',?,?,'x','x','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`,
+			start.Unix(), start.Add(time.Duration(hours)*time.Hour).Unix()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.indexTitles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := (&TelegramCommands{App: s}).searchReply(ctx, db, "0 nonstop")
+		if err != nil {
+			t.Fatal(err)
+		}
+		clips := 0
+		for _, row := range reply.Buttons {
+			for _, button := range row {
+				if argument, found := strings.CutPrefix(button.Data, "sclip:"); found {
+					clips++
+					if _, _, ok := telegram.ParseSearchCallback("sclip", argument); !ok {
+						t.Errorf("%d h programme: invalid clip button %q", hours, button.Data)
+					}
+				}
+			}
+		}
+		if clips != 1 {
+			t.Errorf("%d h programme: %d clip buttons in %q", hours, clips, reply.Text)
+		}
+	}
+}
+
+// Programmes that a guide refresh stored (and not only rows written by hand)
+// must be found by the search, also after the broadcaster renames one.
+func TestSearchFindsProgrammesStoredByAGuideRefresh(t *testing.T) {
+	s, now := epgServer(t)
+	g := newGuideServer(t)
+	g.set("/guide.xml", guideXML(xmltvProgramme("Jazzklub", 5*time.Hour, 8*time.Hour)), "")
+	id := createSource(t, s, `{"station_id":1,"kind":"xmltv","label":"Guide","url":"`+g.URL+`/guide.xml","config":{"channel":"radiox"}}`)
+	ctx := context.Background()
+	search := func(word string) int {
+		t.Helper()
+		if err := s.indexTitles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		code, out := epgCall(t, s, "admin", http.MethodGet, "/api/search?q="+word, "")
+		hits, ok := out["hits"].([]any)
+		if code != http.StatusOK || !ok {
+			t.Fatalf("search %s: %d %v", word, code, out)
+		}
+		return len(hits)
+	}
+	if err := s.refreshDue(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := storedProgrammes(t, s.DB)["Jazzklub"]; !ok {
+		t.Fatal("the guide did not store the programme")
+	}
+	if n := search("Jazzklub"); n != 1 {
+		t.Errorf("search for a stored guide programme: %d hits, want 1", n)
+	}
+	*now = now.Add(10 * time.Minute)
+	g.set("/guide.xml", guideXML(xmltvProgramme("Bluesklub", 5*time.Hour, 8*time.Hour)), "")
+	if _, err := s.DB.Exec(`UPDATE go_epg_sources SET next_due='' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refreshDue(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if n := search("Bluesklub"); n != 1 {
+		t.Errorf("search for the renamed programme: %d hits, want 1", n)
+	}
+	if n := search("Jazzklub"); n != 0 {
+		t.Errorf("search for the old name: %d hits, want 0", n)
+	}
+	// Sources read from the titles are stored again every minute: programmes
+	// that stay the same do not count as changed.
+	changed := storedProgrammes(t, s.DB)["Bluesklub"].updated
+	*now = now.Add(10 * time.Minute)
+	g.set("/guide.xml", guideXML(xmltvProgramme("Bluesklub", 5*time.Hour, 8*time.Hour), xmltvProgramme("Folkklub", 8*time.Hour, 9*time.Hour)), "")
+	if _, err := s.DB.Exec(`UPDATE go_epg_sources SET next_due='' WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.refreshDue(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if n := search("Folkklub"); n != 1 {
+		t.Errorf("search for the added programme: %d hits, want 1", n)
+	}
+	if got := storedProgrammes(t, s.DB)["Bluesklub"].updated; got != changed {
+		t.Errorf("an unchanged programme counts as changed: %q, then %q", changed, got)
+	}
+	// Rows of earlier versions, whose change time has a suffix.
+	if _, err := s.DB.Exec(`UPDATE go_epg_programmes SET title='Rockklub',updated_at='2026-12-10T04:00:00.5Z#1194969621818018656' WHERE title='Bluesklub';
+		DELETE FROM go_search_state WHERE key='programme'`); err != nil {
+		t.Fatal(err)
+	}
+	if n := search("Rockklub"); n != 1 {
+		t.Errorf("search for a programme stored by an earlier version: %d hits, want 1", n)
+	}
+}
+
+// A guide that takes long to download is stored with the time its refresh
+// began. Its programmes must still be found when the index was brought up to
+// date in the meantime.
+func TestSearchFindsProgrammesOfASlowRefresh(t *testing.T) {
+	s, now := epgServer(t)
+	ctx := context.Background()
+	for _, label := range []string{"fast", "slow"} {
+		id := createSource(t, s, `{"station_id":1,"kind":"xmltv","label":"`+label+`","url":"https://guide.example/`+label+`.xml","config":{"channel":"radiox"}}`)
+		src, err := s.loadSource(ctx, s.DB, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		programme := epg.Programme{ExternalID: label, Title: label + "programme", Start: now.Add(time.Hour), End: now.Add(2 * time.Hour)}
+		began := *now
+		if label == "slow" {
+			began = began.Add(-time.Minute)
+		}
+		if err := s.storeRefresh(ctx, src, refreshResult{programmes: []epg.Programme{programme}}, began); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.indexTitles(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if hits, err := searchIndex(ctx, s.DB, searchQuery{Text: label}); err != nil || len(hits) != 1 {
+			t.Errorf("%s guide: %d hits, %v", label, len(hits), err)
+		}
+	}
+}
+
+// Titles are indexed while they play, before their length is known. A later
+// search must offer the whole track, not one minute of it.
+func TestSearchOffersTheWholeTrackOnceItsLengthIsKnown(t *testing.T) {
+	s, _ := epgServer(t)
+	ctx := context.Background()
+	start := epgDay.Add(3 * time.Hour)
+	titles := &metadata.Observer{DB: s.DB, Station: 1}
+	if err := titles.Begin(ctx, 0, start.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(at time.Time, raw string) {
+		t.Helper()
+		if _, _, err := titles.Observe(ctx, metadata.Observation{At: at, Raw: raw, Source: "icy"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.indexTitles(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	search := func(want int, parameters string) searchHit {
+		t.Helper()
+		var response struct {
+			Hits []searchHit `json:"hits"`
+		}
+		w := call(s, http.MethodGet, "/api/search?q=Longsong"+parameters, "viewer", "")
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != http.StatusOK || len(response.Hits) != want {
+			t.Fatalf("search %s: %d %s", parameters, w.Code, w.Body)
+		}
+		if want == 0 {
+			return searchHit{}
+		}
+		return response.Hits[0]
+	}
+	clock := func(at time.Time) string { return at.Format(time.RFC3339) }
+	observe(start, "Artist - Longsong")
+	if hit := search(1, ""); hit.EndTime != clock(start.Add(time.Minute)) {
+		t.Errorf("the playing track ends at %s, want a minute after its start", hit.EndTime)
+	}
+	observe(start.Add(4*time.Minute), "Artist - Nextsong")
+	if n := count(t, s, `SELECT count(*) FROM metadata_logs WHERE raw_text='Artist - Longsong' AND duration_sec=240`); n != 1 {
+		t.Fatal("the length of the first track was not stored")
+	}
+	hit := search(1, "")
+	if want := clock(start.Add(4 * time.Minute)); hit.EndTime != want {
+		t.Errorf("the hit ends at %s, want %s", hit.EndTime, want)
+	}
+	if want := clock(start.Add(4*time.Minute + clipPadding)); hit.Clip.EndTime != want {
+		t.Errorf("the offered clip ends at %s, want %s", hit.Clip.EndTime, want)
+	}
+	// The dates of a search see the whole track too.
+	search(1, "&from="+clock(start.Add(3*time.Minute)))
+	search(0, "&from="+clock(start.Add(5*time.Minute)))
 }

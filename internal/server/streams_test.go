@@ -228,3 +228,43 @@ func TestRecorderCapacityLimit(t *testing.T) {
 	}
 	t.Fatalf("no usage measured: %v", usage)
 }
+
+// /start_recording and /stop_recording handle a main station together with
+// its extra streams, like the web interface's Start and Stop.
+func TestTelegramRecordingCommandsIncludeExtraStreams(t *testing.T) {
+	db, err := OpenDatabase(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'Main','main','https://a.example/','x'),
+		(2,'Main (HQ)','main-hq','https://b.example/','x'),(3,'Other','other','https://c.example/','x');
+		INSERT INTO go_station_streams(station_id,parent_id,label) VALUES(2,1,'HQ');
+		INSERT INTO go_station_intents(station_id,desired) VALUES(1,1),(2,1),(3,1)`); err != nil {
+		t.Fatal(err)
+	}
+	initTelegramInbox(t, db, "admins")
+	h := &TelegramCommands{Recorders: &fakeRecorder{state: "recording"}}
+	desired := func(id int) (value int) {
+		if err := db.QueryRow(`SELECT desired FROM go_station_intents WHERE station_id=?`, id).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	reply := handleReply(t, db, h, as(admin, "stop", "1"), nil)
+	if desired(1) != 0 || desired(2) != 0 {
+		t.Errorf("/stop_recording 1 (%q): main station desired=%d, extra stream desired=%d", reply.Text, desired(1), desired(2))
+	}
+	if _, err := db.Exec(`UPDATE go_station_intents SET desired=0 WHERE station_id<3`); err != nil {
+		t.Fatal(err)
+	}
+	reply = handleReply(t, db, h, as(admin, "start", "1"), nil)
+	if desired(1) != 1 || desired(2) != 1 {
+		t.Errorf("/start_recording 1 (%q): main station desired=%d, extra stream desired=%d", reply.Text, desired(1), desired(2))
+	}
+	// An extra stream can still be stopped on its own.
+	handleReply(t, db, h, as(admin, "stop", "2"), nil)
+	if desired(1) != 1 || desired(2) != 0 || desired(3) != 1 {
+		t.Errorf("/stop_recording 2: desired %d %d %d", desired(1), desired(2), desired(3))
+	}
+}

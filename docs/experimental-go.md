@@ -276,8 +276,21 @@ an update is confirmed to Telegram only after it was queued. With `webhook`
 reverse proxy, the hybrid frontend or a serverless relay
 ([deploy/serverless](../deploy/serverless/README.md): Cloudflare Workers,
 Vercel, Netlify, AWS Lambda, DigitalOcean Functions, Google Cloud and
-Telegram Serverless). Settings → Telegram shows the bot and webhook status,
-registers the webhook and sends a test alert.
+Telegram Serverless). Telegram Serverless manages the webhook of its
+bot, so that bot cannot use polling. Settings → Telegram shows the bot and
+webhook status, registers the webhook and sends a test alert.
+
+With a webhook, Telegram sends the messages of a chat one at a time and
+repeats one until it is acknowledged. OASA therefore also acknowledges the
+updates it refuses for good, such as plain text or a sender who is not
+allowed; they are not queued. Only a wrong secret, or an inbox that cannot
+store the update, makes Telegram send it again.
+
+The sender of a refused command gets no answer, with polling as well. The
+server log then names the user ID, the chat ID and the setting that does not
+allow them, at most once an hour for the same sender. Look there when the bot
+stays silent: a wrong ID in `OASA_TELEGRAM_USERS`, `OASA_TELEGRAM_CHATS` or
+`OASA_TELEGRAM_ADMINS` does not appear in Settings → Telegram.
 
 ### Downloads through the bot
 
@@ -289,7 +302,9 @@ The bot can list and send finished clips and daily archive days:
 - `/days ID [PAGE]` lists a station's archived days with their status,
   recorded time and gaps; a day's button opens it.
 - `/day ID YYYY-MM-DD` shows a day's summary (UTC day), then sends the notes
-  file and the audio, for example `/day 1 2026-12-09`.
+  file and the audio, for example `/day 1 2026-12-09`. It sends at most 3
+  files, transcripts and the like only when there is room; the others are in
+  the web interface.
 - `/metalog ID YYYY-MM-DD [tracklist|timestamps]` sends a day's titles as a
   TXT file, rendered from the database in the chosen format (default: the
   station's choice), for example `/metalog 1 2026-12-09 tracklist`.
@@ -1345,8 +1360,9 @@ cannot be read), it reads the stream for its titles, discarding the audio as
 it arrives, until the status has a title again. With `OASA_OBSERVER` off, or
 while the mount's server is disabled, such a station reads the stream from
 its start, and so does one started while the status has no title or the last
-poll of its server failed. A running station switches to the stream at once
-when its server is disabled or removed, the mount is unlinked or the title
+poll of its server failed. A running station switches to the stream within a
+few seconds when its server is disabled or removed (also with `/unobserve` or
+by a configuration import), the mount is unlinked or the title
 source becomes "stream". After a failed poll, the first successful poll
 with a title restores status titles even if the title is unchanged or the
 server responds with HTTP 304; an unchanged title does not create another
@@ -2093,7 +2109,9 @@ music can be misjudged, so tune the thresholds on your stations.
   words of 3 or more letters also match longer words, accents are ignored.
   Results are ranked by BM25, then newest first, with a highlighted snippet,
   a link that opens the timeline at the moment (`/?station=&date=&t=`) and a
-  clip range with 3 seconds of padding. The bot shows the top 10 with buttons
+  clip range with 3 seconds of padding. A track is offered whole once its
+  length is known, that is, when the next title has started; until then its
+  range is one minute. The bot shows the top 10 with buttons
   to open the moment (a link when `OASA_PUBLIC_URL` is set) and to make an MP3
   clip (admins). The index is SQLite FTS5 when the binary is built with the
   `sqlite_fts5` tag (the Dockerfiles and install.sh do), otherwise FTS4 with
@@ -3098,6 +3116,11 @@ with `Z` or an offset; both times must use the same form. `/history` and
 `/archives` show station time and UTC, `/now` adds since when the current
 title has been playing, and `/stations` shows each station's location. The last four commands require admin rights. The playlist and
 archive commands also support an optional page number and navigation buttons.
+A command with a missing or wrong argument is answered with its `/help` line,
+and an unknown one with a pointer to `/help`. Plain text, an admin command
+from another user, and a sender or chat that is not allowed get no answer. In
+a group, a mistyped command is answered only when it names the bot
+(`/now@YourBot`, with `OASA_TELEGRAM_BOT_NAME` set).
 `/timeline` shows a UTC day's recording coverage as two lines of 12 hourly
 cells (█ recorded, ▒ partly, ░ little, · nothing), the recorded total, the
 number of salvaged parts and up to 10 gaps (UTC), plus a link to the day in

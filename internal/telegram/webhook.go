@@ -9,11 +9,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -65,6 +68,9 @@ type Inbox struct {
 	// LLMUsers lets every allowed user use /summary, /translate and /ask;
 	// otherwise they are admin-only.
 	LLMUsers bool
+
+	refusalsMu sync.Mutex
+	refusals   map[string]time.Time // when logRefusal last logged each text
 }
 
 func (i *Inbox) Init(ctx context.Context) error {
@@ -152,17 +158,55 @@ func (i *Inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+	if tooLarge(err) {
+		i.logRefusal("an update over 64 KiB")
+		acknowledge(w)
+		return
+	}
 	if err != nil {
 		http.Error(w, "invalid update", http.StatusBadRequest)
 		return
 	}
 	switch status, message := i.Accept(r.Context(), body); status {
-	case http.StatusOK:
-		w.Header().Set("X-Oasa-Telegram-Accepted", "1")
-		w.WriteHeader(http.StatusOK)
+	case http.StatusOK, http.StatusBadRequest, http.StatusForbidden:
+		acknowledge(w)
 	default:
 		http.Error(w, message, status)
 	}
+}
+
+// acknowledge tells Telegram, or the relay in between, that an update was
+// queued or refused for good. Telegram repeats an update for up to a day on
+// any answer but 2xx, and holds back the later messages of its chat.
+func acknowledge(w http.ResponseWriter) {
+	w.Header().Set("X-Oasa-Telegram-Accepted", "1")
+	w.WriteHeader(http.StatusOK)
+}
+
+// refusalLogInterval is the least time between two equal lines of logRefusal.
+const refusalLogInterval = time.Hour
+
+// logRefusal names a refused update in the server log. Its sender gets no
+// answer and Telegram reports no error, so a wrong ID in the settings shows
+// only here. The same text is logged once an hour, because anyone can write
+// to a bot; what must not hold anything the sender wrote.
+func (i *Inbox) logRefusal(what string) {
+	i.refusalsMu.Lock()
+	defer i.refusalsMu.Unlock()
+	if last, ok := i.refusals[what]; ok && time.Since(last) < refusalLogInterval {
+		return
+	}
+	if i.refusals == nil || len(i.refusals) >= 1000 {
+		i.refusals = map[string]time.Time{}
+	}
+	i.refusals[what] = time.Now()
+	log.Printf("Telegram: refused %s", what)
+}
+
+// tooLarge reports whether reading an update failed because of its size.
+func tooLarge(err error) bool {
+	var limit *http.MaxBytesError
+	return errors.As(err, &limit)
 }
 
 // Accept checks one update (as JSON) and queues it durably. It returns an
@@ -209,12 +253,24 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 	if source == nil || sender == nil || sender.IsBot || sender.ID <= 0 || source.SenderChat != nil ||
 		!i.AllowedUsers[sender.ID] || !i.AllowedChats[source.Chat.ID] ||
 		(source.Chat.Type != "private" && source.Chat.Type != "group" && source.Chat.Type != "supergroup") {
+		// Ordinary talk in a group expects no answer and is not logged.
+		if source != nil && sender != nil && (u.Callback != nil || strings.HasPrefix(source.Text, "/")) {
+			reason := "the user must be in OASA_TELEGRAM_USERS and the chat in OASA_TELEGRAM_CHATS"
+			if sender.IsBot || source.SenderChat != nil {
+				reason = "bots and anonymous senders are not accepted"
+			}
+			i.logRefusal(fmt.Sprintf("a command from user %d in chat %d: %s", sender.ID, source.Chat.ID, reason))
+		}
 		return http.StatusForbidden, "forbidden"
+	}
+	if !ok && u.Message != nil {
+		command, argument, ok = mistypedCommand(source.Text, i.BotName, source.Chat.Type == "private")
 	}
 	if !ok {
 		return http.StatusBadRequest, "unsupported command"
 	}
 	if i.adminOnly(command) && !i.Admins[sender.ID] {
+		i.logRefusal(fmt.Sprintf("an admin command from user %d in chat %d: the user is not in OASA_TELEGRAM_ADMINS", sender.ID, source.Chat.ID))
 		return http.StatusForbidden, "forbidden"
 	}
 	if err := i.acceptDeleting(ctx, u.ID, sender.ID, source.Chat.ID, command, argument, callbackID, deleteID); err != nil {
@@ -231,6 +287,18 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return name, argument, ok
 	}
 	fields := strings.Fields(text)
+	if len(fields) > 0 {
+		// The message with the keys is deleted even when it is malformed, so
+		// /ia_keys is accepted whatever its length; the handler validates it.
+		// The argument is cleared once the command ran.
+		name, target, hasTarget := strings.Cut(fields[0], "@")
+		if strings.EqualFold(name, "/ia_keys") && (!hasTarget || botName != "" && strings.EqualFold(target, botName)) {
+			if len(fields) == 3 && len(text) <= 4096 {
+				return "ia_keys", fields[1] + " " + fields[2], true
+			}
+			return "ia_keys", "", true
+		}
+	}
 	if len(fields) == 0 || (len(fields) > 4 && !freeTextCommand(fields[0], len(fields))) || len(text) > 4096 || !strings.HasPrefix(fields[0], "/") {
 		return "", "", false
 	}
@@ -266,14 +334,6 @@ func parseCommand(text, botName string) (string, string, bool) {
 		return name, strings.Join(fields[1:], " "), true
 	case "ia_retry", "ia_skip":
 		return name, argument, len(fields) == 2 && safeExportIDPattern.MatchString(argument)
-	case "ia_keys":
-		// /ia_keys ACCESS SECRET is always accepted, so the message holding
-		// the keys is deleted even when it is malformed; the handler
-		// validates it. The argument is cleared once the command ran.
-		if len(fields) == 3 {
-			return name, fields[1] + " " + fields[2], true
-		}
-		return name, "", true
 	case "delete_clip":
 		return name, argument, len(fields) == 2 && shareIDPattern.MatchString(argument)
 	case "delete_day":
@@ -425,6 +485,29 @@ func parseCommand(text, botName string) (string, string, bool) {
 	default:
 		return "", "", false
 	}
+}
+
+var commandNamePattern = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+
+// mistypedCommand reads a command for this bot that parseCommand refused, so
+// that its sender gets an answer: "mistyped" with the command's name, which
+// is answered with the usage. The other words are not kept, because they can
+// hold a secret. In a group only a command that names the bot counts; others
+// may be meant for another bot.
+func mistypedCommand(text, botName string, private bool) (string, string, bool) {
+	fields := strings.Fields(text)
+	if len(fields) == 0 || !strings.HasPrefix(fields[0], "/") {
+		return "", "", false
+	}
+	name, target, hasTarget := strings.Cut(strings.ToLower(fields[0][1:]), "@")
+	if hasTarget && (botName == "" || !strings.EqualFold(target, botName)) || !hasTarget && !private || !commandNamePattern.MatchString(name) {
+		return "", "", false
+	}
+	if name == "timeline" && len(fields) == 3 && len(text) <= 100 {
+		// Its answer says whether the station or the day is wrong.
+		return name, fields[1] + ":" + fields[2], true
+	}
+	return "mistyped", name, true
 }
 
 // localTimeLayouts are the offset-less station-time forms accepted by

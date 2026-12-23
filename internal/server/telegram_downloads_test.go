@@ -466,3 +466,62 @@ func TestTelegramDownloadTextsAreTranslated(t *testing.T) {
 		t.Fatalf("Hungarian list: %q %+v", list.Text, list.Buttons)
 	}
 }
+
+// /day sends the notes and the audio first, names every kind of file, and
+// never calls a file that is on this server unavailable because the reply
+// already carries three documents.
+func TestTelegramDayWithMoreThanThreeFiles(t *testing.T) {
+	dir := t.TempDir()
+	exports := filepath.Join(dir, "exports")
+	folder := filepath.Join(exports, "daily", "main")
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDatabase(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(1,'Main','main','https://a.example/','x');
+		INSERT INTO go_daily_archive_days(station_id,day,status,recorded_seconds,created_at,updated_at)
+		VALUES(1,'2026-01-01','local',60,'x','x'),(1,'2026-01-02','hourly',60,'x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	add := func(day, kind, part, name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO go_daily_archive_files(id,station_id,day,kind,part,filename,path,sha256,size_bytes,status,created_at,updated_at)
+			VALUES(?,1,?,?,?,?,?,'',4,'local','x','x')`, name, day, kind, part, name, filepath.Join("main", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("2026-01-01", "transcript", "day", "main-20260101-transcript.txt")
+	add("2026-01-01", "subtitles", "day", "main-20260101.srt")
+	add("2026-01-01", "notes", "day", "main-20260101-notes.txt")
+	add("2026-01-01", "audio", "day", "main-20260101.opus")
+	add("2026-01-02", "notes", "day", "main-20260102-notes.txt")
+	for hour := 0; hour < 5; hour++ {
+		add("2026-01-02", "audio", fmt.Sprintf("h%02d", hour), fmt.Sprintf("main-20260102-%02d.opus", hour))
+	}
+	initTelegramInbox(t, db, "admins")
+	h := &TelegramCommands{Exports: exports, Downloads: "admins", PublicURL: "https://oasa.example"}
+
+	day := handleReply(t, db, h, as(admin, "day", "1:2026-01-01"), nil)
+	sent := map[string]bool{}
+	for _, doc := range day.Documents {
+		sent[doc.Name] = true
+	}
+	if !sent["main-20260101-notes.txt"] || !sent["main-20260101.opus"] {
+		t.Errorf("the notes and the audio are not both sent: %v", sent)
+	}
+	if n := strings.Count(day.Text, "Audio: Sending as a file"); n > 1 {
+		t.Errorf("%d files are called Audio, the day has one audio file", n)
+	}
+	for _, reply := range []string{day.Text, handleReply(t, db, h, as(admin, "day", "1:2026-01-02"), nil).Text} {
+		if strings.Contains(reply, "The file is not available on this server.") {
+			t.Errorf("files that are on this server are reported as missing:\n%s", reply)
+		}
+	}
+}

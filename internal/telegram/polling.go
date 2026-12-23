@@ -228,9 +228,11 @@ func (p *Poller) process(ctx context.Context, offset int64, updates []json.RawMe
 		if status == http.StatusServiceUnavailable {
 			return offset, errors.New("the inbox cannot take updates now")
 		}
-		if head.ID >= offset {
-			offset = head.ID + 1
-		}
+		// Telegram sends an ID below the requested offset only when it did not
+		// know that offset: the token belongs to another bot now, or the IDs
+		// were restarted. The offset must follow, also downwards; otherwise
+		// nothing is confirmed and later commands never arrive.
+		offset = head.ID + 1
 	}
 	return offset, nil
 }

@@ -332,15 +332,21 @@ func (d *Dispatcher) dispatch(ctx context.Context, update AcceptedUpdate) (err e
 	return d.commit(ctx, tx, update)
 }
 
-// store validates reply and queues it, with its documents, for sending.
-func (d *Dispatcher) store(ctx context.Context, tx *sql.Tx, update AcceptedUpdate, reply Reply) error {
-	if err := reply.validate(d.fileLimit()); err != nil {
-		return err
+// checkReply reports why a reply cannot be sent.
+func (d *Dispatcher) checkReply(reply Reply) error {
+	if _, ok := d.Sender.(documentMessenger); !ok && len(reply.Documents) != 0 {
+		return errors.New("files cannot be sent")
 	}
-	if len(reply.Documents) != 0 {
-		if _, ok := d.Sender.(documentMessenger); !ok {
-			return errors.New("invalid Telegram reply")
-		}
+	return reply.validate(d.fileLimit())
+}
+
+// store queues reply, with its documents, for sending. A reply that cannot
+// be sent is replaced by an error text: an error here would leave the update
+// pending, and it would be tried again before every later command.
+func (d *Dispatcher) store(ctx context.Context, tx *sql.Tx, update AcceptedUpdate, reply Reply) error {
+	if err := d.checkReply(reply); err != nil {
+		log.Printf("Telegram dispatcher: the reply to /%s cannot be sent: %v", update.Command, err)
+		reply = Reply{Text: i18n.T(d.Language, "The answer to this command cannot be sent; details are in the server log.")}
 	}
 	buttons := ""
 	if len(reply.Buttons) != 0 {
@@ -408,7 +414,11 @@ func (d *Dispatcher) sendNextReply(ctx context.Context) (bool, error) {
 		err = d.Sender.SendMessage(ctx, update.ChatID, reply)
 	}
 	if err == nil && update.CallbackID != "" {
-		err = d.Sender.AnswerCallback(ctx, update.CallbackID)
+		// The reply has arrived. A tap that waited too long can no longer be
+		// answered, which must not cost the user the files of the reply.
+		if err := d.Sender.AnswerCallback(ctx, update.CallbackID); err != nil {
+			log.Printf("Telegram dispatcher: a button tap could not be answered: %v", err)
+		}
 	}
 
 	if err != nil {
@@ -417,7 +427,7 @@ func (d *Dispatcher) sendNextReply(ctx context.Context) (bool, error) {
 		failErr := d.failDocuments(context.Background(), update.ID, "Not sent: the reply before it was not confirmed")
 		return true, errors.Join(errors.New("Telegram reply delivery failed or is unknown"), updateErr, failErr)
 	}
-	_, err = d.Inbox.DB.ExecContext(ctx, `UPDATE go_telegram_inbox SET status=CASE WHEN EXISTS
+	_, err = d.Inbox.DB.ExecContext(context.Background(), `UPDATE go_telegram_inbox SET status=CASE WHEN EXISTS
 		(SELECT 1 FROM go_telegram_documents d WHERE d.update_id=go_telegram_inbox.update_id AND d.status='ready')
 		THEN 'attaching' ELSE 'completed' END,reply='',error='' WHERE update_id=?`, update.ID)
 	return true, err

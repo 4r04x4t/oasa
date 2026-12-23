@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -116,6 +117,25 @@ func (h *TelegramCommands) help() string {
 	return strings.Join(append(lines, i18n.T(h.Language, policy)), "\n")
 }
 
+// mistypedReply answers a command that could not be read with its /help line.
+func (h *TelegramCommands) mistypedReply(name string) string {
+	switch name {
+	case "start":
+		return h.help()
+	case "clip_mp3":
+		name = "clip" // the same command, and the one /help lists
+	}
+	for _, line := range helpLines {
+		for _, part := range strings.Split(line, "; ") {
+			commands, _, _ := strings.Cut(part, " - ")
+			if slices.Contains(strings.Fields(strings.ReplaceAll(commands, ",", " ")), "/"+name) {
+				return i18n.T(h.Language, "This command could not be read. Usage:") + "\n" + i18n.T(h.Language, line)
+			}
+		}
+	}
+	return i18n.T(h.Language, "Unknown command; /help lists the commands.")
+}
+
 // HandleReply answers a command with text, and for downloads with buttons
 // and files.
 func (h *TelegramCommands) HandleReply(ctx context.Context, tx *sql.Tx, update telegram.AcceptedUpdate) (telegram.Reply, error) {
@@ -154,6 +174,8 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 	switch update.Command {
 	case "help":
 		return h.help(), nil
+	case "mistyped":
+		return h.mistypedReply(update.Argument), nil
 	case "clip":
 		return h.queueClip(ctx, tx, update.Argument)
 	case "share":
@@ -293,7 +315,7 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 			if h.Recorders == nil {
 				return i18n.T(h.Language, "The recorder is not available."), nil
 			}
-			if err := recordIntent(ctx, tx, id, update.Command == "start"); err != nil {
+			if err := recordIntents(ctx, tx, id, update.Command == "start"); err != nil {
 				return "", err
 			}
 			return i18n.T(h.Language, "The recording request has been queued durably."), nil
@@ -444,6 +466,16 @@ func (h *TelegramCommands) refreshDay(ctx context.Context, tx *sql.Tx, argument 
 	return i18n.T(h.Language, "The update of this day on Archive.org has been queued."), nil
 }
 
+// dayFileLabel is the shown name of a kind of daily archive file.
+func dayFileLabel(language, kind string) string {
+	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles", "summary": "Summary",
+		"translation": "Translation"}
+	if labels[kind] == "" {
+		return kind
+	}
+	return i18n.T(language, labels[kind])
+}
+
 // dayUpdateLines are the /day lines about hourly progress, files by their
 // latest revision and the Archive.org description.
 func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station int64, day, status string) ([]string, error) {
@@ -463,18 +495,13 @@ func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station in
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles", "summary": "Summary",
-		"translation": "Translation"}
 	for rows.Next() {
 		var kind, part, fileStatus string
 		if err := rows.Scan(&kind, &part, &fileStatus); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		label := i18n.T(language, labels[kind])
-		if labels[kind] == "" {
-			label = kind
-		}
+		label := dayFileLabel(language, kind)
 		if strings.HasPrefix(part, "late") {
 			label = i18n.Tf(language, "Later addition %s", strings.TrimLeft(strings.TrimPrefix(part, "late"), "0"))
 		}

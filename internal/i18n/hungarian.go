@@ -502,6 +502,8 @@ var hungarian = map[string]string{
 	"The worker did not answer here. If you changed the listen address, open it: {address}":          "A worker itt nem válaszolt. Ha megváltoztatta a figyelési címet, nyissa meg azt: {address}",
 	"The worker restarted; resuming sends the audio to the provider again":                           "A worker újraindult; a folytatás ismét elküldi a hangot a szolgáltatónak",
 	"This action is not supported.":                                                                  "Ez a művelet nem támogatott.",
+	"This command could not be read. Usage:":                                                         "A parancs nem értelmezhető. Használat:",
+	"Unknown command; /help lists the commands.":                                                     "Ismeretlen parancs; a parancsokat a /help sorolja fel.",
 	"This export is already queued for that item":                                                    "Ez az export már szerepel az adott elem feltöltési sorában",
 	"This machine encodes Opus at the best level {speed}x faster than real time per core.":           "Ez a gép a legjobb szinten magonként a valós időnél {speed}-szor gyorsabban kódol Opust.",
 	"This segment is already queued for that item":                                                   "Ez a szegmens már szerepel az adott elem feltöltési sorában",
@@ -771,6 +773,8 @@ var hungarian = map[string]string{
 	"1 to 50 (Telegram's limit for bots). Larger files are sent as links.": "1–50 (a Telegram korlátja botoknak). A nagyobb fájlok linkként érkeznek.",
 	"Telegram file uploads per 24 hours (MB)":                              "Telegram-fájlfeltöltés 24 óránként (MB)",
 	"0 means no limit. When used up, links are sent instead. Files sent before are re-sent without uploading and do not count.": "0: nincs korlát. Ha elfogy, helyette linkek érkeznek. A korábban küldött fájlok feltöltés nélkül mennek újra, és nem számítanak bele.",
+	"Files not sent: %d. The bot sends at most 3 at a time; download the others in the web interface, in the Archive section.":  "Nem elküldött fájlok: %d. A bot egyszerre legfeljebb 3 fájlt küld; a többit a webes felületen, az Archívum részben töltheti le.",
+	"The answer to this command cannot be sent; details are in the server log.":                                                 "A parancsra adott válasz nem küldhető el; részletek a szervernaplóban.",
 	// Programme guide (EPG). "Programme guide" = "Műsorújság", an EPG item = "adás".
 	"User-Agent for web scraping": "User-Agent weboldalak olvasásához",
 	"Sent when OASA reads web pages: station page scans, programme guide pages and feeds, and the radio-browser, rcast and onlinestream.live directories (radio-browser asks for a descriptive application name). Empty uses the built-in names; a station's or programme source's own User-Agent takes precedence.": "Ezt küldi az OASA, amikor weboldalakat olvas: állomásoldalak átvizsgálása, műsorújság-oldalak és -hírcsatornák, valamint a radio-browser, az rcast és az onlinestream.live címtár (a radio-browser beszédes alkalmazásnevet kér). Üresen a beépített nevek mennek; az állomás vagy a műsorújság-forrás saját User-Agentje elsőbbséget élvez.",

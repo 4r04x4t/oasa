@@ -4,9 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -43,11 +41,8 @@ func TestNonAdminBackupIsRejected(t *testing.T) {
 	}
 	call := func(user, text string) int {
 		body := `{"update_id":` + user + `0,"message":{"from":{"id":` + user + `},"chat":{"id":20,"type":"private"},"text":"` + text + `"}}`
-		req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
-		req.Header.Set("X-Telegram-Bot-Api-Secret-Token", inbox.Secret)
-		w := httptest.NewRecorder()
-		inbox.ServeHTTP(w, req)
-		return w.Code
+		status, _ := inbox.Accept(context.Background(), []byte(body))
+		return status
 	}
 	if code := call("11", "/backup"); code != http.StatusForbidden {
 		t.Fatalf("non-admin /backup=%d", code)

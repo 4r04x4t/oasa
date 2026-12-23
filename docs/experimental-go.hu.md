@@ -296,8 +296,23 @@ módban (alapértelmezés, mint eddig) a Telegram az
 címet hívja, ami lehet ez a szerver reverse proxy mögött, a hibrid előtér vagy
 egy serverless továbbító ([deploy/serverless](../deploy/serverless/README.md):
 Cloudflare Workers, Vercel, Netlify, AWS Lambda, DigitalOcean Functions,
-Google Cloud és Telegram Serverless). A Beállítások → Telegram rész mutatja a
-bot és a webhook állapotát, regisztrálja a webhookot és tesztriasztást küld.
+Google Cloud és Telegram Serverless). A Telegram Serverless maga kezeli a botja
+webhookját, ezért az a bot nem használhat pollingot. A Beállítások → Telegram
+rész mutatja a bot és a webhook állapotát, regisztrálja a webhookot és
+tesztriasztást küld.
+
+Webhook esetén a Telegram egy chat üzeneteit egyenként küldi, és mindegyiket a
+visszaigazolásig ismétli. Az OASA ezért a véglegesen elutasított frissítéseket
+(például sima szöveg vagy nem engedélyezett feladó) is visszaigazolja; ezek
+nem kerülnek sorba. A Telegram csak hibás titok miatt küldi újra a frissítést,
+vagy ha az OASA épp nem tudja eltárolni.
+
+Az elutasított parancs feladója nem kap választ, pollingnál sem. A szervernapló
+ilyenkor megadja a felhasználó és a chat azonosítóját, valamint a beállítást,
+amely nem engedélyezi őket, ugyanarra a feladóra óránként legfeljebb egyszer.
+Ha a bot hallgat, ott nézze meg: a Beállítások → Telegram rész nem mutatja, ha
+az `OASA_TELEGRAM_USERS`, az `OASA_TELEGRAM_CHATS` vagy az
+`OASA_TELEGRAM_ADMINS` hibás azonosítót tartalmaz.
 
 ### Letöltés a boton keresztül
 
@@ -309,7 +324,9 @@ A bot listázni és küldeni tudja a kész részleteket és a napi archívum nap
 - `/days ID [OLDAL]` egy állomás archivált napjait listázza állapottal,
   rögzített idővel és kimaradásokkal; a nap gombja megnyitja a napot.
 - `/day ID ÉÉÉÉ-HH-NN` a nap összefoglalóját mutatja (UTC-nap), majd elküldi
-  a jegyzetfájlt és a hangot, például `/day 1 2026-12-09`.
+  a jegyzetfájlt és a hangot, például `/day 1 2026-12-09`. Legfeljebb 3 fájlt
+  küld, átiratot és hasonlót csak akkor, ha belefér; a többi a webes felületen
+  érhető el.
 - `/metalog ID ÉÉÉÉ-HH-NN [tracklist|timestamps]` egy nap címeit küldi
   TXT-fájlként, az adatbázisból a választott formátumban (alapértelmezés: az
   állomás beállítása), például `/metalog 1 2026-12-09 tracklist`.
@@ -1427,8 +1444,9 @@ eldobva, amíg az állapotoldalon újra van cím. Kikapcsolt `OASA_OBSERVER`
 mellett, vagy amíg a csatolási pont szervere le van tiltva, az ilyen állomás
 indulásától a streamet olvassa, és ugyanígy az is, amelyik akkor indul, amikor
 az állapotoldalon nincs cím, vagy a szerver legutóbbi lekérdezése sikertelen
-volt. A futó állomás azonnal a streamre vált, ha a szerverét letiltják vagy
-eltávolítják, a csatolási pont kapcsolatát megszüntetik, vagy a címforrás
+volt. A futó állomás néhány másodpercen belül a streamre vált, ha a szerverét
+letiltják vagy eltávolítják (az `/unobserve` paranccsal vagy a konfiguráció
+importálásával is), a csatolási pont kapcsolatát megszüntetik, vagy a címforrás
 „stream” lesz. Sikertelen lekérdezés után az első sikeres, címet tartalmazó
 lekérdezés visszaállítja az állapotoldali címeket akkor is, ha a cím nem
 változott, vagy a szerver HTTP 304 választ ad; a változatlan címből nem
@@ -2214,7 +2232,9 @@ beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezér
   hosszabb szavakra is illeszkednek, az ékezetek nem számítanak. A találatok
   BM25 szerint, majd a legújabb elöl rendeződnek, kiemelt részlettel, az
   idővonalat az adott pillanatnál megnyitó hivatkozással
-  (`/?station=&date=&t=`) és 3 másodperc ráhagyású részlet-tartománnyal. A bot
+  (`/?station=&date=&t=`) és 3 másodperc ráhagyású részlet-tartománnyal. Egy
+  szám teljes hossza akkor választható, ha már ismert, vagyis ha elkezdődött a
+  következő cím; addig a tartomány egy perc. A bot
   az első 10 találatot mutatja, gombokkal a pillanat megnyitásához
   (hivatkozás, ha az `OASA_PUBLIC_URL` be van állítva) és MP3 részlet
   készítéséhez (adminoknak). Az index SQLite FTS5, ha a program a
@@ -3276,6 +3296,12 @@ a két időnek azonos formájúnak kell lennie. A `/history` és az `/archives`
 `/stations` pedig az állomások helyét.
 Az utóbbi négy parancs adminjogot igényel. A műsorlista és archívum
 parancs opcionális oldalszámot és navigációs gombokat is támogat.
+A hiányzó vagy hibás argumentumú parancsra a `/help` megfelelő sora a válasz,
+az ismeretlen parancsra pedig a `/help` ajánlása. Sima szövegre, más
+felhasználó admin parancsára, valamint nem engedélyezett feladónak vagy
+chatnek nincs válasz. Csoportban a hibás parancsra csak akkor jön válasz, ha
+megnevezi a botot (`/now@SajatBot`, beállított `OASA_TELEGRAM_BOT_NAME`
+mellett).
 A `/timeline` egy UTC-nap felvételi lefedettségét mutatja két, 12 órás
 cellasorban (█ rögzítve, ▒ részben, ░ kevés, · semmi), a rögzített
 összidőt, a mentett részek számát és legfeljebb 10 kimaradást (UTC), valamint

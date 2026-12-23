@@ -163,7 +163,7 @@ Observed **2026-12-11**, during local reconciliation:
   Their presence is evidence of intended behavior, not independent proof of
   complete correctness. Transcription and language-model features are marked
   experimental. The serverless guide explicitly says the Telegram Serverless
-  template was not run on its platform and retry behavior is unknown.
+  template was not run on its platform.
 - Historical handoff notes described old timing, repair, deployment and
   real-service limitations. Some are superseded by merged work or the PRs
   above; others need fresh inspection and reproduction. Treat them as leads,
