@@ -11,6 +11,7 @@ let polling = false;
 let dailyRules = [];
 let dailyDays = [];
 let stationList = [];
+let healthData = null;
 let dailyConfigured = false;
 let dailyIndexes = false;
 let destinationList = [];
@@ -89,8 +90,12 @@ async function loadLanguage() {
   translatePage();
 }
 
+// notice shows the answer to an action. While a dialog covers the page, it
+// appears in the dialog.
 function notice(text) {
-  if ($("notice").textContent !== text) $("notice").textContent = text;
+  const inDialog = document.querySelector("dialog[open] .dialog-message");
+  const box = inDialog || $("notice");
+  if (box.textContent !== text) box.textContent = text;
 }
 
 // A message belongs to the last action. Pressing a button starts a new one
@@ -105,6 +110,7 @@ function showLogin() {
   if (timeline) timeline.clear();
   $("tl").hidden = true;
   $("app").hidden = true;
+  closePages();
   $("login-section").hidden = false;
   $("audio").pause();
   playback = null;
@@ -523,163 +529,31 @@ function copyStreamButton(station) {
 
 async function loadStations() {
   const data = await request("/api/stations");
-  const rows = $("station-rows");
   stationList = data.stations;
-  updateOptions($("extra-profile"), profileOptions());
+  const first = !$("station-select").options.length;
   updateOptions($("station-select"), data.stations.map((station) => [String(station.id), station.name]));
+  // The Listen page begins with a station that records.
+  const recording = first && data.stations.find((station) => savesAudio(station));
+  if (recording) $("station-select").value = String(recording.id);
   // The search section (transcription.js) lists the stations too; its poll
   // runs alongside this one, so after a page load (for example a language
   // switch) it would show "All stations" alone until the next poll.
   if (typeof fillSearchStations === "function") fillSearchStations();
   syncInputZone();
-  const refocus = redrawRows(rows);
-  if (!refocus) return;
-  for (const station of groupStreams(data.stations)) {
-    const row = document.createElement("tr");
-    row.dataset.key = String(station.id);
-    if (station.parent_id) {
-      row.className = "extra-stream";
-      cell(row, "↳ " + t("Extra stream: {label}", { label: station.stream_label }));
-    } else {
-      cell(row, station.name);
-    }
-    const where = [placeText(station.location), station.timezone && station.timezone !== "UTC" ? station.timezone : ""].filter(Boolean);
-    if (where.length) {
-      const zone = document.createElement("small");
-      zone.className = "station-zone";
-      zone.setAttribute("translate", "no");
-      zone.textContent = " · " + where.join(" · ");
-      row.firstChild.appendChild(zone);
-    }
-    const status = cell(row, station.maintenance_op ? t("Maintenance: {phase}", { phase: opPhaseLabel(station.maintenance_phase) })
-      : t(station.recorder_error || station.recorder_state || "unknown"));
-    if (station.recovery_error) {
-      const recovery = document.createElement("small");
-      recovery.className = "recovery-error";
-      recovery.textContent = " · " + t(station.recovery_error);
-      status.appendChild(recovery);
-    }
-    if (station.source) {
-      const source = document.createElement("small");
-      source.className = "source-format";
-      source.textContent = " " + t("Source: {source}", { source: describeSource(station.source) });
-      status.appendChild(source);
-    }
-    if (station.capture === "metadata") {
-      const badge = document.createElement("small");
-      badge.className = "capture-badge";
-      badge.textContent = " · " + t("Titles only, no audio");
-      status.appendChild(badge);
-    }
-    if (station.metadata_source) {
-      const source = document.createElement("small");
-      source.className = "source-format";
-      source.textContent = " · " + (station.metadata_source === "icy" ? t("titles from ICY")
-        : station.metadata_source === "hls" ? t("titles from HLS tags") : t("titles from in-stream tags (audio discarded)"));
-      status.appendChild(source);
-    }
-    if (station.user_agent) {
-      const custom = document.createElement("small");
-      custom.className = "source-format";
-      custom.textContent = " · " + t("Custom User-Agent");
-      status.appendChild(custom);
-    }
-    const badge = uploadBadgeText(station.uploads);
-    if (badge) {
-      const uploads = document.createElement("small");
-      uploads.className = "upload-badge";
-      uploads.textContent = " · " + badge;
-      status.appendChild(uploads);
-    }
-    if (station.declared) {
-      const declared = document.createElement("small");
-      declared.className = "source-format";
-      declared.textContent = " · " + t("Declared in OASA_STATIONS");
-      status.appendChild(declared);
-    }
-    const track = station.current_track && station.current_track.raw_text;
-    cell(row, track || (station.metadata_error ? t("Not available: {error}", { error: t(station.metadata_error) }) : t("Unknown")));
-    const actions = cell(row, "");
-    const running = station.is_running === undefined ? station.is_recording : station.is_running;
-    const titlesOnly = station.capture === "metadata";
-    const toggle = button(running ? (titlesOnly ? t("Stop collecting titles") : t("Stop recording"))
-      : (titlesOnly ? t("Start collecting titles") : t("Start recording")), async () => {
-      await request(`/api/stations/${station.id}/${running ? "stop" : "start"}`, "POST", {});
-      notice(t("Action accepted."));
-      await loadStations();
-    });
-    toggle.dataset.control = "toggle";
-    toggle.disabled = Boolean(station.maintenance_op);
-    actions.appendChild(toggle);
-    if (station.stream_url) actions.appendChild(copyStreamButton(station));
-    const profile = document.createElement("select");
-    profile.setAttribute("aria-label", t("{name} recording profile", { name: station.name }));
-    for (const [value, label] of profileOptions()) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      profile.appendChild(option);
-    }
-    profile.value = station.profile;
-    actions.append(profile, button(t("Save profile"), async () => {
-      await request(`/api/stations/${station.id}/profile`, "POST", { profile: profile.value });
-      notice(t("Profile saved. Recording must be stopped for the change to apply."));
-      await loadStations();
-    }));
-    actions.appendChild(button(t("Edit"), () => {
-      const form = $("station-form");
-      form.dataset.edit = String(station.id);
-      for (const key of ["name", "slug", "stream_url", "description", "bitrate", "segment_minutes", "retention_days"]) {
-        form.elements[key].value = station[key];
-      }
-      form.elements.format.value = station.mode === "transcode" ? station.transcode_codec : "original";
-      updateStationFormat();
-      form.elements.user_agent.value = station.user_agent || "";
-      form.elements.timezone.value = !station.timezone || station.timezone === "UTC" ? "" : station.timezone;
-      const location = station.location || {};
-      form.elements.location.value = location.name || "";
-      form.elements.country.value = location.country || "";
-      form.elements.latitude.value = location.lat == null ? "" : String(location.lat);
-      form.elements.longitude.value = location.lon == null ? "" : String(location.lon);
-      form.elements.capture.value = station.capture || "audio";
-      form.elements.metadata_log.value = station.metadata_log || "timestamps";
-      form.elements.title_order.value = station.title_order || "artist-title";
-      form.elements.title_ignore.value = (station.title_ignore || []).join("\n");
-      form.elements.auto_start.checked = station.auto_start;
-      form.elements.retention_enabled.checked = station.retention_enabled;
-      $("station-declared-note").hidden = !station.declared;
-      form.dataset.retentionWas = station.retention_enabled ? "1" : "";
-      form.dataset.retentionDaysWas = String(station.retention_days);
-      updateStationPassword();
-      form.elements.slug.readOnly = true;
-      $("extra-stream").hidden = Boolean(station.parent_id);
-      $("station-details").open = true;
-      form.elements.name.focus();
-    }));
-    if (isAdmin()) {
-      const rename = button(t("Rename"), () => renameStation(station));
-      if (station.declared) {
-        rename.disabled = true;
-        rename.title = t("Declared in OASA_STATIONS; change it there");
-      }
-      const remove = button(t("Delete"), () => deleteStation(station));
-      remove.className = "danger";
-      rename.disabled = rename.disabled || Boolean(station.maintenance_op);
-      remove.disabled = Boolean(station.maintenance_op);
-      actions.append(rename, remove);
-    }
-    rows.appendChild(row);
-  }
-  refocus();
+  renderStations();
 }
+
+// timelineRun numbers the loads: only the last one is shown.
+let timelineRun = 0;
 
 async function loadTimeline() {
   const station = $("station-select").value;
   if (!station) throw new Error(t("Choose a station."));
+  const run = ++timelineRun;
   const params = new URLSearchParams({ station_id: station });
   if ($("day").value) params.set("date", $("day").value);
   const data = await request(`/api/timeshift/timeline?${params}`);
-  if ($("station-select").value !== station) return;
+  if ($("station-select").value !== station || run !== timelineRun) return;
   data.params = params.toString();
   lastTimeline = data;
   renderTimeline(data);
@@ -715,6 +589,7 @@ function renderTimeline(data) {
   let summary = t("{n} segments; {seconds} seconds.", { n: data.total_segments, seconds: Math.round(data.total_duration_sec) });
   if (data.remote_segments > 0) summary += " " + t("{n} segments are stored only at the offload destination; playing or exporting them downloads them first.", { n: data.remote_segments });
   $("timeline-summary").textContent = summary;
+  $("listen-empty").hidden = data.segments.length > 0;
   const segmentRows = $("segment-rows");
   segmentRows.replaceChildren();
   let previousEnd = NaN;
@@ -726,25 +601,23 @@ function renderTimeline(data) {
       const gap = document.createElement("tr");
       gap.className = "gap-row";
       const gapCell = cell(gap, t("No recording for {duration}", { duration: formatLength((start.getTime() - previousEnd) / 1000) }));
-      gapCell.colSpan = 8;
+      gapCell.colSpan = 2;
       segmentRows.appendChild(gap);
     }
     if (!Number.isNaN(end.getTime()) && !(end.getTime() <= previousEnd)) previousEnd = end.getTime();
     const row = document.createElement("tr");
-    cell(row, formatStamp(segment.start_time, zone)).title = segment.start_time;
-    cell(row, formatStamp(segment.end_time, zone)).title = segment.end_time;
-    cell(row, formatLength(segment.duration_sec)).className = "num";
-    cell(row, (segment.format || "").toUpperCase());
-    cell(row, formatFileSize(segment.size_bytes)).className = "num";
-    cell(row, segment.salvaged ? t("Salvaged") : segment.publishable ? t("Verified") : "");
-    const stored = { local: t("local"), remote: t("remote"), cached: t("downloaded") }[segment.stored] || "";
-    cell(row, segment.offload === "failed" ? `${stored}, ${t("upload failed")}` : stored);
-    const actions = cell(row, "");
+    const when = cell(row, Number.isNaN(end.getTime()) ? formatStamp(segment.start_time, zone) : shortRange(start.getTime(), end.getTime(), zone));
+    when.title = `${segment.start_time} – ${segment.end_time}`;
+    const stored = { local: "", remote: t("remote"), cached: t("downloaded") }[segment.stored] || "";
+    when.appendChild(element("small", "", [formatLength(segment.duration_sec), (segment.format || "").toUpperCase(), formatFileSize(segment.size_bytes),
+      segment.salvaged ? t("Salvaged") : "", stored, segment.offload === "failed" ? t("upload failed") : ""].filter(Boolean).join(" · ")));
+    const actions = cell(row, "").appendChild(element("div", "acts"));
     if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
       const from = OasaTime.firstMs(segment.start_time);
-      actions.append(button(t("Play"), () => playFrom(from)),
-        button(t("Start"), () => { setInstantInput($("clip-start"), from); }),
-        button(t("End"), () => { setInstantInput($("clip-end"), end.getTime()); }));
+      actions.append(button(t("Play"), () => playFrom(from)));
+      if (isAdmin()) {
+        actions.append(button(t("Upload"), () => openUploadDialog({ station: data.station.id, start: from, end: end.getTime(), segment: segment.publishable ? String(segment.id) : "" })));
+      }
     }
     if (segment.download_url) {
       const link = document.createElement("a");
@@ -753,6 +626,7 @@ function renderTimeline(data) {
       link.textContent = t("Download");
       actions.append(" ", link);
     }
+    if (!Number.isNaN(end.getTime())) actions.appendChild(clipTimesMenu(OasaTime.firstMs(segment.start_time), end.getTime()));
     segmentRows.appendChild(row);
   }
   // Recorded files the recorder gave up indexing: the audio exists on disk
@@ -762,7 +636,7 @@ function renderTimeline(data) {
     row.className = "gap-row";
     const text = cell(row, t("{start} – {end}: recorded file {file} could not be indexed after {attempts} attempts: {reason}", {
       start: formatStamp(item.start_time, zone), end: formatStamp(item.end_time, zone), file: item.file, attempts: item.attempts, reason: item.reason }));
-    text.colSpan = 8;
+    text.colSpan = 2;
     segmentRows.appendChild(row);
   }
   const rows = $("track-rows");
@@ -775,16 +649,12 @@ function renderTimeline(data) {
     const row = document.createElement("tr");
     const end = track.end_time ? Date.parse(track.end_time) : NaN;
     const stampText = Number.isNaN(date.getTime()) ? track.timestamp
-      : Number.isFinite(end) ? OasaTime.range(date.getTime(), end, zone) : OasaTime.stamp(date.getTime(), zone, true);
+      : shortRange(date.getTime(), Number.isFinite(end) ? end : date.getTime(), zone).slice(0, Number.isFinite(end) ? undefined : -11);
     const stampCell = cell(row, stampText);
     if (!Number.isNaN(date.getTime())) stampCell.title = date.toISOString() + (Number.isFinite(end) ? " – " + new Date(end).toISOString() : "");
     cell(row, track.raw_text || t("Unknown"));
-    const actions = cell(row, "");
-    if (!Number.isNaN(date.getTime())) {
-      actions.append(button(t("Start"), () => { setInstantInput($("clip-start"), date.getTime()); }),
-        button(t("End"), () => { setInstantInput($("clip-end"), date.getTime()); }),
-        button(t("Play"), () => playFrom(date.getTime())));
-    }
+    const actions = cell(row, "").appendChild(element("div", "acts"));
+    if (!Number.isNaN(date.getTime())) actions.append(button(t("Play"), () => playFrom(date.getTime())), clipTimesMenu(date.getTime(), Number.isFinite(end) ? end : date.getTime()));
     rows.appendChild(row);
   }
   if (data.tracks_truncated) notice(t("The track list is limited to the first 1000 entries shown."));
@@ -796,6 +666,27 @@ function renderTimeline(data) {
     showClipOnTimeline();
   }
   $("tl").hidden = !data.window || !timeline;
+}
+
+// shortRange is a time range of the chosen day; another day is named.
+function shortRange(start, end, zone) {
+  const from = OasaTime.wall(start, zone), to = OasaTime.wall(end, zone);
+  const day = (wall, other) => (wall.slice(0, 10) === other ? "" : `${wall.slice(5, 10)} `);
+  return `${day(from, $("day").value)}${from.slice(11, 19)} – ${day(to, from.slice(0, 10))}${to.slice(11, 19)}`;
+}
+
+// clipTimesMenu puts the times of a listed file or title into the clip form.
+function clipTimesMenu(start, end) {
+  const menu = element("details", "menu");
+  const summary = element("summary", "", "⋯");
+  summary.setAttribute("aria-label", t("Use these times"));
+  const box = element("div");
+  const use = (text, id, ms) => box.appendChild(button(text, () => { setInstantInput($(id), ms); showClipOnTimeline(); menu.open = false; }));
+  use(t("Start"), "clip-start", start);
+  use(t("End"), "clip-end", end);
+  box.insertBefore(element("p", "menu-info", t("Use as the start or end of a clip:")), box.firstChild);
+  menu.append(summary, box);
+  return menu;
 }
 
 // playFrom plays from a listed moment. As with a click on the timeline, a
@@ -816,6 +707,9 @@ async function playAt(target) {
   playback = { station, start: OasaTime.firstMs(result.start_time), end: result.end_time, generation };
   lastTrackSecond = -1;
   const audio = $("audio");
+  $("player").hidden = false;
+  const playing = stationList.find((other) => String(other.id) === station);
+  $("player-station").textContent = playing ? playing.name : "";
   audio.src = result.stream_url;
   audio.onloadedmetadata = () => {
     if (!playback || playback.generation !== generation) return;
@@ -837,6 +731,7 @@ async function updatePlayingTrack() {
   if (!playback || !Number.isFinite($("audio").currentTime)) return;
   if (timeline && playback.station === $("station-select").value) timeline.setPlayhead(playback.start + $("audio").currentTime * 1000);
   const second = Math.floor($("audio").currentTime);
+  $("player-time").textContent = OasaTime.stamp(playback.start + $("audio").currentTime * 1000, displayZone(zoneOf(playback.station)));
   if (second === lastTrackSecond) return;
   lastTrackSecond = second;
   const current = playback;
@@ -1016,6 +911,9 @@ async function loadClips(page = clipPage) {
         const share = await request(`/api/exports/${encodeURIComponent(job.id)}/share`, "POST", { ttl_seconds: 86400 });
         showShareLink($("share-result"), share);
       }));
+      if (isAdmin() && dailyConfigured) {
+        actions.append(" ", button(t("Upload"), () => openUploadDialog({ station: job.station_id, start: Date.parse(job.start_time), end: Date.parse(job.end_time), clip: job.id, title: job.title || "" })));
+      }
     }
     if (isAdmin() && job.status !== "deleting" && job.status !== "running") {
       actions.append(" ", button(t("Rename"), () => renameClip(job)));
@@ -1102,6 +1000,8 @@ async function loadPublishing() {
 
 async function loadHealth() {
   const data = await request("/api/health");
+  healthData = data;
+  drawTotals();
   let text = t("The service is available.");
   if (data.storage_status === "unknown") text += " " + t("Free storage cannot be checked.");
   else {
@@ -1128,6 +1028,10 @@ async function loadHealth() {
       { what: usageMeterLabel(m), percent: Math.floor(m.percent) });
   }
   if ($("health").textContent !== text) $("health").textContent = text;
+  // The totals above the list say the rest; the full text appears when
+  // something needs attention.
+  $("health").hidden = data.storage_status === "ok" && ["ok", "starting", "idle"].includes(data.recording_status) &&
+    !["failing", "overdue"].includes(data.backup_status) && !(data.offload_pending > 0 && data.offload_status !== "ok") && !(data.usage_warnings || []).length;
 }
 
 // clockLength writes a recorded time as HH:MM:SS; a whole day is 24:00:00.
@@ -1548,7 +1452,9 @@ function uploadTime(iso) {
 function openDailyRule(stationId) {
   $("daily-station").value = String(stationId);
   fillDailyForm();
-  $("daily-form").scrollIntoView({ behavior: "smooth", block: "start" });
+  showPage("uploads");
+  $("daily-settings").open = true;
+  $("daily-settings").scrollIntoView({ block: "start" });
   $("daily-station").focus();
 }
 
@@ -1559,6 +1465,7 @@ const uploadKindLabels = { audio: "Audio", notes: "Notes", transcript: "Transcri
 
 async function loadUploads() {
   const data = await request("/api/uploads/overview");
+  renderUploads(data);
   const queue = data.queue || {};
   const account = data.account;
   const accountLines = [];
@@ -1691,7 +1598,7 @@ async function refresh() {
   polling = true;
   try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadShares(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM(), loadDestinations(), loadUsage()]); await loadDaily(); await loadUploads(); await loadManagement(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
-  finally { polling = false; }
+  finally { polling = false; markScrollable(); }
 }
 
 // applyStationLink opens a shared link: ?station=ID, optionally with
@@ -1716,7 +1623,7 @@ async function applyStationLink() {
       setInstantInput($("play-time"), ms);
       if (timeline) timeline.setCursor(ms);
     }
-  }
+  } else if (currentPage === "listen" && station === null && $("station-select").value && !lastTimeline) await loadTimeline();
 }
 
 $("login-form").addEventListener("submit", async (event) => {
@@ -1726,11 +1633,12 @@ $("login-form").addEventListener("submit", async (event) => {
     $("password").value = "";
     $("identity").textContent = t("Logged in: {identifier}", { identifier: data.user.identifier });
     currentUser = data.user;
-  showSettingsFor(data.user);
+    showSettingsFor(data.user);
     $("login-section").hidden = true;
     $("app").hidden = false;
     authenticated = true;
     notice("");
+    openPages();
     await refresh();
     await applyStationLink();
   } catch (err) { notice(err.message); }
@@ -1878,20 +1786,11 @@ function finderVariant(c, groupName) {
     line.textContent = t("Also reachable as: {list}", { list: c.alternates.join(", ") });
     item.appendChild(line);
   }
-  item.appendChild(button(t("Use"), () => {
-    const form = $("station-form");
-    form.elements.stream_url.value = c.url;
-    // Only a real station name is filled in, never an address fragment.
-    if (!form.elements.name.value && groupName) form.elements.name.value = groupName;
-    notice(t("Stream address filled in; save the station."));
-    form.elements.stream_url.focus();
-  }));
-  if (!$("extra-stream").hidden) {
-    item.appendChild(button(t("Add as extra stream"), () => {
-      $("extra-url").value = c.url;
-      $("extra-label").value = [finderCodec(c), rate ? `${Math.round(rate / 1000)}k` : ""].filter(Boolean).join(" ").slice(0, 40) || "extra";
-      $("extra-label").focus();
-    }));
+  // Only a real station name is filled in, never an address fragment.
+  item.appendChild(button(t("Use"), () => useStreamAddress(c.url, groupName)));
+  if (extraSourcesPossible()) {
+    item.appendChild(button(t("Add as extra stream"), () => addSource({ stream_url: c.url,
+      label: [finderCodec(c), rate ? `${Math.round(rate / 1000)}k` : ""].filter(Boolean).join(" ").slice(0, 40) || "extra" })));
   }
   if (c.stream_server && typeof observerMountsButton === "function") item.appendChild(observerMountsButton(c.url));
   return item;
@@ -2126,47 +2025,6 @@ $("finder-input").addEventListener("keydown", (event) => {
   runFinder("auto").catch((err) => notice(err.message));
 });
 
-$("station-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const data = new FormData(form);
-  try {
-    const editing = form.dataset.edit;
-    const format = data.get("format");
-    const userAgent = String(data.get("user_agent") || "").trim();
-    if (!validUserAgent(userAgent)) throw new Error(t("The User-Agent may contain only printable ASCII characters, at most 256."));
-    const retention = data.has("retention_enabled");
-    if (retention && !form.dataset.retentionWas &&
-        !confirm(t("Local segments older than {days} days can be removed after offload verification if the operator has enabled deletion. The remote copy and index remain. Continue?", { days: data.get("retention_days") }))) return;
-    const lat = String(data.get("latitude") || "").trim();
-    const lon = String(data.get("longitude") || "").trim();
-    if ((lat === "") !== (lon === "")) throw new Error(t("Enter both coordinates or neither."));
-    const country = String(data.get("country") || "").trim().toUpperCase();
-    if (country && !/^[A-Z]{2}$/.test(country)) throw new Error(t("The country must be a two-letter ISO code, such as HU."));
-    const location = { name: String(data.get("location") || "").trim(), country,
-      lat: lat === "" ? null : Number(lat), lon: lon === "" ? null : Number(lon) };
-    const titleIgnore = String(data.get("title_ignore") || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    if (titleIgnore.length > 20) throw new Error(t("At most 20 ignore patterns."));
-    const saved = await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
-      name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
-      mode: format === "original" ? "bypass" : "transcode", transcode_codec: format === "original" ? "opus" : format,
-      // The field is off when the format has no bit rate; its value is kept.
-      bitrate: /^[0-9]{2,3}k$/.test($("station-bitrate").value) ? $("station-bitrate").value : "96k",
-      segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
-      password: $("station-password-field").hidden ? "" : $("station-password").value,
-      auto_start: data.has("auto_start"), retention_enabled: retention, user_agent: userAgent,
-      timezone: canonicalZone(data.get("timezone")), location,
-      capture: data.get("capture") || "audio", metadata_log: data.get("metadata_log") || "timestamps",
-      title_order: data.get("title_order") || "artist-title", title_ignore: titleIgnore
-    });
-    document.dispatchEvent(new CustomEvent("oasa:station-saved", { detail: { id: editing ? Number(editing) : saved.id, created: !editing } }));
-    resetStationForm();
-    notice(editing ? t("Station saved; the change takes effect at the next start.") : t("Station saved; recording can be started separately."));
-    await loadStations();
-  } catch (err) { notice(err.message); }
-});
-
-
 // ---- Settings (admins) ----
 function showSettingsFor(user) {
   const admin = user && user.role === "admin";
@@ -2256,6 +2114,7 @@ function renderSettings(data, sent) {
       current = item.group;
       fieldset = document.createElement("fieldset");
       fieldset.className = "settings-group";
+      fieldset.dataset.group = item.group;
       const legend = document.createElement("legend");
       legend.textContent = t(item.group);
       fieldset.appendChild(legend);
@@ -2273,6 +2132,7 @@ function renderSettings(data, sent) {
     }
     const row = document.createElement("div");
     row.className = "setting";
+    if (item.sensitive) row.dataset.sensitive = "1";
     const label = document.createElement("label");
     label.htmlFor = `setting-${item.key}`;
     label.textContent = (item.sensitive ? "🔒 " : "") + t(item.label);
@@ -2307,6 +2167,8 @@ function renderSettings(data, sent) {
   loadTelegramPanel().catch(() => {});
   loadDestinationsPanel().catch(() => {});
   for (const [id, value] of typed) if ($(id)) $(id).value = value;
+  showSettingGroups();
+  drawSettingChanges();
   if (inUse && $(inUse)) $(inUse).focus({ preventScroll: true });
 }
 
@@ -2363,8 +2225,10 @@ async function saveSettings(extra) {
   }
   const body = { values, reset: (extra && extra.reset) || [], password: $("settings-password").value };
   if (!Object.keys(values).length && !body.reset.length) throw new Error(t("Nothing was changed."));
+  needSettingsPassword([...Object.keys(values), ...body.reset]);
   await request("/api/settings", "POST", body);
   $("settings-password").value = "";
+  passwordWanted = false;
   notice(t("Settings saved. Apply them to take effect."));
   renderSettings(await request("/api/settings"), sent);
 }
@@ -2431,66 +2295,6 @@ $("settings-details").addEventListener("toggle", () => {
   if ($("settings-details").open) loadSettings().catch((err) => notice(err.message));
 });
 
-// updateStationPassword shows the password field when the station change
-// widens automatic deletion: retention newly turned on, or the retention
-// period shortened while it is on. The server asks for the password only
-// when the operator has enabled deletion.
-function updateStationPassword() {
-  const form = $("station-form");
-  const enabled = form.elements.retention_enabled.checked;
-  const was = form.dataset.retentionDaysWas;
-  const lowered = was !== undefined && Number(form.elements.retention_days.value) < Number(was);
-  const widened = enabled && (!form.dataset.retentionWas || lowered);
-  $("station-password-field").hidden = !widened;
-  if (!widened) $("station-password").value = "";
-}
-
-// updateStationFormat shows the bit rate only for formats that have one.
-function updateStationFormat() {
-  const format = $("station-format").value;
-  const rated = format !== "original" && format !== "flac";
-  $("station-bitrate-field").hidden = !rated;
-  $("station-bitrate").disabled = !rated;
-  $("station-flac-note").hidden = format !== "flac";
-}
-
-updateStationFormat();
-$("station-format").addEventListener("change", updateStationFormat);
-$("retention-enabled").addEventListener("change", updateStationPassword);
-$("retention-days").addEventListener("input", updateStationPassword);
-
-function resetStationForm() {
-  const form = $("station-form");
-  form.reset();
-  updateStationFormat();
-  finderHint = null;
-  delete form.dataset.edit;
-  delete form.dataset.retentionWas;
-  delete form.dataset.retentionDaysWas;
-  $("station-password").value = "";
-  $("station-password-field").hidden = true;
-  form.elements.slug.readOnly = false;
-  $("extra-stream").hidden = true;
-  $("station-declared-note").hidden = true;
-}
-
-async function addExtraStream() {
-  const parent = $("station-form").dataset.edit;
-  if (!parent) throw new Error(t("Save the station first, then add extra streams while editing it."));
-  const label = $("extra-label").value.trim();
-  const url = $("extra-url").value.trim();
-  if (!label || !/^https?:\/\//i.test(url)) throw new Error(t("Enter a label and an http:// or https:// stream address."));
-  const body = { label, stream_url: url, profile: $("extra-profile").value };
-  const slug = $("extra-slug").value.trim();
-  if (slug) body.slug = slug;
-  await request(`/api/stations/${parent}/streams`, "POST", body);
-  $("extra-label").value = "";
-  $("extra-url").value = "";
-  $("extra-slug").value = "";
-  notice(t("Extra stream added; it records in parallel and starts and stops with the station."));
-  await loadStations();
-}
-
 async function loadCapacity() {
   const data = await request("/api/capacity");
   const limits = data.limits;
@@ -2521,8 +2325,6 @@ async function loadCapacity() {
 $("capacity-details").addEventListener("toggle", () => {
   if ($("capacity-details").open) loadCapacity().catch((err) => notice(err.message));
 });
-$("extra-add").addEventListener("click", () => addExtraStream().catch((err) => notice(err.message)));
-$("station-cancel").addEventListener("click", resetStationForm);
 $("load-retention").addEventListener("click", () => loadRetention().catch((err) => notice(err.message)));
 $("retention-details").addEventListener("toggle", () => {
   if ($("retention-details").open) loadRetention().catch((err) => notice(err.message));
@@ -2714,8 +2516,11 @@ $("station-select").addEventListener("change", () => {
   $("segment-rows").replaceChildren();
   for (const id of ["tracks-txt", "tracks-csv", "tracks-json", "titles-tracklist", "titles-timestamps"]) $(id).removeAttribute("href");
   $("timeline-summary").textContent = "";
+  $("listen-empty").hidden = true;
+  if (authenticated && currentPage === "listen") loadTimeline().catch((err) => notice(err.message));
 });
-$("play").addEventListener("click", () => {
+$("play-form").addEventListener("submit", (event) => {
+  event.preventDefault();
   try { playAt(zoneISO($("play-time").value, inputZone)).catch((err) => notice(err.message)); }
   catch (err) { notice(err.message); }
 });
@@ -2866,6 +2671,7 @@ function fillClipFromProgramme(p, startMs, endMs) {
   setInstantInput($("clip-end"), endMs);
   $("clip-title").value = programmeClipTitle(p);
   showClipOnTimeline();
+  showPage("listen");
   $("clip-form").scrollIntoView({ block: "start" });
 }
 
@@ -3067,7 +2873,7 @@ function fillEPGForm(source) {
   if (rules.length) fillEPGRule(epgRuleRows()[0], rules[0]);
   for (const rule of rules.slice(1)) addEPGRule(rule);
   showEPGKindFields(source.kind);
-  $("epg-details").open = true;
+  showPage("setup", "guides");
   $("epg-label").focus();
 }
 
@@ -3214,18 +3020,6 @@ $("time-mode").addEventListener("change", () => {
   syncInputZone();
   renderTimeline(lastTimeline);
   if (authenticated) loadTranscripts().catch((err) => notice(err.message));
-});
-$("station-timezone-browser").addEventListener("click", () => {
-  try { $("station-timezone").value = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { $("station-timezone").value = "UTC"; }
-});
-$("station-details").addEventListener("toggle", () => {
-  const list = $("timezone-list");
-  if (!$("station-details").open || list.childElementCount) return;
-  for (const zone of OasaTime.zones()) {
-    const option = document.createElement("option");
-    option.value = zone;
-    list.appendChild(option);
-  }
 });
 // ---- Archive management ----
 
@@ -3572,20 +3366,23 @@ $("manage-from-timeline").addEventListener("click", () => {
     manageSetUTC($("manage-end"), day + 24 * 3600 * 1000);
   }
   updateManageFields();
-  $("manage-section").scrollIntoView({ behavior: "smooth" });
+  showPage("setup", "manage");
   $("manage-preview").focus();
 });
 updateManageFields();
 
 updateZoneHints();
 $("day").value = new Date().toISOString().slice(0, 10);
-loadLanguage().then(() => { initTimeline(); return request("/api/auth/me"); }).then((data) => {
+// The other scripts are loaded by then.
+const pageReady = new Promise((resolve) => { document.addEventListener("DOMContentLoaded", resolve, { once: true }); });
+Promise.all([loadLanguage(), pageReady]).then(() => { initTimeline(); return request("/api/auth/me"); }).then((data) => {
   authenticated = true;
   $("login-section").hidden = true;
   $("app").hidden = false;
   $("identity").textContent = t("Logged in: {identifier}", { identifier: data.user.identifier });
   currentUser = data.user;
   showSettingsFor(data.user);
+  openPages();
   return refresh().then(applyStationLink);
 }).catch((err) => { if (err.message !== t("Login required")) notice(err.message); });
 setInterval(refresh, 10000);

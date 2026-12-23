@@ -433,6 +433,8 @@
       const x = visible ? scaleOf(view.start, view.end, width || 600).x(playhead).toFixed(2) : -10;
       playheadLine.setAttribute("x1", x);
       playheadLine.setAttribute("x2", x);
+      // The bar shows what overflows it, so an unused line is not drawn.
+      playheadLine.setAttribute("visibility", visible ? "visible" : "hidden");
     }
 
     function renderOverview() {

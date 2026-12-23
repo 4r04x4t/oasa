@@ -6,7 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- FLAC (lossless) as a recording format in the station form, 16-bit when the
+- Own sound settings for every source of a station: besides the format and a
+  typed bit rate, the bit rate type, mono or stereo, the sample rate and the
+  encoder's effort, for Opus, MP3, AAC and FLAC. The panel says how much space
+  they need. "Save and use now" starts the recording again with them, also with
+  `POST /api/stations/{id}/restart`.
+- The upload status is in view on every page, with the percentage of the file
+  that is being sent to Archive.org.
+- A part chosen on the timeline, or a recorded file, can be uploaded to
+  Archive.org in one step and in a chosen format.
+- Bars that show what every station recorded today (`GET /api/coverage`).
+- FLAC (lossless) as a recording format of the station settings, 16-bit when the
   stream is lossy.
 - `install.sh --env-file FILE` option to supply a pre-written `oasa.env`
   configuration (validated for loopback `OASA_LISTEN`) instead of generating a
@@ -18,6 +28,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The web interface has pages (Stations, Listen, Uploads, Search, Settings)
+  instead of one long page, short station rows with **Record** and **Stop**, one
+  panel with a tab for every source of a station, settings in groups with a
+  count of unsaved changes, and a layout for phones. The recording profiles are
+  under "Save recordings as: Automatic".
+- A profile can be changed while the station records; like the other recording
+  settings it is used from the next start.
 - The gate also runs staticcheck (bug and unused-code checks) and tests every
   package except `internal/server` and the installer for data races, not only
   the recorder, metadata and Telegram packages.

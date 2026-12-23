@@ -260,9 +260,40 @@ English (the web interface translates them for display), and server logs stay
 English. Old records keep the language they were written in: for example, an
 error message stored by an earlier version stays Hungarian.
 
+### Web interface
+
+The menu has five pages; on phones it is at the bottom of the screen. The
+address names the page (`#listen`, `#setup-telegram`), so bookmarks and the
+Back button work.
+
+- **Stations** lists every station with a bar for today: the filled part was
+  recorded (its lighter end is only finished with the current file), a thin line
+  means that titles were received. Click a bar to play from that moment. The list is
+  split into "Recording audio" and "Not saving audio"; **Record** and **Stop**
+  act at once, and Record also switches a titles-only station to audio. The
+  "…" menu has the station's settings (Edit), its address, renaming and
+  deletion.
+- **Listen** has the timeline of a day, the recorded files, the song titles,
+  transcripts and clips. Drag over the timeline to choose a part, then play
+  it, save it as a file or upload it.
+- **Uploads** says what is being uploaded, switches the automatic upload of
+  each station on and off, and lists finished days and uploads.
+- **Search** also has the statistics.
+- **Settings** has the settings in groups, the login details and the tools for
+  storage, backups, guides, observed servers and the archive. Typed changes
+  are counted until they are saved or undone.
+
+The upload status stays in view on every page: nothing is uploading (with the
+next automatic upload), waiting, uploading with the percentage sent, paused or
+failed. The percentage counts the bytes handed to the network; Archive.org's
+own processing and the verification follow (see
+[Uploads dashboard](#uploads-dashboard)). The interface loads nothing from
+other servers; its font (Atkinson Hyperlegible Next, SIL Open Font License) is
+part of the program.
+
 ### Settings page
 
-Admins find every runtime setting under **Settings → All settings**, grouped,
+Admins find every runtime setting under **Settings**, grouped,
 with its source: saved here, from the environment, or the default. A value
 saved here overrides the environment (`oasa.env`); "Use default" or "Use
 environment" removes the saved value. Saving checks the whole configuration
@@ -737,8 +768,10 @@ title order and title ignore list are part of each station.
 A station with the `legacy` profile ("Station form settings") also carries
 its recording mode: `mode` (`bypass` copies the stream unchanged,
 `transcode` re-encodes it) and, with `transcode`, `transcode_codec` (`opus`,
-`mp3` or `aac`) and `bitrate` (`16k` to `512k`). `OASA_STATIONS` accepts the
-same keys together with `"profile":"legacy"`. A document without `mode`,
+`mp3`, `aac` or `flac`), `bitrate` (`16k` to `512k`) and, if any is set,
+`sound` (see [Format selection](#format-selection)). `OASA_STATIONS` accepts the
+same keys together with `"profile":"legacy"`; `transcode` without `sound`
+resets the encoder choices. A document without `mode`,
 such as one exported by an older version, leaves the mode of an existing
 station as it is and creates a new station as an unchanged copy. Older
 versions refuse a document with these keys.
@@ -853,7 +886,7 @@ zone), in the station API (`"timezone"`) or with `timezone` in
 
 - the timeline (segments and observed titles, with the exact UTC time in the
   cell's tooltip), the publish-segment list, the transcript list and the
-  station list (" · Europe/Budapest" after the name);
+  "…" menu of the station list;
 - the playback, clip and transcript time fields: they are typed in station
   time, the hint under each field names the zone and its UTC offset, and the
   browser converts them to UTC before sending;
@@ -915,20 +948,28 @@ contains these fields.
 
 ### Visual timeline
 
-After **Load timeline** with a day selected, the Archive section shows a day
-bar above the segment list (which is now collapsed under **Segment list**).
+The Listen page shows a day bar above the recorded files. It loads by itself
+when a station or a day is chosen; **Load timeline** reads it again.
 It is drawn by the page itself as SVG, without external libraries.
-**Play** beside a segment or a title starts playback at once, like a click on
-the bar at that moment.
+**Play** beside a file or a title starts playback at once, like a click on
+the bar at that moment; the player stays at the bottom of every page.
+
+With a part selected, **Save as file** fills the clip form and **Upload to
+Archive.org** opens a dialog with the format (as recorded, Opus, MP3 or FLAC),
+the title, the item identifier and the rights confirmation. The upload is
+queued by the server when the part is ready, also if the browser is closed by
+then; a part that cannot be made is never uploaded. In the API this is the
+`publish` object (`item_id`, `title`, `description`, `rights_confirmed`) of
+`POST /api/exports/slice`.
 
 What it shows:
 
 | Lane / mark | Meaning |
 | --- | --- |
-| Solid blue | Recorded audio |
+| Solid teal | Recorded audio |
 | Diagonal stripes | Salvaged recording (the end of an interrupted run) |
 | Hatched grey | Gap: nothing was recorded |
-| Light blue | Still being recorded and not yet indexed; not playable yet |
+| Light teal | Still being recorded and not yet indexed; not playable yet |
 | Titles lane | Observed titles, only where the title connection was verified; a title lasts until the next change or the end of that coverage. Titles seen outside verified coverage are dashed ticks only |
 | Programme guide lane | Shown only when the response has programme data (EPG) |
 | Orange area | The selection |
@@ -1159,12 +1200,15 @@ character) is shown as failed.
 
 Different stations always record at the same time, each with its own
 recorder. A station can also record more than one of its own streams in
-parallel, for example its MP3 and AAC versions or a main and a backup server:
-while editing a main station, the "Extra stream" fields (label, URL, profile)
-add one, and the stream finder's results offer "Add as extra stream".
+parallel, for example its MP3 and AAC versions or a main and a backup server.
+The station panel has a tab for every source, and **Add source** makes a new
+one; the stream finder's results offer "Add as extra stream". Every source has
+its own address, format, bit rate, file length, retention and title options.
+**Save station** saves all changed tabs; a source that is refused stays open
+with the reason, the others are saved.
 
 An extra stream is stored as its own station row (`<slug>-<label>`, named
-"Station (label)"; the optional "Extra stream folder name" field, `slug` in
+"Station (label)"; the optional "Folder name" field, `slug` in
 the API, chooses another unique folder name of letters, digits, `-` and `_`),
 linked to the main station, with its own recorder, timeline, metadata, profile,
 daily archive rule and retention. A label has 1 to 40 letters (also accented
@@ -1298,11 +1342,10 @@ title split on " - " when that is unambiguous. ICY `StreamUrl` and ID3 `WXXX`
 values are stored, never fetched. Disconnects and errors are logged at most
 once a minute per station, without addresses.
 
-**Station options** (station form, "Titles"; `OASA_STATIONS` keys in
-brackets):
+**Station options** (station panel; `OASA_STATIONS` keys in brackets):
 
-- What to save (`capture`): "Audio and titles" (`audio`, the default) or
-  "Titles only, no audio" (`metadata`).
+- What to save (`capture`): audio and titles (`audio`, the default) or, with
+  "Save recordings as: Titles only", no audio (`metadata`).
 - Title text file (`metadata_log`): "With timestamps" (`timestamps`, the
   default) or "Track list only" (`tracklist`).
 - Artist and title order (`title_order`): `artist-title` (default),
@@ -1365,8 +1408,8 @@ without `ARTIST` are split like ICY titles. A stream that cannot carry titles
 is retried every 10 minutes, from the third such answer in a row (a single
 failover page gets the normal backoff).
 
-The state of a titles-only station is `tracking`, its list row has a "Titles
-only" badge, and Start/Stop, autostart, Telegram `/start_recording` and
+The state of a titles-only station is `tracking`, its list row says "Only
+song titles are collected", and Start/Stop, autostart, Telegram `/start_recording` and
 `/stop_recording`, capacity limits and `OASA_STATIONS` work as for recording
 stations. Its bandwidth counts toward `OASA_MAX_INPUT_KBPS` (measured); there
 is no FFmpeg process, so no CPU is shown for it. Health and liveness report
@@ -1529,15 +1572,29 @@ server reports.
 
 On every start and reconnect, ffprobe probes the source over a separate
 connection (codec, bitrate, channel count, sample rate); the result and the
-chosen encoding are shown in the "Source" row of the station list and in the
+chosen encoding are shown in the "…" menu of the station list and in the
 `source` field of `/api/stations`. For live streams the bitrate is often
 unknown; in that case the decision is conservative (copy, or the default
-Opus bitrate). The profile can only be changed on a stopped station.
-A new station copies the stream unchanged ("Save recordings as: Original
-(unchanged)" in the station form, the same as the `copy` profile). The same
-field records in Opus, MP3 or AAC with the given bit rate, or in FLAC (16-bit
-when the stream is lossy). A profile chosen later overrides this field until it is
-set back to "Station form settings".
+Opus bitrate).
+A new station copies the stream unchanged ("Save recordings as: Original" in
+the station panel, the same as the `copy` profile). "Automatic" offers the other
+profiles of the table below. Opus, MP3 and AAC take any bit rate that is typed
+and FLAC is 16-bit when the stream is lossy. These formats also have, for every
+source:
+
+| Setting (`sound` in the API) | Values |
+| --- | --- |
+| Bit rate | Opus 16–512 kbit/s (mono at most 256), MP3 32–320 (at most 160 below 32 kHz), AAC 16–512 |
+| Bit rate type (`rate_mode`) | `vbr` follows the sound and is met on average, `cbr` is always the same; empty: the encoder's own (Opus `vbr`, MP3 `cbr`). Not for AAC and FLAC |
+| Channels (`channels`) | `mono`, `stereo` or empty: as received |
+| Sample rate (`sample_rate`) | 22050, 24000, 32000, 44100, 48000 or 0: as received. Opus is always 48 kHz |
+| Work for the server (`effort`) | `low` saves CPU, `high` is a little better or smaller; empty: automatic. Not for AAC |
+
+MP3 with a constant bit rate has fixed steps, so 100 kbit/s becomes 96; the
+panel says so and shows about how much space a source needs. Changed settings
+are used from the next start of the recording. **Save and use now**
+(`POST /api/stations/{id}/restart`) starts the changed sources again; a few
+seconds of audio are lost and the current file ends there.
 
 | Profile | What it does | Loss | When recommended |
 | --- | --- | --- | --- |
@@ -2458,8 +2515,9 @@ playable derivatives for raw ADTS `.aac` files.
 
 ### Daily archive
 
-The "Daily archive" section of the web interface archives each finished UTC
-day of a station as one file plus a notes file. It works without Archive.org;
+The Uploads page of the web interface archives each finished UTC
+day of a station as one file plus a notes file (**Settings of the automatic
+upload**; the list above it switches a station on and off). It works without Archive.org;
 uploading is an extra, per-station choice.
 
 - **When:** a day is processed once it has ended and a grace period has passed
@@ -2862,8 +2920,10 @@ Archive.org code.
 
 ### Uploads dashboard
 
-The "Uploads and Archive.org" section (also `GET /api/uploads/overview`)
-answers where and how often each station uploads. Every logged-in user sees
+"Queue, totals and failed uploads" on the Uploads page (also
+`GET /api/uploads/overview`) answers where and how often each station uploads.
+`queue.current` is the file being sent (`sent_bytes` of `size_bytes`), and
+`requested` lists chosen parts whose file is not ready yet or failed. Every logged-in user sees
 the read-only overview; admins also see the account details and can act.
 The upload list (`GET /api/uploads`) follows the same rule: every user sees
 the destination, source, status, grade and size of each copy, while the

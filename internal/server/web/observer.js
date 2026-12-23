@@ -138,21 +138,14 @@ function slugFrom(text) {
 }
 
 function useMountAsStation(m) {
-  const form = $("station-form");
-  if (form.dataset.edit) resetStationForm();
-  form.elements.stream_url.value = m.listen_url;
-  form.elements.name.value = m.name || m.mount;
-  form.elements.slug.value = slugFrom(m.name || m.mount);
-  if (m.description) form.elements.description.value = m.description.slice(0, 2000);
   observerPending = { mount: m.id, url: m.listen_url };
-  $("station-details").open = true;
-  form.elements.name.focus();
+  openStationPanel(null, { stream_url: m.listen_url, name: m.name || m.mount, slug: slugFrom(m.name || m.mount), description: (m.description || "").slice(0, 2000) });
   notice(t("The station form is filled in; check it and save. The station is then linked to this mount."));
 }
 
 document.addEventListener("oasa:station-saved", (event) => {
   const pending = observerPending;
-  if (!pending || !event.detail.created || $("station-url").value !== pending.url) return;
+  if (!pending || !event.detail.created || event.detail.url !== pending.url) return;
   observerPending = null;
   request(`/api/observer/mounts/${pending.mount}/link`, "POST", { station_id: event.detail.id, title_source: "stream" })
     .then(() => { if (observerSelected) return loadObserverMounts(observerSelected); })
@@ -364,19 +357,10 @@ async function showServerMounts(url) {
       address.textContent = m.listen_url;
       const details = document.createElement("small");
       details.textContent = [observerFormat(m), t("{n} listeners", { n: m.listeners }), m.title].filter(Boolean).join(" · ");
-      item.append(address, details, button(t("Use"), () => {
-        const form = $("station-form");
-        form.elements.stream_url.value = m.listen_url;
-        if (!form.elements.name.value && m.name) form.elements.name.value = m.name;
-        notice(t("Stream address filled in; save the station."));
-        form.elements.stream_url.focus();
-      }));
-      if (!$("extra-stream").hidden) {
-        item.appendChild(button(t("Add as extra stream"), () => {
-          $("extra-url").value = m.listen_url;
-          $("extra-label").value = [m.codec ? m.codec.toUpperCase() : "", m.bitrate ? `${m.bitrate}k` : ""].filter(Boolean).join(" ") || "extra";
-          $("extra-label").focus();
-        }));
+      item.append(address, details, button(t("Use"), () => useStreamAddress(m.listen_url, m.name)));
+      if (extraSourcesPossible()) {
+        item.appendChild(button(t("Add as extra stream"), () => addSource({ stream_url: m.listen_url,
+          label: [m.codec ? m.codec.toUpperCase() : "", m.bitrate ? `${m.bitrate}k` : ""].filter(Boolean).join(" ") || "extra" })));
       }
       list.appendChild(item);
     }

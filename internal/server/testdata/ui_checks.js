@@ -29,8 +29,19 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // the check itself.
 const llmStatus = { targets: ["en", "hu"], queue: {}, providers: [{ name: "local", model: "test", configured: true, listed: true }] };
 
-// loadDay shows a UTC day of the station chosen in the Archive section.
+// view shows a page of the interface (or a group of the settings page) and
+// unfolds the given parts of it.
+const view = (page, name, tab, ...folds) => page.evaluate(([n, t, ids]) => { showPage(n, t || undefined); for (const id of ids) $(id).open = true; }, [name, tab, folds]);
+
+// fromMenu presses a button of a row's "…" menu.
+async function fromMenu(row, name) {
+  await row.locator("details.menu > summary").click();
+  await row.locator("details.menu").getByRole("button", { name, exact: true }).click();
+}
+
+// loadDay shows a UTC day of the station chosen on the Listen page.
 async function loadDay(page, day) {
+  await view(page, "listen");
   await page.locator("#day").fill(day);
   const loaded = page.waitForResponse("**/api/timeshift/timeline?*");
   await page.locator("#load-timeline").click();
@@ -45,7 +56,7 @@ const transcript = (page) => page.locator("#transcript-pane-lines li > span").al
 const checks = {
   async loginDetails({ page, get }) {
     const submit = async (current) => {
-      if (!(await page.locator("#current-password").isVisible())) await page.locator("summary", { hasText: "Change login details" }).click();
+      await view(page, "setup", "account");
       await page.locator("#current-password").fill(current);
       await page.locator("#new-identifier").fill("NEW-IDENTITY-001");
       await page.locator("#new-password").fill("new-password-123");
@@ -70,6 +81,7 @@ const checks = {
   },
 
   async dailyRuleWithoutTargets({ page, get }) {
+    await view(page, "uploads", "", "daily-settings");
     for (const [id, box, name] of [["1", "#daily-upload", "Archive.org upload"], ["2", "#daily-dest-s3", "S3 copy"]]) {
       await page.locator("#daily-station").selectOption(id);
       await page.locator("#daily-enabled").uncheck();
@@ -88,6 +100,7 @@ const checks = {
   },
 
   async dailyWithdraw({ page, get }) {
+    await view(page, "uploads", "", "daily-settings");
     const asked = [];
     page.on("dialog", (dialog) => asked.push(dialog.message()));
     const save = async (id) => {
@@ -106,29 +119,34 @@ const checks = {
   },
 
   async tableRedraw({ page, poll, get }) {
-    const focused = () => page.evaluate(() => [document.activeElement.textContent, (document.activeElement.closest("tr") || document.body).cells?.[0].textContent]);
+    const focused = () => page.evaluate(() => [document.activeElement.textContent, document.activeElement.closest("tr")?.querySelector(".station-name").textContent]);
     const row = (name) => page.locator("#station-rows tr", { hasText: name });
-    const toggle = row("Alpha").getByRole("button").first();
-    check("button before", await toggle.textContent(), "Start recording");
+    const toggle = row("Alpha").locator(".toggle");
+    check("button before", [await toggle.textContent(), await toggle.getAttribute("aria-label")], ["Record", "Record Alpha"]);
+    check("group before", await page.locator("#station-rows tr.group th").first().evaluate((head) => head.firstChild.textContent), "Not saving audio");
     await toggle.click();
     await sleep(1000);
     await poll();
     check("station records on the server", (await get("/api/stations")).stations.find((s) => s.name === "Alpha").is_running, true);
-    check("button after starting and one poll", await toggle.textContent(), "Stop recording");
-    check("focus after starting and one poll", await focused(), ["Stop recording", "Alpha"]);
+    check("button after starting and one poll", [await toggle.textContent(), await toggle.getAttribute("aria-label")], ["Stop", "Stop recording Alpha"]);
+    check("focus after starting and one poll", await focused(), ["Stop", "Alpha"]);
+    check("groups of the list", await page.locator("#station-rows tr").evaluateAll((rows) => rows.map((r) => (r.querySelector(".station-name") || r.querySelector("th").firstChild).textContent)),
+      ["Recording audio", "Alpha", "Beta"]); // the test's recorder has one state for all
 
-    // The list must not lose a chosen profile, and must keep the focus in
-    // its row when another row appears above it.
-    await row("Beta").locator("select").selectOption("music-96");
-    await row("Beta").getByRole("button", { name: "Save profile" }).focus();
+    // An open menu stays open, and the focus stays in its row when another
+    // row appears above it.
+    await row("Beta").locator("details.menu > summary").click();
     await page.evaluate(() => request("/api/stations", "POST", { name: "Aardvark", slug: "aardvark", description: "",
       stream_url: "https://invalid.example/c", mode: "bypass", transcode_codec: "mp3", bitrate: "128k", segment_minutes: 5, retention_days: 30 }));
     await poll();
-    check("first row after another station was added", await page.locator("#station-rows tr").first().locator("td").first().textContent(), "Aardvark");
-    check("focus after another station was added", await focused(), ["Save profile", "Beta"]);
-    check("chosen profile after one poll", await row("Beta").locator("select").inputValue(), "music-96");
+    check("the open menu after one poll", await row("Beta").locator("details.menu").getAttribute("open"), "");
+    await page.keyboard.press("Escape");
+    await row("Beta").locator(".toggle").focus();
+    await poll();
+    check("a station added meanwhile", await row("Aardvark").count(), 1);
+    check("focus after another station was added", await focused(), ["Stop", "Beta"]);
 
-    await page.locator("#settings-details > summary").click();
+    await view(page, "setup", "recording");
     const setting = page.locator(".setting", { has: page.locator("#setting-OASA_MAX_RECORDERS") });
     check("setting before", [await setting.locator("input").inputValue(), await setting.locator(".source").textContent()], ["7", "saved here"]);
     await setting.getByRole("button", { name: "Use default" }).click();
@@ -141,9 +159,10 @@ const checks = {
   async unsavedInput({ page, poll }) {
     await page.evaluate(() => { for (const details of document.querySelectorAll("details")) details.open = true; });
     await poll();
-    const forms = [["daily archive", "#daily-enabled"], ["storage caps", "#usage-storage-cap"],
-      ["automatic transcription", "#auto-titles"], ["automatic summaries", "#llm-auto-summarize"]];
-    for (const [name, selector] of forms) {
+    const forms = [["daily archive", "#daily-enabled", "uploads"], ["storage caps", "#usage-storage-cap", "setup", "storage"],
+      ["automatic transcription", "#auto-titles", "listen"], ["automatic summaries", "#llm-auto-summarize", "listen"]];
+    for (const [name, selector, where, tab] of forms) {
+      await view(page, where, tab);
       const input = page.locator(selector);
       const box = (await input.getAttribute("type")) === "checkbox";
       const value = () => (box ? input.isChecked() : input.inputValue());
@@ -153,6 +172,7 @@ const checks = {
       check(`${name}: unsaved input after one poll`, await value(), box ? true : "50GiB");
     }
     // Choosing another station shows that station's stored settings.
+    await view(page, "uploads");
     await page.locator("#daily-station").selectOption("2");
     check("daily archive: input after choosing another station", await page.locator("#daily-enabled").isChecked(), false);
     // Unsaved input must not move to another station when its own is gone.
@@ -169,7 +189,7 @@ const checks = {
   },
 
   async capsSavedAgain({ page, get }) {
-    await page.locator("#usage-edit > summary").click();
+    await view(page, "setup", "storage", "usage-edit");
     const stored = async (key) => (await get("/api/usage")).settings[key];
     // Enter in a field saves the form and leaves the focus in it.
     const save = async (field) => {
@@ -194,11 +214,15 @@ const checks = {
 
   async typingDuringASave({ page, get }) {
     const opened = page.waitForResponse("**/api/settings");
-    await page.locator("#settings-details > summary").click();
+    await view(page, "setup", "recording");
     await opened;
     await sleep(300);
-    const recorders = page.locator("#setting-OASA_MAX_RECORDERS");
-    const address = page.locator("#setting-OASA_PUBLIC_URL");
+    // The two settings are in different groups; typed input stays when the
+    // group changes.
+    const field = (id, tab) => ({ fill: async (text) => { await view(page, "setup", tab); await page.locator(id).fill(text); }, inputValue: () => page.locator(id).inputValue() });
+    const recorders = field("#setting-OASA_MAX_RECORDERS", "recording");
+    const address = field("#setting-OASA_PUBLIC_URL", "general");
+    check("state before typing", await page.locator("#settings-changes").textContent(), "Everything is saved.");
     let typed;
     await page.route("**/api/settings", async (route) => {
       if (route.request().method() === "POST") await typed;
@@ -221,14 +245,20 @@ const checks = {
       return ["OASA_MAX_RECORDERS", "OASA_PUBLIC_URL"].map((key) => settings.find((item) => item.key === key).value || "");
     };
     await recorders.fill("8");
+    check("state after typing", await page.locator("#settings-changes").textContent(), "1 change is not saved yet.");
     await save(async () => {
       await recorders.fill("9");
       await address.fill("https://typed.example");
     });
     check("settings on the server after the first save", await stored(), ["8", ""]);
     check("settings typed while saving", [await recorders.inputValue(), await address.inputValue()], ["9", "https://typed.example"]);
+    check("state after typing while saving", await page.locator("#settings-changes").textContent(), "2 changes are not saved yet.");
     await page.locator("#settings-password").fill(password);
     await save(async () => {});
+    check("state after the second save", [await page.locator("#settings-changes").textContent(), await page.locator("#settings-submit").isVisible()], ["Everything is saved.", false]);
+    await address.fill("https://other.example");
+    await page.locator("#settings-undo").click();
+    check("setting after Undo", [await address.inputValue(), await page.locator("#settings-changes").textContent()], ["https://typed.example", "Everything is saved."]);
     check("settings on the server after the second save", await stored(), ["9", "https://typed.example"]);
     check("settings shown after the second save", [await recorders.inputValue(), await address.inputValue()], ["9", "https://typed.example"]);
   },
@@ -282,6 +312,7 @@ const checks = {
   },
 
   async archivedDays({ page }) {
+    await view(page, "uploads");
     const row = page.locator("#daily-rows tr").first();
     await row.waitFor();
     check("recorded time of a complete day", await row.locator("td").nth(2).textContent(), "24:00:00");
@@ -291,24 +322,220 @@ const checks = {
     check("link of the translation", await label("f4"), "Translation (hu)");
   },
 
+  async sourceSettings({ page, poll, get }) {
+    const asked = [];
+    page.removeAllListeners("dialog");
+    let answer = true;
+    page.on("dialog", (dialog) => { asked.push(dialog.message()); return answer ? dialog.accept() : dialog.dismiss(); });
+    const stations = async () => (await get("/api/stations")).stations;
+    const stored = async (name) => { const s = (await stations()).find((other) => other.name === name); return s && [s.mode, s.transcode_codec, s.bitrate, s.sound.rate_mode, s.sound.channels, s.sound.sample_rate, s.sound.effort, s.segment_minutes]; };
+    const tab = (name) => page.locator("#source-tabs").getByRole("button", { name, exact: true }).click();
+    const format = (name) => page.locator("#station-format").getByRole("radio", { name, exact: true }).check();
+    const text = (id) => page.locator(id).textContent();
+    const open = () => page.locator("#station-dialog").isVisible();
+    const alpha = page.locator("#station-rows tr", { hasText: "Alpha" }).first();
+
+    // Opening and closing without a change asks nothing.
+    await fromMenu(alpha, "Edit");
+    await format("Opus");
+    await format("Original");
+    await page.locator("#station-cancel").click();
+    check("[open, questions] after closing without a change", [await open(), asked.length], [false, 0]);
+
+    // A bit rate is typed; what the format cannot have is refused at once.
+    await fromMenu(alpha, "Edit");
+    await format("Opus");
+    await page.locator("#station-bitrate").fill("73");
+    check("space of Opus 73", await text("#station-estimate"), "About 33 MB an hour, 0.8 GB a day.");
+    await page.locator("#station-channels").selectOption("mono");
+    for (const [rate, want] of [["300", "Type a number from 16 to 256."], ["", "Type a number from 16 to 256."], ["0", "Type a number from 16 to 256."]]) {
+      await page.locator("#station-bitrate").fill(rate);
+      check(`mono Opus with "${rate}"`, await text("#station-estimate"), want);
+      await page.locator("#station-save").click();
+      check(`saving mono Opus with "${rate}"`, [await text("#station-message"), await open(), await stored("Alpha")], [want, true, ["bypass", "opus", "96k", "", "", 0, "", 5]]);
+    }
+    await page.locator("#station-bitrate").fill("73");
+    await page.locator("#station-rate-mode").selectOption("cbr");
+    await page.locator("#station-effort").selectOption("low");
+    await page.locator("#segment-minutes").fill("30");
+
+    // A second source has its own settings; the typed values of both stay
+    // while the tabs change.
+    await tab("Add source");
+    await page.locator("#source-label").fill("MP3 128");
+    await page.locator("#station-rate-mode").selectOption("vbr");
+    await format("MP3");
+    check("MP3 begins with its own bit rate type", await page.locator("#station-rate-mode").inputValue(), "cbr");
+    await page.locator("#station-bitrate").fill("100");
+    check("steps of MP3", await text("#station-estimate"), "About 43 MB an hour, 1.0 GB a day. MP3 has fixed steps, so 100 becomes 96.");
+    await page.locator("#station-channels").selectOption("stereo");
+    await page.locator("#station-sample-rate").selectOption("44100");
+    await tab("Main stream");
+    check("values of the first tab", [await page.locator("#station-bitrate").inputValue(), await page.locator("#station-channels").inputValue()], ["73", "mono"]);
+
+    // The new source has no address yet: nothing is saved, and its tab opens.
+    await page.locator("#station-save").click();
+    await sleep(300);
+    check("a source without an address", [await text("#station-message"), await text("#source-tabs [aria-current=true]"), await page.evaluate(() => document.activeElement.id)],
+      ["Enter an http:// or https:// stream address.", "MP3 128", "station-url"]);
+    check("nothing is saved by then", await stored("Alpha"), ["bypass", "opus", "96k", "", "", 0, "", 5]);
+    // Closing asks before the input is lost.
+    answer = false;
+    await page.keyboard.press("Escape");
+    await sleep(200);
+    check("[open, question] after Escape", [await open(), asked], [true, ["Close without saving the changes?"]]);
+    answer = true;
+    await page.locator("#station-url").fill("https://invalid.example/mp3");
+    await page.locator("#station-save").click();
+    await page.locator("#station-dialog").waitFor({ state: "hidden" });
+    check("main stream on the server", await stored("Alpha"), ["transcode", "opus", "73k", "cbr", "mono", 0, "low", 30]);
+    check("second source on the server", await stored("Alpha (MP3 128)"), ["transcode", "mp3", "100k", "", "stereo", 44100, "low", 30]);
+    check("message", await text("#notice"), "Station saved.");
+    await poll();
+    check("rows of the list", await page.locator("#station-rows .station-name").allTextContents(), ["Alpha", "MP3 128", "Beta"]);
+
+    // The server refuses the second source (its folder name is taken): the
+    // first one is saved, the refused one stays open with its input.
+    await fromMenu(alpha, "Edit");
+    await page.locator("#station-bitrate").fill("80");
+    await tab("Add source");
+    await page.locator("#source-label").fill("Copy");
+    await page.locator("#source-slug").fill("beta");
+    await page.locator("#station-url").fill("https://invalid.example/copy");
+    await page.locator("#station-save").click();
+    await sleep(700);
+    check("a source that the server refuses", [await text("#station-message"), await open(), await page.locator("#source-slug").inputValue(), (await stored("Alpha"))[2]],
+      ["A station or stream with this folder name already exists", true, "beta", "80k"]);
+    await page.locator("#source-slug").fill("");
+    await page.locator("#station-save").click();
+    await page.locator("#station-dialog").waitFor({ state: "hidden" });
+    check("the source after the correction", Boolean(await stored("Alpha (Copy)")), true);
+
+    // A new station with its first recording in one step.
+    await page.locator("#station-add").click();
+    await page.locator("#station-name").fill("Rádió Új 1");
+    check("identifier made from the name", await page.locator("#station-slug").inputValue(), "radio-uj-1");
+    await page.locator("#station-url").fill("https://invalid.example/new");
+    await format("AAC");
+    await page.getByRole("button", { name: "Save and record", exact: true }).click();
+    await page.locator("#station-dialog").waitFor({ state: "hidden" });
+    check("new station", await stored("Rádió Új 1"), ["transcode", "aac", "96k", "", "", 0, "", 30]);
+    await sleep(1200);
+    await poll();
+    // Saving leaves a recording alone; "use now" starts it again once.
+    const count = async () => page.evaluate(async (p) => (await fetch(p)).json(), "/test/recorder");
+    const before = await count();
+    const row = page.locator("#station-rows tr", { hasText: "Rádió Új 1" });
+    await fromMenu(row, "Edit");
+    await page.locator("#station-bitrate").fill("111");
+    await page.locator("#station-save").click();
+    await page.locator("#station-dialog").waitFor({ state: "hidden" });
+    check("message after Save while recording", await text("#notice"), "Station saved; the change takes effect at the next start.");
+    check("stops after Save", (await count()).stops - before.stops, 0);
+    await fromMenu(row, "Edit");
+    await page.locator("#station-bitrate").fill("112");
+    await page.getByRole("button", { name: "Save and use now", exact: true }).click();
+    await page.locator("#station-dialog").waitFor({ state: "hidden" });
+    check("[stops, message] after Save and use now", [(await count()).stops - before.stops, await text("#notice")], [1, "Saved. The recording starts again with the new settings."]);
+  },
+
+  async uploadStatus({ page, poll, get }) {
+    const text = (id) => page.locator(id).textContent();
+    const pages = async (names) => { const seen = []; for (const name of names) { await view(page, name); seen.push(await page.locator("#upload-status").isVisible()); } return seen; };
+    check("the status is on every page", await pages(["stations", "listen", "uploads", "search", "setup"]), [true, true, true, true, true]);
+    await view(page, "uploads");
+    check("nothing is uploading", (await text("#upload-status")).startsWith("Nothing is uploading"), true);
+    // Alpha's rule is saved but off, Beta's is on.
+    const items = page.locator("#auto-uploads li");
+    const item = (name) => items.filter({ hasText: name });
+    check("badges", [await item("Alpha").locator(".badge").textContent(), await item("Beta").locator(".badge").textContent()], ["Off", "On"]);
+    check("why nothing is sent", (await item("Alpha").textContent()).includes("The settings are saved, but nothing is sent until you switch it on."), true);
+    await item("Alpha").getByRole("button", { name: "Switch on the automatic upload of Alpha" }).click();
+    await sleep(700);
+    const rule = (await get("/api/daily-archive")).rules.find((r) => r.station_id === 1);
+    check("rule after switching it on", [rule.enabled, rule.upload, rule.item_prefix, rule.upload_clips, rule.first_day], [true, true, "alpha-radio", true, "2026-01-05"]);
+    check("badge after switching it on", await item("Alpha").locator(".badge").textContent(), "On");
+
+    // A chosen part: the server refuses a gap, takes the rest, and the status
+    // follows the upload to its end.
+    await loadDay(page, "2026-03-01");
+    await page.locator("#part-upload").click();
+    check("without a chosen part", (await text("#notice")).startsWith("Choose a part first"), true);
+    const choose = (from, to) => page.evaluate(([a, b]) => { setInstantInput($("clip-start"), Date.parse(a)); setInstantInput($("clip-end"), Date.parse(b)); showClipOnTimeline(); }, [from, to]);
+    await choose("2026-03-01T09:00:00Z", "2026-03-01T10:30:00Z");
+    await page.locator("#part-upload").click();
+    check("suggested item", await page.locator("#upload-item").inputValue(), "alpha-20260301-0900");
+    await page.locator("#upload-send").click();
+    check("without the rights confirmation the dialog stays", await page.locator("#upload-dialog").isVisible(), true);
+    await page.locator("#upload-rights").check();
+    await page.locator("#upload-send").click();
+    await sleep(500);
+    check("a part with a gap", [await page.locator("#upload-dialog").isVisible(), await text("#upload-message")], [true, "The selected time range is incomplete or has too many segments"]);
+    await page.locator("#upload-cancel").click();
+    await choose("2026-03-01T10:01:00Z", "2026-03-01T10:03:00Z");
+    await page.locator("#part-upload").click();
+    await page.locator("#upload-format").getByRole("radio", { name: "Opus", exact: true }).check();
+    await page.locator("#upload-rights").check();
+    await page.locator("#upload-send").click();
+    await page.locator("#upload-dialog").waitFor({ state: "hidden" });
+    await sleep(700);
+    check("status after sending", [await text("#upload-status strong"), await page.evaluate(() => location.hash)], ["Preparing an upload", "#uploads"]);
+    await page.request.get(`${url}/test/uploading`);
+    await poll();
+    check("status while it is sent", [await text("#upload-status strong"), await page.locator("#upload-now .progress").getAttribute("aria-valuenow")], ["Uploading now: 28%", "28"]);
+    await page.request.get(`${url}/test/uploaded`);
+    await page.waitForFunction(() => document.querySelector("#upload-status strong").textContent !== "Uploading now: 28%", null, { timeout: 15000 }).catch(() => {});
+    await poll();
+    check("status afterwards", (await text("#upload-status strong")).startsWith("Uploading"), false);
+  },
+
+  async viewerPages({ page, poll }) {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const shown = async (selector) => page.locator(selector).isVisible();
+    for (const name of ["stations", "listen", "uploads", "search"]) { await view(page, name); check(`page ${name}`, await page.locator(`.page[data-page=${name}] h2`).first().isVisible(), true); }
+    check("message", await page.locator("#notice").textContent(), "");
+    // The test's recorder has no load to show, so its message is not checked.
+    await view(page, "setup");
+    check("groups for users who are not administrators", await page.locator("#setup-tabs button").allTextContents(), ["Recording and server load", "Storage and limits", "Observed servers", "Login"]);
+    check("settings are not shown", await shown("#settings-section"), false);
+    await view(page, "stations");
+    await page.locator("#station-rows details.menu > summary").first().click();
+    check("Delete in the menu", await page.locator("#station-rows").getByRole("button", { name: "Delete", exact: true }).count(), 0);
+    // Problems of a station can be read in its row, not only in its menu.
+    // The list is not drawn again while a menu is open.
+    await page.keyboard.press("Escape");
+    const problems = ["Incomplete recordings need review; details in the server log", "stream unavailable"];
+    await page.route("**/api/stations", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      data.stations[0] = { ...data.stations[0], recovery_error: problems[0], recorder_error: problems[1] };
+      return route.fulfill({ response, json: data });
+    });
+    await poll();
+    for (const problem of problems) check(`shown: ${problem}`, await page.locator("#station-rows").getByText(problem, { exact: true }).first().isVisible(), true);
+    check("errors", errors, []);
+  },
+
   async stationForm({ page, get }) {
     for (const name of ["Long", "Jingles"]) {
       const row = page.locator("#station-rows tr", { hasText: name });
-      await row.getByRole("button", { name: "Edit", exact: true }).click();
+      await fromMenu(row, "Edit");
+      await page.locator("#source-tabs").getByRole("button", { name: "Station details" }).click();
       await page.locator("#station-description").fill("new text");
       await page.getByRole("button", { name: "Save station", exact: true }).click();
       await sleep(1000);
-      const why = await page.evaluate(() => document.getElementById("retention-days").validationMessage || document.getElementById("notice").textContent);
+      const why = await page.evaluate(() => document.getElementById("station-message").textContent || document.getElementById("notice").textContent);
       const station = (await get("/api/stations")).stations.find((s) => s.name === name);
       check(`${name}: saved description (page says: ${why})`, station.description, "new text");
       check(`${name}: retention and patterns kept`, [station.retention_days, station.title_ignore || []],
         name === "Long" ? [1000, []] : [station.retention_days, ["(?i)jingle"]]);
-      if (await page.locator("#station-cancel").isVisible()) await page.locator("#station-cancel").click();
+      check(`${name}: the panel closes after saving`, await page.locator("#station-dialog").isVisible(), false);
     }
   },
 
   async applySettings({ page, get }) {
-    await page.locator("#settings-details > summary").click();
+    await view(page, "setup", "recording");
     await page.locator("#setting-OASA_MAX_RECORDERS").fill("8");
     await page.locator("#settings-form button", { hasText: "Save settings" }).click();
     await page.locator("#settings-pending").waitFor({ state: "visible" });
@@ -354,6 +581,7 @@ const checks = {
   },
 
   async shareLinks({ page, poll, get }) {
+    await view(page, "listen");
     const rows = page.locator("#share-rows tr");
     check("links made elsewhere", await rows.locator("td:first-child").allTextContents(), ["Day file: alpha-20260102.mp3"]);
     await page.locator("#clip-rows").getByRole("button", { name: "Share (24 hours)" }).click();
@@ -377,13 +605,16 @@ const checks = {
       sent.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
       return route.fulfill({ status: 202, json: { status: "pending" } });
     });
+    const publishing = () => view(page, "uploads", "", "publish-details", "copies-details");
     const turn = async (button) => {
+      await view(page, "listen");
       const loaded = page.waitForResponse("**/api/exports?page=*");
       await page.locator(button).click();
       await loaded;
       await sleep(300);
     };
     const state = async () => [await page.locator("#publish-clip").inputValue(), await page.locator("#send-clip").inputValue(), await page.locator("#publish-rights").isChecked()];
+    await publishing();
     await page.locator("#publish-clip").selectOption("job-190");
     await page.locator("#send-clip").selectOption("job-180");
     await page.locator("#publish-item").fill("my-interview-item");
@@ -398,7 +629,9 @@ const checks = {
     // The chosen clip is deleted: no other one takes its place.
     await turn("#clip-newer");
     check("[publish, copy] back on the first page", (await state()).slice(0, 2), ["job-190", "job-180"]);
+    await publishing();
     await page.locator("#publish-rights").check();
+    await view(page, "listen");
     await page.locator("#clip-rows tr", { hasText: "Clip190" }).getByRole("button", { name: "Delete" }).click();
     await page.locator("#confirm-password").fill(password);
     const deleted = page.waitForResponse("**/api/exports/job-190/delete");
@@ -408,6 +641,7 @@ const checks = {
     check("[publish, copy, rights] after the chosen clip was deleted", await state(), ["", "job-180", false]);
     await turn("#clip-older");
     check("[publish, copy, rights] on the next page after that", await state(), ["", "job-180", false]);
+    await publishing();
     await page.locator("#publish-rights").check();
     await page.locator("#publish-form").evaluate((form) => form.requestSubmit());
     await sleep(500);
@@ -441,7 +675,9 @@ const checks = {
   },
 
   async noticeInView({ page }) {
+    await view(page, "listen");
     await page.locator("#station-select").selectOption("1");
+    await view(page, "uploads", "", "daily-settings");
     await page.evaluate(() => {
       window.noticeTexts = [];
       new MutationObserver(() => window.noticeTexts.push(document.getElementById("notice").textContent))
@@ -465,11 +701,13 @@ const checks = {
     check("[message, in view] after saving the daily archive settings", await shown(), [saved, true]);
     await press("#daily-form button", "**/api/daily-archive/rules");
     check("messages after saving them twice", await page.evaluate(() => window.noticeTexts), [saved, "", saved]);
+    await view(page, "listen");
     await page.locator("#clip-start").fill("2026-03-01T10:00:00");
     await page.locator("#clip-end").fill("2026-03-01T10:01:00");
     await press("#clip-form button", "**/api/exports/slice");
     check("[message, in view] after a refused clip", await shown(), ["The selected time range is incomplete or has too many segments", true]);
     const covered = await page.evaluate(() => {
+      showPage("uploads");
       document.getElementById("daily-station").scrollIntoView({ block: "start" });
       return document.getElementById("notice").getBoundingClientRect().bottom > document.getElementById("daily-station").getBoundingClientRect().top;
     });
@@ -485,11 +723,12 @@ const checks = {
       return [response.status(), (await response.json()).offset_seconds < 0.01];
     };
     await page.locator("#segments-details").evaluate((details) => { details.open = true; });
-    const row = page.locator("#segment-rows tr").filter({ has: page.getByRole("button", { name: "Start", exact: true }) }).first();
+    const row = page.locator("#segment-rows tr").filter({ has: page.locator("details.menu") }).first();
+    await page.locator("#play-details").evaluate((details) => { details.open = true; });
     await row.getByRole("button", { name: "Play", exact: true }).click();
     check("Play of the segment", await resolved(() => page.locator("#play").click()), [200, true]);
-    await row.getByRole("button", { name: "Start", exact: true }).click();
-    await row.getByRole("button", { name: "End", exact: true }).click();
+    await fromMenu(row, "Start");
+    await fromMenu(row, "End");
     await page.locator("#clip-form button").last().click();
     await sleep(1000);
     check("clip of the segment", (await page.locator("#clip-rows tr").count()), 1);
@@ -515,6 +754,7 @@ const checks = {
   },
 
   async pendingResults({ page, poll }) {
+    await view(page, "listen");
     await page.locator("#station-select").selectOption("1");
     await loadDay(page, "2026-01-01");
     await page.locator("#transcript-pane").evaluate((pane) => { pane.open = true; });
@@ -546,6 +786,7 @@ const checks = {
   async automaticResults({ page, poll }) {
     const language = page.locator("#llm-summary-lang");
     const choose = async (station) => {
+      await view(page, "listen");
       await page.locator("#station-select").selectOption(station);
       await sleep(700);
       return language.inputValue();
@@ -580,6 +821,7 @@ const checks = {
     await page.route("**/api/llm/status", async (route) => { await held; return route.continue(); });
     await page.reload();
     await page.locator("#station-select option", { hasText: "Alpha" }).waitFor({ state: "attached" });
+    await view(page, "listen");
     await page.locator("#station-select").selectOption("1");
     await loadDay(page, "2026-01-01");
     await page.locator("#transcript-pane").evaluate((pane) => { pane.open = true; });
@@ -596,6 +838,7 @@ const checks = {
 // clipProgramme presses "Create clip" of the programme "Morning show".
 async function clipProgramme(page) {
   await loadDay(page, "2026-03-01");
+  await page.locator("#programmes-details").evaluate((details) => { details.open = true; });
   await page.locator("#programme-rows tr", { hasText: "Morning show" }).getByRole("button", { name: "Create clip" }).click();
   await page.waitForFunction(() => document.getElementById("clip-start").value !== "");
   await sleep(500);
@@ -638,7 +881,7 @@ async function prepare(page) {
     await page.clock.install();
     await prepare(page);
     await page.goto(url);
-    await page.locator("#identifier").fill("TEST-IDENTITY-01");
+    await page.locator("#identifier").fill(chosen === "viewerPages" ? "VIEWER-IDENTITY1" : "TEST-IDENTITY-01");
     await page.locator("#password").fill(password);
     const refreshed = async (start) => {
       const loaded = page.waitForResponse("**/api/uploads/overview");

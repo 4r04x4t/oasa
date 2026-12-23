@@ -240,7 +240,7 @@ async function openSearchHit(hit, play) {
   const ms = OasaTime.firstMs(hit.start_time);
   setInstantInput($("play-time"), ms);
   if (timeline) timeline.setCursor(ms);
-  $("archive-heading").scrollIntoView({ block: "start" });
+  showPage("listen");
   if (play) await playAt(new Date(ms).toISOString());
 }
 

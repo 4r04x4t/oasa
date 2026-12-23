@@ -52,12 +52,12 @@ func TestRecoveryProblemIsShown(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Stations) != 1 || list.Stations[0].RecoveryError != recoveryProblem {
 		t.Fatalf("/api/stations: %v %s", err, w.Body)
 	}
-	script, err := webFiles.ReadFile("web/app.js")
+	script, err := webFiles.ReadFile("web/stations.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(script), "t(station.recovery_error)") {
-		t.Error("the stations table does not show recovery_error")
+	if !strings.Contains(string(script), "[station.recorder_error, station.recovery_error]) if (problem) state.append(\" \", element(\"span\", \"bad\", t(problem)))") {
+		t.Error("the station list does not show recovery_error")
 	}
 
 	for language, want := range map[string]string{"en": recoveryProblem, "hu": translated} {

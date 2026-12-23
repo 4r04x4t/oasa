@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -401,4 +402,111 @@ func TestBrowserLateLanguageModelStatusEnablesTheLoadedDay(t *testing.T) {
 	uiCheckExec(t, db, `INSERT INTO go_llm_results(kind,ref,station_id,lang,provider,model,prompt_version,text,created_at)
 		VALUES('summary','day:1:2026-01-01',1,'en','local','fake-1','1','Stored summary','2026-01-02T01:00:00Z')`)
 	runUICheck(t, app, "lateLanguageModelStatus")
+}
+
+// stationRecorder is a recorder with a state of its own for every station.
+type stationRecorder struct {
+	fakeRecorder
+	mu            sync.Mutex
+	running       map[int64]bool
+	starts, stops int
+}
+
+func (r *stationRecorder) Start(id int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.running[id] = true
+	r.starts++
+	return nil
+}
+
+func (r *stationRecorder) Stop(_ context.Context, id int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.running, id)
+	r.stops++
+	return nil
+}
+
+func (r *stationRecorder) Snapshot(id int64) (string, string, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running[id] {
+		return "recording", "", ""
+	}
+	return "stopped", "", ""
+}
+
+// uiCheckRecorder runs the start loop of the server until the test ends.
+func uiCheckRecorder(t *testing.T, app *Server) *stationRecorder {
+	rec := &stationRecorder{running: map[int64]bool{}}
+	app.Recorders = rec
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			_ = app.reconcileRecorderIntents(ctx)
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	return rec
+}
+
+// The station panel has the settings of every source: typed bit rates, two
+// sources edited at once, one of them refused, and a recording that goes on
+// until its new settings are to be used.
+func TestBrowserStationPanelSavesEverySourceWithItsOwnSettings(t *testing.T) {
+	app, _ := uiCheckServer(t)
+	rec := uiCheckRecorder(t, app)
+	runUICheck(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/test/recorder" {
+			app.ServeHTTP(w, r)
+			return
+		}
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		jsonResponse(w, http.StatusOK, map[string]int{"starts": rec.starts, "stops": rec.stops})
+	}), "sourceSettings")
+}
+
+// Whether something uploads is in view on every page, an automatic upload is
+// switched on in one step, and a chosen part is uploaded from the timeline.
+func TestBrowserUploadStatusFollowsAChosenPart(t *testing.T) {
+	app, db := uiCheckServer(t)
+	app.Archive = &fakeArchive{}
+	uiCheckRecorder(t, app)
+	uiCheckExec(t, db, `INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,upload_clips,updated_at)
+		SELECT id,id=2,1,slug||'-radio','auto','2026-01-05','2026-01-01',1,'2026-01-01' FROM stations`)
+	uiCheckProgramme(t, db, [2]string{"2026-03-01T10:00:00Z", "2026-03-01T13:00:00Z"})
+	set := func(current *currentUpload) {
+		app.archiveState.mu.Lock()
+		app.archiveState.current = current
+		app.archiveState.mu.Unlock()
+	}
+	runUICheck(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/test/uploading":
+			current := &currentUpload{name: "a.opus", item: "alpha-20260301-1001", station: 1, size: 1000, since: time.Now()}
+			current.sent.Store(289)
+			set(current)
+		case "/test/uploaded":
+			uiCheckExec(t, db, `DELETE FROM go_export_publish`)
+			set(nil)
+		default:
+			app.ServeHTTP(w, r)
+		}
+	}), "uploadStatus")
+}
+
+// Users who are not administrators have the same pages, without the settings
+// and actions that are refused to them.
+func TestBrowserPagesWorkForOtherUsers(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckRecorder(t, app)
+	if err := AddViewer(t.Context(), db, "VIEWER-IDENTITY1", uiCheckPassword); err != nil {
+		t.Fatal(err)
+	}
+	runUICheck(t, app, "viewerPages")
 }

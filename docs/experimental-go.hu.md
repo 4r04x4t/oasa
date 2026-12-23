@@ -278,9 +278,42 @@ megjelenítéskor), és a szervernapló is angol marad. A korábban mentett
 adatok megtartják eredeti nyelvüket: például egy korábbi verzió által
 tárolt hibaüzenet magyar marad.
 
+### Webes felület
+
+A menü öt oldalt tartalmaz; telefonon a képernyő alján van. A cím megnevezi az
+oldalt (`#listen`, `#setup-telegram`), így a könyvjelzők és a Vissza gomb is
+működnek.
+
+- Az **Állomások** oldal minden állomást a mai nap sávjával mutat: a kitöltött
+  rész felvétel (a halványabb vége az éppen készülő fájllal lesz kész), a vékony
+  vonal azt jelzi, hogy érkeztek címek. A sávra kattintva onnan indul a
+  lejátszás. A lista „Hangot rögzít” és „Nem ment hangot” csoportra oszlik; a
+  **Felvétel** és a **Leállítás** azonnal hat, és a Felvétel a csak címeket
+  gyűjtő állomást is hangrögzítésre kapcsolja. A „…” menüben az állomás
+  beállításai (Szerkesztés), a címe, az átnevezés és a törlés van.
+- A **Hallgatás** oldalon egy nap idővonala, a rögzített fájlok, a dalcímek, az
+  átiratok és a részletek vannak. Az idővonalon húzva választható ki egy rész,
+  amely lejátszható, fájlba menthető vagy feltölthető.
+- A **Feltöltések** oldal megmutatja, mi töltődik fel éppen, állomásonként be- és
+  kikapcsolja az automatikus feltöltést, és felsorolja a befejezett napokat és
+  a feltöltéseket.
+- A **Keresés** oldalon a statisztika is megtalálható.
+- A **Beállítások** oldalon csoportokban vannak a beállítások, a belépési adatok,
+  valamint a tárhely, a mentések, a műsorújságok, a figyelt szerverek és az
+  archívum eszközei. A beírt módosításokat az oldal számolja, amíg el nem menti
+  vagy vissza nem vonja őket.
+
+A feltöltés állapota minden oldalon látható: nincs feltöltés (a következő
+automatikus feltöltéssel), várakozik, folyamatban van az elküldött rész
+százalékával, szünetel vagy sikertelen. A százalék a hálózatnak átadott
+bájtokat számolja; az Archive.org feldolgozása és az ellenőrzés ezután
+következik (lásd [Feltöltési áttekintés](#feltöltési-áttekintés)). A felület
+semmit sem tölt be más szerverről; a betűtípusa (Atkinson Hyperlegible Next,
+SIL Open Font License) a program része.
+
 ### Beállítások oldal
 
-Az adminok minden futásidejű beállítást a **Beállítások → Összes beállítás**
+Az adminok minden futásidejű beállítást a **Beállítások**
 alatt találnak, csoportosítva, a forrásukkal együtt: itt mentve,
 környezetből vagy alapértelmezés. Az itt mentett érték felülírja a környezetet
 (`oasa.env`); az „Alapértelmezés” vagy „Környezeti érték” törli a mentett
@@ -784,9 +817,11 @@ címsorrendje és cím-kizárólistája az állomás része.
 
 A `legacy` profilú („Állomásűrlap beállításai”) állomás a felvételi módját
 is tartalmazza: `mode` (`bypass` változatlanul másolja, `transcode` átkódolja
-az adást), `transcode` esetén pedig `transcode_codec` (`opus`, `mp3` vagy
-`aac`) és `bitrate` (`16k`–`512k`). Az `OASA_STATIONS` ugyanezeket a kulcsokat
-fogadja el a `"profile":"legacy"` mellett. A `mode` nélküli, például régebbi
+az adást), `transcode` esetén pedig `transcode_codec` (`opus`, `mp3`, `aac`
+vagy `flac`), `bitrate` (`16k`–`512k`) és, ha van megadva, `sound` (lásd
+[Formátumválasztás](#formátumválasztás)). Az `OASA_STATIONS` ugyanezeket a kulcsokat
+fogadja el a `"profile":"legacy"` mellett; a `sound` nélküli `transcode`
+alaphelyzetbe állítja a kódoló beállításait. A `mode` nélküli, például régebbi
 verzióval exportált dokumentum a meglévő állomás módját nem változtatja meg,
 az új állomást pedig változatlan másolással hozza létre. A régebbi verziók az
 ilyen kulcsokat tartalmazó dokumentumot elutasítják.
@@ -908,7 +943,7 @@ hogyan **jelennek meg és hogyan adhatók meg** az idők:
 
 - az idővonalon (szegmensek és megfigyelt címek; a cella súgója a pontos UTC
   időt mutatja), a közzéteendő szegmensek listájában, az átiratlistában és az
-  állomáslistában (a név után „ · Europe/Budapest”);
+  állomáslista „…” menüjében;
 - a lejátszás, a részlet és az átirat időmezőiben: ezekbe az állomás idejében
   kell írni, a mező alatti jelzés mutatja az időzónát és az UTC-eltolást, és a
   böngésző küldés előtt UTC-re váltja át;
@@ -973,21 +1008,29 @@ ilyen mezőket tartalmazó `OASA_STATIONS` értéket.
 
 ### Vizuális idővonal
 
-Kiválasztott nappal az **Idővonal betöltése** után az Archívum részben egy
-napsáv jelenik meg a szegmenslista fölött (a lista most a **Szegmenslista**
-alá van összecsukva). A sávot maga az oldal rajzolja SVG-ként, külső
+A Hallgatás oldalon napsáv látható a rögzített fájlok fölött. Állomás vagy nap
+választásakor magától betöltődik; az **Idővonal betöltése** újra beolvassa. A sávot maga az oldal rajzolja SVG-ként, külső
 könyvtár nélkül.
-A szegmensek és a címek melletti **Lejátszás** gomb azonnal elindítja a
-lejátszást, mintha a sávon arra az időpontra kattintanál.
+A fájlok és a címek melletti **Lejátszás** gomb azonnal elindítja a
+lejátszást, mintha a sávon arra az időpontra kattintanál; a lejátszó minden
+oldal alján megmarad.
+
+Kiválasztott résznél a **Mentés fájlba** kitölti a részlet űrlapját, a **Feltöltés
+az Archive.org-ra** pedig ablakot nyit a formátummal (ahogy a felvétel készült,
+Opus, MP3 vagy FLAC), a címmel, az elemazonosítóval és a jogok
+megerősítésével. A feltöltést a szerver állítja sorba, amikor a rész elkészült,
+akkor is, ha addigra a böngészőt bezárták; az el nem készíthető rész soha nem
+töltődik fel. Az API-ban ez a `POST /api/exports/slice` kérés `publish` objektuma
+(`item_id`, `title`, `description`, `rights_confirmed`).
 
 Amit mutat:
 
 | Sáv / jel | Jelentés |
 | --- | --- |
-| Tömör kék | Rögzített hang |
+| Tömör zöldeskék | Rögzített hang |
 | Átlós csíkok | Mentett felvétel (egy megszakadt futás vége) |
 | Sraffozott szürke | Kimaradás: nem készült felvétel |
-| Világoskék | Még rögzítés alatt, még nincs indexelve; még nem játszható le |
+| Világos zöldeskék | Még rögzítés alatt, még nincs indexelve; még nem játszható le |
 | Címek sáv | Megfigyelt címek, csak ahol a címkapcsolat ellenőrzött volt; egy cím a következő váltásig vagy az ellenőrzött lefedettség végéig tart. Az ezen kívül látott címek csak szaggatott jelek |
 | Műsorújság sáv | Csak akkor látszik, ha a válaszban van műsoradat (EPG) |
 | Narancs terület | A kijelölés |
@@ -1227,13 +1270,15 @@ hibásként jelenik meg.
 
 A különböző állomások mindig egyszerre, külön rögzítővel rögzítenek. Egy
 állomás saját streamjei közül is rögzíthet többet párhuzamosan, például az
-MP3 és AAC változatot vagy a fő és a tartalék szervert: fő állomás
-szerkesztésekor a „Kiegészítő stream” mezők (címke, URL, profil) adnak hozzá
-egyet, a stream-kereső találatai pedig „Hozzáadás kiegészítő streamként”
-gombot kínálnak.
+MP3 és AAC változatot vagy a fő és a tartalék szervert. Az állomás ablakában
+minden forrásnak külön füle van, a **Forrás hozzáadása** újat hoz létre; a
+stream-kereső találatai „Hozzáadás kiegészítő streamként” gombot kínálnak.
+Minden forrásnak saját címe, formátuma, bitrátája, fájlhossza, megőrzése és
+címbeállítása van. A mentés minden módosított fület elment; az elutasított
+forrás az okkal együtt nyitva marad, a többi elmentődik.
 
 A kiegészítő stream külön állomássorként tárolódik (`<azonosító>-<címke>`,
-„Állomás (címke)” néven; a nem kötelező „Kiegészítő stream mappaneve” mező,
+„Állomás (címke)” néven; a nem kötelező „Mappa neve” mező,
 az API-ban `slug`, más, egyedi mappanevet választ betűkből, számjegyekből,
 `-` és `_` jelekből), a fő állomáshoz kapcsolva, saját rögzítővel,
 idővonallal, metaadatokkal, profillal, napi archívum-szabállyal és
@@ -1373,11 +1418,11 @@ ha ez egyértelmű. Az ICY `StreamUrl` és az ID3 `WXXX` érték tárolódik, de
 sosem töltődik le. A bontások és hibák állomásonként legfeljebb percenként
 egyszer kerülnek a naplóba, címek nélkül.
 
-**Állomásbeállítások** (állomásűrlap, „Címek”; zárójelben az
-`OASA_STATIONS` kulcsa):
+**Állomásbeállítások** (az állomás ablaka; zárójelben az `OASA_STATIONS`
+kulcsa):
 
-- Mit mentsen (`capture`): „Hangot és címeket” (`audio`, alapértelmezés)
-  vagy „Csak címeket, hangot nem” (`metadata`).
+- Mit mentsen (`capture`): hangot és címeket (`audio`, alapértelmezés) vagy a
+  „Csak dalcímek” formátummal hangot nem (`metadata`).
 - Címek szövegfájlja (`metadata_log`): „Időbélyegekkel” (`timestamps`,
   alapértelmezés) vagy „Csak műsorlista” (`tracklist`).
 - Előadó és cím sorrendje (`title_order`): `artist-title` (alapértelmezés),
@@ -1443,8 +1488,8 @@ képes adást a program a harmadik egymást követő ilyen válasz után 10
 percenként próbálja újra (egyetlen tartalék- vagy karbantartási oldal után a
 szokásos várakozás jár).
 
-A csak címeket gyűjtő állomás állapota `tracking`, a listában „Csak címeket,
-hangot nem” jelölést kap, és az indítás/leállítás, az automatikus indítás, a
+A csak címeket gyűjtő állomás állapota `tracking`, a listában „Csak a
+dalcímeket gyűjti” felirat jelzi, és az indítás/leállítás, az automatikus indítás, a
 Telegram `/start_recording` és `/stop_recording`, a kapacitáskorlátok és az
 `OASA_STATIONS` ugyanúgy működik, mint rögzítő állomásnál. A sávszélessége
 (mért) beleszámít az `OASA_MAX_INPUT_KBPS` korlátba; FFmpeg-folyamat nincs,
@@ -1623,15 +1668,29 @@ hallgatószám az, amit a szerver jelent.
 
 Minden indításkor és újracsatlakozáskor az ffprobe külön kapcsolaton
 megvizsgálja a forrást (kodek, bitráta, csatornaszám, mintavétel), az
-eredményt és a választott kódolást az állomáslista „Forrás” sora és az
+eredményt és a választott kódolást az állomáslista „…” menüje és az
 `/api/stations` `source` mezője mutatja. Élő adásnál a bitráta gyakran
 nem ismert; ilyenkor a döntés óvatos (másolás, illetve alapértelmezett
-Opus-bitráta). A profil csak leállított állomáson módosítható.
-Az új állomás változatlanul másolja a streamet (az állomásűrlapon a „Felvételek
-mentési formátuma: Eredeti (változatlan)”, ugyanaz, mint a `copy` profil; ugyanitt
-választható az Opus, az MP3 és az AAC a megadott bitrátával, valamint a FLAC,
-amely veszteséges streamnél 16 bites), amíg más profilt
-nem választanak.
+Opus-bitráta).
+Az új állomás változatlanul másolja a streamet (az állomás ablakában a „Felvételek
+mentési formátuma: Eredeti”, ugyanaz, mint a `copy` profil). Az „Automatikus” a
+lenti táblázat többi profilját kínálja. Az Opus, az MP3 és az AAC bármilyen
+beírt bitrátát elfogad, a FLAC veszteséges streamnél 16 bites. Ezeknél a
+formátumoknál forrásonként ez is beállítható:
+
+| Beállítás (az API-ban `sound`) | Értékek |
+| --- | --- |
+| Bitráta | Opus 16–512 kbit/s (monóban legfeljebb 256), MP3 32–320 (32 kHz alatt legfeljebb 160), AAC 16–512 |
+| A bitráta típusa (`rate_mode`) | `vbr`: a hanghoz igazodik, átlagban teljesül; `cbr`: mindig azonos; üresen a kódoló sajátja (Opus `vbr`, MP3 `cbr`). AAC-nál és FLAC-nál nincs |
+| Csatornák (`channels`) | `mono`, `stereo` vagy üres: ahogy érkezik |
+| Mintavétel (`sample_rate`) | 22050, 24000, 32000, 44100, 48000 vagy 0: ahogy érkezik. Az Opus mindig 48 kHz |
+| A kiszolgáló terhelése (`effort`) | `low`: kíméli a processzort, `high`: kissé jobb vagy kisebb; üresen automatikus. AAC-nál nincs |
+
+Az állandó bitrátájú MP3 kötött fokozatú, ezért a 100 kbit/s helyett 96 lesz; az
+ablak ezt jelzi, és megmutatja a várható tárhelyigényt. A módosítás a felvétel
+következő indításától érvényes. A **Mentés és azonnali használat**
+(`POST /api/stations/{id}/restart`) újraindítja a módosított forrásokat; ilyenkor
+néhány másodperc hang kimarad, és az éppen készülő fájl ott véget ér.
 
 | Profil | Mit csinál | Veszteség | Mikor ajánlott |
 | --- | --- | --- | --- |
@@ -2592,8 +2651,9 @@ az Archive.org nem feltétlenül készít lejátszható származékot.
 
 ### Napi archívum
 
-A webes felület „Napi archívum” része az állomás minden lezárult UTC-napját
-egy fájlba és egy jegyzetfájlba archiválja. Archive.org nélkül is működik; a
+A webes felület Feltöltések oldala az állomás minden lezárult UTC-napját
+egy fájlba és egy jegyzetfájlba archiválja (**Az automatikus feltöltés
+beállításai**; a fölötte lévő lista állomásonként be- és kikapcsolja). Archive.org nélkül is működik; a
 feltöltés állomásonként választható többlet.
 
 - **Mikor:** egy nap a vége és egy türelmi idő letelte után kerül sorra
@@ -3023,8 +3083,11 @@ hasonlóan csak utánzatokkal teszteltük.
 
 ### Feltöltési áttekintés
 
-A „Feltöltések és Archive.org” szakasz (és a `GET /api/uploads/overview`)
-megmutatja, hová és milyen gyakran tölt fel az egyes állomás. Minden
+A Feltöltések oldalon a „Várólista, összesítés és sikertelen feltöltések” (és a
+`GET /api/uploads/overview`) megmutatja, hová és milyen gyakran tölt fel az
+egyes állomás. A `queue.current` az éppen küldött fájl (`sent_bytes` a
+`size_bytes`-ból), a `requested` pedig azokat a kiválasztott részeket sorolja
+fel, amelyek fájlja még nem készült el vagy sikertelen. Minden
 bejelentkezett felhasználó látja a csak olvasható áttekintést; az adminok a
 fiók részleteit is látják, és műveleteket is végezhetnek.
 A feltöltési lista (`GET /api/uploads`) ugyanezt a szabályt követi: minden

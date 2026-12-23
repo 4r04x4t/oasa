@@ -45,13 +45,27 @@ try {
     await page.getByLabel(t("Password"), { exact: true }).fill(process.env.OASA_BROWSER_PASSWORD);
     await page.getByRole("button", { name: t("Log in"), exact: true }).click();
     await page.getByText("Local test", { exact: true }).first().waitFor();
+    // The menu, a group of the settings, a tab of the station panel.
+    const view = async (name, tab) => {
+      const labels = { stations: "Stations", listen: "Listen", uploads: "Uploads", search: "Search", setup: "Settings" };
+      await page.locator("#menu").getByRole("button", { name: t(labels[name]), exact: true }).click();
+      if (tab) await page.locator("#setup-tabs").getByRole("button", { name: t(tab), exact: true }).click();
+    };
+    const edit = async (tab) => {
+      await view("stations");
+      const row = page.locator("#station-rows tr:has(details.menu)").first();
+      await row.locator("details.menu > summary").click();
+      await row.getByRole("button", { name: t("Edit"), exact: true }).click();
+      if (tab) await page.locator("#source-tabs").getByRole("button", { name: t(tab), exact: true }).click();
+    };
+    const saved = () => page.locator("#station-dialog").waitFor({ state: "hidden" });
     if (await page.locator("html").getAttribute("lang") !== language) throw new Error("wrong language");
     await page.route("**/api/retention", (route) => route.fulfill({ json: {
       delete_enabled: true, deleted_files: 2, freed_bytes: 20, unverified_pending: 3, unverified_remote_pending: 4,
       stations: [{ name: "Local test", enabled: true, keep_days: 30, candidates: 0, protected: 0,
         awaiting_copy: 5, awaiting_copy_bytes: 100, missing_files: 0, skipped: 0 }],
     } }));
-    await page.locator("#retention-details > summary").click();
+    await view("setup", "Storage and limits");
     const mode = page.locator("#retention-mode");
     await page.waitForFunction((text) => document.querySelector("#retention-mode").textContent.includes(text),
       t("Retention can remove older local segments hourly only after verifying an offloaded copy. The remote copy and index remain."));
@@ -68,7 +82,6 @@ try {
     const dailyHelp = t("Requires OASA_RETENTION_DELETE=true, complete verified daily coverage and a fresh offload readback. Unproven sources stay local; remote copies and indexes remain.");
     if ((await page.locator("#daily-delete-recordings-help").textContent()) !== dailyHelp) throw new Error("incorrect daily source-deletion warning");
     if ((await page.locator("#usage-storage-action option[value='delete-oldest']").textContent()) !== t("Remove oldest verified local copies")) throw new Error("incorrect storage-cap action");
-    await page.locator("#retention-details > summary").click();
     const protectedPreview = await page.evaluate(() => describePreview({
       candidates: 0, candidate_bytes: 0, protected: 1, protected_by: { published: 1 },
     }, "delete"));
@@ -101,15 +114,15 @@ try {
         deleteRequests[0].last_copy_confirmed || !deleteRequests[1].last_copy_confirmed) {
       throw new Error("ambiguous-copy confirmation did not round-trip");
     }
-    await page.locator("#settings-details > summary").click();
+    await view("setup", "Recording and server load");
     await page.locator("#setting-OASA_MAX_RECORDERS").fill("4");
     await page.getByRole("button", { name: t("Save settings"), exact: true }).click();
     await page.getByText(t("Settings saved. Apply them to take effect."), { exact: true }).waitFor();
     await page.reload();
-    await page.locator("#settings-details > summary").click();
+    // The address names the page and the group.
+    await page.locator("#setting-OASA_MAX_RECORDERS").waitFor();
     if (await page.locator("#setting-OASA_MAX_RECORDERS").inputValue() !== "4") throw new Error("setting not persisted");
-    await page.locator("#settings-details > summary").click();
-    await page.getByRole("button", { name: t("Edit"), exact: true }).first().click();
+    await edit("Station details");
     await page.locator("#station-name").fill("Local edited");
     await page.getByRole("button", { name: t("Save station"), exact: true }).click();
     await page.getByText("Local edited", { exact: true }).first().waitFor();
@@ -118,23 +131,28 @@ try {
       const station = (await (await fetch("/api/stations")).json()).stations.find((item) => item.id === 1);
       return [station.mode, station.transcode_codec, station.bitrate].join(" ");
     });
-    for (const [label, bitrate, want] of [["FLAC (lossless)", null, "transcode flac 96k"], ["Opus", "64k", "transcode opus 64k"],
-      ["MP3", "128k", "transcode mp3 128k"], ["Original (unchanged)", null, "bypass opus 128k"]]) {
-      await page.getByRole("button", { name: t("Edit"), exact: true }).first().click();
+    for (const [label, bitrate, want] of [["FLAC", null, "transcode flac 96k"], ["Opus", "73", "transcode opus 73k"],
+      ["MP3", "128", "transcode mp3 128k"], ["Original", null, "bypass mp3 128k"]]) {
+      await edit();
       const name = language === "en" ? label : dictionary[label] || label; // Opus and MP3 stay as they are
-      await page.getByLabel(t("Save recordings as")).selectOption({ label: name });
+      await page.getByRole("radiogroup", { name: t("Save recordings as") }).getByRole("radio", { name, exact: true }).check();
       if (await page.locator("#station-bitrate").isVisible() !== Boolean(bitrate)) throw new Error(`${label}: bit rate field`);
-      if (await page.locator("#station-flac-note").isVisible() !== (label === "FLAC (lossless)")) throw new Error(`${label}: FLAC note`);
+      const flacNote = t("FLAC of a lossy stream is several times larger than the original and adds no quality.");
+      if ((await page.locator("#station-estimate").textContent() === flacNote) !== (label === "FLAC")) throw new Error(`${label}: note: ${await page.locator("#station-estimate").textContent()}`);
       if (bitrate) await page.locator("#station-bitrate").fill(bitrate);
       const answered = page.waitForResponse("**/api/stations/1/settings");
       await page.getByRole("button", { name: t("Save station"), exact: true }).click();
       if ((await answered).status() !== 200) throw new Error(`${label}: not saved`);
       if (await savedFormat() !== want) throw new Error(`${label}: saved as ${await savedFormat()}`);
-      await page.getByRole("button", { name: t("Edit"), exact: true }).first().click();
-      const shown = await page.locator("#station-format").evaluate((select) => select.selectedOptions[0].textContent);
+      await saved();
+      await edit();
+      const shown = await page.locator("#station-format input:checked + span").textContent();
       if (shown !== name) throw new Error(`${label}: shown again as ${shown}`);
       await page.locator("#station-cancel").click();
+      await saved();
     }
+    await view("listen");
+    await page.locator("#play-details > summary").click();
     await page.getByLabel(t("Day (UTC)"), { exact: true }).fill("2026-01-01");
     await page.getByRole("button", { name: t("Load timeline"), exact: true }).click();
     await page.getByText("First", { exact: true }).waitFor();
@@ -149,7 +167,11 @@ try {
     await page.locator("#tl").waitFor();
     if (await page.locator("#tl-svg .tl-gap").count() < 1) throw new Error("no gap drawn");
     if (await page.locator("#tl-svg .tl-band.salvaged").count() !== 1) throw new Error("no salvaged band drawn");
-    if (!(await page.locator("#segments-details").getAttribute("open") === null)) throw new Error("segment list should start closed");
+    // times presses Start or End in the menu of a listed file or title.
+    const times = async (row, name) => {
+      await row.locator("details.menu > summary").click();
+      await row.locator("details.menu").getByRole("button", { name: t(name), exact: true }).click();
+    };
     const bar = page.locator("#tl-bar");
     await bar.focus();
     await page.keyboard.press("Home");
@@ -203,8 +225,8 @@ try {
     const darkFill = await bandFill();
     await page.emulateMedia({ colorScheme: "light" });
     if (lightFill === darkFill) throw new Error(`band fill ignores the colour scheme: ${lightFill}`);
-    await page.locator("#track-rows tr").nth(0).getByRole("button", { name: t("Start"), exact: true }).click();
-    await page.locator("#track-rows tr").nth(1).getByRole("button", { name: t("End"), exact: true }).click();
+    await times(page.locator("#track-rows tr").nth(0), "Start");
+    await times(page.locator("#track-rows tr").nth(0), "End");
     const clipStart = await page.locator("#clip-start").inputValue();
     const clipEnd = await page.locator("#clip-end").inputValue();
     if (Date.parse(clipStart + "Z") !== Date.parse("2026-01-01T00:00:00.100Z") ||
@@ -246,28 +268,30 @@ try {
     const disposition = await page.evaluate(async (url) => (await fetch(url)).headers.get("content-disposition"), href);
     if (!disposition || !disposition.includes("test_20260101T000000Z_1.wav")) throw new Error(`segment download: ${disposition}`);
     const segmentCells = await page.locator("#segment-rows tr").first().locator("td").allTextContents();
-    if (segmentCells.length !== 8 || segmentCells[2] !== "0:02" || segmentCells[3] !== "WAV") throw new Error(`segment row: ${segmentCells}`);
+    if (segmentCells.length !== 2 || !segmentCells[0].startsWith("00:00:00 – 00:00:02") || !segmentCells[0].includes("0:02 · WAV")) throw new Error(`segment row: ${segmentCells}`);
     // Station time zone: shown and typed in station time, UTC on request.
     const wallOf = async (id) => new Date(await page.locator(id).inputValue() + "Z").toISOString().slice(0, 23);
-    await page.getByRole("button", { name: t("Edit"), exact: true }).first().click();
+    await edit("Station details");
     await page.getByLabel(t("Time zone (IANA name, for display)")).fill("Europe/Budapest");
     await page.getByLabel(t("Place"), { exact: true }).fill("Budapest");
     await page.getByLabel(t("Country (two-letter ISO code)")).fill("hu");
     await page.getByRole("button", { name: t("Save station"), exact: true }).click();
-    await page.getByText("· Budapest, HU · Europe/Budapest").first().waitFor();
+    await saved();
+    await page.getByText("Budapest, HU · Europe/Budapest").first().waitFor({ state: "attached" });
+    await view("listen");
     await page.getByRole("button", { name: t("Load timeline"), exact: true }).click();
-    await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 01:00:00 – 01:00:02 UTC+01:00").waitFor();
+    await page.locator("#track-rows tr").nth(0).getByText("01:00:00 – 01:00:02").waitFor();
     if (await wallOf("#clip-start") !== "2026-01-01T01:00:00.100") {
       throw new Error(`clip start not converted to station time: ${await page.locator("#clip-start").inputValue()}`);
     }
-    await page.locator("#track-rows tr").nth(1).getByRole("button", { name: t("Start"), exact: true }).click();
+    await times(page.locator("#track-rows tr").nth(1), "Start");
     if (await wallOf("#clip-start") !== "2026-01-01T01:00:02.100") {
       throw new Error(`station-time fill: ${await page.locator("#clip-start").inputValue()}`);
     }
     const note = await page.locator("#time-zone-note").textContent();
     if (!note.includes("Europe/Budapest (UTC+01:00)")) throw new Error(`zone note: ${note}`);
     await page.getByLabel(t("Show and enter times in")).selectOption("utc");
-    await page.locator("#track-rows tr").nth(0).getByText("2026-01-01 00:00:00 – 00:00:02 UTC").waitFor();
+    await page.locator("#track-rows tr").nth(0).getByText("00:00:00 – 00:00:02").waitFor();
     if (await wallOf("#clip-start") !== "2026-01-01T00:00:02.100") {
       throw new Error(`UTC mode: ${await page.locator("#clip-start").inputValue()}`);
     }
