@@ -73,10 +73,12 @@ answers = [[200, accepted]];
 await message(update.message, { update });
 check("accepted", [requests, queue], [[request], []]);
 
+// The request was refused, for example while a secret is being changed: the
+// update is not queued yet and must not be lost.
 for (const status of [400, 403]) {
   answers = [[status]]; requests = []; queue = [];
   await callback({}, { update });
-  check("refused " + status, [requests, queue], [[request], []]);
+  check("refused " + status, [requests, queue], [[request], [{ name: "retryUpdate", input: { update, retries: 1 }, delay: 10 }]]);
 }
 
 // Not reachable, then an answer that is not the worker's, then queued.

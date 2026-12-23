@@ -73,9 +73,9 @@ not run on Telegram's platform.**
   so one bot cannot use both.
 - An update the worker does not take is tried again by the task
   `tgcloud/tasks/retryUpdate.js`, ten times within about an hour. This covers
-  a restart or a short outage; after a longer one the update is lost. A
-  repeated command can arrive after newer ones. Polling keeps undelivered
-  updates for 24 hours and in order.
+  a restart, a short outage or a secret that is being changed; after a longer
+  one the update is lost. A repeated command can arrive after newer ones.
+  Polling keeps undelivered updates for 24 hours and in order.
 
 ## Tests
 

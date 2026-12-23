@@ -24,9 +24,10 @@ async function send(update) {
     body: JSON.stringify(update),
   });
   if (response.status === 200 && response.headers.get("x-oasa-telegram-accepted") === "1") return;
-  if (response.status !== 400 && response.status !== 403) throw new Error(`the OASA worker answered ${response.status}`);
-  // Refused for good: trying again would not help.
-  console.warn(`The OASA worker refused update ${update.update_id}: ${response.status}`);
+  // The worker confirms an update that it refuses for good as well. 400 and 403
+  // mean that the request was refused, for example for a wrong secret, and the
+  // update is not queued.
+  throw new Error(`the OASA worker answered ${response.status}`);
 }
 
 // forward sends one update to the worker, which queues the same update only
