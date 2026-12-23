@@ -43,9 +43,11 @@ func NewFrontendProxy(endpoint, secret string) (*httputil.ReverseProxy, error) {
 		target.User != nil || target.RawQuery != "" || target.Fragment != "" || (target.Path != "" && target.Path != "/") {
 		return nil, errors.New("invalid backend proxy configuration")
 	}
+	// Some handlers answer only when they are done; the slowest, a programme
+	// source test, may fetch for epgXMLTVTimeout.
 	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2: true, MaxIdleConns: 100, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
-		ExpectContinueTimeout: time.Second, ResponseHeaderTimeout: 30 * time.Second}
+		ExpectContinueTimeout: time.Second, ResponseHeaderTimeout: epgXMLTVTimeout + 20*time.Second}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		Rewrite: func(req *httputil.ProxyRequest) {

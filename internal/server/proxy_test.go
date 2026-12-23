@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFrontendProxyKeepsWorkerAuthenticationAndSessions(t *testing.T) {
@@ -90,6 +91,30 @@ func TestFrontendAcceptsPlainHTTPOnlyOnLoopback(t *testing.T) {
 	} {
 		if _, err := NewFrontendProxy(endpoint, secret); (err == nil) != ok {
 			t.Errorf("%s: accepted=%v", endpoint, err == nil)
+		}
+	}
+}
+
+// The frontend must wait at least as long as the slowest handler that
+// answers only when it is done: a programme source test (epgXMLTVTimeout)
+// and a stream finder search (up to finderWait for a slot, then 60 s).
+func TestFrontendProxyOutlastsTheSlowestHandlers(t *testing.T) {
+	proxy, err := NewFrontendProxy("https://worker.example", strings.Repeat("s", 40))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, ok := proxy.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("unexpected transport %T", proxy.Transport)
+	}
+	limit := transport.ResponseHeaderTimeout
+	for name, handler := range map[string]time.Duration{
+		"programme source test": epgXMLTVTimeout,
+		"stream finder":         finderWait + 60*time.Second,
+		"destination test":      60 * time.Second,
+	} {
+		if limit != 0 && limit <= handler {
+			t.Errorf("the frontend gives up after %s, but the %s may take %s", limit, name, handler)
 		}
 	}
 }
