@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -786,5 +787,88 @@ func TestStorageProjectionAndAlerts(t *testing.T) {
 	f.s.checkStorage(context.Background(), notifier)
 	if len(notifier.messages) != 3 || f.s.StorageStatus(context.Background()).State != "unknown" {
 		t.Fatal("unknown storage state alerted")
+	}
+}
+
+// The preview looks at every expired recording inside the request, and the
+// hourly pass repeats it. The recordings folder and the run folders are
+// resolved once per station, not again for every file.
+func TestRetentionPreviewResolvesFoldersOnce(t *testing.T) {
+	f := newRetentionFixture(t)
+	const files, limit = 1000, 60
+	tx, err := f.s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for i := range files {
+		path := filepath.Join(f.dir, fmt.Sprintf("segment-%09d.mp3", i))
+		if err := os.WriteFile(path, []byte("audio"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		start := f.now.AddDate(0, 0, -90).Add(time.Duration(i) * 5 * time.Minute)
+		if _, err := tx.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+			VALUES(1,?,?,?,?,300,5,'mp3','completed','x')`, filepath.Base(path), path, start.Format(time.RFC3339), start.Add(5*time.Minute).Format(time.RFC3339)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	perFile := testing.AllocsPerRun(3, func() {
+		plan, err := f.s.RetentionPlan(context.Background())
+		if err != nil || len(plan) != 1 || plan[0].AwaitingCopy != files {
+			t.Fatalf("plan %+v: %v", plan, err)
+		}
+	}) / files
+	if perFile > limit {
+		t.Fatalf("the preview costs %.0f allocations for each expired recording, want at most %d", perFile, limit)
+	}
+}
+
+// Paths resolved through the remembered folders are those archive.SafePath
+// returns, also for missing files, links and folders outside the archive.
+func TestScanPathMatchesSafePath(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, outside := filepath.Join(base, "real"), filepath.Join(base, "outside")
+	run := filepath.Join(real, "radio", "run-1")
+	for _, dir := range []string{run, filepath.Join(real, "radio", "run-2"), filepath.Join(run, "folder"), outside} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{filepath.Join(run, "a.mp3"), filepath.Join(run, "b.mp3"), filepath.Join(real, "radio", "run-2", "a.mp3"),
+		filepath.Join(outside, "a.mp3")} {
+		if err := os.WriteFile(path, []byte("audio"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := filepath.Join(base, "recordings")
+	for link, target := range map[string]string{
+		root:                                real,
+		filepath.Join(run, "link.mp3"):      filepath.Join(real, "radio", "run-2", "a.mp3"),
+		filepath.Join(run, "out.mp3"):       filepath.Join(outside, "a.mp3"),
+		filepath.Join(real, "radio", "in"):  run,
+		filepath.Join(real, "radio", "out"): outside,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{Recordings: root}
+	folders := map[string]string{}
+	for _, name := range []string{"run-1/link.mp3", "run-1/a.mp3", "run-1/b.mp3", "run-1/none.mp3", "run-1/out.mp3", "run-1/folder", "run-1/..", "run-1/",
+		"in/a.mp3", "in/none.mp3", "out/a.mp3", "out/none.mp3", "none/a.mp3", "none/b.mp3"} {
+		for _, form := range []string{root, real} {
+			stored := form + "/radio/" + name
+			want, wantErr := archive.SafePath(root, stored)
+			got, err := s.scanPath(folders, stored)
+			if got != want || (err == nil) != (wantErr == nil) || errors.Is(err, fs.ErrNotExist) != errors.Is(wantErr, fs.ErrNotExist) {
+				t.Errorf("%s: %q %v, want %q %v", stored, got, err, want, wantErr)
+			}
+		}
 	}
 }

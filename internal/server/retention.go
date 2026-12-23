@@ -410,6 +410,7 @@ func (s *Server) scanCandidates(ctx context.Context, q rowQuerier, stationID int
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
+	folders := map[string]string{}
 	for _, c := range list {
 		switch filter(c) {
 		case "in":
@@ -425,7 +426,7 @@ func (s *Server) scanCandidates(ctx context.Context, q rowQuerier, stationID int
 			plan.ProtectedBy[kind]++
 			continue
 		}
-		c.path, err = archive.SafePath(s.Recordings, c.stored)
+		c.path, err = s.scanPath(folders, c.stored)
 		if errors.Is(err, fs.ErrNotExist) {
 			// A segment whose local copy offload removed is still deleted,
 			// with its remote copy tombstoned.
@@ -457,6 +458,31 @@ func (s *Server) scanCandidates(ctx context.Context, q rowQuerier, stationID int
 		}
 	}
 	return nil
+}
+
+// scanPath is archive.SafePath for the many files of one scan: folders keeps
+// the resolved run folders, so that they are resolved once and not again for
+// every file. Whoever removes or moves a file checks its path again.
+func (s *Server) scanPath(folders map[string]string, stored string) (string, error) {
+	dir, name := filepath.Split(stored)
+	folder, known := folders[dir]
+	if !known && filepath.IsAbs(stored) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil && withinRoot(s.Recordings, filepath.Join(resolved, name)) {
+			folder = resolved
+		}
+		folders[dir] = folder
+	}
+	if folder != "" {
+		path := filepath.Join(folder, name)
+		info, err := os.Lstat(path)
+		if err == nil && info.Mode().IsRegular() {
+			return path, nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return archive.SafePath(s.Recordings, stored)
 }
 
 // withinRoot is a lexical check used before removing a recorded path. It
