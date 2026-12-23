@@ -1551,7 +1551,10 @@ recovery) unless the file changes (Ogg files that earlier versions gave up on
 because of a chain boundary are tried again), and the timeline (`unindexable` in
 `/api/timeshift/timeline`, rows in the segment table) shows its time, file and
 reason. When a run ends (stop, end of stream, reconnect), its final indexing
-and salvage are retried for about 15 seconds while the database is locked, and
+and salvage are retried for about 15 seconds while the database is locked.
+What still fails (a longer lock, a broken ffprobe, a full disk) is tried again
+while the station goes on recording, after 5 s, 10 s, 20 s … and at most every
+10 minutes, and at the next start.
 SQLite transactions start as `IMMEDIATE`, so a lock makes them wait instead of
 failing. This also holds for the Telegram commands; `/top` and `/plays`, which
 read the track statistics for up to 2 seconds, are answered before the

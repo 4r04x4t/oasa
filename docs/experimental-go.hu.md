@@ -1641,7 +1641,10 @@ korábbi verziók által lánchatár miatt feladott Ogg-fájlokat újra megprób
 idővonal (`unindexable` a `/api/timeshift/timeline` válaszában, sorok a
 szegmenstáblázatban) pedig mutatja az idejét, a fájlt és az okot. Egy futás
 végén (leállítás, folyam vége, újracsatlakozás) a végső indexelést és mentést
-zárolt adatbázis esetén kb. 15 másodpercig újrapróbálja, és az SQLite
+zárolt adatbázis esetén kb. 15 másodpercig újrapróbálja. Ami így sem sikerül
+(hosszabb zárolás, hibás ffprobe, betelt lemez), azt az állomás további
+rögzítése közben 5 s, 10 s, 20 s … múlva, legfeljebb 10 percenként, valamint a
+következő indításkor újra megpróbálja. Az SQLite
 tranzakciók `IMMEDIATE` módban indulnak, így a zárolás miatt várnak, nem
 hibáznak. Ez a Telegram-parancsokra is érvényes; a `/top` és a `/plays`
 parancsra, amelyek akár 2 másodpercig olvassák a műsorszám-statisztikát, a

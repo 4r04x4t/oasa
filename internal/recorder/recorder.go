@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/archive"
@@ -73,6 +74,9 @@ type Worker struct {
 	// OnIndexed is called after new segments were indexed (finalized or
 	// salvaged), so the offload worker can copy them right away.
 	OnIndexed func(stationID int64)
+	// unfinished takes the directory of an ended run whose final indexing or
+	// salvage failed; Run retries it.
+	unfinished func(dir string)
 }
 
 func (w *Worker) ffmpeg() string {
@@ -184,6 +188,19 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 	}
 	if _, err := exec.LookPath(w.ffprobe()); err != nil {
 		return fmt.Errorf("ffprobe: %w", err)
+	}
+	// Runs that ended while they could not be indexed are retried beside the
+	// recording, one at a time. Run waits for the retries, so Recover never
+	// works on the same directories.
+	var retries sync.WaitGroup
+	defer retries.Wait()
+	slot := make(chan struct{}, 1)
+	w.unfinished = func(dir string) {
+		retries.Add(1)
+		go func() {
+			defer retries.Done()
+			w.retryEndedRun(ctx, slot, root, station.ID, dir)
+		}()
 	}
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -445,6 +462,14 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		}
 		return nil
 	}
+	incomplete := false // the final indexing or salvage failed
+	defer func() {
+		if incomplete {
+			if w.unfinished != nil {
+				w.unfinished(dir)
+			}
+		}
+	}()
 	// index indexes the closed segments. The final pass of a run retries
 	// failed segments regardless of their backoff and keeps trying for
 	// about 15 s while the database is locked, so the last segment of a
@@ -471,6 +496,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		})
 		if err != nil {
 			w.logf("station %d indexing finalized segments: %v", station.ID, err)
+			incomplete = incomplete || final
 		}
 		if len(indexed.done) > before && w.OnIndexed != nil {
 			w.OnIndexed(station.ID)
@@ -485,6 +511,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		})
 		if err != nil {
 			w.logf("station %d salvaging the end of an interrupted run: %v", station.ID, err)
+			incomplete = true
 		}
 		if w.OnIndexed != nil {
 			w.OnIndexed(station.ID)
@@ -516,6 +543,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			}
 		case err := <-done:
 			if anchorErr := drain(); anchorErr != nil {
+				index(true)
 				salvage()
 				return anchorErr
 			}
@@ -557,6 +585,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	}
 	if errors.Is(cause, ctx.Err()) {
 		if err := drain(); err != nil {
+			index(true)
 			salvage()
 			return err
 		}
@@ -564,6 +593,49 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	index(true)
 	salvage()
 	return cause
+}
+
+// retryEndedRun indexes and salvages an ended run whose final pass failed (a
+// long database lock, a broken ffprobe, a full disk) while the station goes on
+// recording. It waits 5 s before the first attempt and up to 10 minutes
+// between later ones, until one succeeds or the station is stopped; Recover
+// tries again at the next start. slot allows one attempt at a time.
+func (w *Worker) retryEndedRun(ctx context.Context, slot chan struct{}, root string, stationID int64, dir string) {
+	attempt := func() error {
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		return errors.Join(indexManifest(attemptCtx, w.DB, root, stationID, dir, w.ffprobe(), nil, w.finalizer(nil)),
+			salvageRun(attemptCtx, w.DB, root, stationID, dir, w.ffmpeg(), w.ffprobe()))
+	}
+	logged := ""
+	for delay := 5 * time.Second; ; delay = min(2*delay, 10*time.Minute) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		err := attempt()
+		if ctx.Err() != nil {
+			return
+		}
+		if w.OnIndexed != nil {
+			w.OnIndexed(stationID)
+		}
+		if err == nil {
+			w.logf("station %d indexed the ended run %s", stationID, filepath.Base(dir))
+			return
+		}
+		if err.Error() != logged {
+			logged = err.Error()
+			w.logf("station %d ended run %s is still not indexed: %v", stationID, filepath.Base(dir), err)
+		}
+	}
 }
 
 // interruptionSafeOutput makes FFmpeg hand every packet to the operating
