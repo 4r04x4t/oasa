@@ -67,6 +67,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   finished older transcript of the time it has not reached.
 - A binary built without FTS5 now works on a database from the Docker image or
   `install.sh`: search falls back to FTS4 and backups succeed.
+- Programme guide sources whose document never changes (a recurring calendar, a
+  weekly XMLTV file, an undated schedule page) no longer run out of programmes
+  after one to three days.
+- When a station's undated "today" schedule page is updated only some hours
+  after midnight, the new page now replaces the previous day's programmes that
+  were listed for today instead of being hidden by them.
+- Editing a programme guide source while it is being refreshed no longer loses
+  the edit; the running refresh is discarded and the source is read again with
+  the new settings.
+- On the day the clocks go forward, a show listed in the skipped hour no longer
+  hides the rest of a web page schedule or moves it to the next day, and no
+  longer takes the place of the programme that follows it.
+- XMLTV times with a zone name such as CET, CEST or BST are read correctly
+  whatever the server's own time zone is, and offsets after times without
+  seconds are accepted.
+- Programme pages in ISO-8859-1, ISO-8859-2, windows-1250, windows-1251 or
+  windows-1252 keep their accented and Cyrillic letters.
+- The stream finder reads M3U playlists whose addresses contain a query such as
+  `?sid=1` or `?token=...`.
+- The page scan finds stream addresses written with `\u002F`, `\u0026`, `\u003A`
+  or `\u003D` escapes in a page's inline JSON.
+- Pasting the direct address of a stream sent as `application/ogg` or
+  `application/octet-stream` into Scan web page checks the stream instead of
+  reporting that none was found.
+- M3U playlists served as `audio/mpegurl` are expanded and the streams in them
+  are checked.
 
 ### Known limitations
 
