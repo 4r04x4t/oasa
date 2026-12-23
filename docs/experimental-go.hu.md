@@ -829,6 +829,8 @@ Kiválasztott nappal az **Idővonal betöltése** után az Archívum részben eg
 napsáv jelenik meg a szegmenslista fölött (a lista most a **Szegmenslista**
 alá van összecsukva). A sávot maga az oldal rajzolja SVG-ként, külső
 könyvtár nélkül.
+A szegmensek és a címek melletti **Lejátszás** gomb azonnal elindítja a
+lejátszást, mintha a sávon arra az időpontra kattintanál.
 
 Amit mutat:
 

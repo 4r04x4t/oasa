@@ -668,7 +668,7 @@ function renderTimeline(data) {
     const actions = cell(row, "");
     if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
       const from = OasaTime.firstMs(segment.start_time);
-      actions.append(button(t("Play"), () => { setInstantInput($("play-time"), from); if (timeline) timeline.setCursor(from); }),
+      actions.append(button(t("Play"), () => playFrom(from)),
         button(t("Start"), () => { setInstantInput($("clip-start"), from); }),
         button(t("End"), () => { setInstantInput($("clip-end"), end.getTime()); }));
     }
@@ -709,7 +709,7 @@ function renderTimeline(data) {
     if (!Number.isNaN(date.getTime())) {
       actions.append(button(t("Start"), () => { setInstantInput($("clip-start"), date.getTime()); }),
         button(t("End"), () => { setInstantInput($("clip-end"), date.getTime()); }),
-        button(t("Play"), () => { setInstantInput($("play-time"), date.getTime()); if (timeline) timeline.setCursor(date.getTime()); }));
+        button(t("Play"), () => playFrom(date.getTime())));
     }
     rows.appendChild(row);
   }
@@ -722,6 +722,14 @@ function renderTimeline(data) {
     showClipOnTimeline();
   }
   $("tl").hidden = !data.window || !timeline;
+}
+
+// playFrom plays from a listed moment. As with a click on the timeline, a
+// moment without audio plays from the next recording.
+function playFrom(ms) {
+  setInstantInput($("play-time"), ms);
+  if (timeline && timeline.playFrom(ms)) return undefined;
+  return playAt(new Date(ms).toISOString());
 }
 
 async function playAt(target) {

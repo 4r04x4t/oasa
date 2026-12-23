@@ -775,6 +775,8 @@ contains these fields.
 After **Load timeline** with a day selected, the Archive section shows a day
 bar above the segment list (which is now collapsed under **Segment list**).
 It is drawn by the page itself as SVG, without external libraries.
+**Play** beside a segment or a title starts playback at once, like a click on
+the bar at that moment.
 
 What it shows:
 
