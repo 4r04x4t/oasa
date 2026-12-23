@@ -93,6 +93,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   reporting that none was found.
 - M3U playlists served as `audio/mpegurl` are expanded and the streams in them
   are checked.
+- Titles of an HLS station keep arriving after its encoder restarts and numbers
+  its segments from the beginning again.
+- HLS stations that send a title tag only when the title changes no longer lose
+  most of their titles.
+- Titles from ID3 tags keep their accents and apostrophes when the tag names the
+  wrong text encoding, and a title the server cut in the middle of a letter is
+  no longer garbled.
+- After a jingle or blank of a second or two, the title text file names the
+  right title at midnight, and a track list file no longer lists the jingle.
+- A song that starts while the previous title comes back for a moment (A, B, A,
+  B within seconds) is no longer missing from track lists, downloads and the
+  track list file.
+- Titles carried inside an MP3 or AAC stream are no longer stored seconds to a
+  minute too early when the server also announces its bit rate.
+- Titles read from the status page of an observed SHOUTcast or Icecast server
+  keep their accented letters when the server does not send UTF-8.
+- A SHOUTcast v2 stream that no source is connected to is no longer shown as an
+  online mount, and one whose source leaves is marked offline.
+- Playing a recording from a very large archive no longer keeps the processor
+  busy, and the title and programme shown during playback keep up.
+- During playback the title no longer turns to unknown when one recorded segment
+  ends and the next begins.
+- Behind `oasa-frontend`, slow stream searches, server discovery, destination
+  tests and programme source tests no longer fail with error 502 after 30
+  seconds.
+- With the new `OASA_FRONTEND_TRUSTED_PROXIES` variable, `oasa-frontend` counts
+  each visitor's own address behind an HTTPS proxy, so a stranger's failed
+  logins no longer lock everyone out.
 
 ### Known limitations
 
