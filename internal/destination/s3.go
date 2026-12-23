@@ -246,9 +246,9 @@ type s3ErrorBody struct {
 	Message string `xml:"Message"`
 }
 
-// do sends r, retrying 500, 503 and SlowDown up to 3 times. The returned
-// response has a status below 300 (or 404 when allow404 is set); other
-// statuses become operator-safe errors.
+// do sends r, retrying 500, 503, SlowDown and RequestTimeout up to 3 times.
+// The returned response has a status below 300 (or 404 when allow404 is
+// set); other statuses become operator-safe errors.
 func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		class, upload := s3Class(r.method, r.key), int64(0)
@@ -317,7 +317,8 @@ func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response
 		resp.Body.Close()
 		var e s3ErrorBody
 		_ = xml.Unmarshal(raw, &e)
-		retryable := resp.StatusCode == http.StatusInternalServerError || resp.StatusCode == http.StatusServiceUnavailable || e.Code == "SlowDown"
+		retryable := resp.StatusCode == http.StatusInternalServerError || resp.StatusCode == http.StatusServiceUnavailable ||
+			e.Code == "SlowDown" || e.Code == "RequestTimeout"
 		if retryable && attempt < 3 {
 			if !c.sleep(ctx, attempt, resp.Header.Get("Retry-After")) {
 				return nil, ctx.Err()
@@ -360,6 +361,10 @@ func s3Error(status int, code string) error {
 	switch {
 	case code == "RequestTimeTooSkewed":
 		return &Error{Message: "The server clock differs from the storage service's clock", Err: cause}
+	case code == "RequestTimeout" || code == "NoSuchUpload":
+		// The connection was idle for too long (HTTP 400), or the service
+		// forgot a multipart upload (HTTP 404): sending again can help.
+		return &Error{Message: "The storage service failed; retrying", Err: cause}
 	case code == "InvalidAccessKeyId" || code == "SignatureDoesNotMatch" || status == http.StatusUnauthorized:
 		return &Error{Permanent: true, Message: "The storage service rejected the credentials", Err: cause}
 	case code == "NoSuchBucket":
@@ -443,6 +448,16 @@ func (c *S3) Stat(ctx context.Context, key string) (Object, error) {
 	if err != nil {
 		return Object{}, err
 	}
+	object, err := c.statFull(ctx, full)
+	if err != nil {
+		return Object{}, err
+	}
+	object.Key = key
+	return object, nil
+}
+
+// statFull is Stat for an object name that has the prefix already.
+func (c *S3) statFull(ctx context.Context, full string) (Object, error) {
 	resp, err := c.do(ctx, s3Request{method: http.MethodHead, key: full}, true)
 	if err != nil {
 		return Object{}, err
@@ -456,7 +471,7 @@ func (c *S3) Stat(ctx context.Context, key string) (Object, error) {
 		size, _ = strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
 	}
 	modified, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
-	return Object{Key: key, Size: size, ETag: strings.Trim(resp.Header.Get("ETag"), `"`),
+	return Object{Key: full, Size: size, ETag: strings.Trim(resp.Header.Get("ETag"), `"`),
 		SHA256: resp.Header.Get("X-Amz-Meta-Oasa-Sha256"), Modified: modified}, nil
 }
 

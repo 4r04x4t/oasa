@@ -62,11 +62,14 @@ func (c *S3) putMultipart(ctx context.Context, key, localPath string, file *os.F
 		return Receipt{}, &Error{Message: "The storage service did not start the multipart upload", Err: decodeErr}
 	}
 	uploadID := initiated.UploadID
+	abort := func() {
+		abortCtx, cancel := context.WithTimeout(context.Background(), c.abortTimeout)
+		defer cancel()
+		_ = c.abortFull(abortCtx, key, uploadID)
+	}
 	defer func() {
 		if err != nil {
-			abortCtx, cancel := context.WithTimeout(context.Background(), c.abortTimeout)
-			defer cancel()
-			_ = c.abortFull(abortCtx, key, uploadID)
+			abort()
 		}
 	}()
 	if onPart != nil {
@@ -124,7 +127,16 @@ func (c *S3) putMultipart(ctx context.Context, key, localPath string, file *os.F
 	resp, err = c.do(ctx, s3Request{method: http.MethodPost, key: key, query: url.Values{"uploadId": {uploadID}},
 		header: http.Header{"Content-Type": {"application/xml"}}, payload: hex.EncodeToString(sum[:]), length: int64(len(body)),
 		body: func() (io.Reader, error) { return bytes.NewReader(body), nil }}, false)
+	whole := md5.Sum(partDigests)
+	done := Receipt{ExpectedETag: hex.EncodeToString(whole[:]) + "-" + strconv.Itoa(len(parts)), MultipartID: uploadID}
 	if err != nil {
+		// Only the answer may be lost: a repeated request then finds no such
+		// upload, although the whole object is stored.
+		if object, statErr := c.statFull(ctx, key); statErr == nil && object.Size == size &&
+			(strings.EqualFold(object.ETag, done.ExpectedETag) || want.SHA256 != "" && strings.EqualFold(object.SHA256, want.SHA256)) {
+			abort() // in case the object is an earlier upload of the same file
+			return done, nil
+		}
 		return Receipt{}, err
 	}
 	raw := readAllLimited(resp.Body)
@@ -135,8 +147,7 @@ func (c *S3) putMultipart(ctx context.Context, key, localPath string, file *os.F
 		_ = xml.Unmarshal(raw, &e)
 		return Receipt{}, s3Error(http.StatusInternalServerError, e.Code)
 	}
-	whole := md5.Sum(partDigests)
-	return Receipt{ExpectedETag: hex.EncodeToString(whole[:]) + "-" + strconv.Itoa(len(parts)), MultipartID: uploadID}, nil
+	return done, nil
 }
 
 // Abort cancels an unfinished multipart upload of key.

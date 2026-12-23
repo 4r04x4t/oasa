@@ -2889,14 +2889,18 @@ elutasítja.
 háttérfolyamat dolgoz fel egyenként, legfeljebb 200 aktív másolattal. A
 128 MiB feletti fájlok S3 többrészes feltöltéssel mennek (64 MiB-os részek);
 az FTP-feltöltés ideiglenes `.oasa-….part` névre kerül, `SIZE` ellenőrzés után
-átnevezzük. Átmeneti hiba után 1 perc, 5 perc, 30 perc, 2 óra és 6 óra múlva
+átnevezzük. Átmeneti hiba (elakadt vagy megszakadt kapcsolat, az FTP-szerver
+TLS-kézfogása közben is) után 1 perc, 5 perc, 30 perc, 2 óra és 6 óra múlva
 próbálkozunk újra, 8 próbálkozás után a másolat sikertelen; végleges hiba
-(elutasított hitelesítés, hiányzó tároló, elutasított bejelentkezés) azonnal
-sikertelen. Az újraindítás vagy beállításváltás miatt megszakadt feltöltés
-`uncertain` lesz: előbb ellenőrizzük, és csak hiányzó vagy eltérő másolatnál
-küldjük újra (a maradék többrészes feltöltést megszakítjuk). Nagy feltöltés
-újraindítás után elölről kezdődik. A sikertelen másolat újrapróbálható vagy
-megszakítható; a beállítatlan célhely másolata hibaüzenettel várakozik.
+(elutasított hitelesítés, hiányzó tároló, elutasított bejelentkezés, nem
+ellenőrizhető FTP-tanúsítvány) azonnal sikertelen. Ha egy többrészes feltöltés
+utolsó kérésére csak a válasz vész el, ellenőrizzük a tárolt objektumot, és
+elfogadjuk, ha a teljes fájl az. Az újraindítás vagy beállításváltás miatt
+megszakadt feltöltés `uncertain` lesz: előbb ellenőrizzük, és csak hiányzó vagy
+eltérő másolatnál küldjük újra (a maradék többrészes feltöltést megszakítjuk).
+Nagy feltöltés újraindítás után elölről kezdődik. A sikertelen másolat
+újrapróbálható vagy megszakítható; a beállítatlan célhely másolata hibaüzenettel
+várakozik.
 
 **Távoli másolat törlése.** A „Távoli másolat törlése” a jelenlegi jelszót
 kéri. Ha nem maradna egyező helyi fájl, igazolt Archive.org feltöltés vagy

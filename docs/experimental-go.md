@@ -2729,13 +2729,17 @@ deletion option is refused.
 worker, one at a time, at most 200 active copies. Files above 128 MiB use S3
 multipart uploads (64 MiB parts); FTP uploads go to a temporary
 `.oasa-….part` name, are checked with `SIZE` and then renamed. Transient
-errors are retried after 1 min, 5 min, 30 min, 2 h and 6 h, and fail after 8
-attempts; permanent errors (rejected credentials, missing bucket, refused
-login) fail at once. An upload interrupted by a restart or a settings change
-becomes `uncertain`: it is verified first and sent again only if the copy is
-missing or differs (a leftover multipart upload is aborted). Large uploads
-restart from the beginning after a restart. Failed copies can be retried or
-cancelled; a copy of an unconfigured destination waits with an error.
+errors (a stalled or lost connection, also during the FTP server's TLS
+handshake) are retried after 1 min, 5 min, 30 min, 2 h and 6 h, and fail after
+8 attempts; permanent errors (rejected credentials, missing bucket, refused
+login, an FTP certificate that cannot be verified) fail at once. When only the
+answer to the last request of a multipart upload is lost, the stored object is
+checked and accepted if it is the whole file. An upload interrupted by a
+restart or a settings change becomes `uncertain`: it is verified first and
+sent again only if the copy is missing or differs (a leftover multipart upload
+is aborted). Large uploads restart from the beginning after a restart. Failed
+copies can be retried or cancelled; a copy of an unconfigured destination waits
+with an error.
 
 **Deleting remote copies.** "Delete remote copy" needs the current password.
 If no matching local file, verified Archive.org upload or strongly verified
