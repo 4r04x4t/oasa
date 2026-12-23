@@ -26,13 +26,15 @@ import (
 var safeSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$`)
 
 type Station struct {
-	ID             int64
-	Slug           string
-	URL            string
-	Profile        Profile
-	Mode           string
-	Codec          string
-	Bitrate        string
+	ID      int64
+	Slug    string
+	URL     string
+	Profile Profile
+	Mode    string
+	Codec   string
+	Bitrate string
+	// Sound are the encoder choices of the station form's formats.
+	Sound          Sound
 	SourceCodec    string
 	SegmentSeconds int
 	// UserAgent is sent to the stream server by FFmpeg and ffprobe; ""
@@ -148,10 +150,12 @@ func (station Station) plan(info SourceInfo, effort Effort) (Plan, error) {
 			// which makes the files half as large again for nothing.
 			args = append(args, "-sample_fmt", "s16")
 		}
+		args = append(args, station.Sound.args("flac")...)
 		return Plan{Args: args, Ext: ext, Decision: "legacy flac"}, nil
 	}
 	decision := "copy"
 	if station.Mode != "bypass" {
+		args = append(args, station.Sound.args(station.Codec)...)
 		decision = "legacy " + station.Codec + " " + station.Bitrate
 	}
 	return Plan{Args: args, Ext: ext, Decision: decision}, nil

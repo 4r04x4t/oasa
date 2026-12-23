@@ -194,6 +194,11 @@ var addedColumns = []struct{ table, column, ddl string }{
 	// A clip queued by the rule's upload_clips, not published by hand: it needs
 	// the rule's current rights confirmation until it is sent.
 	{"go_archive_jobs", "automatic", "INTEGER NOT NULL DEFAULT 0 CHECK(automatic IN (0,1))"},
+	// The encoder choices of the station form's formats (recorder.Sound).
+	{"go_station_options", "rate_mode", "TEXT NOT NULL DEFAULT '' CHECK(rate_mode IN ('','vbr','cbr'))"},
+	{"go_station_options", "channels", "TEXT NOT NULL DEFAULT '' CHECK(channels IN ('','mono','stereo'))"},
+	{"go_station_options", "sample_rate", "INTEGER NOT NULL DEFAULT 0 CHECK(sample_rate BETWEEN 0 AND 192000)"},
+	{"go_station_options", "effort", "TEXT NOT NULL DEFAULT '' CHECK(effort IN ('','low','high'))"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
@@ -395,6 +400,11 @@ CREATE TABLE IF NOT EXISTS go_export_options (
   channels TEXT NOT NULL DEFAULT 'keep' CHECK(channels IN ('keep','mono','stereo')),
   sample_rate INTEGER NOT NULL DEFAULT 0 CHECK(sample_rate=0 OR sample_rate BETWEEN 8000 AND 192000),
   source_extension TEXT NOT NULL DEFAULT '' CHECK(source_extension IN ('','.mp3','.aac','.opus','.ogg','.flac'))
+);
+CREATE TABLE IF NOT EXISTS go_export_publish (
+  job_id TEXT PRIMARY KEY REFERENCES export_jobs(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+  rights_confirmed_at TEXT NOT NULL CHECK(rights_confirmed_at<>'')
 );
 CREATE TABLE IF NOT EXISTS go_archive_jobs (
   id TEXT PRIMARY KEY, export_id TEXT NOT NULL REFERENCES export_jobs(id),

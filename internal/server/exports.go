@@ -115,6 +115,8 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 		Channels   string `json:"channels"`
 		SampleRate int    `json:"sample_rate"`
 		Title      string `json:"title"`
+		// Publish uploads the finished clip to Archive.org (public).
+		Publish *publicationRequest `json:"publish,omitempty"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil || request.StationID <= 0 || len(request.Title) > 256 {
 		failure(w, http.StatusBadRequest, "Invalid export request")
@@ -154,6 +156,13 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, exportOptionMessage(err))
 		return
 	}
+	if status, message := s.checkPublication(request.Publish, ext); status != 0 {
+		failure(w, status, message)
+		return
+	}
+	if request.Publish != nil && s.refuseArchivedRange(w, r, request.StationID, start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano)) {
+		return
+	}
 	tx, err := s.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The export cannot be saved")
@@ -168,6 +177,9 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, errStorageCap) {
 		failure(w, http.StatusInsufficientStorage, msgStorageCap)
 		return
+	}
+	if err == nil {
+		err = savePublication(r.Context(), tx, id, request.Publish, s.clock())
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -323,6 +335,9 @@ func (s *Server) RunExports(ctx context.Context) error {
 }
 
 func (s *Server) processNextExport(ctx context.Context) error {
+	if err := s.publishFinishedClips(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("requested Archive.org uploads: %v", err)
+	}
 	var id, startText, endText, format, bitrate, channels, sourceExtension, path string
 	var stationID int64
 	var sampleRate int

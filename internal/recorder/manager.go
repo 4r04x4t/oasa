@@ -210,11 +210,13 @@ func (m *Manager) Start(id int64) error {
 	var options titleOptions
 	err := m.DB.QueryRowContext(m.Context, `SELECT s.id,s.slug,s.stream_url,COALESCE(s.mode,''),COALESCE(s.transcode_codec,''),
 		COALESCE(s.bitrate,''),s.segment_minutes,COALESCE(p.profile,''),COALESCE(o.user_agent,''),COALESCE(s.name,''),
-		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]')
+		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]'),
+		COALESCE(o.rate_mode,''),COALESCE(o.channels,''),COALESCE(o.sample_rate,0),COALESCE(o.effort,'')
 		FROM stations s LEFT JOIN station_profiles p ON p.station_id=s.id
 		LEFT JOIN go_station_options o ON o.station_id=s.id WHERE s.id=?`, id).
 		Scan(&station.ID, &station.Slug, &station.URL, &station.Mode, &station.Codec, &station.Bitrate, &minutes, &profile, &station.UserAgent,
-			&name, &options.capture, &options.logFormat, &options.order, &ignoreJSON)
+			&name, &options.capture, &options.logFormat, &options.order, &ignoreJSON,
+			&station.Sound.RateMode, &station.Sound.Channels, &station.Sound.SampleRate, &station.Sound.Effort)
 	if err != nil {
 		return err
 	}

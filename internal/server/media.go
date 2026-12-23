@@ -16,6 +16,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/metadata"
+	"onlineaudiostreamarchiver/internal/recorder"
 )
 
 func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
@@ -33,7 +34,7 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,''),
 		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(o.location,''),COALESCE(o.country,''),o.latitude,o.longitude,
 		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]'),
-		COALESCE(m.op_id,''),COALESCE(mo.phase,'') FROM stations s
+		COALESCE(m.op_id,''),COALESCE(mo.phase,''),COALESCE(o.rate_mode,''),COALESCE(o.channels,''),COALESCE(o.sample_rate,0),COALESCE(o.effort,'') FROM stations s
 		LEFT JOIN go_station_maintenance m ON m.station_id=s.id LEFT JOIN go_manage_ops mo ON mo.id=m.op_id
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
 		LEFT JOIN go_station_sources src ON src.station_id=s.id
@@ -57,9 +58,11 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		var latitude, longitude sql.NullFloat64
 		var capture, logFormat, order, ignore string
 		var maintenanceOp, maintenancePhase string
+		var sound recorder.Sound
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
 			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel, &userAgent,
-			&zone, &place, &country, &latitude, &longitude, &capture, &logFormat, &order, &ignore, &maintenanceOp, &maintenancePhase); err != nil {
+			&zone, &place, &country, &latitude, &longitude, &capture, &logFormat, &order, &ignore, &maintenanceOp, &maintenancePhase,
+			&sound.RateMode, &sound.Channels, &sound.SampleRate, &sound.Effort); err != nil {
 			failure(w, http.StatusInternalServerError, "The stations cannot be read")
 			return
 		}
@@ -84,7 +87,7 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		station := map[string]any{"id": id, "name": name, "slug": slug, "stream_url": streamURL, "mode": mode,
 			"transcode_codec": codec, "bitrate": bitrate, "segment_minutes": segmentMinutes, "auto_start": autoStart != 0,
 			"description": description, "retention_days": retentionDays, "retention_enabled": retentionEnabled,
-			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
+			"profile": profile, "sound": sound, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
 			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack,
 			"source":    sourceSummary(sourceCodec, sourceProfile, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt),
 			"parent_id": parentID, "stream_label": streamLabel, "declared": s.DeclaredSlugs[slug],

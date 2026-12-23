@@ -55,6 +55,11 @@ type stationSettings struct {
 	MetadataLog *string   `json:"metadata_log,omitempty"`
 	TitleOrder  *string   `json:"title_order,omitempty"`
 	TitleIgnore *[]string `json:"title_ignore,omitempty"`
+	// Sound are the encoder choices of the form's formats, Profile the
+	// recording profile ("legacy": the form's format). Omitted keeps the
+	// current ones. Like the format, both take effect at the next start.
+	Sound   *recorder.Sound `json:"sound,omitempty"`
+	Profile *string         `json:"profile,omitempty"`
 	// Password is the current password of the user; it is needed only when
 	// retention deletion is enabled (OASA_RETENTION_DELETE) and the change
 	// turns retention on or shortens the retention period.
@@ -195,7 +200,23 @@ func (request *stationSettings) valid() string {
 	if _, _, encodingErr := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3"); encodingErr != nil {
 		return "Invalid encoding settings"
 	}
-	return ""
+	if request.Profile != nil && !validProfile(*request.Profile) {
+		return "Invalid profile"
+	}
+	return checkSound(request.Sound, request.Mode, request.TranscodeCodec, request.Bitrate)
+}
+
+// saveSound stores the sent encoder choices and profile.
+func (request *stationSettings) saveSound(ctx context.Context, exec sqlExecer, id int64, now time.Time) error {
+	if request.Sound != nil {
+		if err := setStationSound(ctx, exec, id, *request.Sound, now); err != nil {
+			return err
+		}
+	}
+	if request.Profile != nil {
+		return setStationProfile(ctx, exec, id, *request.Profile)
+	}
+	return nil
 }
 
 func recordIntent(ctx context.Context, exec sqlExecer, id int64, desired bool) error {
@@ -345,6 +366,10 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request, user User
 		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
 	}
+	if err := request.saveSound(r.Context(), tx, id, s.clock()); err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be saved")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
@@ -372,6 +397,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request, user User
 		return
 	case "streams":
 		s.addStream(w, r, id)
+		return
+	case "restart":
+		s.restartStation(w, r, id)
 		return
 	case "settings":
 		var request stationSettings
@@ -434,6 +462,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request, user User
 		}
 		if updateErr == nil {
 			updateErr = request.saveTitles(r.Context(), tx, id, s.clock())
+		}
+		if updateErr == nil {
+			updateErr = request.saveSound(r.Context(), tx, id, s.clock())
 		}
 		if updateErr != nil || tx.Commit() != nil {
 			failure(w, http.StatusInternalServerError, "The station cannot be changed")

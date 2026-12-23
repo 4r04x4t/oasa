@@ -61,7 +61,7 @@ func TestManagerRejectsCorruptStoredUserAgent(t *testing.T) {
 	// check); Start must refuse it rather than pass it to FFmpeg.
 	if _, err := db.Exec(`CREATE TABLE stations (id INTEGER PRIMARY KEY,name TEXT,slug TEXT,stream_url TEXT,mode TEXT,transcode_codec TEXT,bitrate TEXT,segment_minutes INTEGER,is_recording INTEGER);
 		CREATE TABLE station_profiles (station_id INTEGER PRIMARY KEY,profile TEXT);
-		CREATE TABLE go_station_options (station_id INTEGER PRIMARY KEY,user_agent TEXT NOT NULL DEFAULT '' CHECK(length(user_agent)<=256),updated_at TEXT NOT NULL,capture TEXT NOT NULL DEFAULT 'audio',metadata_log TEXT NOT NULL DEFAULT 'timestamps',title_order TEXT NOT NULL DEFAULT 'artist-title',title_ignore TEXT NOT NULL DEFAULT '[]');
+		CREATE TABLE go_station_options (station_id INTEGER PRIMARY KEY,user_agent TEXT NOT NULL DEFAULT '' CHECK(length(user_agent)<=256),updated_at TEXT NOT NULL,capture TEXT NOT NULL DEFAULT 'audio',rate_mode TEXT NOT NULL DEFAULT '',channels TEXT NOT NULL DEFAULT '',sample_rate INTEGER NOT NULL DEFAULT 0,effort TEXT NOT NULL DEFAULT '',metadata_log TEXT NOT NULL DEFAULT 'timestamps',title_order TEXT NOT NULL DEFAULT 'artist-title',title_ignore TEXT NOT NULL DEFAULT '[]');
 		INSERT INTO stations(id,slug,stream_url,mode,transcode_codec,bitrate,segment_minutes,is_recording) VALUES(1,'local','http://127.0.0.1:9/','bypass','opus','96k',1,0);
 		INSERT INTO go_station_options(station_id,user_agent,updated_at) VALUES(1,'a'||char(13),'x')`); err != nil {
 		t.Fatal(err)

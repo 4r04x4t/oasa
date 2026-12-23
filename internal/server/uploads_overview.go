@@ -502,7 +502,12 @@ func (s *Server) uploadsOverview(ctx context.Context, q rowQuerier, admin bool) 
 		}
 		destinations = append(destinations, entry)
 	}
-	overview := map[string]any{"archive_configured": s.Archive != nil, "paused": paused, "queue": queue,
+	queue["current"] = s.currentArchiveUpload()
+	requested, err := requestedPublications(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	overview := map[string]any{"requested": requested, "archive_configured": s.Archive != nil, "paused": paused, "queue": queue,
 		"stations": stations, "bytes": bytes, "failures": failures, "recent": recent, "destinations": destinations,
 		"grace_hours": s.dailyGrace().Hours(), "hour_grace_minutes": s.hourGrace().Minutes(), "account": nil}
 	if admin {
@@ -793,9 +798,10 @@ func (s *Server) autoUploadClip(ctx context.Context, exportID string) {
 	result, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO go_archive_jobs
 		(id,export_id,item_id,filename,title,description,status,created_at,updated_at,automatic)
 		SELECT ?,?,?,?,?,?,'pending',?,?,1 WHERE NOT EXISTS (SELECT 1 FROM go_archive_jobs WHERE export_id=?) AND
+		NOT EXISTS (SELECT 1 FROM go_export_publish WHERE job_id=?) AND
 		((SELECT count(*) FROM go_archive_jobs WHERE status IN ('pending','uploading','staged','uncertain')) +
 		(SELECT count(*) FROM go_archive_segment_jobs WHERE status IN ('pending','uploading','staged','uncertain'))) < 100`,
-		id, exportID, item, "oasa-"+id+ext, title, description, stamp, stamp, exportID)
+		id, exportID, item, "oasa-"+id+ext, title, description, stamp, stamp, exportID, exportID)
 	if err != nil {
 		log.Printf("clip %s: automatic Archive.org upload not queued: %v", exportID, err)
 		return

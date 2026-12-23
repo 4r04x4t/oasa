@@ -150,6 +150,25 @@ type UploadOptions struct {
 	// NoMeta leaves out the x-archive-meta-* headers: they apply only when
 	// the item is made, later changes go through the Metadata Write API.
 	NoMeta bool
+	// Progress, when set, is called with the bytes of the file sent so far
+	// (from 0 again after a redirect).
+	Progress func(sent int64)
+}
+
+// progressReader reports how much of an upload was read for sending.
+type progressReader struct {
+	io.Reader
+	sent   int64
+	report func(int64)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.Reader.Read(b)
+	if n > 0 {
+		p.sent += int64(n)
+		p.report(p.sent)
+	}
+	return n, err
 }
 
 // RetryError means Archive.org did not accept the request and asks to try
@@ -279,6 +298,10 @@ func (c *Client) UploadWith(ctx context.Context, item, name, path string, metada
 		var body io.Reader = file
 		if c.Throttle != nil {
 			body = c.Throttle(ctx, file)
+		}
+		if opts.Progress != nil {
+			opts.Progress(0)
+			body = &progressReader{Reader: body, report: opts.Progress}
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPut, target.String(), body)
 		if err != nil {

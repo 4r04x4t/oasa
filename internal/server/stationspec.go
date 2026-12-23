@@ -33,7 +33,10 @@ type StationSpec struct {
 	Mode           string `json:"mode,omitempty"`
 	TranscodeCodec string `json:"transcode_codec,omitempty"`
 	Bitrate        string `json:"bitrate,omitempty"`
-	SegmentMinutes int    `json:"segment_minutes,omitempty"`
+	// Sound are the encoder choices for mode transcode; omitted with that
+	// mode means the encoders' defaults.
+	Sound          *recorder.Sound `json:"sound,omitempty"`
+	SegmentMinutes int             `json:"segment_minutes,omitempty"`
 	// UserAgent is declarative like the other fields: omitted or "" resets
 	// the station to the default User-Agents at every start.
 	UserAgent string `json:"user_agent,omitempty"`
@@ -235,8 +238,11 @@ func parseStationSpecs(value string, sources int) ([]StationSpec, error) {
 		if spec.Mode != "" || spec.TranscodeCodec != "" || spec.Bitrate != "" {
 			_, _, err := recorder.LegacyEncoding(spec.Mode, spec.TranscodeCodec, spec.Bitrate, "mp3")
 			if err != nil || spec.Profile != "legacy" || spec.Mode == "bypass" && spec.TranscodeCodec+spec.Bitrate != "" {
-				return nil, fmt.Errorf("%s: mode needs profile legacy and must be bypass, or transcode with transcode_codec opus, mp3 or aac and bitrate 16k to 512k", where)
+				return nil, fmt.Errorf("%s: mode needs profile legacy and must be bypass, or transcode with transcode_codec opus, mp3, aac or flac and bitrate 16k to 512k", where)
 			}
+		}
+		if spec.Sound != nil && (spec.Mode != "transcode" || spec.Sound.Check(spec.TranscodeCodec, spec.Bitrate) != nil) {
+			return nil, fmt.Errorf("%s: sound needs mode transcode, a bitrate that suits the codec, rate_mode vbr or cbr, channels mono or stereo, sample_rate 22050 to 48000 and effort low or high", where)
 		}
 		if spec.SegmentMinutes == 0 {
 			spec.SegmentMinutes = 5
@@ -343,13 +349,16 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 			return err
 		}
 	}
-	if spec.Profile == "legacy" {
-		_, err = tx.ExecContext(ctx, `DELETE FROM station_profiles WHERE station_id=?`, id)
-	} else {
-		_, err = tx.ExecContext(ctx, `INSERT INTO station_profiles(station_id,profile) VALUES(?,?)
-			ON CONFLICT(station_id) DO UPDATE SET profile=excluded.profile`, id, spec.Profile)
+	if spec.Mode == "transcode" {
+		var sound recorder.Sound
+		if spec.Sound != nil {
+			sound = *spec.Sound
+		}
+		if err := setStationSound(ctx, tx, id, sound, now); err != nil {
+			return err
+		}
 	}
-	if err != nil {
+	if err := setStationProfile(ctx, tx, id, spec.Profile); err != nil {
 		return err
 	}
 	if err := setStationUserAgent(ctx, tx, id, spec.UserAgent, now); err != nil {

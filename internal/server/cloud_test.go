@@ -55,13 +55,15 @@ func TestStationSpecRecordingMode(t *testing.T) {
 		return err
 	}
 	for _, good := range []string{`"profile":"legacy"`, `"profile":"legacy","mode":"bypass"`,
-		`"profile":"legacy","mode":"transcode","transcode_codec":"aac","bitrate":"128k"`} {
+		`"profile":"legacy","mode":"transcode","transcode_codec":"aac","bitrate":"128k"`,
+		`"profile":"legacy","mode":"transcode","transcode_codec":"flac","bitrate":"64k"`,
+		`"profile":"legacy","mode":"transcode","transcode_codec":"opus","bitrate":"73k","sound":{"channels":"mono"}`} {
 		if err := parse(good); err != nil {
 			t.Errorf("%s: %v", good, err)
 		}
 	}
 	for _, bad := range []string{`"mode":"bypass"`, `"profile":"efficient","mode":"transcode","transcode_codec":"mp3","bitrate":"64k"`,
-		`"profile":"legacy","mode":"transcode"`, `"profile":"legacy","mode":"transcode","transcode_codec":"flac","bitrate":"64k"`,
+		`"profile":"legacy","mode":"transcode"`, `"profile":"legacy","mode":"transcode","transcode_codec":"wma","bitrate":"64k"`,
 		`"profile":"legacy","mode":"transcode","transcode_codec":"mp3","bitrate":"9k"`, `"profile":"legacy","mode":"copy"`,
 		`"profile":"legacy","bitrate":"64k"`, `"profile":"legacy","mode":"bypass","bitrate":"64k"`} {
 		if err := parse(bad); err == nil {

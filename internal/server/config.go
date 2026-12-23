@@ -116,6 +116,16 @@ func ExportConfig(ctx context.Context, db rowQuerier, includeSecrets bool, now t
 			return doc, err
 		}
 		spec.Capture, spec.MetadataLog, spec.TitleOrder, spec.TitleIgnore = titles.Capture, titles.MetadataLog, titles.TitleOrder, titles.TitleIgnore
+		if spec.Mode == "transcode" {
+			sound, err := loadStationSound(ctx, db, r.id)
+			if err != nil {
+				return doc, err
+			}
+			// A stored bit rate above today's limits is exported without them.
+			if sound != (recorder.Sound{}) && sound.Check(spec.TranscodeCodec, spec.Bitrate) == nil {
+				spec.Sound = &sound
+			}
+		}
 		place, err := loadStationLocation(ctx, db, r.id)
 		if err != nil {
 			return doc, err

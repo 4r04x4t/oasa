@@ -51,6 +51,14 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 		// Slug names the stream's recordings folder; "" derives it from
 		// the main station's slug and the label.
 		Slug string `json:"slug,omitempty"`
+		// Mode, TranscodeCodec, Bitrate, SegmentMinutes and Sound are the
+		// stream's own recording settings; without mode it copies those of
+		// the main station.
+		Mode           string          `json:"mode,omitempty"`
+		TranscodeCodec string          `json:"transcode_codec,omitempty"`
+		Bitrate        string          `json:"bitrate,omitempty"`
+		SegmentMinutes int             `json:"segment_minutes,omitempty"`
+		Sound          *recorder.Sound `json:"sound,omitempty"`
 	}
 	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
@@ -89,6 +97,27 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 			failure(w, http.StatusBadRequest, "Invalid profile")
 			return
 		}
+	}
+	if request.Mode != "" {
+		settings := stationSettings{Mode: request.Mode, TranscodeCodec: request.TranscodeCodec, Bitrate: request.Bitrate}
+		settings.fillBypassDefaults()
+		request.TranscodeCodec, request.Bitrate = settings.TranscodeCodec, settings.Bitrate
+		if request.Mode != "bypass" && request.Mode != "transcode" {
+			failure(w, http.StatusBadRequest, "Invalid recording mode: use bypass or transcode")
+			return
+		}
+		if _, _, err := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3"); err != nil {
+			failure(w, http.StatusBadRequest, "Invalid encoding settings")
+			return
+		}
+	}
+	if message := checkSound(request.Sound, request.Mode, request.TranscodeCodec, request.Bitrate); message != "" {
+		failure(w, http.StatusBadRequest, message)
+		return
+	}
+	if request.SegmentMinutes < 0 || request.SegmentMinutes > 60 {
+		failure(w, http.StatusBadRequest, "Invalid segment length: 1 to 60 minutes")
+		return
 	}
 	tx, err := s.DB.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -150,6 +179,24 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	id, err := result.LastInsertId()
 	if err == nil {
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO go_station_streams(station_id,parent_id,label) VALUES(?,?,?)`, id, parent, request.Label)
+	}
+	if err == nil && request.Mode != "" {
+		_, err = tx.ExecContext(r.Context(), `UPDATE stations SET mode=?,transcode_codec=?,bitrate=? WHERE id=?`,
+			request.Mode, request.TranscodeCodec, request.Bitrate, id)
+	}
+	if err == nil && request.SegmentMinutes > 0 {
+		_, err = tx.ExecContext(r.Context(), `UPDATE stations SET segment_minutes=? WHERE id=?`, request.SegmentMinutes, id)
+	}
+	if err == nil {
+		sound := request.Sound
+		if sound == nil && request.Mode == "" {
+			var inherited recorder.Sound
+			inherited, err = loadStationSound(r.Context(), tx, parent)
+			sound = &inherited
+		}
+		if err == nil && sound != nil {
+			err = setStationSound(r.Context(), tx, id, *sound, s.clock())
+		}
 	}
 	if err == nil && request.Profile != "" && request.Profile != "legacy" {
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO station_profiles(station_id,profile) VALUES(?,?)`, id, request.Profile)

@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/internetarchive"
@@ -57,6 +58,32 @@ type archiveQueueMemory struct {
 	lastLimitAt     time.Time
 	lastLimitOver   bool
 	lastLimitFailed bool
+	// current is the file being sent now, nil between uploads.
+	current *currentUpload
+}
+
+// currentUpload is the Archive.org upload in progress. The queue sends one
+// file at a time.
+type currentUpload struct {
+	name, item string
+	station    int64
+	size       int64
+	since      time.Time
+	sent       atomic.Int64
+}
+
+// currentArchiveUpload describes the upload in progress for the interface, or
+// nil. The sent bytes are those handed to the network; Archive.org's own check
+// follows after the last one.
+func (s *Server) currentArchiveUpload() any {
+	s.archiveState.mu.Lock()
+	defer s.archiveState.mu.Unlock()
+	c := s.archiveState.current
+	if c == nil {
+		return nil
+	}
+	return map[string]any{"name": c.name, "item_id": c.item, "station_id": c.station, "size_bytes": c.size,
+		"sent_bytes": min(c.sent.Load(), c.size), "since": c.since.UTC().Format(time.RFC3339)}
 }
 
 // manualPause is the paused_reason of a pause requested by an admin; it
@@ -659,7 +686,15 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	// The queue sends one file at a time; the slot only shows the upload
 	// in the capacity panel (Archive.org's pool always has size 1).
 	release, _ := s.Limits.UploadPool(limits.ArchiveOrg).TryAcquire()
+	current := &currentUpload{name: c.name, item: c.item, station: c.station, size: src.Size, since: s.clock()}
+	opts.Progress = func(sent int64) { current.sent.Store(sent) }
+	s.archiveState.mu.Lock()
+	s.archiveState.current = current
+	s.archiveState.mu.Unlock()
 	err = s.Archive.UploadWith(uploadCtx, c.item, c.name, src.Path, metadata, opts)
+	s.archiveState.mu.Lock()
+	s.archiveState.current = nil
+	s.archiveState.mu.Unlock()
 	release()
 	after, statErr := os.Stat(src.Path)
 	done := context.Background()

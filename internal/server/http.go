@@ -352,6 +352,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.downloadDayFile(w, r)
 	case r.URL.Path == "/api/timeshift/timeline" && r.Method == http.MethodGet:
 		s.timeline(w, r)
+	case r.URL.Path == "/api/coverage" && r.Method == http.MethodGet:
+		s.coverage(w, r)
 	case r.URL.Path == "/api/epg/sources" && r.Method == http.MethodGet:
 		s.listEPGSources(w, r, user)
 	case r.URL.Path == "/api/epg/sources" && r.Method == http.MethodPost:

@@ -161,3 +161,34 @@ func TestValidIdentifierFollowsArchiveOrgRules(t *testing.T) {
 		t.Fatal("file name rule")
 	}
 }
+
+func TestUploadReportsProgress(t *testing.T) {
+	const size = 3 << 20
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n, err := io.Copy(io.Discard, r.Body); err != nil || n != size {
+			t.Errorf("received %d bytes: %v", n, err)
+		}
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "audio.opus")
+	if err := os.WriteFile(path, make([]byte, size), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := New("test-access", "test-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.endpoint, c.http = server.URL, server.Client()
+	c.trusted = func(*url.URL) bool { return true }
+	var steps, last atomic.Int64
+	err = c.UploadWith(context.Background(), "item", "a.opus", path, Metadata{Title: "T"}, UploadOptions{Progress: func(sent int64) {
+		if sent < last.Load() {
+			t.Errorf("went back from %d to %d", last.Load(), sent)
+		}
+		steps.Add(1)
+		last.Store(sent)
+	}})
+	if err != nil || last.Load() != size || steps.Load() < 3 {
+		t.Errorf("err %v, %d of %d bytes in %d steps", err, last.Load(), size, steps.Load())
+	}
+}
