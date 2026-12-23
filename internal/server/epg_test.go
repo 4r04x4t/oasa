@@ -898,3 +898,47 @@ func TestEPGEditDuringRefreshIsApplied(t *testing.T) {
 		t.Error("the replaced configuration's programmes were stored after the edit")
 	}
 }
+
+// Schedule pages that declare a legacy charset, in the Content-Type header or
+// in a <meta> element, keep their non-ASCII letters. One with an unknown
+// charset still gives its programmes, with a warning in the source test; when
+// nothing readable is left the error names the charset.
+func TestEPGWebPageCharsets(t *testing.T) {
+	s, _ := epgServer(t)
+	pages := map[string]struct{ contentType, body, title, lastError string }{
+		"/header-8859-2": {"text/html; charset=ISO-8859-2", "<li>12:00 <b>D\xe9li h\xedrek \xf5</b></li>", "Déli hírek ő", ""},
+		"/meta-1251": {"text/html", `<html><head><meta charset="windows-1251"></head><li>12:00 <b>` + "\xcd\xee\xe2\xee\xf1\xf2\xe8" + `</b></li>`,
+			"Новости", ""},
+		"/utf-8":           {"text/html; charset=utf-8", "<li>12:00 <b>Déli hírek</b></li>", "Déli hírek", ""},
+		"/unknown":         {"text/html; charset=iso-8859-15", "<li>12:00 <b>Caf\xe9 jazz</b></li>", "Caf jazz", ""},
+		"/unknown-nothing": {"text/html; charset=iso-8859-7", "<li>12:00 <b>\xcd\xdd\xe1</b></li>", "", "unsupported page encoding iso-8859-7; letters outside ASCII are lost"},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", pages[r.URL.Path].contentType)
+		fmt.Fprint(w, pages[r.URL.Path].body)
+	}))
+	defer srv.Close()
+	ids := map[string]int64{}
+	for path := range pages {
+		ids[path] = createSource(t, s, `{"station_id":1,"kind":"html","url":"`+srv.URL+path+
+			`","config":{"item":"<li>(.*?)</li>","start":"^(\\d\\d:\\d\\d)","title":"<b>(.*?)</b>"}}`)
+	}
+	jsonld := createSource(t, s, `{"station_id":1,"kind":"jsonld","url":"`+srv.URL+`/events"}`)
+	pages["/events"] = struct{ contentType, body, title, lastError string }{"text/html; charset=windows-1250", `<script type="application/ld+json">` +
+		`{"@type":"BroadcastEvent","name":"Esti m` + "\xfb" + `sor","startDate":"2026-12-10T18:00:00Z","endDate":"2026-12-10T19:00:00Z"}</script>`, "Esti műsor", ""}
+	ids["/events"] = jsonld
+	if err := s.refreshDue(context.Background(), len(pages)); err != nil {
+		t.Fatal(err)
+	}
+	for path, id := range ids {
+		var title string
+		s.DB.QueryRow(`SELECT title FROM go_epg_programmes WHERE source_id=?`, id).Scan(&title)
+		if _, lastError, _, _ := sourceState(t, s.DB, id); title != pages[path].title || lastError != pages[path].lastError {
+			t.Errorf("%s: stored title %q, error %q; want %q, %q", path, title, lastError, pages[path].title, pages[path].lastError)
+		}
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, fmt.Sprintf("/api/epg/sources/%d/test", ids["/unknown"]), "{}")
+	if warnings, _ := out["warnings"].([]any); code != http.StatusOK || len(warnings) != 1 || !strings.Contains(fmt.Sprint(warnings[0]), "iso-8859-15") {
+		t.Errorf("test of an unknown charset: %d %v", code, out)
+	}
+}

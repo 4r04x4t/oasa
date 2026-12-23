@@ -1750,6 +1750,12 @@ another name is skipped rather than stored at a wrong time, so for a guide
 with names such as EST set the source's time zone. Days in the API, the
 timeline and Telegram are UTC days.
 
+**Page encodings:** web pages and calendars are read as UTF-8 or, when the
+`Content-Type` header or a `<meta>` element says so, as ISO-8859-1,
+ISO-8859-2, windows-1250, windows-1251 or windows-1252. With another encoding
+the letters outside ASCII are lost: **Test source** shows a warning, and a
+source left without any title shows it as its error.
+
 **Announced and observed times:** announced programmes are stored as the
 broadcaster published them; observed ones are marked as observed (and the
 interface shows them in italics). Recording times are arrival estimates, often

@@ -1857,6 +1857,12 @@ EET, EEST és MSK érthetők; más névvel az adás kimarad, nem pedig rossz id�
 kerül, ezért például EST-t használó műsorújságnál állítsa be a forrás
 időzónáját. Az API, az idővonal és a Telegram napjai UTC-napok.
 
+**Oldalkódolások:** a weboldalak és naptárak UTF-8-ként olvasódnak be, vagy ha
+a `Content-Type` fejléc, illetve egy `<meta>` elem azt mondja, ISO-8859-1,
+ISO-8859-2, windows-1250, windows-1251 vagy windows-1252 kódolással. Más
+kódolásnál az ASCII-n kívüli betűk elvesznek: a **Forrás tesztelése**
+figyelmeztet erre, a cím nélkül maradt forrásnál pedig ez látszik hibaként.
+
 **Meghirdetett és megfigyelt idők:** a meghirdetett adások úgy kerülnek
 tárolásra, ahogy a műsorszolgáltató közzétette őket; a megfigyelteket
 megfigyeltként jelöli (a felület dőlt betűvel mutatja). A felvételi idők
@@ -1877,7 +1883,7 @@ percenként legfeljebb 4 forrás, egyszerre egy kérés. A kérések feltételes
 `OASA_EPG_DAYS_AHEAD` módosítása utáni első frissítés a teljes dokumentumot
 beolvassa, így a sosem változó naptár, heti műsorújság vagy napi oldal is
 tovább tölti a következő napokat. Ha egy ilyen dokumentumban ezekre a napokra
-már nincs adás, a forrásnál a „no programmes were found” hiba látszik. Két,
+már nincs adás, a forrásnál a „nem található adás” hiba látszik. Két,
 azonos XMLTV-című forrás egy letöltésen osztozik. A frissítés közben mentett
 módosítás az érvényes: a futó frissítés eredménye elvész, és a forrás újra
 beolvasásra kerül. A frissítés

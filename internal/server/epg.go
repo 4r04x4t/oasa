@@ -368,6 +368,7 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 	conditional := len(pages) == 1 && !test && strings.HasSuffix(src.ContentSHA256, mark)
 	hash := sha256.New()
 	var result refreshResult
+	var encodingErr error
 	var bodies [][]byte
 	for i, p := range pages {
 		opt := streamfind.FetchOptions{UserAgent: src.UserAgent, Accept: epgAccept(src.Kind)}
@@ -391,7 +392,12 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 		}
 		hash.Write(doc.Body)
 		hash.Write([]byte{0})
-		bodies = append(bodies, doc.Body)
+		text, err := epg.DecodePage(doc.Body, doc.Charset)
+		if err != nil && encodingErr == nil {
+			encodingErr = err
+			result.warnings = append(result.warnings, shortEPGError(err))
+		}
+		bodies = append(bodies, text)
 	}
 	result.sha = hex.EncodeToString(hash.Sum(nil)) + mark
 	if !test && result.sha == src.ContentSHA256 {
@@ -426,7 +432,11 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 		}
 		list = append(list, found...)
 	}
-	return finishRefresh(result, src, list, window)
+	result, err = finishRefresh(result, src, list, window)
+	if encodingErr != nil && errors.Is(err, epg.ErrNoProgrammes) {
+		err = encodingErr
+	}
+	return result, err
 }
 
 func finishRefresh(result refreshResult, src epgSource, list []epg.Programme, window epg.Window) (refreshResult, error) {
