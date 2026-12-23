@@ -185,6 +185,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	// An administrator retried a day that had failed because recordings are
 	// missing on this server: the rest of the day is archived.
 	{"go_daily_archive_days", "accept_missing", "INTEGER NOT NULL DEFAULT 0 CHECK(accept_missing IN (0,1))"},
+	// A clip queued by the rule's upload_clips, not published by hand: it needs
+	// the rule's current rights confirmation until it is sent.
+	{"go_archive_jobs", "automatic", "INTEGER NOT NULL DEFAULT 0 CHECK(automatic IN (0,1))"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.

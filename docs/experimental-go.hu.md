@@ -2621,6 +2621,16 @@ feltöltés állomásonként választható többlet.
   Archive.org kulcsok és jognyilatkozat kell; ezt a megerősítés idejével
   tároljuk, és minden mentésnél újra meg kell adni, ha a feltöltés be van
   kapcsolva. A jognyilatkozat csak ehhez a nyilvános feltöltéshez kell.
+  Ha a szabályt kikapcsolt feltöltéssel menti, azzal a nyilatkozatot
+  visszavonja: a sorban még várakozó napi fájlok és indexfájlok nem jelennek
+  meg nyilvánosan, újrapróbálással sem. `skipped` állapotba kerülnek, a nap a
+  helyi fájlokkal és a privát másolatokkal befejeződik, és az ilyen nap helyi
+  fájljait soha semmi nem törli automatikusan. A feltöltés újbóli bekapcsolása
+  a későbbi napokra érvényes, a kihagyott fájlokra nem. Az olyan nap
+  utólagos kiegészítései (új címek, átiratok, előkerült felvételek), amelynek
+  a teljes hanganyagát visszavonta, szintén csak helyben és a privát
+  másolatokban maradnak meg, így nem jelenik meg nyilvános elem a hanganyaga
+  nélkül. A már küldés alatt álló fájl feltöltése befejeződik.
 - **Privát másolatok:** minden szabály a napi fájlokat a beállított
   [S3-tárolóba vagy FTP-kiszolgálóra](#privát-másolatok-s3-és-ftp) is
   másolhatja („Minden nap másolása az S3-tárolóba (privát)”, „Minden nap
@@ -2675,7 +2685,11 @@ feltöltés állomásonként választható többlet.
   fájlja sincs az Archive.org-on. A befejezetlen és sikertelen
   privát másolatok helyére újak kerülnek, igazolt privát másolatot viszont
   sosem írunk felül: azonos tartalomnál megmarad, eltérőnél
-  `<név>.r2<kiterjesztés>` (r3, …) néven készül másolat. Amíg a nap egy
+  `<név>.r2<kiterjesztés>` (r3, …) néven készül másolat. Ez azokra a
+  másolatokra is igaz, amelyekről egy régebbi mentés visszaállítása után az
+  adatbázis nem tud: egy napi fájl első elküldése előtt az OASA megnézi a
+  nevét a célhelyen, az azonos tartalmat átveszi, az eltérőt megtartja. `size`
+  ellenőrzésű FTP-nél az azonos méretű fájl azonosnak számít. Amíg a nap egy
   másolata feltöltés vagy törlés alatt áll, az újrapróbálás nem lehetséges.
 
 #### Feltöltött napok naprakészen tartása
@@ -2704,6 +2718,12 @@ de a percenkénti időközön és a 24 órás korláton belül. Az állomás hel
 változása egy feltöltött napot csak kifejezett frissítéskor ír át. Az e
 verzió előtt feltöltött napok felépítését a jelenlegi felvételekből csak
 pontos egyezés esetén állítjuk helyre; különben „nem frissül automatikusan”.
+Amíg a nap hangfájlja `conflict` állapotú (az Archive.org-on eltérő fájl van),
+vagy kihagyták, és így semmi sem került fel belőle, az elem leírása ahhoz a
+másik fájlhoz tartozik, ezért a „Frissítés” sem módosítja; a nap jelzi az okot.
+Ezen a nap helyi fájljainak törlése sem változtat. Amíg a nap teljes
+hanganyaga még a feltöltési sorban vár, a leírás is vár, mert addig nem
+tudni, mit tartalmaz már az elem.
 
 #### Utólagos kiegészítések
 
@@ -2770,6 +2790,11 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   Kb. egy óra korlát feletti állapot után a fájl későbbre halasztódik
   (várakozó marad egy későbbi kísérlettel, továbbra is elküldés nélkül), a
   sor pedig tovább ellenőriz.
+- Az a fájl, amelynek a hangja nem készíthető elő (csak a távoli tárolás
+  célhelyén lévő szegmens, amíg a célhely nem érhető el vagy az objektum
+  hiányzik), egyedül várakozik, hibaüzenettel, és 30 másodpercről 30 percig
+  duplázódó várakozással újrapróbáljuk; a többi fájl és az ellenőrzés halad
+  tovább.
 - `503 SlowDown` és `429` esetén a fájl visszakerül várakozóba, 30
   másodpercről 30 percig duplázódó várakozással (szórással, legalább a
   `Retry-After` idejéig); semmi sem lesz bizonytalan. Az `503 … spam` válasz
@@ -2924,8 +2949,8 @@ változott, oda kerül fel, ahová a szabály feltölt:
   szabály jogosultsági megerősítésével jön létre. A napi elemekhez hasonlóan
   **nyilvános**, ugyanazon az ütemezett soron megy, és beleszámít a napi
   fájlkorlátba. Az OASA csak a saját indexfájljait írja bele (az újabb
-  változat megtartja a régit); egy nem az OASA által létrehozott, már létező
-  elembe nem ír.
+  változat megtartja a régit, régebbi mentésből való visszaállítás után is);
+  egy nem az OASA által létrehozott, már létező elembe nem ír.
 
 Kikapcsolva a metaadatfájlok helyben maradnak (nem tartják vissza a nap
 feltöltését), és index sem kerül fel.
@@ -3008,7 +3033,9 @@ feltöltése is”, `upload_clips` az `OASA_STATIONS` értékében és a beáll�
 exportjában). A részletek ugyanazon az ütemezett soron át a nyilvános havi
 `PREFIX-clips-YYYYMM` elembe kerülnek; az a részlet, amelynek hangja már egy
 ellenőrzött napi elemben van, nem kerül fel újra. Az Archive.org feltöltés
-kikapcsolása a részletek feltöltését is kikapcsolja.
+kikapcsolása a részletek feltöltését is kikapcsolja; az automatikusan sorba tett,
+még várakozó részletek kimaradnak. A kézzel közzétett részleteknek és
+szegmenseknek saját jognyilatkozatuk van, ezek továbbra is felkerülnek.
 
 **Telegram.** A `/uploads` (minden engedélyezett felhasználó) felsorolja az
 állomások célhelyeit és gyakoriságát, a sort és a következő engedélyezett
@@ -3117,7 +3144,12 @@ jelszó kell. Az áthelyezett részletnél „Csak az S3-ban tárolva” (vagy a
 FTP-kiszolgálón) látszik; letöltése és megosztása ezt válaszolja: „A részlet
 csak egy célhelyen van tárolva; előbb állítsa vissza”, a „Visszaállítás”
 pedig visszatölti, ellenőrzi a méretét és SHA-256 értékét, és a helyére
-teszi. A napi szabályok a célhelyeiket a napi archívum űrlapján választják.
+teszi. Ugyanez igaz arra a csak másolt részletre is, amelynek a helyi fájlja
+eltűnt, például üres lemezre való visszaállítás után. Amíg az áthelyezett
+részlet egy másik elfogadott feltöltése (az Archive.org-ra vagy a másik
+célhelyre) nem fejeződött be, a helyi fájl megmarad; csak annak befejezése,
+sikertelensége vagy megszakítása után törlődik. A napi szabályok a
+célhelyeiket a napi archívum űrlapján választják.
 
 **Ellenőrzés.** `checksum`: az S3-méret egyezik, és az ETag az MD5-tel
 (egyrészes feltöltés) vagy a helyben számolt többrészes ETaggel egyezik,
@@ -3133,14 +3165,22 @@ elutasítja.
 háttérfolyamat dolgoz fel egyenként, legfeljebb 200 aktív másolattal. A
 128 MiB feletti fájlok S3 többrészes feltöltéssel mennek (64 MiB-os részek);
 az FTP-feltöltés ideiglenes `.oasa-….part` névre kerül, `SIZE` ellenőrzés után
-átnevezzük. Átmeneti hiba után 1 perc, 5 perc, 30 perc, 2 óra és 6 óra múlva
+átnevezzük. Átmeneti hiba (elakadt vagy megszakadt kapcsolat, az FTP-szerver
+TLS-kézfogása közben is) után 1 perc, 5 perc, 30 perc, 2 óra és 6 óra múlva
 próbálkozunk újra, 8 próbálkozás után a másolat sikertelen; végleges hiba
-(elutasított hitelesítés, hiányzó tároló, elutasított bejelentkezés) azonnal
-sikertelen. Az újraindítás vagy beállításváltás miatt megszakadt feltöltés
-`uncertain` lesz: előbb ellenőrizzük, és csak hiányzó vagy eltérő másolatnál
-küldjük újra (a maradék többrészes feltöltést megszakítjuk). Nagy feltöltés
-újraindítás után elölről kezdődik. A sikertelen másolat újrapróbálható vagy
-megszakítható; a beállítatlan célhely másolata hibaüzenettel várakozik.
+(elutasított hitelesítés, hiányzó tároló, elutasított bejelentkezés, nem
+ellenőrizhető FTP-tanúsítvány) azonnal sikertelen. Ha egy többrészes feltöltés
+utolsó kérésére csak a válasz vész el, ellenőrizzük a tárolt objektumot, és
+elfogadjuk, ha a teljes fájl az. Az újraindítás vagy beállításváltás miatt
+megszakadt feltöltés `uncertain` lesz: előbb ellenőrizzük, és csak hiányzó vagy
+eltérő másolatnál küldjük újra (a maradék többrészes feltöltést megszakítjuk).
+Nagy feltöltés újraindítás után elölről kezdődik. A megszakadt kapcsolat után
+ottmaradt félkész feltöltést (`.oasa-….part` fájl vagy befejezetlen többrészes
+feltöltés) a következő próbálkozás előtt töröljük, a sikertelen másolatét pedig
+az újrapróbálásakor, a lecserélésekor vagy a törlésekor. A sikertelen másolat
+újrapróbálható vagy megszakítható. A távoli tárolás célhelyéről vissza nem
+tölthető szegmens csak a saját másolatának sikertelen próbálkozása, a többit nem
+tartja fel. A beállítatlan célhely másolata hibaüzenettel várakozik.
 
 **Távoli másolat törlése.** A „Távoli másolat törlése” a jelenlegi jelszót
 kéri. Ha nem maradna egyező helyi fájl, igazolt Archive.org feltöltés vagy
@@ -3396,6 +3436,8 @@ módosítóknál Mégse gombbal. Minden feladat rögzíti a befejezett fázist;
 megismétlése ártalmatlan. Az azonosító módosítása és az állomás törlése
 **karbantartásba** teszi az állomást: minden háttérfolyamat kihagyja, amíg a
 feladat be nem fejeződik (vagy még a módosítások előtt meg nem hiúsul).
+Az éppen feltöltésre előkészített fájlt ilyenkor nem küldi el, hanem az új
+mappából készíti elő újra.
 Az állomás tovább rögzít, amíg a feladat a futó munkákra vár, a vele együtt
 törölt kiegészítő streamek munkáira is; csak átnevezéskor az utolsó lépés
 idejére, törléskor az első fájl törlése előtt áll le. Ha a feladatot ez előtt

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -280,5 +281,101 @@ func TestThrottle(t *testing.T) {
 	cancel()
 	if _, err := destination.Throttle(ctx, bytes.NewReader(data), 1).Read(make([]byte, 10)); err == nil {
 		t.Fatal("cancelled throttle read")
+	}
+}
+
+// Amazon S3 answers 400 RequestTimeout when an upload stalled for too long:
+// a network fault, not a refused request.
+func TestS3RequestTimeoutIsRetried(t *testing.T) {
+	fake := destinationtest.NewS3(t, destinationtest.S3Options{})
+	s3 := newS3(t, fake, nil)
+	ctx := context.Background()
+	path, want := writeFile(t, []byte("audio"))
+	fake.FailNext("PUT", 400, "RequestTimeout")
+	if _, err := s3.Put(ctx, "a.mp3", path, want, nil); err != nil {
+		t.Fatalf("one stalled upload is not repeated: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		fake.FailNext("PUT", 400, "RequestTimeout")
+	}
+	if _, err := s3.Put(ctx, "b.mp3", path, want, nil); err == nil || destination.Permanent(err) {
+		t.Fatalf("stalled uploads must fail for now, not for good: %v", err)
+	}
+	fake.FailNext("PUT", 400, "InvalidRequest")
+	if _, err := s3.Put(ctx, "c.mp3", path, want, nil); !destination.Permanent(err) {
+		t.Fatalf("a refused request is retried: %v", err)
+	}
+}
+
+// lostCompleteReply passes the first CompleteMultipartUpload request on to
+// the service, but loses its answer.
+type lostCompleteReply struct {
+	next http.RoundTripper
+	// before runs before the request is passed on.
+	before func()
+	lost   bool
+}
+
+func (l *lostCompleteReply) RoundTrip(r *http.Request) (*http.Response, error) {
+	complete := !l.lost && r.Method == http.MethodPost && r.URL.Query().Has("uploadId")
+	if complete && l.before != nil {
+		l.before()
+	}
+	resp, err := l.next.RoundTrip(r)
+	if err == nil && complete {
+		l.lost = true
+		resp.Body.Close()
+		return nil, errors.New("read: connection reset by peer")
+	}
+	return resp, err
+}
+
+func TestS3MultipartSucceedsWhenCompleteReplyIsLost(t *testing.T) {
+	for _, mode := range []string{"md5", "opaque"} {
+		t.Run(mode, func(t *testing.T) {
+			fake := destinationtest.NewS3(t, destinationtest.S3Options{ETagMode: mode})
+			client := fake.Client()
+			client.Transport = &lostCompleteReply{next: client.Transport}
+			s3 := newS3(t, fake, func(c *destination.S3Config) { c.HTTPClient = client })
+			destination.SetS3TestLimits(s3, 1000, 1000, time.Millisecond)
+			data := bytes.Repeat([]byte("audio "), 1000)
+			path, want := writeFile(t, data)
+			receipt, err := s3.Put(context.Background(), "daily/x.mp3", path, want, nil)
+			if !bytes.Equal(fake.Objects()["oasa/daily/x.mp3"], data) {
+				t.Fatalf("fixture: the object was not stored: %v", err)
+			}
+			if err != nil {
+				t.Fatalf("the whole object is stored, but the upload failed (permanent %v): %v\nrequests: %q", destination.Permanent(err), err, fake.Requests())
+			}
+			if grade, ok, err := destination.Verify(context.Background(), s3, "daily/x.mp3", want, receipt.ExpectedETag); err != nil || !ok {
+				t.Fatalf("verification: %v %v %v", grade, ok, err)
+			}
+		})
+	}
+}
+
+// Another object under the same name is not taken for the lost upload, and
+// an upload that the service no longer knows is sent again later.
+func TestS3MultipartLostUploadIsNotPermanent(t *testing.T) {
+	fake := destinationtest.NewS3(t, destinationtest.S3Options{})
+	client := fake.Client()
+	transport := &lostCompleteReply{next: client.Transport}
+	client.Transport = transport
+	s3 := newS3(t, fake, func(c *destination.S3Config) { c.HTTPClient = client })
+	destination.SetS3TestLimits(s3, 1000, 1000, time.Millisecond)
+	data := bytes.Repeat([]byte("audio "), 1000)
+	path, want := writeFile(t, data)
+	fake.Put("oasa/daily/x.mp3", bytes.Repeat([]byte("other "), 1000), "")
+	_, err := s3.Put(context.Background(), "daily/x.mp3", path, want, func(state destination.MultipartState) error {
+		transport.before = func() {
+			// The upload is gone before it could be completed.
+			if err := s3.Abort(context.Background(), "daily/x.mp3", state.UploadID); err != nil {
+				t.Error(err)
+			}
+		}
+		return nil
+	})
+	if err == nil || destination.Permanent(err) {
+		t.Fatalf("an upload the service lost must be tried again: %v", err)
 	}
 }

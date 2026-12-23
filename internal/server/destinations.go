@@ -120,6 +120,19 @@ func revisionKey(key string, n int) string {
 	return strings.TrimSuffix(key, ext) + ".r" + strconv.Itoa(n) + ext
 }
 
+// laterRevisionKey is the name n revisions after key: a.r2.mp3 follows
+// a.mp3, and a.r3.mp3 follows a.r2.mp3.
+func laterRevisionKey(key string, n int) string {
+	ext := filepath.Ext(key)
+	base, revision := strings.TrimSuffix(key, ext), 1
+	if i := strings.LastIndex(base, ".r"); i > 0 {
+		if r, err := strconv.Atoi(base[i+2:]); err == nil && r > 1 {
+			base, revision = base[:i], r
+		}
+	}
+	return revisionKey(base+ext, revision+n)
+}
+
 // exportRemoteKey is clips/<slug>/<YYYY-MM-DD>/<export-id><ext>.
 func exportRemoteKey(ctx context.Context, q rowQuerier, exportID string) (string, error) {
 	var slug, start, outputPath string
@@ -145,6 +158,42 @@ func exportStoredRemotely(ctx context.Context, q rowQuerier, exportID string) (b
 	err := q.QueryRowContext(ctx, `SELECT count(*) FROM go_destination_uploads WHERE source_kind='export' AND source_id=?
 		AND local_state IN ('removing','removed','restoring')`, exportID).Scan(&n)
 	return n > 0, err
+}
+
+// exportFileGone reports whether a clip's file is missing from the exports
+// directory (which itself must be there).
+func exportFileGone(exports, path string) bool {
+	if _, err := os.Stat(exports); err != nil || path == "" {
+		return false
+	}
+	_, err := archive.SafePath(exports, path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// exportLost reports whether a finished clip's file is gone although it was
+// not moved, as after a restore onto an empty disk, and a verified private
+// copy can bring it back.
+func (s *Server) exportLost(ctx context.Context, q rowQuerier, exportID string) (bool, error) {
+	var path string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(output_path,'') FROM export_jobs WHERE id=? AND status='completed'
+		AND EXISTS (SELECT 1 FROM go_destination_uploads WHERE source_kind='export' AND source_id=export_jobs.id AND status='verified')`,
+		exportID).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return exportFileGone(s.Exports, path), nil
+}
+
+// exportNeedsRestore reports whether a clip is stored only at a destination,
+// because it was moved there or its local file was lost.
+func (s *Server) exportNeedsRestore(ctx context.Context, q rowQuerier, exportID string) (bool, error) {
+	if remote, err := exportStoredRemotely(ctx, q, exportID); err != nil || remote {
+		return remote, err
+	}
+	return s.exportLost(ctx, q, exportID)
 }
 
 func (s *Server) destinationState(name string) map[string]any {
@@ -431,7 +480,7 @@ func (s *Server) sendExport(w http.ResponseWriter, r *http.Request, user User) {
 	var station int64
 	err = tx.QueryRowContext(r.Context(), `SELECT status,COALESCE(output_path,''),COALESCE(station_id,0) FROM export_jobs WHERE id=?`, exportID).
 		Scan(&status, &outputPath, &station)
-	remote, remoteErr := exportStoredRemotely(r.Context(), tx, exportID)
+	remote, remoteErr := s.exportNeedsRestore(r.Context(), tx, exportID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && (status != "completed" || remote) {
 		failure(w, http.StatusNotFound, "Completed clip not found or not stored here")
 		return
@@ -822,8 +871,16 @@ func (s *Server) destinationUploadAction(w http.ResponseWriter, r *http.Request,
 		}
 		changed(result, err, "deleting")
 	case "restore":
+		// A clip that was moved here, or whose local file was lost.
+		lost, err := s.exportLost(ctx, s.DB, c.sourceID)
+		if err != nil {
+			failure(w, http.StatusInternalServerError, "The export cannot be read")
+			return
+		}
 		result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET local_state='restoring',error='',next_attempt_at='',updated_at=?
-			WHERE id=? AND source_kind='export' AND status='verified' AND local_state='removed'`, stamp, c.id)
+			WHERE id=? AND source_kind='export' AND status='verified' AND (local_state='removed' OR local_state='kept' AND ?
+				AND NOT EXISTS (SELECT 1 FROM go_destination_uploads o WHERE o.source_kind='export' AND o.source_id=go_destination_uploads.source_id
+					AND o.local_state='restoring'))`, stamp, c.id, lost)
 		changed(result, err, "restoring")
 	default:
 		http.NotFound(w, r)
@@ -864,7 +921,8 @@ func (s *Server) configuredList() []any {
 	return names
 }
 
-// destinationPass does one step of each kind of queue work.
+// destinationPass does one step of each kind of queue work. A failed step
+// does not keep the others from running.
 func (s *Server) destinationPass(ctx context.Context) error {
 	now := s.clock()
 	// A pass waits for all its uploads, so a copy still 'uploading' here was
@@ -895,34 +953,30 @@ func (s *Server) destinationPass(ctx context.Context) error {
 		run   func(context.Context, copyRow) error
 	}{
 		{"status='deleting' AND next_attempt_at<=?", []any{due}, s.finishRemoteDelete},
+		{"status='superseded' AND multipart_id!='' AND next_attempt_at<=?", []any{due}, s.abortSupersededCopy},
 		{"status='uncertain' AND next_attempt_at<=?", []any{due}, s.verifyDestinationCopy},
 		{"status='pending' AND next_attempt_at<=?", []any{due}, nil},
 		{"status='verified' AND local_state='restoring' AND source_kind='export' AND next_attempt_at<=?", []any{due}, s.restoreLocalCopy},
 	}
-	if err := s.finishLocalRemoval(ctx); err != nil {
-		return err
-	}
+	var errs []error
 	for _, step := range steps {
 		if ctx.Err() != nil {
 			return nil
 		}
 		if step.run == nil {
-			if err := s.uploadPendingCopies(ctx, step.where, append(step.args, configured...)); err != nil {
-				return err
-			}
+			errs = append(errs, s.uploadPendingCopies(ctx, step.where, append(step.args, configured...)))
 			continue
 		}
 		c, ok, err := pick(step.where, step.args...)
-		if err != nil {
-			return err
-		}
 		if ok {
-			if err := step.run(ctx, c); err != nil {
-				return err
-			}
+			err = step.run(ctx, c)
 		}
+		errs = append(errs, err)
 	}
-	return s.applyLocalMoves(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return errors.Join(append(errs, s.applyLocalMoves(ctx))...)
 }
 
 // uploadPendingCopies uploads the oldest pending copies, up to
@@ -987,15 +1041,16 @@ func (s *Server) setCopy(ctx context.Context, id, from string, set string, args 
 }
 
 // retryLater sends a copy back to pending with backoff, or fails it after
-// maxCopyAttempts.
+// maxCopyAttempts. The multipart ID stays: a partial upload that could not be
+// removed over a lost connection is aborted before the next try.
 func (s *Server) retryLater(ctx context.Context, c copyRow, from string, cause error) error {
 	attempts := c.attempts + 1
 	message := destination.Message(cause)
 	if attempts >= maxCopyAttempts {
-		return s.setCopy(ctx, c.id, from, "status='failed',attempts=?,error=?,multipart_id=''", attempts, message)
+		return s.setCopy(ctx, c.id, from, "status='failed',attempts=?,error=?", attempts, message)
 	}
 	wait := copyBackoff[min(attempts-1, len(copyBackoff)-1)]
-	return s.setCopy(ctx, c.id, from, "status='pending',attempts=?,error=?,next_attempt_at=?,multipart_id=''",
+	return s.setCopy(ctx, c.id, from, "status='pending',attempts=?,error=?,next_attempt_at=?",
 		attempts, message, copyStamp(s.clock().Add(wait)))
 }
 
@@ -1008,6 +1063,16 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	if c.multipart != "" {
 		if err := d.Abort(ctx, c.key, c.multipart); err != nil {
 			log.Printf("destination copy %s (%s): aborting an earlier upload: %v", c.id, c.dest, err)
+			switch {
+			case ctx.Err() != nil:
+				return ctx.Err()
+			case destination.CapReached(err):
+				return s.holdCopy(ctx, c.id, "pending", c.dest)
+			case !destination.Permanent(err):
+				return s.retryLater(ctx, c, "pending", err)
+			}
+			// The destination refuses to remove it, now and later: go on
+			// without.
 		}
 		if err := s.setCopy(ctx, c.id, "pending", "multipart_id=''"); err != nil {
 			return err
@@ -1015,7 +1080,12 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	}
 	src, message, err := s.resolveUploadSource(ctx, c.kind, c.sourceID)
 	if err != nil {
-		return err
+		if ctx.Err() != nil {
+			return err
+		}
+		// Only this copy waits; the pass goes on with its other steps.
+		log.Printf("destination copy %s (%s): %v", c.id, c.dest, err)
+		return s.retryLater(ctx, c, "pending", &destination.Error{Message: sourceUnavailableMessage, Err: err})
 	}
 	defer src.release()
 	if c.kind == "export" && message == "" {
@@ -1036,13 +1106,25 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	}
 	uploaded := false
 	defer func() { release(uploaded) }()
+	if c.kind == "daily" && c.sha == "" {
+		if done, err := s.keepUnknownCopy(ctx, d, &c, src); err != nil || done {
+			return err
+		}
+	}
+	// Reading the file takes time: the station's files may be on the move
+	// since (a rename or a deletion).
 	result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uploading',md5=?,sha256=?,size_bytes=?,error='',
-		updated_at=? WHERE id=? AND status='pending'`, src.MD5, src.SHA256, src.Size, s.clock().Format(time.RFC3339Nano), c.id)
+		updated_at=? WHERE id=? AND status='pending' AND `+stationActive("go_destination_uploads.station_id"), src.MD5, src.SHA256, src.Size,
+		s.clock().Format(time.RFC3339Nano), c.id)
 	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return err
+	}
+	if !src.unchanged() {
+		log.Printf("destination copy %s (%s): the file moved or changed while its upload was prepared; it is prepared again", c.id, c.dest)
+		return s.setCopy(ctx, c.id, "uploading", "status='pending'")
 	}
 	c.md5, c.sha, c.size, c.status = src.MD5, src.SHA256, src.Size, "uploading"
 	want := c.fingerprint()
@@ -1078,6 +1160,94 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	}
 	stamp := s.clock().Format(time.RFC3339Nano)
 	return s.setCopy(ctx, c.id, "uploading", "status='verified',verify_grade=?,verified_at=?,error=''", grade, stamp)
+}
+
+// keepUnknownCopy looks at the name of a day file's copy before anything is
+// sent there. A database restored from an older backup does not know the
+// copies made after that backup, and they may be the better ones. The same
+// content is adopted (done); next to different content the copy gets the next
+// free .rN name, or takes over the verified copy with the same content that
+// an earlier try stored there. Names this database sent something to are its
+// own: an unfinished or failed copy there is replaced.
+func (s *Server) keepUnknownCopy(ctx context.Context, d Destination, c *copyRow, src uploadSource) (bool, error) {
+	want := destination.Fingerprint{Size: src.Size, MD5: src.MD5, SHA256: src.SHA256}
+	key := c.key
+	for n := 1; n < 100; n++ {
+		var active, sent int
+		if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(sum(status NOT IN ('failed','deleted','superseded')),0),
+			COALESCE(sum(status!='deleted' AND sha256!=''),0) FROM go_destination_uploads WHERE destination=? AND remote_key=? AND id!=?`,
+			c.dest, key, c.id).Scan(&active, &sent); err != nil {
+			return true, err
+		}
+		if n == 1 && sent > 0 {
+			return false, nil
+		}
+		if active == 0 {
+			object, err := d.Stat(ctx, key)
+			grade, same, found := "", false, err == nil
+			if err == nil && object.Size == src.Size {
+				grade, same, err = destination.Verify(ctx, d, key, want, "")
+			}
+			switch {
+			case ctx.Err() != nil:
+				return true, ctx.Err()
+			case same:
+				log.Printf("destination copy %s (%s): the same file is already stored; it is not sent again", c.id, c.dest)
+				return true, s.setCopy(ctx, c.id, "pending", `remote_key=?,md5=?,sha256=?,size_bytes=?,status='verified',verify_grade=?,
+					verified_at=?,error=''`, key, src.MD5, src.SHA256, src.Size, grade, s.clock().Format(time.RFC3339Nano))
+			case errors.Is(err, destination.ErrNotFound):
+				if key == c.key {
+					return false, nil
+				}
+				log.Printf("destination copy %s (%s): another version of the file is already stored; it is kept", c.id, c.dest)
+				c.key = key
+				return false, s.setCopy(ctx, c.id, "pending", "remote_key=?", key)
+			case destination.CapReached(err):
+				return true, s.holdCopy(ctx, c.id, "pending", c.dest)
+			case err != nil:
+				log.Printf("destination copy %s (%s): looking for an earlier copy: %v", c.id, c.dest, err)
+				if !destination.Permanent(err) {
+					return true, s.retryLater(ctx, *c, "pending", err)
+				}
+				if n > 1 || found {
+					return true, s.setCopy(ctx, c.id, "pending", "status='failed',error=?", destination.Message(err))
+				}
+				// S3 answers "forbidden" for a missing object without the
+				// right to list; otherwise the upload tells what is wrong.
+				return false, nil
+			}
+		} else if done, err := s.takeOverCopy(ctx, *c, key, src); err != nil || done {
+			return true, err
+		}
+		key = laterRevisionKey(c.key, n)
+	}
+	return true, s.setCopy(ctx, c.id, "pending", "status='failed',error=?", "Another copy uses this name")
+}
+
+// takeOverCopy gives the verified copy named key to c's file when it has the
+// same content, as insertDailyFile does, instead of storing the file again.
+func (s *Server) takeOverCopy(ctx context.Context, c copyRow, key string, src uploadSource) (bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	stamp := s.clock().Format(time.RFC3339Nano)
+	result, err := tx.ExecContext(ctx, `UPDATE go_destination_uploads SET (source_id,path,station_id,day)=(SELECT source_id,path,station_id,day
+		FROM go_destination_uploads WHERE id=?1),updated_at=?2 WHERE destination=?3 AND remote_key=?4 AND source_kind='daily' AND status='verified'
+		AND sha256=?5 AND size_bytes=?6 AND EXISTS (SELECT 1 FROM go_destination_uploads WHERE id=?1 AND status='pending')`,
+		c.id, stamp, c.dest, key, src.SHA256, src.Size)
+	if err != nil {
+		return false, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE go_destination_uploads SET status='superseded',error='',updated_at=? WHERE id=?`, stamp, c.id); err != nil {
+		return false, err
+	}
+	log.Printf("destination copy %s (%s): the same file is already stored; it is not sent again", c.id, c.dest)
+	return true, tx.Commit()
 }
 
 // verifyDestinationCopy checks an uncertain copy: verified copies are kept,
@@ -1127,7 +1297,14 @@ func givenUpDeletion(c copyRow) (status, set string) {
 
 func (s *Server) finishRemoteDelete(ctx context.Context, c copyRow) error {
 	d := s.Destinations[c.dest]
-	if err := d.Delete(ctx, c.key); err != nil {
+	err := d.Delete(ctx, c.key)
+	if err == nil && c.multipart != "" {
+		if err = d.Abort(ctx, c.key, c.multipart); destination.Permanent(err) {
+			log.Printf("destination copy %s (%s): aborting an unfinished upload: %v", c.id, c.dest, err)
+			err = nil
+		}
+	}
+	if err != nil {
 		log.Printf("destination copy %s (%s) deletion: %v", c.id, c.dest, err)
 		if destination.Permanent(err) {
 			// Trying again cannot help; an endless deletion would keep the
@@ -1144,14 +1321,32 @@ func (s *Server) finishRemoteDelete(ctx context.Context, c copyRow) error {
 	}
 	stamp := s.clock().Format(time.RFC3339Nano)
 	log.Printf("destination copy %s (%s): remote copy deleted", c.id, c.dest)
-	return s.setCopy(ctx, c.id, "deleting", "status='deleted',deleted_at=?,error=''", stamp)
+	return s.setCopy(ctx, c.id, "deleting", "status='deleted',deleted_at=?,error='',multipart_id=''", stamp)
 }
 
-// applyLocalMoves starts removing the local clip of verified moves.
+// abortSupersededCopy removes the partial upload that a replaced copy left.
+func (s *Server) abortSupersededCopy(ctx context.Context, c copyRow) error {
+	if err := s.Destinations[c.dest].Abort(ctx, c.key, c.multipart); err != nil {
+		log.Printf("destination copy %s (%s): aborting an unfinished upload: %v", c.id, c.dest, err)
+		if ctx.Err() != nil || !destination.Permanent(err) {
+			return s.setCopy(ctx, c.id, "superseded", "next_attempt_at=?", copyStamp(s.clock().Add(time.Hour)))
+		}
+	}
+	return s.setCopy(ctx, c.id, "superseded", "multipart_id=''")
+}
+
+// applyLocalMoves removes the local clip of verified moves and finishes
+// interrupted removals. Accepted uploads of the clip that still need the
+// file finish first.
 func (s *Server) applyLocalMoves(ctx context.Context) error {
 	_, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET local_state='removing',updated_at=?
 		WHERE status='verified' AND delete_local=1 AND local_state='kept' AND source_kind='export'
-		AND verify_grade IN ('checksum','download')`, s.clock().Format(time.RFC3339Nano))
+		AND verify_grade IN ('checksum','download')
+		AND NOT EXISTS (SELECT 1 FROM go_archive_jobs j WHERE j.export_id=go_destination_uploads.source_id
+			AND j.status IN ('pending','uploading','staged','uncertain'))
+		AND NOT EXISTS (SELECT 1 FROM go_destination_uploads o WHERE o.source_kind='export' AND o.source_id=go_destination_uploads.source_id
+			AND o.id!=go_destination_uploads.id AND o.status IN ('pending','uploading','uncertain'))`,
+		s.clock().Format(time.RFC3339Nano))
 	if err != nil {
 		return err
 	}
@@ -1210,7 +1405,7 @@ func (s *Server) finishLocalRemoval(ctx context.Context) error {
 	return nil
 }
 
-// restoreLocalCopy downloads a moved clip back to its original path.
+// restoreLocalCopy downloads a moved or lost clip back to its original path.
 func (s *Server) restoreLocalCopy(ctx context.Context, c copyRow) error {
 	d := s.Destinations[c.dest]
 	var outputPath string
@@ -1251,13 +1446,21 @@ func (s *Server) restoreLocalCopy(ctx context.Context, c copyRow) error {
 		return s.setCopy(ctx, c.id, "verified", "local_state='removed',error=?", "The copy differs from the original; it was not restored")
 	}
 	if _, err := os.Stat(target); err == nil {
-		return later("A file already exists at the clip's place")
-	}
-	if err := os.Rename(temp, target); err != nil {
+		// The clip itself may be back already, restored from another copy.
+		if _, sum, _, err := uploadFingerprint(ctx, target); err != nil || sum != c.sha {
+			return later("A file already exists at the clip's place")
+		}
+	} else if err := os.Rename(temp, target); err != nil {
 		return later("The clip cannot be written here")
 	}
 	log.Printf("destination copy %s (%s): the clip was restored", c.id, c.dest)
-	return s.setCopy(ctx, c.id, "verified", "local_state='kept',delete_local=0,error=''")
+	// The clip is here again for all of its copies, not only for this one.
+	if _, err := s.DB.ExecContext(context.WithoutCancel(ctx), `UPDATE go_destination_uploads SET local_state='kept',delete_local=0,
+		error=CASE WHEN local_state='restoring' THEN '' ELSE error END,updated_at=? WHERE source_kind='export' AND source_id=?
+		AND local_state IN ('removed','restoring')`, s.clock().Format(time.RFC3339Nano), c.sourceID); err != nil {
+		return fmt.Errorf("save the restored clip %s: %w", c.sourceID, err)
+	}
+	return nil
 }
 
 // dailyCopy is a destination copy of a daily file, as shown in the daily

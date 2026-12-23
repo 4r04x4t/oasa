@@ -786,6 +786,7 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 		defer tx.Rollback()
 		for _, statement := range []string{
 			`DELETE FROM go_archive_indexes WHERE station_id=?`,
+			`DELETE FROM go_archive_jobs WHERE export_id IN (SELECT id FROM export_jobs WHERE station_id=?)`,
 			`DELETE FROM stations WHERE id=?`,
 			`DELETE FROM go_station_maintenance WHERE station_id=?`,
 		} {
@@ -934,6 +935,11 @@ func (s *Server) deleteStationIndex(ctx context.Context, op *manageOp, station i
 			return false, err
 		}
 		err = s.tombstoneRemoteCopies(ctx, tx, station, ids, "manual")
+		if err == nil {
+			// A segment may have been published since deleteStationHistory; its
+			// job would keep the segment row for good (the key does not cascade).
+			_, err = tx.ExecContext(ctx, `DELETE FROM go_archive_segment_jobs WHERE segment_id IN (SELECT id FROM segments WHERE station_id=?)`, station)
+		}
 		for _, id := range ids {
 			if err != nil {
 				break

@@ -21,6 +21,10 @@ const (
 	ftpIdleTimeout  = 5 * time.Minute
 )
 
+// errPinMismatch is returned when the server's certificate is not the one
+// named by OASA_FTP_CERT_SHA256.
+var errPinMismatch = errors.New("the server certificate does not match the configured fingerprint")
+
 // ftpSession is one control connection: dial, log in, act, QUIT.
 type ftpSession struct {
 	ctrl    *textproto.Conn
@@ -50,11 +54,11 @@ func (f *FTP) tlsConfig() *tls.Config {
 		conf.InsecureSkipVerify = true
 		conf.VerifyConnection = func(state tls.ConnectionState) error {
 			if len(state.PeerCertificates) == 0 {
-				return errors.New("no server certificate")
+				return errPinMismatch
 			}
 			sum := sha256.Sum256(state.PeerCertificates[0].Raw)
 			if hex.EncodeToString(sum[:]) != pin {
-				return errors.New("the server certificate does not match the configured fingerprint")
+				return errPinMismatch
 			}
 			return nil
 		}
@@ -98,6 +102,11 @@ func (f *FTP) open(ctx context.Context) (*ftpSession, error) {
 		secure := tls.Client(raw, s.tlsConf)
 		_ = raw.SetDeadline(time.Now().Add(ftpReplyTimeout))
 		if err := secure.HandshakeContext(ctx); err != nil {
+			var untrusted *tls.CertificateVerificationError
+			if !errors.As(err, &untrusted) && !errors.Is(err, errPinMismatch) {
+				// The connection failed before the certificate was judged.
+				return fail(&Error{Message: "The FTP server cannot be reached; retrying", Err: err})
+			}
 			return fail(&Error{Permanent: true, Message: "The FTP server's certificate cannot be verified", Err: err})
 		}
 		s.conn = secure

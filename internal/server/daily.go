@@ -164,7 +164,7 @@ func (s *Server) dailyPass(ctx context.Context) error {
 			break
 		}
 	}
-	for _, step := range []func(context.Context) error{s.finishHourlyDays, s.completeParts, s.completeDays} {
+	for _, step := range []func(context.Context) error{s.skipWithdrawnUploads, s.finishHourlyDays, s.completeParts, s.completeDays} {
 		if err := step(ctx); err != nil {
 			return err
 		}
@@ -1043,7 +1043,8 @@ func (s *Server) completeDays(ctx context.Context) error {
 		COALESCE((SELECT max(f.error) FROM go_daily_archive_files f WHERE f.station_id=d.station_id AND f.day=d.day AND `+latest+`
 			AND f.status IN ('failed','conflict')),''),
 		(SELECT count(*) FROM go_daily_archive_files f WHERE f.station_id=d.station_id AND f.day=d.day AND `+latest+`
-			AND (f.status='skipped_duplicate' AND f.duplicate_md5=0 OR f.status='skipped')),
+			AND f.status='skipped_duplicate' AND f.duplicate_md5=0),
+		(SELECT count(*) FROM go_daily_archive_files f WHERE f.station_id=d.station_id AND f.day=d.day AND `+latest+` AND f.status='skipped'),
 		(SELECT count(*) FROM go_destination_uploads u JOIN go_daily_archive_files f ON f.id=u.source_id
 			WHERE u.source_kind='daily' AND f.station_id=d.station_id AND f.day=d.day AND u.status NOT IN ('superseded','deleted')),
 		(SELECT count(*) FROM go_destination_uploads u JOIN go_daily_archive_files f ON f.id=u.source_id
@@ -1065,14 +1066,15 @@ func (s *Server) completeDays(ctx context.Context) error {
 		station                                    int64
 		day, status, lateUntil, failure, copyFail  string
 		remove, recordings                         bool
-		total, satisfied, failed, foreignDup       int
+		total, satisfied, failed                   int
+		foreignDup, skipped                        int
 		copies, copiesVerified, copiesFailed, weak int
 	}
 	var results []result
 	for rows.Next() {
 		var r result
 		if err := rows.Scan(&r.station, &r.day, &r.status, &r.lateUntil, &r.remove, &r.recordings, &r.total, &r.satisfied, &r.failed, &r.failure,
-			&r.foreignDup, &r.copies, &r.copiesVerified, &r.copiesFailed, &r.weak, &r.copyFail); err != nil {
+			&r.foreignDup, &r.skipped, &r.copies, &r.copiesVerified, &r.copiesFailed, &r.weak, &r.copyFail); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1103,11 +1105,14 @@ func (s *Server) completeDays(ctx context.Context) error {
 				return err
 			}
 		case r.satisfied == r.total && r.copiesVerified == r.copies:
-			// Older revisions are superseded once the newest is verified.
+			// Older revisions are superseded once the newest is verified. One that is
+			// on Archive.org stays when the newer one was skipped: it is still
+			// the public file.
 			if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_files SET status='superseded',updated_at=?
 				WHERE station_id=? AND day=? AND status IN ('verified','failed','staged','uncertain','pending','local') AND EXISTS (SELECT 1 FROM go_daily_archive_files n
 				WHERE n.station_id=go_daily_archive_files.station_id AND n.day=go_daily_archive_files.day
-				AND n.filename=go_daily_archive_files.filename AND n.revision>go_daily_archive_files.revision)`,
+				AND n.filename=go_daily_archive_files.filename AND n.revision>go_daily_archive_files.revision
+				AND NOT (go_daily_archive_files.status='verified' AND n.status='skipped'))`,
 				now.Format(time.RFC3339Nano), r.station, r.day); err != nil {
 				return err
 			}
@@ -1120,10 +1125,14 @@ func (s *Server) completeDays(ctx context.Context) error {
 					return err
 				}
 			}
-			if (r.weak > 0 || r.foreignDup > 0) && (r.remove || r.recordings) {
+			if (r.weak > 0 || r.foreignDup > 0 || r.skipped > 0) && (r.remove || r.recordings) {
 				// Size-only verification, or a duplicate on Archive.org with
-				// different content, never allows deleting anything.
+				// different content or a skipped file, never allows deleting
+				// anything.
 				message := "Not deleted: a copy was verified by size only"
+				if r.skipped > 0 {
+					message = "Not deleted: not every file was uploaded to Archive.org"
+				}
 				if r.foreignDup > 0 {
 					message = "Not deleted: the copy already on Archive.org has different content"
 				}

@@ -260,7 +260,7 @@ func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	notAvailable := func() {
-		if remote, _ := exportStoredRemotely(r.Context(), s.DB, id); remote {
+		if remote, _ := s.exportNeedsRestore(r.Context(), s.DB, id); remote {
 			failure(w, http.StatusConflict, storedRemoteDetail)
 			return
 		}
@@ -501,7 +501,9 @@ func storedExportOptions(format, bitrate, channels string, sampleRate int, sourc
 }
 
 // addExportCopies adds each clip's private copies and whether the clip is
-// still stored here.
+// still stored here. A verified copy of a clip whose file was lost is shown
+// like that of a moved clip, so it can be restored. The page restores from the
+// first copy, so one that could not be restored comes last.
 func (s *Server) addExportCopies(ctx context.Context, jobs []map[string]any) error {
 	if len(jobs) == 0 {
 		return nil
@@ -515,19 +517,22 @@ func (s *Server) addExportCopies(ctx context.Context, jobs []map[string]any) err
 		job["stored_locally"] = true
 		args = append(args, id)
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,source_id,destination,status,local_state FROM go_destination_uploads
-		WHERE source_kind='export' AND status NOT IN ('superseded') AND source_id IN (?`+strings.Repeat(",?", len(args)-1)+`)
-		ORDER BY created_at`, args...)
+	rows, err := s.DB.QueryContext(ctx, `SELECT u.id,u.source_id,u.destination,u.status,u.local_state,COALESCE(e.output_path,'')
+		FROM go_destination_uploads u JOIN export_jobs e ON e.id=u.source_id WHERE u.source_kind='export' AND u.status NOT IN ('superseded')
+		AND u.source_id IN (?`+strings.Repeat(",?", len(args)-1)+`) ORDER BY u.status='verified' AND u.error!='',u.created_at`, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, source, dest, status, local string
-		if err := rows.Scan(&id, &source, &dest, &status, &local); err != nil {
+		var id, source, dest, status, local, path string
+		if err := rows.Scan(&id, &source, &dest, &status, &local, &path); err != nil {
 			return err
 		}
 		job := byID[source]
+		if local == "kept" && status == "verified" && job["status"] == "completed" && exportFileGone(s.Exports, path) {
+			local = "removed"
+		}
 		job["copies"] = append(job["copies"].([]map[string]string), map[string]string{"id": id, "destination": dest, "status": status,
 			"local_state": local})
 		if local != "kept" {

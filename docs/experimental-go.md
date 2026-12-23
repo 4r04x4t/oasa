@@ -2485,6 +2485,15 @@ uploading is an extra, per-station choice.
   rights confirmation, which is stored with the time of confirmation and has
   to be given again whenever the rule is saved with uploads on. The rights
   confirmation is needed only for this public upload.
+  Saving the rule with uploads off withdraws it: day files and index files
+  still waiting in the queue are not published, also not by Retry. They are
+  marked `skipped`, the day finishes with its local files and private copies,
+  and the local files of such a day are never deleted automatically. Turning
+  uploads on again covers later days, not the skipped files. Later additions
+  to a day whose audio was withdrawn completely (new titles, transcripts,
+  recovered recordings) also stay local and in the private copies, so no
+  public item appears without its audio. A file already being sent
+  finishes.
 - **Private copies:** each rule can also copy every day file to the
   configured [S3 storage or FTP server](#private-copies-s3-and-ftp) ("Copy
   each day to S3 storage (private)", "Copy each day to the FTP server
@@ -2532,6 +2541,11 @@ uploading is an extra, per-station choice.
   is rendered again completely. Unfinished and failed private copies are
   replaced, while a verified private copy is never overwritten: identical
   content keeps it, different content is copied as `<name>.r2<ext>` (r3, …).
+  This also covers copies that the database does not know after a restore
+  from an older backup: before a day file is sent for the first time, OASA
+  looks at its name at the destination, takes over the same content and keeps
+  different content. With the FTP check `size`, a file of the same size counts
+  as the same.
   A retry is refused while a copy of the day is uploading or being deleted.
 
 #### Keeping uploaded days up to date
@@ -2558,7 +2572,13 @@ again and writes at once, regardless of the rule option, but still within the
 one-minute gap and the 24-hour cap. A change of the station location rewrites
 an uploaded day only on an explicit refresh. Days uploaded before this
 version are rebuilt from the current recordings only when the totals match
-exactly; otherwise they are "not updated automatically".
+exactly; otherwise they are "not updated automatically". While a day's audio
+is in `conflict` with a different file on Archive.org, or was skipped so that
+none of it was sent, the item's description belongs to that other file and is
+not changed, also not by "Refresh"; the day shows the reason. Deleting the
+day's local files does not change this. While all of the day's audio still
+waits in the upload queue, the description waits too, because it is not known
+yet what the item already holds.
 
 #### Later additions
 
@@ -2625,6 +2645,10 @@ files, clips, segments, revisions and later additions:
   over the limit, or the check fails, nothing is sent and the upload waits.
   After about an hour over the limit the file is deferred (it stays pending
   with a later attempt, still unsent) and the queue keeps checking.
+- A file whose audio cannot be prepared (a segment stored only at the offload
+  destination, while that is unreachable or has lost the object) waits alone,
+  with a message, and is tried again after 30 s doubling up to 30 min; the
+  other files and the verification go on.
 - `503 SlowDown` and `429` put the file back to pending with a backoff of
   30 s doubling up to 30 min (plus jitter, at least `Retry-After`); nothing
   is marked uncertain. A `503 … spam` answer fails the file and is never
@@ -2766,7 +2790,8 @@ most once per UTC day, and only when it changed, wherever the rule uploads:
   with the rule's rights confirmation. It is **public** like the day items,
   goes through the same paced queue and counts toward the daily file cap.
   OASA writes only its own index files there (a newer revision keeps the
-  old version); an existing item not created by OASA is not written to.
+  old version, also after a restore from an older backup); an existing item
+  not created by OASA is not written to.
 
 With the option off, metadata files stay local (they do not hold the day's
 upload) and no index is uploaded.
@@ -2843,7 +2868,9 @@ finished clip of the station ("Also upload every finished clip",
 `upload_clips` in `OASA_STATIONS` and the configuration export). Clips go
 into the public monthly item `PREFIX-clips-YYYYMM` through the same paced
 queue; a clip whose audio is already in a verified day item is not
-uploaded again. Turning Archive.org uploading off turns clip uploads off.
+uploaded again. Turning Archive.org uploading off turns clip uploads off; clips
+that were queued automatically and still wait are skipped. Clips and segments
+published by hand have their own confirmation and are still uploaded.
 
 **Telegram.** `/uploads` (every allowed user) lists each station's
 destinations and frequency, the queue and the next allowed upload, without
@@ -2947,8 +2974,12 @@ file still has the uploaded SHA-256. This needs the current password. A
 moved clip shows "Stored only at S3" (or the FTP server); its download and
 share links answer "The clip is stored only at a destination; restore it
 first", and "Restore" downloads it back, checks size and SHA-256 and puts it
-in its place. Daily rules choose their destinations in the daily archive
-form.
+in its place. The same applies to a clip that was only copied and whose local
+file is gone, for example after a restore onto an empty disk. While another
+accepted upload of a moved clip (to Archive.org or the other destination) is
+not finished, the local file stays; it is removed after that upload has
+finished, failed or been cancelled. Daily rules choose their destinations in
+the daily archive form.
 
 **Verification.** `checksum` means the S3 size matches and the ETag equals
 the MD5 (single upload) or the multipart ETag computed locally, or the
@@ -2963,13 +2994,22 @@ deletion option is refused.
 worker, one at a time, at most 200 active copies. Files above 128 MiB use S3
 multipart uploads (64 MiB parts); FTP uploads go to a temporary
 `.oasa-….part` name, are checked with `SIZE` and then renamed. Transient
-errors are retried after 1 min, 5 min, 30 min, 2 h and 6 h, and fail after 8
-attempts; permanent errors (rejected credentials, missing bucket, refused
-login) fail at once. An upload interrupted by a restart or a settings change
-becomes `uncertain`: it is verified first and sent again only if the copy is
-missing or differs (a leftover multipart upload is aborted). Large uploads
-restart from the beginning after a restart. Failed copies can be retried or
-cancelled; a copy of an unconfigured destination waits with an error.
+errors (a stalled or lost connection, also during the FTP server's TLS
+handshake) are retried after 1 min, 5 min, 30 min, 2 h and 6 h, and fail after
+8 attempts; permanent errors (rejected credentials, missing bucket, refused
+login, an FTP certificate that cannot be verified) fail at once. When only the
+answer to the last request of a multipart upload is lost, the stored object is
+checked and accepted if it is the whole file. An upload interrupted by a
+restart or a settings change becomes `uncertain`: it is verified first and
+sent again only if the copy is missing or differs (a leftover multipart upload
+is aborted). Large uploads restart from the beginning after a restart. A
+partial upload that a lost connection leaves behind (a `.oasa-….part` file or
+an unfinished multipart upload) is removed before the next attempt; that of a
+failed copy is removed when the copy is retried, replaced or deleted. Failed
+copies can be retried or cancelled. A segment that cannot be downloaded back
+from the offload destination counts as a failed attempt of its own copy and
+does not hold up the others. A copy of an unconfigured destination waits with
+an error.
 
 **Deleting remote copies.** "Delete remote copy" needs the current password.
 If no matching local file, verified Archive.org upload or strongly verified
@@ -3213,14 +3253,15 @@ changing files. Each job records the phase it finished; after a crash or
 restart it continues from there, and repeating a step is harmless. Renaming
 an identifier and deleting a station put the station in **maintenance**:
 every background worker skips it until the job is done (or fails before
-changing anything). The station keeps recording while the job waits for
-running work, also for that of extra streams deleted with it; it stops only
-for the last step of a rename and before the first file of a deletion goes. A
-job that is cancelled or fails before that leaves the station recording, and
-Retry waits and stops it again. A rename that fails after a folder has moved
-keeps the station in maintenance until Retry finishes it. While the database
-is locked or its disk is full, a job tries again every 10 seconds and fails
-only after an hour.
+changing anything). A file that was just being prepared for an upload is not
+sent then; it is prepared again from the new folder. The station keeps
+recording while the job waits for running work, also for that of extra streams
+deleted with it; it stops only for the last step of a rename and before the
+first file of a deletion goes. A job that is cancelled or fails before that
+leaves the station recording, and Retry waits and stops it again. A rename
+that fails after a folder has moved keeps the station in maintenance until
+Retry finishes it. While the database is locked or its disk is full, a job
+tries again every 10 seconds and fails only after an hour.
 
 The audit log (Archive management → Audit log, `GET /api/audit`) records who
 asked for and confirmed each action and how it ended, plus automatic

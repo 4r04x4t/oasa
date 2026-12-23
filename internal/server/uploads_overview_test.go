@@ -385,6 +385,51 @@ func TestFinishedClipIsUploadedAutomaticallyWhenTheRuleSaysSo(t *testing.T) {
 	}
 }
 
+func TestAutomaticClipIsNotPublishedAfterUploadsAreTurnedOff(t *testing.T) {
+	f := destServer(t)
+	fake := newUpdatingArchive()
+	f.s.Archive = fake
+	ctx := context.Background()
+	rule := dailyRule{StationID: 1, Enabled: true, Upload: true, ItemPrefix: "radio-a", Format: "auto", FirstDay: "2026-12-01",
+		RightsConfirmedAt: "2026-02-01T00:00:00Z", Period: "day", UploadIndexes: true, UploadClips: true}
+	if _, err := saveRule(ctx, f.s.DB, rule, *f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.s.autoUploadClip(ctx, "go-clip1")
+	if queued := count(t, f.s, `SELECT count(*) FROM go_archive_jobs WHERE status='pending'`); queued != 1 {
+		t.Fatalf("fixture: %d automatic clips queued", queued)
+	}
+	rule.UploadClips = false
+	if _, err := saveRule(ctx, f.s.DB, rule, *f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fake.uploadCount() != 0 {
+		t.Fatalf("an automatic clip was published after clip uploads were turned off: %v", fake.uploads)
+	}
+	if err := f.s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var status, message string
+	if err := f.s.DB.QueryRow(`SELECT status,error FROM go_archive_jobs`).Scan(&status, &message); err != nil || status != "skipped" || message == "" {
+		t.Fatalf("withdrawn clip: %s %q %v", status, message, err)
+	}
+	// A clip published by hand carries its own confirmation.
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/publish", `{"item_id":"by-hand","title":"t","description":"d","rights_confirmed":true}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("publish: %d %v", code, out)
+	}
+	*f.now = time.Now().UTC().Add(time.Minute)
+	if err := f.s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fake.uploadCount() != 1 || !strings.HasPrefix(fake.uploads[0], "by-hand/") {
+		t.Fatalf("a clip published by hand: %v", fake.uploads)
+	}
+}
+
 func TestUploadRepliesAreTranslated(t *testing.T) {
 	s := uploadsServer(t)
 	h := &TelegramCommands{Language: "hu", App: s}

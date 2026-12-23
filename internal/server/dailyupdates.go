@@ -221,6 +221,16 @@ func (s *Server) maybeScanDailyUpdates(ctx context.Context) error {
 	return s.scanDailyUpdates(ctx, requested > 0 && !due)
 }
 
+// dayWithheld is the SQL predicate that nothing of day d was or will be
+// published: its audio (the title log of a titles-only day) was skipped, for
+// example because uploading was turned off meanwhile, or is only kept here.
+// Later additions to such a day stay here too: they would create a public
+// item without the audio.
+const dayWithheld = `EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE ` + dayMainFile + `) AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files f
+	WHERE ` + dayMainFile + ` AND f.item_id!='' AND f.status NOT IN ('skipped','local'))`
+
+const dayMainFile = `f.station_id=d.station_id AND f.day=d.day AND (f.kind='audio' OR f.kind='notes' AND f.filename LIKE '%-titles.txt')`
+
 // scanDailyUpdates detects changes of recent uploaded days. With
 // onlyRequested, only days with a refresh request are looked at.
 func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error {
@@ -234,18 +244,21 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 		if !rule.Upload {
 			continue
 		}
-		rows, err := s.DB.QueryContext(ctx, `SELECT d.day,d.item_id,d.status,COALESCE(m.refresh_requested_at,'') FROM go_daily_archive_days d
+		rows, err := s.DB.QueryContext(ctx, `SELECT d.day,d.item_id,d.status,COALESCE(m.refresh_requested_at,''),`+dayWithheld+` FROM go_daily_archive_days d
 			LEFT JOIN go_daily_archive_metadata m ON m.station_id=d.station_id AND m.day=d.day
 			WHERE d.station_id=? AND ((d.item_id!='' AND d.status IN ('verified','updating','uploading','hourly')) OR d.status='empty')
 			AND (d.day>=? OR COALESCE(m.refresh_requested_at,'')!='') ORDER BY d.day DESC LIMIT 400`, rule.StationID, oldest)
 		if err != nil {
 			return err
 		}
-		type day struct{ day, item, status, requested string }
+		type day struct {
+			day, item, status, requested string
+			withheld                     bool
+		}
 		var days []day
 		for rows.Next() {
 			var d day
-			if err := rows.Scan(&d.day, &d.item, &d.status, &d.requested); err != nil {
+			if err := rows.Scan(&d.day, &d.item, &d.status, &d.requested, &d.withheld); err != nil {
 				rows.Close()
 				return err
 			}
@@ -298,7 +311,7 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 					log.Printf("daily archive: metadata files of station %d day %s: %v", rule.StationID, d.day, err)
 				}
 			}
-			if rule.UpdateMetadata || forced {
+			if rule.UpdateMetadata && !d.withheld || forced {
 				if err := s.syncDayMetadata(ctx, rule.StationID, d.day, d.item, forced); err != nil {
 					log.Printf("daily archive: description of station %d day %s: %v", rule.StationID, d.day, err)
 				}
@@ -388,6 +401,23 @@ func (s *Server) metadataBudget(ctx context.Context, now time.Time) (bool, error
 	return count < s.ArchiveUpdates.MetadataPerDay && now.Sub(last) >= metadataMinGap, nil
 }
 
+// dayAudioSent is the SQL predicate that audio of m's day was sent to
+// Archive.org or was found there. Until then nobody has compared the day
+// with what its item may already hold, and its description waits.
+const dayAudioSent = `EXISTS (SELECT 1 FROM go_daily_archive_files v WHERE v.station_id=m.station_id AND v.day=m.day AND v.kind='audio'
+	AND v.item_id!='' AND v.status IN ('staged','uncertain','verified','removed','skipped_duplicate'))`
+
+// foreignDayAudio is the SQL predicate that the Archive.org item of m holds
+// other audio than this database rendered for the day, for example a more
+// complete day uploaded after the backup it was restored from: a file is in
+// conflict, or none was sent because it was skipped, is only kept here or was
+// deleted here before (it has no item then). The item's description belongs
+// to that audio and is left alone; the update waits.
+const foreignDayAudio = `EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=m.station_id AND f.day=m.day AND f.kind='audio'
+	AND (f.status='conflict' OR (f.status IN ('skipped','local') OR f.item_id='') AND NOT ` + dayAudioSent + `))`
+
+const foreignAudioMessage = "The item on Archive.org holds other audio than this server's day, so its description is not changed"
+
 // processArchiveMetadata does at most one Archive.org metadata action: the
 // initial read of a day's item, or one paced description write.
 func (s *Server) processArchiveMetadata(ctx context.Context) error {
@@ -446,6 +476,10 @@ func (s *Server) processArchiveMetadata(ctx context.Context) error {
 			"Description updates are turned off (OASA_ARCHIVE_METADATA_LIMIT is 0)", nowText)
 		return err
 	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_metadata AS m SET error=CASE WHEN error=?1 THEN '' ELSE ?1 END,updated_at=?2
+		WHERE status='pending' AND (error=?1)!=(`+foreignDayAudio+`)`, foreignAudioMessage, nowText); err != nil {
+		return err
+	}
 	if ok, err := s.metadataBudget(ctx, now); err != nil || !ok {
 		return err
 	}
@@ -459,7 +493,7 @@ func (s *Server) processArchiveMetadata(ctx context.Context) error {
 	err = s.DB.QueryRowContext(ctx, `SELECT station_id,day,item_id,desired_json,desired_sha256,forced,attempts FROM go_daily_archive_metadata m
 		WHERE status='pending' AND next_attempt_at<=? AND desired_json!='' AND (forced=1 OR (desired_at<=? AND NOT EXISTS (
 			SELECT 1 FROM go_archive_metadata_writes w WHERE w.item_id=m.item_id AND w.outcome IN ('ok','nochange') AND w.written_at>?)))
-		AND (?='' OR item_id NOT IN (SELECT item_id FROM go_archive_puts WHERE sent_at>?))
+		AND (?='' OR item_id NOT IN (SELECT item_id FROM go_archive_puts WHERE sent_at>?)) AND `+dayAudioSent+` AND NOT `+foreignDayAudio+`
 		ORDER BY forced DESC,desired_at,day DESC LIMIT 1`,
 		stamp, copyStamp(now.Add(-metadataSettle)), copyStamp(now.Add(-metadataItemGap)), spacing, spacing).
 		Scan(&station, &day, &item, &desiredJSON, &desired, &forced, &attempts)
@@ -569,7 +603,7 @@ func (s *Server) writeDayFileRevision(ctx context.Context, station int64, day, k
 	}
 	var slug, name, item, destinations string
 	var rule dailyRule
-	if err := s.DB.QueryRowContext(ctx, `SELECT s.slug,s.name,d.item_id,r.upload,r.destinations FROM stations s
+	if err := s.DB.QueryRowContext(ctx, `SELECT s.slug,s.name,d.item_id,r.upload=1 AND NOT (`+dayWithheld+`),r.destinations FROM stations s
 		JOIN go_daily_archive_days d ON d.station_id=s.id JOIN go_daily_archive_rules r ON r.station_id=s.id WHERE s.id=? AND d.day=?`,
 		station, day).Scan(&slug, &name, &item, &rule.Upload, &destinations); err != nil {
 		return false, err
@@ -927,7 +961,7 @@ func (s *Server) renderLatePart(ctx context.Context, station int64, day, part st
 	}
 	var slug, name, item, format, destinations string
 	var upload bool
-	if err := s.DB.QueryRowContext(ctx, `SELECT s.slug,s.name,d.item_id,r.format,r.upload,r.destinations FROM stations s
+	if err := s.DB.QueryRowContext(ctx, `SELECT s.slug,s.name,d.item_id,r.format,r.upload=1 AND NOT (`+dayWithheld+`),r.destinations FROM stations s
 		JOIN go_daily_archive_days d ON d.station_id=s.id JOIN go_daily_archive_rules r ON r.station_id=s.id WHERE s.id=? AND d.day=?`,
 		station, day).Scan(&slug, &name, &item, &format, &upload, &destinations); err != nil {
 		return err

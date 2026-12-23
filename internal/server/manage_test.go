@@ -710,6 +710,60 @@ func TestStationDeleteReportsTheClipDatabaseError(t *testing.T) {
 	}
 }
 
+// Publishing a segment of a station that is being deleted must not make the
+// deletion fail for good on the foreign key of the new upload job.
+func TestStationDeleteSurvivesPublishingOneOfItsSegments(t *testing.T) {
+	s := manageServer(t)
+	s.Archive = newUpdatingArchive()
+	ctx := context.Background()
+	// More segments than one step of the job deletes (20 batches of 500).
+	if _, err := s.DB.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10050)
+		INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,status,created_at)
+		SELECT 1,'s'||i||'.mp3',?||'/radio/run-1/s'||i||'.mp3',strftime('%Y-%m-%dT%H:%M:%SZ','2026-10-01',(i*300)||' seconds'),
+		strftime('%Y-%m-%dT%H:%M:%SZ','2026-10-01',((i+1)*300)||' seconds'),300,1000,'completed','x' FROM n`, s.Recordings); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO go_finalized_segments(segment_id,size_bytes,mtime_ns) SELECT id,1000,1 FROM segments`); err != nil {
+		t.Fatal(err)
+	}
+	last := count(t, s, `SELECT max(id) FROM segments`)
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/delete", `{"password":"`+adminPassword+`","confirm_slug":"radio"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	op := out["op_id"].(string)
+	if _, err := s.runNextOp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, phase, _ := opState(t, s, op); status != "pending" || phase != "archive-history" {
+		t.Fatalf("after the first step: %s/%s", status, phase)
+	}
+	// Refusing this is fine too; the deletion has to finish either way.
+	published, _ := epgCall(t, s, "admin", http.MethodPost, "/api/segments/"+stationIDText(int64(last))+"/publish",
+		`{"item_id":"radio-item-1","title":"T","description":"D","rights_confirmed":true}`)
+	// The same for a clip whose upload was saved while the clip was deleted.
+	if _, err := s.DB.Exec(`INSERT INTO export_jobs(id,station_id,start_time,end_time,status,created_at) VALUES('go-late',1,'x','x','deleted','x');
+		INSERT INTO go_archive_jobs(id,export_id,item_id,filename,title,description,status,created_at,updated_at)
+		VALUES('late','go-late','radio-item-1','late.mp3','t','d','pending','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	drainOps(t, s)
+	if status, _, _ := opState(t, s, op); status == "failed" {
+		if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ops/"+op+"/retry", `{}`); code != http.StatusOK {
+			t.Fatalf("retry: %d %v", code, out)
+		}
+		drainOps(t, s)
+	}
+	if status, phase, message := opState(t, s, op); status != "completed" {
+		t.Fatalf("publishing answered %d; the deletion is %s/%s %q even after Retry, with %d segments and the station left", published, status, phase, message,
+			count(t, s, `SELECT count(*) FROM segments WHERE station_id=1`))
+	}
+	if n := count(t, s, `SELECT (SELECT count(*) FROM stations WHERE id=1)+(SELECT count(*) FROM go_station_maintenance)+(SELECT count(*) FROM go_archive_segment_jobs)
+		+(SELECT count(*) FROM go_archive_jobs)`); n != 0 {
+		t.Fatalf("%d rows of the station are left", n)
+	}
+}
+
 func TestStationDeleteRefusedWhileUploading(t *testing.T) {
 	s := manageServer(t)
 	segID, _ := addManagedSegment(t, s, 1, "radio", "run-1", "segment-a.mp3", manageNow.Add(-2*time.Hour))
