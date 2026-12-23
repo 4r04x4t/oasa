@@ -258,6 +258,55 @@ func TestSavingRefusesSettingsThatStartupRefuses(t *testing.T) {
 	}
 }
 
+// A configuration made on another machine can name programs and files that
+// this one does not have. Startup would refuse them, so the import in the web
+// interface leaves them out and lists them; everything else is imported.
+func TestImportLeavesOutProgramsOfAnotherMachine(t *testing.T) {
+	storage, missing := t.TempDir(), filepath.Join(t.TempDir(), "missing")
+	program, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("no program to stand in for whisper-cli")
+	}
+	w := startWorker(t, storage, nil)
+	values := map[string]string{"OASA_FFMPEG": missing, "OASA_FFPROBE": "ffprobe", "OASA_WHISPER_CLI": program, "OASA_WHISPER_MODEL": missing,
+		"OASA_MAX_RECORDERS": "3"}
+	body, _ := json.Marshal(map[string]any{"password": "test-passphrase-long", "document": map[string]any{"oasa_config": 1, "settings": values,
+		"stations": []map[string]any{{"slug": "a", "name": "A", "url": "https://a.example/", "record": false}}}})
+	code, out := w.call(http.MethodPost, "/api/config/import", string(body))
+	if code != http.StatusOK {
+		t.Fatalf("the import is refused: %d %v", code, out)
+	}
+	diff, _ := out["diff"].(map[string]any)
+	changes, _ := diff["settings"].([]any)
+	skipped := map[string]any{}
+	for _, change := range changes {
+		if change := change.(map[string]any); change["action"] == "skip" && change["reason"] == "file" {
+			skipped[change["key"].(string)] = change["to"]
+		}
+	}
+	saved, err := server.ReadSettings(context.Background(), storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range values {
+		// whisper.cpp needs its program and its model together.
+		if leave := value == missing || key == "OASA_WHISPER_CLI"; leave && (skipped[key] != value || saved[key] != "") {
+			t.Errorf("%s is not left out and listed: saved %q, listed %v", key, saved[key], skipped[key])
+		} else if !leave && saved[key] != value {
+			t.Errorf("%s is not imported: %q", key, saved[key])
+		}
+	}
+	db, err := server.OpenDatabase(context.Background(), storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var stations int
+	if err := db.QueryRow(`SELECT count(*) FROM stations WHERE slug='a'`).Scan(&stations); err != nil || stations != 1 {
+		t.Errorf("the station is not imported: %d %v", stations, err)
+	}
+}
+
 // When the saved settings fail at startup, the settings page says why, not
 // only that they did.
 func TestSettingsPageNamesTheStartupFailure(t *testing.T) {

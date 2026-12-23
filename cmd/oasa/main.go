@@ -433,10 +433,10 @@ func checkTelegram(c config) error {
 
 // checkStartup makes the checks of run that settingsFrom leaves out: the
 // programs and files must exist on this machine, and the clients must accept
-// their settings. The settings page uses it, because a value that the next
-// run refuses would make that run ignore every saved setting. It is not part
-// of settingsFrom, which also checks a configuration made for another
-// machine.
+// their settings. The settings page and its import use it, because a value
+// that the next run refuses would make that run ignore every saved setting.
+// The import first leaves out the paths that this machine does not have. It is
+// not part of settingsFrom, so that such a value never stops a restore.
 func checkStartup(c config) error {
 	for _, tool := range []struct{ key, path string }{{"OASA_FFMPEG", c.ffmpeg}, {"OASA_FFPROBE", c.ffprobe}} {
 		if _, err := exec.LookPath(tool.path); err != nil {

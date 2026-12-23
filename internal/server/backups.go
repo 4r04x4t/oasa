@@ -823,7 +823,9 @@ func RestoreConfigOnly(ctx context.Context, storage string, raw []byte, env func
 		return err
 	}
 	for _, change := range diff.Settings {
-		if change.Action == "skip" {
+		if change.Reason == "file" {
+			log.Printf("restore: %s is not imported, because a program or file it needs does not exist on this server", change.Key)
+		} else if change.Action == "skip" {
 			log.Printf("restore: %s is not imported, because a password or key it needs is not set on this server", change.Key)
 		}
 	}

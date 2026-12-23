@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"os/exec"
 	"reflect"
 	"sort"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"onlineaudiostreamarchiver/internal/observer"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/settings"
+	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
 // ConfigVersion is the version of the configuration document.
@@ -194,6 +197,9 @@ type ConfigChange struct {
 	From   string   `json:"from,omitempty"`
 	To     string   `json:"to,omitempty"`
 	Fields []string `json:"fields,omitempty"`
+	// Reason is "file" for a setting that is skipped because this machine
+	// does not have a program or file; otherwise a secret is missing.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ConfigDiff lists what an import changes. Nothing is ever deleted.
@@ -328,6 +334,27 @@ func settingsWithoutSecret(doc ConfigDocument, saved map[string]string, env func
 	return skip
 }
 
+// settingsWithoutFile returns the programs and files of a document that this
+// machine does not have, as in a document made on another machine. Startup
+// refuses them, so the import skips them instead of refusing the whole
+// document, its stations included.
+func settingsWithoutFile(doc ConfigDocument, saved map[string]string, env func(string) string) map[string]bool {
+	skip, current := map[string]bool{}, settings.Lookup(saved, env)
+	for _, key := range []string{"OASA_FFMPEG", "OASA_FFPROBE"} {
+		if path := strings.TrimSpace(doc.Settings[key]); path != "" {
+			_, err := exec.LookPath(path)
+			skip[key] = err != nil
+		}
+	}
+	// whisper.cpp needs its program and its model together.
+	program, model := strings.TrimSpace(doc.Settings["OASA_WHISPER_CLI"]), strings.TrimSpace(doc.Settings["OASA_WHISPER_MODEL"])
+	if program != "" || model != "" {
+		_, err := transcribe.NewWhisperCPP(cmp.Or(program, current("OASA_WHISPER_CLI")), cmp.Or(model, current("OASA_WHISPER_MODEL")), 0)
+		skip["OASA_WHISPER_CLI"], skip["OASA_WHISPER_MODEL"] = err != nil, err != nil
+	}
+	return skip
+}
+
 // savedSettings counts the settings that an import saves.
 func (d ConfigDiff) savedSettings() int {
 	n := 0
@@ -343,7 +370,8 @@ func (d ConfigDiff) savedSettings() int {
 // settings are validated like the settings page (validate gets the complete
 // effective configuration), stations are created or updated and rules
 // changed. Nothing is deleted. Settings that need a secret which a document
-// without secrets lacks are only listed, with the action "skip".
+// without secrets lacks, and programs and files that this machine does not
+// have, are only listed, with the action "skip".
 func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bool, env func(string) string,
 	validate func(get func(string) string) error, now time.Time) (ConfigDiff, error) {
 	diff := ConfigDiff{Settings: []ConfigChange{}, Stations: []ConfigChange{}, Rules: []ConfigChange{},
@@ -356,7 +384,7 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 	for k, v := range saved {
 		next[k] = v
 	}
-	changed, skip := map[string]string{}, settingsWithoutSecret(doc, saved, env)
+	changed, skip, noFile := map[string]string{}, settingsWithoutSecret(doc, saved, env), settingsWithoutFile(doc, saved, env)
 	for _, key := range configKeys(doc.Settings) {
 		value, _ := settings.CleanFor(key, doc.Settings[key])
 		if settings.Locked(env, key) {
@@ -367,6 +395,10 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 		}
 		if skip[key] {
 			diff.Settings = append(diff.Settings, ConfigChange{Kind: "setting", Key: key, Action: "skip", To: value})
+			continue
+		}
+		if noFile[key] {
+			diff.Settings = append(diff.Settings, ConfigChange{Kind: "setting", Key: key, Action: "skip", Reason: "file", To: value})
 			continue
 		}
 		d, _ := settings.Find(key)

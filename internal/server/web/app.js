@@ -2427,7 +2427,8 @@ function showConfigDiff(diff) {
   list.replaceChildren();
   const add = (text) => { const item = document.createElement("li"); item.textContent = text; list.appendChild(item); };
   for (const change of diff.settings) {
-    if (change.action === "skip") add(t("Setting {key} is not imported, because a password or key it needs is not set on this server: {value}", { key: change.key, value: change.to }));
+    if (change.reason === "file") add(t("Setting {key} is not imported, because a program or file it needs does not exist on this server: {value}", { key: change.key, value: change.to }));
+    else if (change.action === "skip") add(t("Setting {key} is not imported, because a password or key it needs is not set on this server: {value}", { key: change.key, value: change.to }));
     else add(t("Setting {key}: {from} → {to}", { key: change.key, from: change.from || "–", to: change.to || "•••" }));
   }
   for (const change of diff.stations) {

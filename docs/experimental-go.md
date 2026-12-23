@@ -688,6 +688,11 @@ stations are in the document anyway). The preview lists them with their values,
 so they can be entered on the settings page together with the password or key;
 a restore with `s3:config` names them in the server log.
 
+Programs and files that the importing server does not have (`OASA_FFMPEG`,
+`OASA_FFPROBE`, and `OASA_WHISPER_CLI` with `OASA_WHISPER_MODEL`), as in a
+document from another machine, are skipped and listed in the same way, because
+the next start would refuse them; this server keeps its own.
+
 An import is previewed first (settings, stations, rules, observed servers
 and station options that would change), then applied with the current password. It creates and updates;
 it never deletes stations, recordings or files, and imported programme

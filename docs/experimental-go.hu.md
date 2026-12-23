@@ -734,6 +734,12 @@ mentett `OASA_STATIONS` is, amely ilyen S3- vagy FTP-célhelyre másol napokat (
 felsorolja őket, így a jelszóval vagy kulccsal együtt megadhatók a beállítások
 oldalon; az `s3:config` visszaállítás a kiszolgálónaplóban nevezi meg őket.
 
+Ugyanígy kimaradnak és megjelennek a listában azok a programok és fájlok,
+amelyek az importáló kiszolgálón nem léteznek (`OASA_FFMPEG`, `OASA_FFPROBE`,
+valamint az `OASA_WHISPER_CLI` az `OASA_WHISPER_MODEL` beállítással együtt),
+például ha a dokumentum egy másik gépen készült, mert a következő indulás
+elutasítaná őket; a kiszolgáló a sajátjait tartja meg.
+
 Az importálás előbb előnézetet mutat (a változó beállítások, állomások,
 szabályok, figyelt szerverek és állomásbeállítások), majd a jelenlegi jelszóval alkalmazható. Létrehoz és frissít;
 állomást, felvételt vagy fájlt sosem töröl, és az importált műsorforrások
