@@ -2041,7 +2041,9 @@ music can be misjudged, so tune the thresholds on your stations.
   words of 3 or more letters also match longer words, accents are ignored.
   Results are ranked by BM25, then newest first, with a highlighted snippet,
   a link that opens the timeline at the moment (`/?station=&date=&t=`) and a
-  clip range with 3 seconds of padding. The bot shows the top 10 with buttons
+  clip range with 3 seconds of padding. A track is offered whole once its
+  length is known, that is, when the next title has started; until then its
+  range is one minute. The bot shows the top 10 with buttons
   to open the moment (a link when `OASA_PUBLIC_URL` is set) and to make an MP3
   clip (admins). The index is SQLite FTS5 when the binary is built with the
   `sqlite_fts5` tag (the Dockerfiles and install.sh do), otherwise FTS4 with

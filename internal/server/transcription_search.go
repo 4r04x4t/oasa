@@ -441,6 +441,12 @@ func matchExpression(text, backend string) (string, error) {
 	return strings.Join(terms, " "), nil
 }
 
+// searchDocEnd is the end of an entry d of go_search_docs. A track is indexed
+// while it plays, before its length is known, so the length is read from its
+// source.
+const searchDocEnd = `CASE d.kind WHEN 'track' THEN COALESCE((SELECT d.start_epoch+m.duration_sec FROM metadata_logs m
+	WHERE m.id=CAST(d.ref AS INTEGER)),d.end_epoch) ELSE d.end_epoch END`
+
 // searchIndex runs a search, best matches first (BM25), then newest first.
 func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]searchHit, error) {
 	backend, err := searchBackend(ctx, q)
@@ -470,7 +476,7 @@ func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]search
 		args = append(args, query.Station)
 	}
 	if !query.From.IsZero() {
-		where = append(where, "d.end_epoch>=?")
+		where = append(where, searchDocEnd+">=?")
 		args = append(args, epochSeconds(query.From))
 	}
 	if !query.To.IsZero() {
@@ -484,7 +490,7 @@ func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]search
 		order = " ORDER BY " + rank + ",d.start_epoch DESC"
 	}
 	args = append(args, limit)
-	rows, err := q.QueryContext(ctx, `SELECT d.kind,d.ref,d.station_id,COALESCE(s.name,''),d.start_epoch,d.end_epoch,`+snippet+`,`+rank+`
+	rows, err := q.QueryContext(ctx, `SELECT d.kind,d.ref,d.station_id,COALESCE(s.name,''),d.start_epoch,`+searchDocEnd+`,`+snippet+`,`+rank+`
 		FROM `+backend+` JOIN go_search_docs d ON d.id=`+backend+`.rowid LEFT JOIN stations s ON s.id=d.station_id
 		WHERE `+strings.Join(where, " AND ")+order+` LIMIT ?`, args...)
 	if err != nil {

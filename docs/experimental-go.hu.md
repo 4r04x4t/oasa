@@ -2163,7 +2163,9 @@ beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezér
   hosszabb szavakra is illeszkednek, az ékezetek nem számítanak. A találatok
   BM25 szerint, majd a legújabb elöl rendeződnek, kiemelt részlettel, az
   idővonalat az adott pillanatnál megnyitó hivatkozással
-  (`/?station=&date=&t=`) és 3 másodperc ráhagyású részlet-tartománnyal. A bot
+  (`/?station=&date=&t=`) és 3 másodperc ráhagyású részlet-tartománnyal. Egy
+  szám teljes hossza akkor választható, ha már ismert, vagyis ha elkezdődött a
+  következő cím; addig a tartomány egy perc. A bot
   az első 10 találatot mutatja, gombokkal a pillanat megnyitásához
   (hivatkozás, ha az `OASA_PUBLIC_URL` be van állítva) és MP3 részlet
   készítéséhez (adminoknak). Az index SQLite FTS5, ha a program a

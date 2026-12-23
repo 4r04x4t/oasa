@@ -14,6 +14,7 @@ import (
 	"onlineaudiostreamarchiver/internal/aibudget"
 	"onlineaudiostreamarchiver/internal/epg"
 	"onlineaudiostreamarchiver/internal/limits"
+	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
@@ -835,4 +836,58 @@ func TestSearchFindsProgrammesOfASlowRefresh(t *testing.T) {
 			t.Errorf("%s guide: %d hits, %v", label, len(hits), err)
 		}
 	}
+}
+
+// Titles are indexed while they play, before their length is known. A later
+// search must offer the whole track, not one minute of it.
+func TestSearchOffersTheWholeTrackOnceItsLengthIsKnown(t *testing.T) {
+	s, _ := epgServer(t)
+	ctx := context.Background()
+	start := epgDay.Add(3 * time.Hour)
+	titles := &metadata.Observer{DB: s.DB, Station: 1}
+	if err := titles.Begin(ctx, 0, start.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(at time.Time, raw string) {
+		t.Helper()
+		if _, _, err := titles.Observe(ctx, metadata.Observation{At: at, Raw: raw, Source: "icy"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.indexTitles(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	search := func(want int, parameters string) searchHit {
+		t.Helper()
+		var response struct {
+			Hits []searchHit `json:"hits"`
+		}
+		w := call(s, http.MethodGet, "/api/search?q=Longsong"+parameters, "viewer", "")
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != http.StatusOK || len(response.Hits) != want {
+			t.Fatalf("search %s: %d %s", parameters, w.Code, w.Body)
+		}
+		if want == 0 {
+			return searchHit{}
+		}
+		return response.Hits[0]
+	}
+	clock := func(at time.Time) string { return at.Format(time.RFC3339) }
+	observe(start, "Artist - Longsong")
+	if hit := search(1, ""); hit.EndTime != clock(start.Add(time.Minute)) {
+		t.Errorf("the playing track ends at %s, want a minute after its start", hit.EndTime)
+	}
+	observe(start.Add(4*time.Minute), "Artist - Nextsong")
+	if n := count(t, s, `SELECT count(*) FROM metadata_logs WHERE raw_text='Artist - Longsong' AND duration_sec=240`); n != 1 {
+		t.Fatal("the length of the first track was not stored")
+	}
+	hit := search(1, "")
+	if want := clock(start.Add(4 * time.Minute)); hit.EndTime != want {
+		t.Errorf("the hit ends at %s, want %s", hit.EndTime, want)
+	}
+	if want := clock(start.Add(4*time.Minute + clipPadding)); hit.Clip.EndTime != want {
+		t.Errorf("the offered clip ends at %s, want %s", hit.Clip.EndTime, want)
+	}
+	// The dates of a search see the whole track too.
+	search(1, "&from="+clock(start.Add(3*time.Minute)))
+	search(0, "&from="+clock(start.Add(5*time.Minute)))
 }
