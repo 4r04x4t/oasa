@@ -704,13 +704,18 @@ func sourceHash(stream string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// indexFileSent is the SQL predicate for an index file that was sent to
+// Archive.org. A superseded one counts only if it was: files that were
+// refused or never sent are superseded by the next revision too.
+const indexFileSent = `(status IN ('staged','uncertain','verified','removed') OR status='superseded' AND staged_at!='')`
+
 // itemIsOurs reports whether this database already wrote to the item.
 func (s *Server) itemIsOurs(ctx context.Context, item string) bool {
 	var n int
 	_ = s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_daily_archive_files WHERE item_id=? AND status IN ('staged','uncertain','verified','removed','superseded'))
 		+ (SELECT count(*) FROM go_archive_jobs WHERE item_id=? AND status IN ('staged','uncertain','verified'))
 		+ (SELECT count(*) FROM go_archive_segment_jobs WHERE item_id=? AND status IN ('staged','uncertain','verified'))
-		+ (SELECT count(*) FROM go_archive_index_files WHERE item_id=? AND status IN ('staged','uncertain','verified','removed','superseded'))`,
+		+ (SELECT count(*) FROM go_archive_index_files WHERE item_id=? AND `+indexFileSent+`)`,
 		item, item, item, item).Scan(&n)
 	return n > 0
 }
@@ -764,12 +769,14 @@ func (s *Server) checkArchiveDuplicates(ctx context.Context, c archiveCandidate,
 				}
 			}
 			if c.kind == "index" {
-				// An index item holds only OASA's own index files: an
-				// earlier revision of ours is replaced (Archive.org keeps
-				// the old version), anything else is never overwritten.
+				// An index item holds only OASA's own index files: a file
+				// that OASA wrote there before is replaced (Archive.org
+				// keeps the old version), also when its content comes from
+				// a revision made after the backup this server was restored
+				// from. Anything else is never overwritten.
 				var earlier int
 				_ = s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_index_files WHERE item_id=? AND filename=? AND revision<?
-					AND md5=?`, c.item, c.name, c.revision, f.MD5).Scan(&earlier)
+					AND (md5=? OR `+indexFileSent+`)`, c.item, c.name, c.revision, f.MD5).Scan(&earlier)
 				if earlier > 0 {
 					plan.keepOld = true
 					break

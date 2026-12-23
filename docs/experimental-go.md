@@ -2537,7 +2537,8 @@ most once per UTC day, and only when it changed, wherever the rule uploads:
   with the rule's rights confirmation. It is **public** like the day items,
   goes through the same paced queue and counts toward the daily file cap.
   OASA writes only its own index files there (a newer revision keeps the
-  old version); an existing item not created by OASA is not written to.
+  old version, also after a restore from an older backup); an existing item
+  not created by OASA is not written to.
 
 With the option off, metadata files stay local (they do not hold the day's
 upload) and no index is uploaded.

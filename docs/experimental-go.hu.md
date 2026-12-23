@@ -2686,8 +2686,8 @@ változott, oda kerül fel, ahová a szabály feltölt:
   szabály jogosultsági megerősítésével jön létre. A napi elemekhez hasonlóan
   **nyilvános**, ugyanazon az ütemezett soron megy, és beleszámít a napi
   fájlkorlátba. Az OASA csak a saját indexfájljait írja bele (az újabb
-  változat megtartja a régit); egy nem az OASA által létrehozott, már létező
-  elembe nem ír.
+  változat megtartja a régit, régebbi mentésből való visszaállítás után is);
+  egy nem az OASA által létrehozott, már létező elembe nem ír.
 
 Kikapcsolva a metaadatfájlok helyben maradnak (nem tartják vissza a nap
 feltöltését), és index sem kerül fel.

@@ -360,6 +360,102 @@ func TestArchiveIndexForeignItemIsNotOverwritten(t *testing.T) {
 	}
 }
 
+// The station index was uploaded to Archive.org again after the backup. The
+// restored server does not know that revision, but the index item holds only
+// OASA's own index files, so later indexes must still reach it.
+func TestRestoredServerKeepsUpdatingTheArchiveIndex(t *testing.T) {
+	ctx := context.Background()
+	s, fake, day := indexUploadFixture(t, true)
+	uploadEverything(t, s)
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	indexUploads := func() (n int) {
+		for _, upload := range fake.uploads {
+			if strings.HasPrefix(upload, "testradio-index/") {
+				n++
+			}
+		}
+		return n
+	}
+	// nextDay changes the archive and runs the index and upload workers.
+	nextDay := func(s *Server, days int) {
+		t.Helper()
+		at := day.Add(time.Duration(26+24*days) * time.Hour)
+		s.Now = func() time.Time { return at }
+		if _, err := s.DB.Exec(`UPDATE stations SET name=? WHERE id=1`, "Test Radio "+at.Format(dayLayout)); err != nil {
+			t.Fatal(err)
+		}
+		s.indexPassAt = time.Time{}
+		if err := s.maybeRunIndexes(ctx); err != nil {
+			t.Fatal(err)
+		}
+		uploadEverything(t, s)
+	}
+	nextDay(s, 1)
+	if indexUploads() == 0 {
+		t.Fatalf("no index was uploaded before the backup: %v", fake.uploads)
+	}
+	restored := t.TempDir()
+	if err := SnapshotDatabase(ctx, s.DB, filepath.Join(restored, "data.db")); err != nil {
+		t.Fatal(err)
+	}
+	before := indexUploads()
+	nextDay(s, 2)
+	if indexUploads() == before {
+		t.Fatalf("no index was uploaded after the backup: %v", fake.uploads)
+	}
+	if err := RestoreFixup(ctx, restored, "s3", "backups/oasa-20260303T000000Z.sqlite.gz.enc"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDatabase(ctx, restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	n := New(db, s.Recordings, s.Exports, false)
+	n.ArchiveIndexes, n.Archive, n.Destinations = true, fake, s.Destinations
+	before = indexUploads()
+	for days := 3; days < 5; days++ {
+		nextDay(n, days)
+	}
+	if indexUploads() == before {
+		var states string
+		if err := db.QueryRow(`SELECT group_concat(filename||' r'||revision||' '||status||' '||error,'; ') FROM (SELECT * FROM go_archive_index_files
+			ORDER BY revision DESC,filename LIMIT 3)`).Scan(&states); err != nil {
+			t.Fatal(err)
+		}
+		t.Errorf("the public index was not updated after the restore: %s", states)
+	}
+}
+
+// A foreign <prefix>-index item is refused every day, not only the first
+// time: the refused files of earlier days do not make the item OASA's.
+func TestArchiveIndexForeignItemStaysUntouchedOnLaterDays(t *testing.T) {
+	ctx := context.Background()
+	s, fake, day := indexUploadFixture(t, true)
+	fake.items["testradio-index"] = &internetarchive.Item{Exists: true, Files: []internetarchive.RemoteFile{{Name: "index.json", MD5: "foreign", Size: 1}}}
+	uploadEverything(t, s)
+	for days := 1; days < 3; days++ {
+		at := day.Add(time.Duration(26+24*days) * time.Hour)
+		s.Now = func() time.Time { return at }
+		if _, err := s.DB.Exec(`UPDATE stations SET name=? WHERE id=1`, "Test Radio "+at.Format(dayLayout)); err != nil {
+			t.Fatal(err)
+		}
+		s.indexPassAt = time.Time{}
+		if err := s.maybeRunIndexes(ctx); err != nil {
+			t.Fatal(err)
+		}
+		uploadEverything(t, s)
+	}
+	if n := count(t, s, `SELECT max(revision) FROM go_archive_index_files`); n != 3 {
+		t.Fatalf("fixture: only %d index revisions", n)
+	}
+	if files := fake.items["testradio-index"].Files; len(files) != 1 || files[0].MD5 != "foreign" {
+		t.Fatalf("foreign item changed: %v", files)
+	}
+}
+
 func TestUploadIndexesOffKeepsMetadataLocal(t *testing.T) {
 	s, fake, _ := indexUploadFixture(t, false)
 	meta := dayFileNames(t, s, "meta")
