@@ -286,6 +286,12 @@ updates it refuses for good, such as plain text or a sender who is not
 allowed; they are not queued. Only a wrong secret, or an inbox that cannot
 store the update, makes Telegram send it again.
 
+The sender of a refused command gets no answer, with polling as well. The
+server log then names the user ID, the chat ID and the setting that does not
+allow them, at most once an hour for the same sender. Look there when the bot
+stays silent: a wrong ID in `OASA_TELEGRAM_USERS`, `OASA_TELEGRAM_CHATS` or
+`OASA_TELEGRAM_ADMINS` does not appear in Settings → Telegram.
+
 ### Downloads through the bot
 
 The bot can list and send finished clips and daily archive days:

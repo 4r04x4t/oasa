@@ -9,11 +9,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -65,6 +68,9 @@ type Inbox struct {
 	// LLMUsers lets every allowed user use /summary, /translate and /ask;
 	// otherwise they are admin-only.
 	LLMUsers bool
+
+	refusalsMu sync.Mutex
+	refusals   map[string]time.Time // when logRefusal last logged each text
 }
 
 func (i *Inbox) Init(ctx context.Context) error {
@@ -153,6 +159,7 @@ func (i *Inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
 	if tooLarge(err) {
+		i.logRefusal("an update over 64 KiB")
 		acknowledge(w)
 		return
 	}
@@ -174,6 +181,26 @@ func (i *Inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func acknowledge(w http.ResponseWriter) {
 	w.Header().Set("X-Oasa-Telegram-Accepted", "1")
 	w.WriteHeader(http.StatusOK)
+}
+
+// refusalLogInterval is the least time between two equal lines of logRefusal.
+const refusalLogInterval = time.Hour
+
+// logRefusal names a refused update in the server log. Its sender gets no
+// answer and Telegram reports no error, so a wrong ID in the settings shows
+// only here. The same text is logged once an hour, because anyone can write
+// to a bot; what must not hold anything the sender wrote.
+func (i *Inbox) logRefusal(what string) {
+	i.refusalsMu.Lock()
+	defer i.refusalsMu.Unlock()
+	if last, ok := i.refusals[what]; ok && time.Since(last) < refusalLogInterval {
+		return
+	}
+	if i.refusals == nil || len(i.refusals) >= 1000 {
+		i.refusals = map[string]time.Time{}
+	}
+	i.refusals[what] = time.Now()
+	log.Printf("Telegram: refused %s", what)
 }
 
 // tooLarge reports whether reading an update failed because of its size.
@@ -226,6 +253,14 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 	if source == nil || sender == nil || sender.IsBot || sender.ID <= 0 || source.SenderChat != nil ||
 		!i.AllowedUsers[sender.ID] || !i.AllowedChats[source.Chat.ID] ||
 		(source.Chat.Type != "private" && source.Chat.Type != "group" && source.Chat.Type != "supergroup") {
+		// Ordinary talk in a group expects no answer and is not logged.
+		if source != nil && sender != nil && (u.Callback != nil || strings.HasPrefix(source.Text, "/")) {
+			reason := "the user must be in OASA_TELEGRAM_USERS and the chat in OASA_TELEGRAM_CHATS"
+			if sender.IsBot || source.SenderChat != nil {
+				reason = "bots and anonymous senders are not accepted"
+			}
+			i.logRefusal(fmt.Sprintf("a command from user %d in chat %d: %s", sender.ID, source.Chat.ID, reason))
+		}
 		return http.StatusForbidden, "forbidden"
 	}
 	if !ok && u.Message != nil {
@@ -235,6 +270,7 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 		return http.StatusBadRequest, "unsupported command"
 	}
 	if i.adminOnly(command) && !i.Admins[sender.ID] {
+		i.logRefusal(fmt.Sprintf("an admin command from user %d in chat %d: the user is not in OASA_TELEGRAM_ADMINS", sender.ID, source.Chat.ID))
 		return http.StatusForbidden, "forbidden"
 	}
 	if err := i.acceptDeleting(ctx, u.ID, sender.ID, source.Chat.ID, command, argument, callbackID, deleteID); err != nil {

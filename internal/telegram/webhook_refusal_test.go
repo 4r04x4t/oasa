@@ -1,11 +1,15 @@
 package telegram
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Telegram sends a chat's messages to a webhook one at a time and repeats one
@@ -88,5 +92,65 @@ func TestWebhookAcknowledgesUpdatesRefusedForGood(t *testing.T) {
 		if code := post(handler, hookSecret, message(10, 10, "private", "/stations")); code != http.StatusServiceUnavailable {
 			t.Errorf("%s: an unavailable inbox is answered %d", route, code)
 		}
+	}
+}
+
+// The sender of a refused update gets no answer and Telegram reports no error,
+// so the server log is the only place that shows a wrong ID in the settings.
+func TestRefusedSenderIsNamedInTheLog(t *testing.T) {
+	inbox := &Inbox{AllowedUsers: map[int64]bool{10: true, 11: true}, AllowedChats: map[int64]bool{10: true, 11: true, -20: true},
+		Admins: map[int64]bool{10: true}}
+	openInbox(t, inbox)
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	id := 0
+	logged := func(user, chat int64, kind, text string) string {
+		t.Helper()
+		id++
+		out.Reset()
+		r := httptest.NewRequest(http.MethodPost, "/telegram/webhook", strings.NewReader(fmt.Sprintf(
+			`{"update_id":%d,"message":{"from":{"id":%d},"chat":{"id":%d,"type":%q},"text":%q}}`, id, user, chat, kind, text)))
+		r.Header.Set("X-Telegram-Bot-Api-Secret-Token", inbox.Secret)
+		w := httptest.NewRecorder()
+		inbox.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Errorf("%q from user %d is answered %d", text, user, w.Code)
+		}
+		return out.String()
+	}
+	for _, test := range []struct {
+		what       string
+		user, chat int64
+		kind, text string
+		want       []string
+	}{
+		{"an unlisted user", 77, 77, "private", "/ask private words", []string{"user 77 ", "chat 77:", "OASA_TELEGRAM_USERS", "OASA_TELEGRAM_CHATS"}},
+		{"an unlisted chat", 10, -30, "group", "/ask private words", []string{"user 10 ", "chat -30:", "OASA_TELEGRAM_CHATS"}},
+		{"an admin command", 11, 11, "private", "/start_recording 1", []string{"user 11 ", "chat 11:", "OASA_TELEGRAM_ADMINS"}},
+		{"an update over 64 KiB", 10, 10, "private", strings.Repeat("a", 70_000), []string{"64 KiB"}},
+	} {
+		line := logged(test.user, test.chat, test.kind, test.text)
+		for _, want := range test.want {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s: %q is not in the log line %q", test.what, want, line)
+			}
+		}
+		if strings.Count(line, "\n") != 1 || strings.Contains(line, "private words") {
+			t.Errorf("%s: want one line without the message, got %q", test.what, line)
+		}
+		// A busy group must not fill the log.
+		if again := logged(test.user, test.chat, test.kind, test.text); again != "" {
+			t.Errorf("%s: logged again at once: %q", test.what, again)
+		}
+	}
+	for what := range inbox.refusals {
+		inbox.refusals[what] = time.Now().Add(-refusalLogInterval)
+	}
+	if line := logged(77, 77, "private", "/stations"); !strings.Contains(line, "user 77 ") {
+		t.Errorf("a refusal that continues is not logged later: %q", line)
+	}
+	if line := logged(10, 10, "private", "thanks"); line != "" {
+		t.Errorf("plain text from an allowed user is logged: %q", line)
 	}
 }

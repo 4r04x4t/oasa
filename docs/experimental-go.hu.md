@@ -307,6 +307,13 @@ visszaigazolásig ismétli. Az OASA ezért a véglegesen elutasított frissíté
 nem kerülnek sorba. A Telegram csak hibás titok miatt küldi újra a frissítést,
 vagy ha az OASA épp nem tudja eltárolni.
 
+Az elutasított parancs feladója nem kap választ, pollingnál sem. A szervernapló
+ilyenkor megadja a felhasználó és a chat azonosítóját, valamint a beállítást,
+amely nem engedélyezi őket, ugyanarra a feladóra óránként legfeljebb egyszer.
+Ha a bot hallgat, ott nézze meg: a Beállítások → Telegram rész nem mutatja, ha
+az `OASA_TELEGRAM_USERS`, az `OASA_TELEGRAM_CHATS` vagy az
+`OASA_TELEGRAM_ADMINS` hibás azonosítót tartalmaz.
+
 ### Letöltés a boton keresztül
 
 A bot listázni és küldeni tudja a kész részleteket és a napi archívum napjait:
