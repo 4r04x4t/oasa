@@ -1913,6 +1913,10 @@ func (s *Server) runReindex(ctx context.Context) error {
 		return nil
 	}
 	from := now.AddDate(0, 0, -2)
+	request, err := getMeta(ctx, s.DB, "reindex_request")
+	if err != nil {
+		return err
+	}
 	requested, err := getMeta(ctx, s.DB, "reindex_from_day")
 	if err != nil {
 		return err
@@ -1945,11 +1949,26 @@ func (s *Server) runReindex(ctx context.Context) error {
 		}
 		log.Printf("offload: re-index: %d objects skipped: %v", skipped, err)
 	}
-	for key, value := range map[string]string{"reindex_pending": "0", "reindex_from_day": "", "reindex_attempts": "0", "reindex_next_at": "",
-		"reindexed_segments": strconv.Itoa(n), "reindex_skipped": strconv.Itoa(skipped)} {
-		if err := setMeta(ctx, s.DB, key, value, now); err != nil {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	results := map[string]string{"reindexed_segments": strconv.Itoa(n), "reindex_skipped": strconv.Itoa(skipped)}
+	if current, err := getMeta(ctx, tx, "reindex_request"); err != nil {
+		return err
+	} else if current == request {
+		// Otherwise another re-index was requested meanwhile; it runs next.
+		results["reindex_pending"], results["reindex_from_day"] = "0", ""
+		results["reindex_attempts"], results["reindex_next_at"] = "0", ""
+	}
+	for key, value := range results {
+		if err := setMeta(ctx, tx, key, value, now); err != nil {
 			return err
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	if n > 0 {
 		log.Printf("offload: %d segments re-indexed from the destination", n)
@@ -2134,12 +2153,18 @@ func (s *Server) requestReindex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tx, err := s.DB.BeginTx(r.Context(), nil)
+	// The token tells a running re-index that this one was requested meanwhile.
+	token, err := randomID(8)
+	var tx *sql.Tx
+	if err == nil {
+		tx, err = s.DB.BeginTx(r.Context(), nil)
+	}
 	if err == nil {
 		defer tx.Rollback()
 		now := s.clock()
 		err = errors.Join(setMeta(r.Context(), tx, "reindex_pending", "1", now), setMeta(r.Context(), tx, "reindex_from_day", request.FromDay, now),
-			setMeta(r.Context(), tx, "reindex_attempts", "0", now), setMeta(r.Context(), tx, "reindex_next_at", "", now))
+			setMeta(r.Context(), tx, "reindex_attempts", "0", now), setMeta(r.Context(), tx, "reindex_next_at", "", now),
+			setMeta(r.Context(), tx, "reindex_request", token, now))
 		if err == nil {
 			err = tx.Commit()
 		}

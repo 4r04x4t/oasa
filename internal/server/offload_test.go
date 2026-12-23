@@ -2267,6 +2267,72 @@ func TestReindexKeepsManuallyDeletedRecordingsOut(t *testing.T) {
 	}
 }
 
+// listHookStore calls hook once, before the first listing.
+type listHookStore struct {
+	destination.Store
+	hook func()
+}
+
+func (s *listHookStore) List(ctx context.Context, prefix, after string, limit int) ([]destination.Object, string, error) {
+	if hook := s.hook; hook != nil {
+		s.hook = nil
+		hook()
+	}
+	return s.Store.List(ctx, prefix, after, limit)
+}
+
+// A re-index requested from an earlier day while the automatic one after a
+// restore runs is accepted, so it runs after that one.
+func TestReindexRequestedDuringReindexRuns(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	_, path := addOffloadSegment(t, f.s, time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC), []byte("january audio"), false)
+	passOffload(t, f.s)
+	// Only the destination knows the January recording, as after restoring
+	// an older database.
+	for _, statement := range []string{`DELETE FROM go_segment_offloads`, `DELETE FROM segments`} {
+		if _, err := f.s.DB.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := setMeta(ctx, f.s.DB, "reindex_pending", "1", f.s.clock()); err != nil {
+		t.Fatal(err)
+	}
+	asked := false
+	f.s.Offload.Store = &listHookStore{f.s.Offload.Store, func() {
+		asked = true
+		if code, out := f.call(t, "admin", http.MethodPost, "/api/offload/reindex", `{"from_day":"2026-01-01"}`); code != http.StatusAccepted {
+			t.Errorf("request during the re-index: %d %v", code, out)
+		}
+	}}
+	state := func() string {
+		t.Helper()
+		pending, err := getMeta(ctx, f.s.DB, "reindex_pending")
+		if err != nil {
+			t.Fatal(err)
+		}
+		day, err := getMeta(ctx, f.s.DB, "reindex_from_day")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pending + " " + day
+	}
+	passOffload(t, f.s)
+	if got := state(); !asked || got != "1 2026-01-01" {
+		t.Errorf("after the first re-index: asked %v, pending %q", asked, got)
+	}
+	passOffload(t, f.s)
+	if got := state(); got != "0 " {
+		t.Errorf("after the second re-index: pending %q", got)
+	}
+	if n := count(t, f.s, `SELECT count(*) FROM segments WHERE station_id=1`); n != 1 {
+		t.Errorf("the accepted re-index from 2026-01-01 indexed %d segments, want 1", n)
+	}
+}
+
 func rawGet(t *testing.T, s *Server, path, rangeHeader string) (int, string) {
 	t.Helper()
 	r := httptest.NewRequest(http.MethodGet, "http://example.test"+path, nil)
