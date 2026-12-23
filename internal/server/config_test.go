@@ -270,11 +270,16 @@ func TestConfigExportWithinInterfaceLimitsImports(t *testing.T) {
 		if code != http.StatusCreated {
 			t.Fatalf("stream: %d %v", code, out)
 		}
+		id := out["id"]
 		// The settings of the stream can also be saved in the form.
-		code, out = f.call(t, "admin", http.MethodPost, fmt.Sprintf("/api/stations/%v/settings", out["id"]), `{"name":"`+name+` (MP3 128k)",
+		code, out = f.call(t, "admin", http.MethodPost, fmt.Sprintf("/api/stations/%v/settings", id), `{"name":"`+name+` (MP3 128k)",
 			"slug":"rek-mp3-128k","stream_url":"https://r.example/128","mode":"bypass","segment_minutes":5,"retention_days":30}`)
 		if code != http.StatusOK {
 			t.Errorf("settings of the stream: %d %v", code, out)
+		}
+		// So can its folder be renamed, which keeps the name.
+		if code, out = f.call(t, "admin", http.MethodPost, fmt.Sprintf("/api/stations/%v/rename", id), `{"name":"","slug":"rek-128"}`); code != http.StatusAccepted {
+			t.Errorf("rename of the stream: %d %v", code, out)
 		}
 		reimport(t, f)
 	})

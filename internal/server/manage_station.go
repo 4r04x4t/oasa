@@ -157,7 +157,7 @@ func (s *Server) renameStation(w http.ResponseWriter, r *http.Request, id int64,
 	if newSlug == "" {
 		newSlug = slug
 	}
-	if len(newName) > 200 || !utf8.ValidString(newName) || strings.ContainsFunc(newName, unicode.IsControl) {
+	if utf8.RuneCountInString(newName) > 200 || !utf8.ValidString(newName) || strings.ContainsFunc(newName, unicode.IsControl) {
 		failure(w, http.StatusBadRequest, "Invalid station details")
 		return
 	}
