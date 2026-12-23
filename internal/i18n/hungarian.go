@@ -494,6 +494,8 @@ var hungarian = map[string]string{
 	"The worker did not answer here. If you changed the listen address, open it: {address}":          "A worker itt nem válaszolt. Ha megváltoztatta a figyelési címet, nyissa meg azt: {address}",
 	"The worker restarted; resuming sends the audio to the provider again":                           "A worker újraindult; a folytatás ismét elküldi a hangot a szolgáltatónak",
 	"This action is not supported.":                                                                  "Ez a művelet nem támogatott.",
+	"This command could not be read. Usage:":                                                         "A parancs nem értelmezhető. Használat:",
+	"Unknown command; /help lists the commands.":                                                     "Ismeretlen parancs; a parancsokat a /help sorolja fel.",
 	"This export is already queued for that item":                                                    "Ez az export már szerepel az adott elem feltöltési sorában",
 	"This machine encodes Opus at the best level {speed}x faster than real time per core.":           "Ez a gép a legjobb szinten magonként a valós időnél {speed}-szor gyorsabban kódol Opust.",
 	"This segment is already queued for that item":                                                   "Ez a szegmens már szerepel az adott elem feltöltési sorában",

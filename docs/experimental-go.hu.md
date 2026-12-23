@@ -3195,6 +3195,12 @@ a két időnek azonos formájúnak kell lennie. A `/history` és az `/archives`
 `/stations` pedig az állomások helyét.
 Az utóbbi négy parancs adminjogot igényel. A műsorlista és archívum
 parancs opcionális oldalszámot és navigációs gombokat is támogat.
+A hiányzó vagy hibás argumentumú parancsra a `/help` megfelelő sora a válasz,
+az ismeretlen parancsra pedig a `/help` ajánlása. Sima szövegre, más
+felhasználó admin parancsára, valamint nem engedélyezett feladónak vagy
+chatnek nincs válasz. Csoportban a hibás parancsra csak akkor jön válasz, ha
+megnevezi a botot (`/now@SajatBot`, beállított `OASA_TELEGRAM_BOT_NAME`
+mellett).
 A `/timeline` egy UTC-nap felvételi lefedettségét mutatja két, 12 órás
 cellasorban (█ rögzítve, ▒ részben, ░ kevés, · semmi), a rögzített
 összidőt, a mentett részek számát és legfeljebb 10 kimaradást (UTC), valamint

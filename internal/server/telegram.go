@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -116,6 +117,25 @@ func (h *TelegramCommands) help() string {
 	return strings.Join(append(lines, i18n.T(h.Language, policy)), "\n")
 }
 
+// mistypedReply answers a command that could not be read with its /help line.
+func (h *TelegramCommands) mistypedReply(name string) string {
+	switch name {
+	case "start":
+		return h.help()
+	case "clip_mp3":
+		name = "clip" // the same command, and the one /help lists
+	}
+	for _, line := range helpLines {
+		for _, part := range strings.Split(line, "; ") {
+			commands, _, _ := strings.Cut(part, " - ")
+			if slices.Contains(strings.Fields(strings.ReplaceAll(commands, ",", " ")), "/"+name) {
+				return i18n.T(h.Language, "This command could not be read. Usage:") + "\n" + i18n.T(h.Language, line)
+			}
+		}
+	}
+	return i18n.T(h.Language, "Unknown command; /help lists the commands.")
+}
+
 // HandleReply answers a command with text, and for downloads with buttons
 // and files.
 func (h *TelegramCommands) HandleReply(ctx context.Context, tx *sql.Tx, update telegram.AcceptedUpdate) (telegram.Reply, error) {
@@ -154,6 +174,8 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 	switch update.Command {
 	case "help":
 		return h.help(), nil
+	case "mistyped":
+		return h.mistypedReply(update.Argument), nil
 	case "clip":
 		return h.queueClip(ctx, tx, update.Argument)
 	case "share":

@@ -3018,6 +3018,11 @@ with `Z` or an offset; both times must use the same form. `/history` and
 `/archives` show station time and UTC, `/now` adds since when the current
 title has been playing, and `/stations` shows each station's location. The last four commands require admin rights. The playlist and
 archive commands also support an optional page number and navigation buttons.
+A command with a missing or wrong argument is answered with its `/help` line,
+and an unknown one with a pointer to `/help`. Plain text, an admin command
+from another user, and a sender or chat that is not allowed get no answer. In
+a group, a mistyped command is answered only when it names the bot
+(`/now@YourBot`, with `OASA_TELEGRAM_BOT_NAME` set).
 `/timeline` shows a UTC day's recording coverage as two lines of 12 hourly
 cells (█ recorded, ▒ partly, ░ little, · nothing), the recorded total, the
 number of salvaged parts and up to 10 gaps (UTC), plus a link to the day in

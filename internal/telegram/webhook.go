@@ -228,6 +228,9 @@ func (i *Inbox) Accept(ctx context.Context, body []byte) (int, string) {
 		(source.Chat.Type != "private" && source.Chat.Type != "group" && source.Chat.Type != "supergroup") {
 		return http.StatusForbidden, "forbidden"
 	}
+	if !ok && u.Message != nil {
+		command, argument, ok = mistypedCommand(source.Text, i.BotName, source.Chat.Type == "private")
+	}
 	if !ok {
 		return http.StatusBadRequest, "unsupported command"
 	}
@@ -446,6 +449,29 @@ func parseCommand(text, botName string) (string, string, bool) {
 	default:
 		return "", "", false
 	}
+}
+
+var commandNamePattern = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
+
+// mistypedCommand reads a command for this bot that parseCommand refused, so
+// that its sender gets an answer: "mistyped" with the command's name, which
+// is answered with the usage. The other words are not kept, because they can
+// hold a secret. In a group only a command that names the bot counts; others
+// may be meant for another bot.
+func mistypedCommand(text, botName string, private bool) (string, string, bool) {
+	fields := strings.Fields(text)
+	if len(fields) == 0 || !strings.HasPrefix(fields[0], "/") {
+		return "", "", false
+	}
+	name, target, hasTarget := strings.Cut(strings.ToLower(fields[0][1:]), "@")
+	if hasTarget && (botName == "" || !strings.EqualFold(target, botName)) || !hasTarget && !private || !commandNamePattern.MatchString(name) {
+		return "", "", false
+	}
+	if name == "timeline" && len(fields) == 3 && len(text) <= 100 {
+		// Its answer says whether the station or the day is wrong.
+		return name, fields[1] + ":" + fields[2], true
+	}
+	return "mistyped", name, true
 }
 
 // localTimeLayouts are the offset-less station-time forms accepted by
