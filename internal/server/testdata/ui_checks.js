@@ -500,9 +500,35 @@ const checks = {
     check("automatic translation", await transcript(page), ["Automatic English words"]);
     check("its state", await page.locator("#llm-translation-status").textContent(), "Machine translation of the transcripts translated so far; times are kept.");
     check("its downloads", await page.locator("#llm-translation-downloads").isVisible(), false);
+    // A failed translation of the whole day is reported beside them.
+    await page.locator("#llm-translate").click();
+    await sleep(700);
+    check("state after asking for the whole day", await page.locator("#llm-translation-status").textContent(), "Translation queued.");
+    await page.request.get(`${url}/test/fail-llm-jobs`);
+    await poll();
+    check("state of the failed translation", await page.locator("#llm-translation-status").textContent(), "The translation failed: The provider did not answer");
+    check("automatic translation after the failure", await transcript(page), ["Automatic English words"]);
     await language.selectOption("en");
     await poll();
     check("a chosen summary language after one poll", await language.inputValue(), "en");
+  },
+
+  async lateLanguageModelStatus({ page }) {
+    let answer;
+    const held = new Promise((resolve) => { answer = resolve; });
+    await page.route("**/api/llm/status", async (route) => { await held; return route.continue(); });
+    await page.reload();
+    await page.locator("#station-select option", { hasText: "Alpha" }).waitFor({ state: "attached" });
+    await page.locator("#station-select").selectOption("1");
+    await loadDay(page, "2026-01-01");
+    await page.locator("#transcript-pane").evaluate((pane) => { pane.open = true; });
+    await page.getByText("Alpha spoken words").first().waitFor();
+    answer();
+    await page.locator("#llm-pane").waitFor({ state: "visible" });
+    await sleep(1000);
+    check("summary button of the loaded day", await page.locator("#llm-summarize").isEnabled(), true);
+    check("translation button of the loaded day", await page.locator("#llm-translate").isEnabled(), true);
+    check("summary of the loaded day", await page.locator("#llm-summary-text").textContent(), "Stored summary");
   },
 };
 

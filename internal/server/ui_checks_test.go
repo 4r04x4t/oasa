@@ -327,15 +327,10 @@ func uiCheckLLM(app *Server, targets ...string) {
 	app.LLM = &LLMConfig{Providers: map[string]llm.Provider{llm.Local: &fakeLLM{name: llm.Local}}, Order: []string{llm.Local}, Targets: targets}
 }
 
-// After "Summary queued." and "Translation queued." the pane must show the
-// finished results by itself: a finished day has no 60-second reload.
-func TestBrowserQueuedSummaryAndTranslationAppearWhenTheyAreFinished(t *testing.T) {
-	app, db := uiCheckServer(t)
-	uiCheckTranscript(t, db)
-	app.Language = "en"
-	uiCheckLLM(app, "en", "hu")
-	// The check decides when the language model answers.
-	runUICheck(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// uiCheckLLMJobs is the server for checks that decide themselves when the
+// language model answers or fails.
+func uiCheckLLMJobs(t *testing.T, app *Server, db *sql.DB) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/test/run-llm-jobs":
 			runLLMJobs(t, app)
@@ -344,11 +339,22 @@ func TestBrowserQueuedSummaryAndTranslationAppearWhenTheyAreFinished(t *testing.
 		default:
 			app.ServeHTTP(w, r)
 		}
-	}), "pendingResults")
+	})
+}
+
+// After "Summary queued." and "Translation queued." the pane must show the
+// finished results by itself: a finished day has no 60-second reload.
+func TestBrowserQueuedSummaryAndTranslationAppearWhenTheyAreFinished(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckTranscript(t, db)
+	app.Language = "en"
+	uiCheckLLM(app, "en", "hu")
+	runUICheck(t, uiCheckLLMJobs(t, app, db), "pendingResults")
 }
 
 // The day pane must show what the automatic options made: the translations of
-// single transcripts, and the summary in the language it is written in.
+// single transcripts, also when a translation of the whole day failed, and
+// the summary in the language it is written in.
 func TestBrowserDayPaneShowsAutomaticSummariesAndTranslations(t *testing.T) {
 	app, db := uiCheckServer(t)
 	uiCheckTranscript(t, db)
@@ -357,5 +363,17 @@ func TestBrowserDayPaneShowsAutomaticSummariesAndTranslations(t *testing.T) {
 	uiCheckExec(t, db, `INSERT INTO go_llm_auto(station_id,summarize_day,summary_language,updated_at) VALUES(2,1,'de','2026-01-01')`)
 	uiCheckExec(t, db, `INSERT INTO go_llm_results(kind,ref,station_id,lang,provider,model,prompt_version,text,created_at)
 		VALUES('translation','job:tj1',1,'en','local','fake-1','1','[{"start":"2026-01-01T00:00:00Z","end":"2026-01-01T00:00:02Z","text":"Automatic English words"}]','2026-01-01T01:00:00Z')`)
-	runUICheck(t, app, "automaticResults")
+	runUICheck(t, uiCheckLLMJobs(t, app, db), "automaticResults")
+}
+
+// The language model status can arrive after a day was loaded. The summary
+// and translation controls must then still be usable for that day.
+func TestBrowserLateLanguageModelStatusEnablesTheLoadedDay(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckTranscript(t, db)
+	app.Language = "en"
+	uiCheckLLM(app, "en")
+	uiCheckExec(t, db, `INSERT INTO go_llm_results(kind,ref,station_id,lang,provider,model,prompt_version,text,created_at)
+		VALUES('summary','day:1:2026-01-01',1,'en','local','fake-1','1','Stored summary','2026-01-02T01:00:00Z')`)
+	runUICheck(t, app, "lateLanguageModelStatus")
 }

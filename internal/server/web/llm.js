@@ -149,7 +149,9 @@ async function showTranslation() {
   }
   showTranscriptLines(result.segments.map((s) => ({ start: s.start, end: s.end, text: s.text, confidence: null })));
   if (!result.id) {
-    llmText("llm-translation-status", pending ? t("Translation queued.") : t("Machine translation of the transcripts translated so far; times are kept."));
+    llmText("llm-translation-status", pending ? t("Translation queued.")
+      : failed ? t("The translation failed: {error}", { error: t(failed.error) })
+      : t("Machine translation of the transcripts translated so far; times are kept."));
     return;
   }
   llmText("llm-translation-status", t("Machine translation by {provider} ({model}); times are kept.", { provider: providerLabel(result.provider), model: result.model }));
@@ -242,6 +244,8 @@ $("station-select").addEventListener("change", () => {
 async function loadLLM() {
   await loadLLMStatus();
   await loadLLMAutoRule();
-  // A queued summary or translation of the day shown appears once it is ready.
-  if (llmPane.summaryPending || llmPane.translationPending) await llmPaneLoad(llmPane.station, llmPane.day);
+  // A day loaded before the status arrived is still to be shown, and a queued
+  // summary or translation of the day shown appears once it is ready.
+  if (!llmPane.station && transcriptPane.station) await llmPaneLoad(transcriptPane.station, transcriptPane.day);
+  else if (llmPane.summaryPending || llmPane.translationPending) await llmPaneLoad(llmPane.station, llmPane.day);
 }
