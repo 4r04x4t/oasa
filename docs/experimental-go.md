@@ -2241,6 +2241,13 @@ uploading is an extra, per-station choice.
   directly. Every gap is listed with its UTC start and end, its length and the
   position in the file where it falls. A day without any recording is marked
   `empty`.
+- **Missing recordings:** when the files of some of the day's recordings are
+  gone and have no verified offloaded copy (for example after a restore onto a
+  new disk), the day fails with "Some recordings of this day are missing on
+  this server". Retry then archives the rest of the day, with the missing part
+  as a gap; nothing incomplete is archived or uploaded before that. When every
+  recording of the day is missing, its volume is probably not mounted, and the
+  day keeps failing. Hours of an hourly rule follow the same rule.
 - **Notes and description:** the notes file (`…-notes.txt`) lists coverage,
   file format, source and encoding, every gap and every observed title with
   its UTC time and position in the file (titles during a gap are marked "not
@@ -2304,7 +2311,8 @@ uploading is an extra, per-station choice.
   `skipped_duplicate` or `conflict`. Failed, empty or skipped days can be
   retried, and verified days with failed files, parts or descriptions too;
   pending, failed or hourly days can be skipped. A retry never uploads a
-  verified file again: it queues failed files whose local copy is unchanged
+  verified file again: it queues failed files whose local copy is unchanged,
+  makes notes and metadata files whose local copy is gone again from the database
   and renders failed parts again; only a day without any file on Archive.org
   is rendered again completely. Unfinished and failed private copies are
   replaced, while a verified private copy is never overwritten: identical

@@ -179,6 +179,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"go_station_options", "storage_cap_action", "TEXT NOT NULL DEFAULT '' CHECK(storage_cap_action IN ('','stop','delete-oldest','offload'))"},
 	{"go_station_options", "data_cap_in_bytes", "INTEGER NOT NULL DEFAULT 0 CHECK(data_cap_in_bytes>=0)"},
 	{"go_daily_archive_parts", "layout_proof_v1", "TEXT NOT NULL DEFAULT ''"},
+	// An administrator retried a day that had failed because recordings are
+	// missing on this server: the rest of the day is archived.
+	{"go_daily_archive_days", "accept_missing", "INTEGER NOT NULL DEFAULT 0 CHECK(accept_missing IN (0,1))"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.

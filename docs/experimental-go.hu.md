@@ -2369,6 +2369,14 @@ feltöltés állomásonként választható többlet.
 - **Hézagok:** semmit nem töltünk ki csenddel; a következő rögzített rész
   közvetlenül következik. Minden hézag szerepel UTC kezdetével és végével,
   hosszával és a fájlbeli helyével. A felvétel nélküli nap állapota `empty`.
+- **Hiányzó felvételek:** ha a nap egyes felvételeinek fájljai eltűntek, és
+  nincs igazolt távoli másolatuk (például új lemezre végzett visszaállítás
+  után), a nap sikertelen lesz: „A nap egyes felvételei hiányoznak erről a
+  szerverről”. Az Újra gomb ezután a nap többi részét archiválja, a hiányzó
+  rész hézagként szerepel; előtte semmi hiányos nem kerül archiválásra vagy
+  feltöltésre. Ha a nap minden felvétele hiányzik, a kötetük valószínűleg nincs
+  csatolva, ezért a nap továbbra is sikertelen marad. Az óránkénti szabály
+  óráira ugyanez érvényes.
 - **Jegyzet és leírás:** a jegyzetfájl (`…-notes.txt`) tartalmazza a
   lefedettséget, a fájlformátumot, a forrást és a kódolást, minden hézagot és
   minden megfigyelt címet UTC idővel és fájlbeli helyével (a hézag alatti
@@ -2438,7 +2446,8 @@ feltöltés állomásonként választható többlet.
   kihagyott nap újrapróbálható, és az az igazolt nap is, amelynek fájlja,
   része vagy leírása sikertelen; a várakozó, sikertelen vagy óránkénti nap
   kihagyható. Az újrapróbálás igazolt fájlt sosem tölt fel újra: a változatlan
-  helyi példányú sikertelen fájlokat sorba állítja, a sikertelen részeket
+  helyi példányú sikertelen fájlokat sorba állítja, az eltűnt jegyzet- és
+  metaadatfájlokat az adatbázisból újra elkészíti, a sikertelen részeket
   újra összeállítja; teljesen csak az a nap készül újra, amelynek egyetlen
   fájlja sincs az Archive.org-on. A befejezetlen és sikertelen
   privát másolatok helyére újak kerülnek, igazolt privát másolatot viszont
