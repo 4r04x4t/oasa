@@ -1082,6 +1082,9 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			}
 		}
 	}
+	if err := app.ResetUnservedJobs(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("interrupted jobs: %v", err)
+	}
 	// The error channel is sized from the list of workers, so a worker
 	// added later can never block shutdown.
 	workersToRun := []worker{

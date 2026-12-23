@@ -242,3 +242,32 @@ func TestSettingsPageNamesTheStartupFailure(t *testing.T) {
 		t.Fatalf("load_error does not name the failure: %q", message)
 	}
 }
+
+// A kill leaves jobs 'running' or 'uploading'. When the worker starts again
+// without the transcription engines or the Archive.org keys, no queue resets
+// them, but they must not count as busy: that blocks deleting the transcript
+// and makes a rename or deletion of the station wait for 6 hours.
+func TestInterruptedJobsAreReleasedWithoutTheirService(t *testing.T) {
+	const transcript = "tr-aaaaaaaaaaaaaaaaaaaaaaaa"
+	storage := t.TempDir()
+	prepareDatabase(t, storage,
+		`INSERT INTO stations(id,name,slug,stream_url,auto_start,created_at) VALUES(1,'a','a','http://127.0.0.1:9/',0,'2026-01-01T00:00:00Z')`,
+		`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_total,created_at,updated_at)
+			VALUES('`+transcript+`',1,'2026-10-01T10:00:00Z','2026-10-01T11:00:00Z','auto','local','running',6,'x','x')`,
+		`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,'2026-10-01','uploading','x','x')`,
+		`INSERT INTO go_daily_archive_files(id,station_id,day,kind,filename,path,sha256,size_bytes,status,created_at,updated_at)
+			VALUES('left',1,'2026-10-01','audio','a.mp3','a.mp3','',1,'uploading','x','x')`)
+	w := startWorker(t, storage, nil)
+	if code, out := w.call(http.MethodDelete, "/api/transcripts/"+transcript, ""); code != http.StatusOK {
+		t.Errorf("deleting the interrupted transcript: %d %v", code, out)
+	}
+	db, err := server.OpenDatabase(context.Background(), storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var status string
+	if err := db.QueryRow(`SELECT status FROM go_daily_archive_files WHERE id='left'`).Scan(&status); err != nil || status != "uncertain" {
+		t.Errorf("interrupted Archive.org upload: %q %v", status, err)
+	}
+}
