@@ -21,6 +21,13 @@ function providerLabel(name) {
   return name;
 }
 
+// llmAllowed reports whether the user may use the language model endpoints:
+// administrators, or everybody with OASA_LLM_USERS. The parts of this file
+// stay hidden for others, so the page never sends requests that are refused.
+function llmAllowed() {
+  return llmStatus.users || (currentUser && currentUser.role === "admin");
+}
+
 async function loadLLMStatus() {
   llmStatus = await request("/api/llm/status");
   const items = [];
@@ -37,7 +44,7 @@ async function loadLLMStatus() {
     { pending: queue.pending || 0, running: queue.running || 0, budget: queue.held_daily_budget || 0 }));
   $("llm-status").replaceChildren(...items.map((text) => { const li = document.createElement("li"); li.textContent = text; return li; }));
   const first = usable[0];
-  $("llm-pane").hidden = usable.length === 0;
+  $("llm-pane").hidden = usable.length === 0 || !llmAllowed();
   $("llm-providers-note").textContent = first ? t("Summaries and translations use: {provider}. They are machine-generated and may contain errors.", { provider: providerLabel(first.name) }) : "";
   const targets = llmStatus.targets || [];
   updateOptions($("llm-summary-lang"), targets.map((code) => [code, languageLabel(code)]));
@@ -139,7 +146,7 @@ $("llm-translate").addEventListener("click", async () => {
 async function loadLLMAutoRule() {
   const station = $("station-select").value;
   const usable = llmStatus && llmStatus.providers.some((p) => p.configured && p.listed);
-  $("llm-auto").hidden = !station || !usable;
+  $("llm-auto").hidden = !station || !usable || !llmAllowed();
   if ($("llm-auto").hidden) return;
   const form = $("llm-auto-form");
   if (llmAutoStation === station && form.contains(document.activeElement)) return;

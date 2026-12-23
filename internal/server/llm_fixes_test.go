@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -546,5 +547,18 @@ func TestFTS5DatabaseWorksWithoutFTS5Module(t *testing.T) {
 	id, err := s.BackupNow(ctx, "test")
 	if status, _, message := backupStatus(t, db, id); err != nil || status != "verified" {
 		t.Errorf("backup: %s %q %v", status, message, err)
+	}
+}
+
+// A configured language model that is for admins only (the default) must not
+// make the page of other users ask for refused data: one refused request
+// stops the refresh, so the daily archive and the uploads never load.
+func TestLLMScriptAsksOnlyWhatTheUserMayRead(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	if out, err := exec.Command(node, "testdata/llm_unit.js").CombinedOutput(); err != nil {
+		t.Fatalf("llm.js: %v\n%s", err, out)
 	}
 }

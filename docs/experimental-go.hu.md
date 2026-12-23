@@ -2311,7 +2311,8 @@ akkor is, ha már nincs nyelvi modell beállítva.
   adminnak).
 - A kérések adminoknak szólnak; `OASA_LLM_USERS=true` esetén minden
   bejelentkezett felhasználó (és minden engedélyezett Telegram-felhasználó)
-  kérhet összefoglalót, fordítást és választ. A Telegram `/ask` kérdéseire adott
+  kérhet összefoglalót, fordítást és választ; más felhasználóknak a webes felület
+  nem mutatja ezeket a részeket. A Telegram `/ask` kérdéseire adott
   válaszok tartalmazzák a kérdést, ezért a webes API-ban csak adminok
   listázhatják, nyithatják meg és tölthetik le őket.
 - Telegram: `/summary ID [DÁTUM]` (alapértelmezés: tegnap, UTC),

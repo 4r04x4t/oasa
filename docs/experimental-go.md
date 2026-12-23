@@ -2184,7 +2184,8 @@ entries, even when no language model is configured any more.
   `GET`/`POST /api/llm/auto` the per-station settings (saving is admin-only).
 - Requests are for admins; with `OASA_LLM_USERS=true` every signed-in user
   (and every allowed Telegram user) may ask for summaries, translations and
-  answers. Answers to Telegram `/ask` questions contain the question, so
+  answers; for other users the web interface hides these parts. Answers to
+  Telegram `/ask` questions contain the question, so
   only admins list, open or download them in the web API.
 - Telegram: `/summary ID [DATE]` (default yesterday, UTC), `/translate JOB
   LANG`, `/ask ID DATE QUESTION`. Finished results are answered right away;
