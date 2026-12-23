@@ -1738,8 +1738,9 @@ A lejátszások számlálása:
   kapcsoló, alapból bekapcsolva). A „(Live)”, „(Remix)” és hasonlók a cím
   részei maradnak, mert más felvételek.
 - Az üres és a „no title” bejegyzések lezárják az előző műsorszámot, és nem
-  számítanak. A lejátszás a tárolt hossza végén is véget ér (például a
-  címkapcsolat kimaradásánál).
+  számítanak. A lejátszás a tárolt hossza végén is véget ér, a címkapcsolat
+  kimaradásánál pedig ott, ahol a címet utoljára igazoltuk. A kapcsolat
+  rögzítése előtt tárolt címek a következő címig tartanak.
 - A statisztikának saját kizárási listája van (`track_stats_ignore`), amelyet
   csak a statisztika panel szerkeszt, és amely megmarad, amikor az
   `OASA_STATIONS` egy deklarált állomás címbeállításait visszaállítja. Az

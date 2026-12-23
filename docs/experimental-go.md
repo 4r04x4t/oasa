@@ -1640,8 +1640,9 @@ How plays are counted:
   default on). "(Live)", "(Remix)" and similar stay part of the title,
   because they are different recordings.
 - Blanks and "no title" entries end the previous track and are not counted.
-  A play also ends when its stored duration ends (for example at a gap in
-  the title connection).
+  A play also ends when its stored duration ends, and at a gap in the title
+  connection: there, when the title was last verified. Titles stored before
+  OASA recorded the connection last until the next one.
 - The statistics have their own ignore list (`track_stats_ignore`), edited
   only in the statistics panel and kept when `OASA_STATIONS` resets the
   title options of a declared station. Titles matching the station's title
