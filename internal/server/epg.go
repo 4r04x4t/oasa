@@ -192,6 +192,7 @@ type refreshResult struct {
 	warnings                []string
 	programmes              []epg.Programme
 	channels                []epg.Channel
+	replaceFrom             time.Time // see storeProgrammes
 }
 
 func (s *Server) refreshDue(ctx context.Context, limit int) error {
@@ -214,7 +215,7 @@ func (s *Server) refreshDue(ctx context.Context, limit int) error {
 		}
 		result, err := s.refreshSource(ctx, src, cache, false)
 		if err == nil && !result.unchanged {
-			err = s.storeRefresh(ctx, src, result.programmes, now)
+			err = s.storeRefresh(ctx, src, result, now)
 		}
 		return s.recordRefresh(ctx, src, result, err, now)
 	})
@@ -224,7 +225,7 @@ func (s *Server) refreshDue(ctx context.Context, limit int) error {
 // source was edited or deleted since src was loaded, nothing is stored, and
 // recordRefresh changes nothing either: the source stays due as the edit left
 // it.
-func (s *Server) storeRefresh(ctx context.Context, src epgSource, list []epg.Programme, now time.Time) error {
+func (s *Server) storeRefresh(ctx context.Context, src epgSource, result refreshResult, now time.Time) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -235,7 +236,7 @@ func (s *Server) storeRefresh(ctx context.Context, src epgSource, list []epg.Pro
 		src.ID, src.UpdatedAt).Scan(&unedited); err != nil || !unedited {
 		return err
 	}
-	if _, err := storeProgrammes(ctx, tx, src, list, now, false, time.Time{}); err != nil {
+	if _, err := storeProgrammes(ctx, tx, src, result.programmes, now, false, result.replaceFrom); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -330,6 +331,12 @@ func (s *Server) epgWindow(now time.Time, loc *time.Location) (epg.Window, []tim
 // time zone, the same document holds programmes that were never stored.
 func windowMark(window epg.Window) string { return "@" + window.To.Format(time.RFC3339) }
 
+// repeatedMark follows the window of an undated page that was read for today
+// although it had not changed since an earlier day. The site may only be late,
+// so the next page of the day also replaces the started programmes that came
+// from it.
+const repeatedMark = "~"
+
 func (s *Server) epgFetcher() (*streamfind.Fetcher, error) {
 	if s.EPG == nil || s.EPG.Fetcher == nil {
 		return nil, errors.New("the programme guide is turned off")
@@ -365,7 +372,8 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 		pages = []page{{src.URL, days[0]}}
 	}
 	mark := windowMark(window)
-	conditional := len(pages) == 1 && !test && strings.HasSuffix(src.ContentSHA256, mark)
+	stored, repeated := strings.CutSuffix(src.ContentSHA256, repeatedMark)
+	conditional := len(pages) == 1 && !test && strings.HasSuffix(stored, mark)
 	hash := sha256.New()
 	var result refreshResult
 	var encodingErr error
@@ -399,9 +407,10 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 		}
 		bodies = append(bodies, text)
 	}
-	result.sha = hex.EncodeToString(hash.Sum(nil)) + mark
-	if !test && result.sha == src.ContentSHA256 {
-		result.unchanged = true
+	content := hex.EncodeToString(hash.Sum(nil))
+	result.sha = content + mark
+	if !test && result.sha == stored {
+		result.sha, result.unchanged = src.ContentSHA256, true
 		return result, nil
 	}
 	var list []epg.Programme
@@ -424,6 +433,14 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 				return result, err
 			}
 			found, err = epg.ParseHTML(body, cfg, pages[i].day, loc)
+			if cfg.Undated() && !epg.HasDatePlaceholder(src.URL) {
+				same, readToday := strings.HasPrefix(stored, content), src.LastSuccess >= epgStamp(days[0])
+				if same && (repeated || !readToday) {
+					result.sha += repeatedMark
+				} else if !same && repeated && readToday {
+					result.replaceFrom = days[0]
+				}
+			}
 		default:
 			return result, errors.New("unknown source type")
 		}
@@ -656,19 +673,25 @@ func (s *Server) refreshXMLTV(ctx context.Context, src epgSource, cache *epgFetc
 // storeProgrammes upserts list for src on (source, external ID) and removes
 // stale rows of this source. For announced sources only future programmes
 // inside the batch's [first start, last start] range that this refresh did
-// not touch are removed; programmes that started are never deleted. For
-// derived sources (derived=true) every row from staleFrom on that was not
-// produced again is removed. It returns how many rows were removed.
+// not touch are removed; programmes that started are never deleted. Only when
+// staleFrom is set, because the rows from then on were read from a repeated
+// page, those overlapping the batch's hours go even if they started, except
+// ones with a stored summary, translation or answer. For derived sources
+// (derived=true) every row from staleFrom on that was not produced again is
+// removed. It returns how many rows were removed.
 func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.Programme, now time.Time, derived bool, staleFrom time.Time) (int, error) {
 	pass := now.UTC().Format(time.RFC3339Nano) + "#" + fmt.Sprint(rand.Int64())
 	stamp := now.UTC().Format(time.RFC3339Nano)
-	var first, last time.Time
+	var first, last, end time.Time
 	for i, p := range list {
 		if i == 0 || p.Start.Before(first) {
 			first = p.Start
 		}
 		if i == 0 || p.Start.After(last) {
 			last = p.Start
+		}
+		if p.End.After(end) {
+			end = p.End
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO go_epg_programmes(station_id,source_id,source_kind,source_label,priority,external_id,
 			title,subtitle,description,category,url,start_epoch,end_epoch,start_time,end_time,end_estimated,observed,first_seen,updated_at)
@@ -682,6 +705,18 @@ func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.
 			epochSeconds(p.Start), epochSeconds(p.End), p.Start.UTC().Format(time.RFC3339Nano), p.End.UTC().Format(time.RFC3339Nano),
 			p.EndEstimated, p.Observed, stamp, pass)
 		if err != nil {
+			return 0, err
+		}
+	}
+	var replaced int64
+	if !derived && !staleFrom.IsZero() {
+		result, err := tx.ExecContext(ctx, `DELETE FROM go_epg_programmes WHERE source_id=? AND start_epoch>=? AND start_epoch<?
+			AND end_epoch>? AND updated_at<>? AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.ref='programme:'||go_epg_programmes.id)`,
+			src.ID, epochSeconds(staleFrom), epochSeconds(end), epochSeconds(first), pass)
+		if err != nil {
+			return 0, err
+		}
+		if replaced, err = result.RowsAffected(); err != nil {
 			return 0, err
 		}
 	}
@@ -701,7 +736,7 @@ func storeProgrammes(ctx context.Context, tx *sql.Tx, src epgSource, list []epg.
 		return 0, err
 	}
 	removed, err := result.RowsAffected()
-	return int(removed), err
+	return int(replaced + removed), err
 }
 
 // streamRules returns the rules and look-back of a stream or hls_id3

@@ -1892,6 +1892,15 @@ adásokat cseréli; a múltbeli és elkezdődött adások sosem törlődnek, az 
 vagy hibás eredmény pedig semmit sem változtat (a forrás hibájaként látszik).
 Hiba után 15 perctől duplázódó, legfeljebb 24 órás várakozás következik.
 
+A `{date}` nélküli, csak órákat megadó `html` forrás oldalát az aznapi
+műsorrendként olvassa be. Éjfél után ez még az előző napi oldal lehet: az
+adásai addig a mai naphoz tartoznak, amíg a webhely le nem cseréli az oldalt,
+és a forrás nem frissül. Az előző szabály egyetlen kivételeként a megváltozott
+oldal ilyenkor az általa felsorolt órákban a már elkezdődött adásokat is
+lecseréli, kivéve azokat, amelyekhez összefoglaló, fordítás vagy válasz van
+tárolva. Használjon `{date}`-et, ahol a webhely kínálja, vagy rövid frissítési
+időközt.
+
 **Forrás törlése:** az adásai megmaradnak (a forrás nevével listázva), csak a
 megfigyelései törlődnek. A tárolt adások törléséhez jelölje be a lehetőséget a
 megerősítésben, és adja meg a jelenlegi jelszavát. Az `OASA_STATIONS`-ban

@@ -839,6 +839,96 @@ func TestEPGUnchangedSourceKeepsFillingTheGuide(t *testing.T) {
 	}
 }
 
+// The first refresh after midnight reads an undated "today" page again, which
+// is still yesterday's when the site changes it only in the morning. The next
+// page then replaces those shows in the hours it lists, even the ones that
+// have started. Started shows that were not read that way are kept.
+func TestEPGLateTodayPageReplacesRepeatedDay(t *testing.T) {
+	friday := epgDay.Add(24 * time.Hour)
+	const (
+		thursdayPage  = "00:00-06:00 Thu night,06:00-09:00 Thu breakfast,09:00-18:00 Thu music,18:00-23:00 Thu evening"
+		fridayPage    = "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-23:00 Fri party"
+		correctedPage = "00:00-05:00 Fri night,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"
+	)
+	type step struct {
+		hour int // of Friday
+		page string
+	}
+	for _, c := range []struct {
+		name, etag, prefix string
+		daysAhead, summary bool
+		steps              []step
+		want               string
+	}{
+		{name: "changed in the morning", steps: []step{{-20, thursdayPage}, {-2, thursdayPage}, {4, thursdayPage}, {10, fridayPage}, {16, fridayPage}}, want: fridayPage},
+		{name: "not modified until noon", etag: `"thursday"`, steps: []step{{-20, thursdayPage}, {1, thursdayPage}, {7, thursdayPage}, {13, fridayPage}}, want: fridayPage},
+		{name: "corrected in the afternoon", steps: []step{{-20, thursdayPage}, {4, thursdayPage}, {6, fridayPage}, {15, correctedPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"},
+		{name: "hours the new page does not list", steps: []step{{-20, thursdayPage}, {4, thursdayPage}, {10, "09:00-12:00 Fri brunch,12:00-20:00 Fri music"}},
+			want: "00:00-06:00 Thu night,06:00-09:00 Thu breakfast,09:00-12:00 Fri brunch,12:00-20:00 Fri music"},
+		{name: "changed by midnight", steps: []step{{-20, thursdayPage}, {1, fridayPage}, {9, fridayPage}, {15, correctedPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"},
+		{name: "read again for more days ahead", daysAhead: true, steps: []step{{-20, thursdayPage}, {1, fridayPage}, {9, fridayPage}, {15, correctedPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"},
+		{name: "dates on the page", prefix: "2026-12-11 ", steps: []step{{-20, fridayPage}, {4, fridayPage}, {15, correctedPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-22:00 Fri talk"},
+		{name: "summarized show", summary: true, steps: []step{{-20, thursdayPage}, {4, thursdayPage}, {10, fridayPage}},
+			want: "00:00-05:00 Fri night,05:00-08:00 Fri early show,06:00-09:00 Thu breakfast,08:00-12:00 Fri brunch,12:00-20:00 Fri music,20:00-23:00 Fri party"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, now := epgServer(t)
+			g := newGuideServer(t)
+			layout := "15:04"
+			if c.prefix != "" {
+				layout = "2006-01-02 15:04"
+			}
+			createSource(t, s, `{"station_id":1,"kind":"html","url":"`+g.URL+`/today","config":{"item":"<li>(.*?)</li>","start":"<b>(.*?)</b>","end":"<i>(.*?)</i>","title":"<h3>(.*?)</h3>","time_layout":"`+layout+`"}}`)
+			for i, step := range c.steps {
+				*now = friday.Add(time.Duration(step.hour) * time.Hour)
+				var page strings.Builder
+				for _, show := range strings.Split(step.page, ",") {
+					fmt.Fprintf(&page, "<li><b>%s%s</b><i>%s%s</i><h3>%s</h3></li>", c.prefix, show[:5], c.prefix, show[6:11], show[12:])
+				}
+				etag := ""
+				if step.page == thursdayPage {
+					etag = c.etag
+				}
+				g.set("/today", page.String(), etag)
+				if c.daysAhead && i == 2 {
+					s.EPG.DaysAhead = 4
+				}
+				s.DB.Exec(`UPDATE go_epg_sources SET next_due=''`)
+				if err := s.refreshDue(context.Background(), 4); err != nil {
+					t.Fatal(err)
+				}
+				if c.summary && step.hour == 4 {
+					if _, err := s.DB.Exec(`INSERT INTO go_llm_results(kind,ref,station_id,lang,provider,model,prompt_version,text,created_at)
+						SELECT 'summary','programme:'||id,1,'en','p','m','1','x','x' FROM go_epg_programmes WHERE title='Thu breakfast' AND start_epoch>?`, epochSeconds(friday)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			stored := func(from time.Time) string {
+				list, _, err := loadProgrammes(context.Background(), s.DB, 1, from, from.Add(24*time.Hour), false, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var shows []string
+				for _, p := range list {
+					shows = append(shows, p.Start.UTC().Format("15:04")+"-"+p.End.UTC().Format("15:04")+" "+p.Title)
+				}
+				return strings.Join(shows, ",")
+			}
+			if got := stored(friday); got != c.want {
+				t.Errorf("today's shows:\n got %s\nwant %s", got, c.want)
+			}
+			if got := stored(epgDay); c.prefix == "" && got != thursdayPage {
+				t.Errorf("yesterday's shows changed: %s", got)
+			}
+		})
+	}
+}
+
 // An edit saved while the old configuration is still being fetched must win:
 // the running refresh may neither store its programmes nor write back the
 // validators that the edit cleared.

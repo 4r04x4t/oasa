@@ -31,6 +31,13 @@ func field(re *regexp.Regexp, block []byte, limit int) string {
 	return htmlText(string(capture(re, match)), limit)
 }
 
+// Undated reports whether the page gives clock times only, which ParseHTML
+// places on the day it is told.
+func (c HTMLConfig) Undated() bool {
+	parsed, err := time.Parse(c.TimeLayout, time.Unix(0, 0).UTC().Format(c.TimeLayout))
+	return err == nil && parsed.Year() == 0
+}
+
 // asWritten is the date and clock time of t as if it were in UTC.
 func asWritten(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)

@@ -1784,6 +1784,14 @@ lie within the new data's time range; past and started programmes are never
 deleted, and an empty or failed result changes nothing (it shows as the
 source's error). Failures back off from 15 minutes, doubling up to 24 hours.
 
+An `html` source without `{date}` whose page gives clock times only is read as
+the schedule of the current day. After midnight that may still be yesterday's
+page, and its programmes are listed for today until the site changes it and
+the source is refreshed. As the only exception to the rule above, the changed
+page then also replaces the programmes that have started in the hours it
+lists, except those with a stored summary, translation or answer. Use
+`{date}` where the site offers it, or a short refresh interval.
+
 **Deleting a source** keeps its programmes (they stay listed with the
 source's name) and removes only its observations. To delete the stored
 programmes too, tick the option in the confirmation and enter your current
