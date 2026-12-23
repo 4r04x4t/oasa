@@ -221,6 +221,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   hour when the worker answers 400 or 403, so commands sent while a secret is
   being changed are not lost; copy the new template and deploy it again to get
   this.
+- Playback no longer stops, and clips and transcripts are no longer refused, at
+  the segment boundaries of an uninterrupted recording.
+- Daily archives and Original clips of AAC stations no longer fail because the
+  length of the finished file was only estimated.
+- After a restore, Retry archives a day whose recordings are partly lost, with
+  the missing part as a gap, and makes lost notes and metadata files again.
+- An Original clip that starts just before a segment boundary, as the segment
+  table's Start button produces, no longer fails.
+- Ogg Opus and Vorbis stations no longer lose the segments that contain a title
+  change with recent FFmpeg versions, and recovery adds most of the segments
+  missed earlier.
+- Recording starts much sooner after a restart, Apply or Start on stations with
+  a large archive.
+- The incoming data usage is no longer counted many times over when local copies
+  are removed while a station records.
+- A station that keeps one connection for more than 30 days is now indexed all
+  the way; before, everything recorded after day 30 stayed off the timeline.
+- Recordings that could not be indexed when a connection ended (a long database
+  lock, a broken ffprobe, a full disk) are now tried again while the station
+  keeps recording, not only at its next start.
+- On Linux, FFmpeg recorders now end when the OASA process is killed or crashes,
+  instead of recording on beside the next start.
+- The stations table and the Telegram `/stations` command now show when
+  recordings could not be fully recovered, and connection attempts that never
+  received audio no longer count as such or leave directories behind.
+- When an HLS source pauses and the recorder has to reconnect, the audio
+  recorded before the pause now stays on the timeline; before, the whole
+  segment, up to an hour, was missing.
+- After a database restore, or with a new database, the last segment of every
+  recording run made since the backup returns to the timeline.
 
 ### Known limitations
 
