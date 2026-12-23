@@ -871,3 +871,44 @@ func TestUpdateDoesNotPublishDaysOfADeclaredEarlierFirstDay(t *testing.T) {
 	start("2026-02-27", "2026-02-27")
 	start("2026-02-27", "2026-02-27")
 }
+
+// An export that an earlier version made still holds the first day which the
+// migration moved. Importing it must not publish the older days either; the
+// rule of a station without archived days takes the imported first day.
+func TestImportDoesNotPublishDaysBeforeTheScheduledOnes(t *testing.T) {
+	for _, scheduled := range []bool{true, false} {
+		s, _ := dailyFixture(t)
+		ctx := context.Background()
+		if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+			VALUES(1,1,1,'testradio','original','2026-03-01','x','x')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) SELECT 1,'2026-03-02','verified','x','x' WHERE ?`, scheduled); err != nil {
+			t.Fatal(err)
+		}
+		doc, err := ExportConfig(ctx, s.DB, false, s.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET first_day='2026-03-02',item_prefix='newradio'`); err != nil {
+			t.Fatal(err)
+		}
+		archive := &recordingArchive{}
+		s.Archive = archive
+		work := dailyWork(t, s)
+		if _, err := ImportConfig(ctx, s.DB, doc, false, func(string) string { return "" }, nil, s.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var first, prefix string
+		if err := s.DB.QueryRow(`SELECT first_day,item_prefix FROM go_daily_archive_rules`).Scan(&first, &prefix); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]string{true: "2026-03-02", false: "2026-03-01"}[scheduled]; first != want || prefix != "testradio" {
+			t.Errorf("days scheduled %v: first day %s with prefix %s after the import, want %s with testradio", scheduled, first, prefix, want)
+		}
+		work(4)
+		if (len(archive.uploads) == 0) != scheduled {
+			t.Errorf("days scheduled %v: uploads after the import: %v", scheduled, archive.uploads)
+		}
+	}
+}

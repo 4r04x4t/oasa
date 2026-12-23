@@ -392,11 +392,14 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		}
 	}
 	if a := spec.Archive; a != nil {
-		first := a.FirstDay
+		var first string
 		if declared {
-			if first, err = declaredFirstDay(ctx, tx, id, spec, now); err != nil {
-				return err
-			}
+			first, err = declaredFirstDay(ctx, tx, id, spec, now)
+		} else {
+			first, err = importedFirstDay(ctx, tx, id, spec)
+		}
+		if err != nil {
+			return err
 		}
 		if first == "" {
 			first = now.UTC().Format(dayLayout)
@@ -459,6 +462,29 @@ func declaredFirstDay(ctx context.Context, tx *sql.Tx, id int64, spec StationSpe
 	}
 	log.Printf("station %s: the first archive day stays %s; first_day %s in OASA_STATIONS did not change, and older days are published only after a change there or in the web interface",
 		spec.Slug, current, declared)
+	return current, nil
+}
+
+// importedFirstDay is the first day of an imported archive rule. An import
+// does not move the first day of an uploading rule back that already has days:
+// an export of an earlier version can hold a day that never took effect, and
+// all days since then would be published.
+func importedFirstDay(ctx context.Context, tx *sql.Tx, id int64, spec StationSpec) (string, error) {
+	imported := spec.Archive.FirstDay
+	if imported == "" || !spec.Archive.Upload {
+		return imported, nil
+	}
+	var current string
+	err := tx.QueryRowContext(ctx, `SELECT first_day FROM go_daily_archive_rules WHERE station_id=? AND upload=1 AND first_day>?
+		AND EXISTS (SELECT 1 FROM go_daily_archive_days d WHERE d.station_id=go_daily_archive_rules.station_id)`, id, imported).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return imported, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	log.Printf("station %s: the first archive day stays %s; an import with first day %s does not publish older days, only a change in the web interface does",
+		spec.Slug, current, imported)
 	return current, nil
 }
 

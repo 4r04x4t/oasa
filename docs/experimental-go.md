@@ -2462,8 +2462,9 @@ uploading is an extra, per-station choice.
   uploads them, if the rule uploads); their recordings are kept until then.
   A `first_day` in `OASA_STATIONS` is applied at every start, but it moves the
   first day of an uploading station back only when its value has changed since
-  the last start, so a restart or an update does not publish older days by
-  itself.
+  the last start, and importing a configuration never moves it back once the
+  station has archived days; so a restart, an update or an older export does
+  not publish older days by itself.
 - **File:** the day's segments are joined in time order into FLAC (lossless
   encoding of the recorded audio) or the recorded codec unchanged ("original";
   cuts at day boundaries and between overlapping segments are then at frame
