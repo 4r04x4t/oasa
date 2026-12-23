@@ -728,8 +728,8 @@ func (s *Server) autoUploadClip(ctx context.Context, exportID string) {
 		start.UTC().Format("2006-01-02 15:04:05"), end.UTC().Format("2006-01-02 15:04:05"))
 	stamp := s.clock().Format(time.RFC3339Nano)
 	result, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO go_archive_jobs
-		(id,export_id,item_id,filename,title,description,status,created_at,updated_at)
-		SELECT ?,?,?,?,?,?,'pending',?,? WHERE NOT EXISTS (SELECT 1 FROM go_archive_jobs WHERE export_id=?) AND
+		(id,export_id,item_id,filename,title,description,status,created_at,updated_at,automatic)
+		SELECT ?,?,?,?,?,?,'pending',?,?,1 WHERE NOT EXISTS (SELECT 1 FROM go_archive_jobs WHERE export_id=?) AND
 		((SELECT count(*) FROM go_archive_jobs WHERE status IN ('pending','uploading','staged','uncertain')) +
 		(SELECT count(*) FROM go_archive_segment_jobs WHERE status IN ('pending','uploading','staged','uncertain'))) < 100`,
 		id, exportID, item, "oasa-"+id+ext, title, description, stamp, stamp, exportID)

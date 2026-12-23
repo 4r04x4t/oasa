@@ -179,6 +179,9 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"go_station_options", "storage_cap_action", "TEXT NOT NULL DEFAULT '' CHECK(storage_cap_action IN ('','stop','delete-oldest','offload'))"},
 	{"go_station_options", "data_cap_in_bytes", "INTEGER NOT NULL DEFAULT 0 CHECK(data_cap_in_bytes>=0)"},
 	{"go_daily_archive_parts", "layout_proof_v1", "TEXT NOT NULL DEFAULT ''"},
+	// A clip queued by the rule's upload_clips, not published by hand: it needs
+	// the rule's current rights confirmation until it is sent.
+	{"go_archive_jobs", "automatic", "INTEGER NOT NULL DEFAULT 0 CHECK(automatic IN (0,1))"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.

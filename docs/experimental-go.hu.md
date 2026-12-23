@@ -2388,6 +2388,13 @@ feltöltés állomásonként választható többlet.
   Archive.org kulcsok és jognyilatkozat kell; ezt a megerősítés idejével
   tároljuk, és minden mentésnél újra meg kell adni, ha a feltöltés be van
   kapcsolva. A jognyilatkozat csak ehhez a nyilvános feltöltéshez kell.
+  Ha a szabályt kikapcsolt feltöltéssel menti, azzal a nyilatkozatot
+  visszavonja: a sorban még várakozó napi fájlok és indexfájlok nem jelennek
+  meg nyilvánosan, újrapróbálással sem. `skipped` állapotba kerülnek, a nap a
+  helyi fájlokkal és a privát másolatokkal befejeződik, és az ilyen nap helyi
+  fájljait soha semmi nem törli automatikusan. A feltöltés újbóli bekapcsolása
+  a későbbi napokra érvényes, a kihagyott fájlokra nem. A már küldés alatt
+  álló fájl feltöltése befejeződik.
 - **Privát másolatok:** minden szabály a napi fájlokat a beállított
   [S3-tárolóba vagy FTP-kiszolgálóra](#privát-másolatok-s3-és-ftp) is
   másolhatja („Minden nap másolása az S3-tárolóba (privát)”, „Minden nap
@@ -2769,7 +2776,9 @@ feltöltése is”, `upload_clips` az `OASA_STATIONS` értékében és a beáll�
 exportjában). A részletek ugyanazon az ütemezett soron át a nyilvános havi
 `PREFIX-clips-YYYYMM` elembe kerülnek; az a részlet, amelynek hangja már egy
 ellenőrzött napi elemben van, nem kerül fel újra. Az Archive.org feltöltés
-kikapcsolása a részletek feltöltését is kikapcsolja.
+kikapcsolása a részletek feltöltését is kikapcsolja; az automatikusan sorba tett,
+még várakozó részletek kimaradnak. A kézzel közzétett részleteknek és
+szegmenseknek saját jognyilatkozatuk van, ezek továbbra is felkerülnek.
 
 **Telegram.** A `/uploads` (minden engedélyezett felhasználó) felsorolja az
 állomások célhelyeit és gyakoriságát, a sort és a következő engedélyezett

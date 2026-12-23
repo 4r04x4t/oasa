@@ -2260,6 +2260,12 @@ uploading is an extra, per-station choice.
   rights confirmation, which is stored with the time of confirmation and has
   to be given again whenever the rule is saved with uploads on. The rights
   confirmation is needed only for this public upload.
+  Saving the rule with uploads off withdraws it: day files and index files
+  still waiting in the queue are not published, also not by Retry. They are
+  marked `skipped`, the day finishes with its local files and private copies,
+  and the local files of such a day are never deleted automatically. Turning
+  uploads on again covers later days, not the skipped files. A file already
+  being sent finishes.
 - **Private copies:** each rule can also copy every day file to the
   configured [S3 storage or FTP server](#private-copies-s3-and-ftp) ("Copy
   each day to S3 storage (private)", "Copy each day to the FTP server
@@ -2614,7 +2620,9 @@ finished clip of the station ("Also upload every finished clip",
 `upload_clips` in `OASA_STATIONS` and the configuration export). Clips go
 into the public monthly item `PREFIX-clips-YYYYMM` through the same paced
 queue; a clip whose audio is already in a verified day item is not
-uploaded again. Turning Archive.org uploading off turns clip uploads off.
+uploaded again. Turning Archive.org uploading off turns clip uploads off; clips
+that were queued automatically and still wait are skipped. Clips and segments
+published by hand have their own confirmation and are still uploaded.
 
 **Telegram.** `/uploads` (every allowed user) lists each station's
 destinations and frequency, the queue and the next allowed upload, without

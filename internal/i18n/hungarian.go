@@ -1688,6 +1688,8 @@ var hungarian = map[string]string{
 	"This day has not been uploaded to Archive.org":                                                                            "Ez a nap nincs feltöltve az Archive.org-ra",
 	"A later addition could not be uploaded":                                                                                   "Egy utólagos kiegészítést nem sikerült feltölteni",
 	"Not deleted: the copy already on Archive.org has different content":                                                       "Nincs törölve: az Archive.org-on már meglévő példány tartalma eltér",
+	"Not deleted: not every file was uploaded to Archive.org":                                                                  "Nincs törölve: nem minden fájl került fel az Archive.org-ra",
+	"Not uploaded: Archive.org uploading was turned off in the station's rule":                                                 "Nincs feltöltve: az Archive.org feltöltést az állomás szabályában kikapcsolták",
 	"The Archive.org item does not exist":                                                                                      "Az Archive.org elem nem létezik",
 	"Description updates are turned off (OASA_ARCHIVE_METADATA_LIMIT is 0)":                                                    "A leírásfrissítés ki van kapcsolva (OASA_ARCHIVE_METADATA_LIMIT értéke 0)",
 	"The archived layout cannot be reconstructed; not updated automatically":                                                   "Az archivált felépítés nem állítható helyre; nem frissül automatikusan",

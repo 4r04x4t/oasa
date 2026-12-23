@@ -350,3 +350,165 @@ func TestUploadDeadlineGrowsWithTheFile(t *testing.T) {
 		t.Fatalf("fast link: %v", got)
 	}
 }
+
+// withdrawArchiveUploads saves the station's rule without Archive.org
+// uploading, as the web form does, and checks that the rights confirmation
+// is gone.
+func withdrawArchiveUploads(t *testing.T, s *Server) {
+	t.Helper()
+	code, body := adminPost(t, s, "/api/daily-archive/rules", `{"station_id":1,"enabled":true,"upload":false,"item_prefix":"testradio",`+
+		`"format":"original","first_day":"2026-03-01","destinations":[]}`)
+	var upload int
+	var rights string
+	if err := s.DB.QueryRow(`SELECT upload,rights_confirmed_at FROM go_daily_archive_rules WHERE station_id=1`).Scan(&upload, &rights); err != nil {
+		t.Fatal(err)
+	}
+	if code != http.StatusOK || upload != 0 || rights != "" {
+		t.Fatalf("turning uploads off: %d %s upload=%d rights=%q", code, body, upload, rights)
+	}
+}
+
+func TestQueuedDayIsNotPublishedAfterUploadsAreTurnedOff(t *testing.T) {
+	ctx := context.Background()
+	s, fake, _ := renderedDay(t, "")
+	if got := fileStates(t, s); got != "audio:pending,notes:pending" {
+		t.Fatalf("fixture: %s", got)
+	}
+	withdrawArchiveUploads(t, s)
+	// The queue refuses the files even before the daily archive worker has
+	// settled them.
+	if err := s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := s.dailyPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.processArchiveUpload(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fake.uploadCount() != 0 {
+		t.Fatalf("published after uploads were turned off and the rights confirmation was cleared: %v", fake.uploads)
+	}
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || fileStates(t, s) != "audio:skipped,notes:skipped" {
+		t.Fatalf("the day is not finished locally: %s %q %s", status, message, fileStates(t, s))
+	}
+}
+
+// Turning uploads off while the next file is being prepared stops it too.
+func TestUploadsTurnedOffDuringTheChecksStopTheFile(t *testing.T) {
+	s, fake, _ := renderedDay(t, "")
+	s.Archive = &limitHookArchive{updatingArchive: fake, hook: func() { withdrawArchiveUploads(t, s) }}
+	if err := s.processArchiveUpload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fake.limitCalls != 1 || fake.uploadCount() != 0 {
+		t.Fatalf("%d checks, published after uploads were turned off: %v", fake.limitCalls, fake.uploads)
+	}
+}
+
+// limitHookArchive runs hook during check_limit, just before an upload.
+type limitHookArchive struct {
+	*updatingArchive
+	hook func()
+}
+
+func (a *limitHookArchive) CheckLimit(ctx context.Context, item string) (bool, error) {
+	a.hook()
+	return a.updatingArchive.CheckLimit(ctx, item)
+}
+
+func TestRetryDoesNotPublishAfterUploadsAreTurnedOff(t *testing.T) {
+	ctx := context.Background()
+	s, fake, _ := renderedDay(t, "")
+	// The audio failed, the notes are already on Archive.org.
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_files SET status='failed',error='x' WHERE kind='audio';
+		UPDATE go_daily_archive_files SET status='verified' WHERE kind='notes';
+		UPDATE go_daily_archive_days SET status='failed',error='x'`); err != nil {
+		t.Fatal(err)
+	}
+	withdrawArchiveUploads(t, s)
+	var id string
+	if err := s.DB.QueryRow(`SELECT id FROM go_daily_archive_files WHERE kind='audio'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	code, body := adminPost(t, s, "/api/uploads/jobs/"+id+"/retry", `{}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("retry: %d %s", code, body)
+	}
+	if err := s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fake.uploadCount() != 0 {
+		t.Fatalf("a retry published without a rights confirmation: %v", fake.uploads)
+	}
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || fileStates(t, s) != "audio:skipped,notes:verified" {
+		t.Fatalf("the retried day is not finished: %s %q %s", status, message, fileStates(t, s))
+	}
+}
+
+// Files that were queued for Archive.org only have no other copy: a rule
+// that deletes day files after verification must not delete them.
+func TestDayWithdrawnFromArchiveOrgIsNotDeletedLocally(t *testing.T) {
+	ctx := context.Background()
+	s, fake, _ := renderedDay(t, "delete_after_verify=1")
+	rule := dailyRule{StationID: 1, Enabled: true, ItemPrefix: "testradio", Format: "original", FirstDay: "2026-03-01",
+		DeleteAfterVerify: true, Destinations: []string{"s3"}, UploadIndexes: true}
+	if _, err := saveRule(ctx, s.DB, rule, s.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Exports, "daily", "test", "testradio-20260301.mp3")); err != nil {
+		t.Fatalf("the only copy of the day was deleted: %v", err)
+	}
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || message != "Not deleted: not every file was uploaded to Archive.org" {
+		t.Fatalf("day %s %q", status, message)
+	}
+	// A new confirmation covers later days, not the withdrawn files.
+	rule.Upload, rule.RightsConfirmedAt, rule.Destinations = true, "2026-03-05T00:00:00Z", nil
+	if _, err := saveRule(ctx, s.DB, rule, s.clock()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fake.uploadCount() != 0 {
+		t.Fatalf("withdrawn files were published later: %v", fake.uploads)
+	}
+}
+
+// A withdrawn later revision does not replace the public one: OASA must
+// still know which file is on Archive.org, for example to delete it there.
+func TestWithdrawnRevisionKeepsThePublicFile(t *testing.T) {
+	s, fake, _ := uploadingFixture(t, "")
+	before := fake.uploadCount()
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_files(id,station_id,day,kind,item_id,filename,path,sha256,size_bytes,status,created_at,updated_at,revision)
+		SELECT 'later',station_id,day,kind,item_id,filename,path,sha256,size_bytes,'pending',created_at,updated_at,2 FROM go_daily_archive_files WHERE kind='notes';
+		UPDATE go_daily_archive_days SET status='updating'`); err != nil {
+		t.Fatal(err)
+	}
+	withdrawArchiveUploads(t, s)
+	if err := s.dailyPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.processArchiveUpload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var states string
+	if err := s.DB.QueryRow(`SELECT group_concat(revision||':'||status,',') FROM (SELECT * FROM go_daily_archive_files WHERE kind='notes' ORDER BY revision)`).
+		Scan(&states); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := dayStatus(t, s, "2026-03-01"); states != "1:verified,2:skipped" || status != "verified" || fake.uploadCount() != before {
+		t.Fatalf("notes %s, day %s, %d uploads after the withdrawal", states, status, fake.uploadCount()-before)
+	}
+}
