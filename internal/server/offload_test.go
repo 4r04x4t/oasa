@@ -2645,3 +2645,66 @@ func TestFinishOffloadRemovalsUsesCurrentRemovalMetadata(t *testing.T) {
 		t.Fatal("automatic recovery contacted the remote store")
 	}
 }
+
+// planQuerier keeps the last single-row query, to ask for its plan.
+type planQuerier struct {
+	*sql.DB
+	query string
+	args  []any
+}
+
+func (q *planQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	q.query, q.args = query, args
+	return q.DB.QueryRowContext(ctx, query, args...)
+}
+
+// Kept deletion records are never pruned. Looking one up by its object, for
+// every object a re-index lists and for every local removal, must not read
+// them all, also in a database of an earlier version.
+func TestRemoteDeletionsAreFoundByIndex(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	for i, name := range []string{"new database", "database of an earlier version", "opened again"} {
+		db, err := OpenDatabase(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := &planQuerier{DB: db}
+		s := &Server{DB: db, Offload: &OffloadConfig{Destination: "s3"}}
+		for lookup, run := range map[string]func() error{
+			"re-index": func() error { _, err := s.reindexKnown(ctx, q, "segments/x", 1, "x"); return err },
+			"removal":  func() error { _, _, err := offloadDeletionSnapshot(ctx, q, "segments/x"); return err },
+		} {
+			if err := run(); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := db.Query("EXPLAIN QUERY PLAN "+q.query, q.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plan []string
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan = append(plan, detail)
+			}
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				t.Fatal(err)
+			}
+			if all := strings.Join(plan, "; "); !strings.Contains(all, "idx_go_offload_remote_key (object_key=?") {
+				t.Errorf("%s: the %s lookup does not search by object: %s", name, lookup, all)
+			}
+		}
+		if i == 0 {
+			if _, err := db.Exec(`DROP INDEX IF EXISTS idx_go_offload_remote_key`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -588,6 +588,7 @@ CREATE TABLE IF NOT EXISTS go_offload_remote_deletions (
   attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_go_offload_remote_pending ON go_offload_remote_deletions(state);
+CREATE INDEX IF NOT EXISTS idx_go_offload_remote_key ON go_offload_remote_deletions(object_key,state);
 CREATE TABLE IF NOT EXISTS go_offload_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS go_manage_ops (
   id TEXT PRIMARY KEY,
