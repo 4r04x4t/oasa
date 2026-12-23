@@ -422,6 +422,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	defer ticker.Stop()
 	lastChange := time.Now()
 	var lastSize int64 = -1
+	var written writtenAudio
 	indexed := newIndexState()
 	var clock runClock
 	saveResult := func(result anchorResult) error {
@@ -528,7 +529,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			if clock.settled {
 				index(false)
 			}
-			size, err := totalAudioBytes(dir, ext)
+			size, err := written.measure(dir, ext)
 			if err == nil && w.OnProgress != nil {
 				w.OnProgress(size)
 			}
@@ -577,20 +578,41 @@ func interruptionSafeOutput(ext string) []string {
 	return []string{"-flush_packets", "1", "-segment_format_options", options}
 }
 
-func totalAudioBytes(dir, ext string) (int64, error) {
+// writtenAudio adds up the audio one capture has written into its run
+// directory. Closed segments may be removed (offload, retention, daily source
+// cleanup), rewritten or downloaded again while the run goes on, so only the
+// growth of each segment beyond its largest size so far counts: the total
+// never shrinks and counts nothing twice.
+type writtenAudio struct {
+	sizes map[string]int64
+	total int64
+}
+
+func (w *writtenAudio) measure(dir, ext string) (int64, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, err
 	}
-	var size int64
+	if w.sizes == nil {
+		w.sizes = make(map[string]int64)
+	}
 	for _, entry := range entries {
-		if !entry.IsDir() && filepath.Ext(entry.Name()) == ext {
-			info, err := entry.Info()
-			if err != nil {
-				return 0, err
-			}
-			size += info.Size()
+		name := entry.Name()
+		if entry.IsDir() || filepath.Ext(name) != ext || !segmentName.MatchString(name) {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			// Removed since the directory was read.
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if grown := info.Size() - w.sizes[name]; grown > 0 {
+			w.sizes[name] = info.Size()
+			w.total += grown
 		}
 	}
-	return size, nil
+	return w.total, nil
 }
