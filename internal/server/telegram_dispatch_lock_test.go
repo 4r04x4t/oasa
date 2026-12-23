@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/aibudget"
 	"onlineaudiostreamarchiver/internal/telegram"
+	"onlineaudiostreamarchiver/internal/usage"
 )
 
 // TelegramCommands answers the slow, read-only commands before the
@@ -137,5 +139,28 @@ func TestTelegramTrackStatsDoNotBlockWriters(t *testing.T) {
 	}
 	if n := cacheRows(t, s); n != 0 {
 		t.Fatalf("Telegram wrote %d cache rows", n)
+	}
+}
+
+// The dispatcher holds a connection and the write lock while a command is
+// handled. /usage must not wait for a second connection then: when writers
+// that wait for the lock hold the others, nothing moves until one of them
+// gives up with "database is locked". One connection makes that certain.
+func TestTelegramUsageNeedsNoSecondConnection(t *testing.T) {
+	db, err := OpenDatabase(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	s := New(db, "", "", false)
+	s.Usage = NewUsageMeter(db, usage.Defaults())
+	s.Transcription = &TranscriptionConfig{Order: []string{"workers-ai"}, Budget: &aibudget.Budget{DB: db, Daily: 10000}}
+	h := &TelegramCommands{App: s, Language: "en"}
+	if reply := dispatchTelegram(t, db, h, "/stations"); reply == "" {
+		t.Fatal("no reply to /stations")
+	}
+	if reply := dispatchTelegram(t, db, h, "/usage"); !strings.Contains(reply, "Workers AI Neurons today: 0 of 10000.") {
+		t.Fatalf("reply to /usage: %q", reply)
 	}
 }

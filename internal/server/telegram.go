@@ -179,7 +179,7 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 	case "limits":
 		return h.limitsReport(), nil
 	case "usage":
-		return h.usageReport(ctx, tx, update.Admin)
+		return h.usageReport(ctx, update.Admin)
 	case "send":
 		return h.queueSend(ctx, tx, update.Argument)
 	case "refresh":
