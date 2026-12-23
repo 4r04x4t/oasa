@@ -1743,7 +1743,11 @@ to 20 sources. Nothing is fetched until a source is added.
 
 **Time zones:** times without an offset (clock times, floating iCalendar
 times, XMLTV without offset, JSON-LD without offset) are read in the source's
-time zone, then the station's time zone, then UTC. Days in the API, the
+time zone, then the station's time zone, then UTC. An XMLTV time may name its
+zone instead of an offset: names of that same time zone, and UTC, GMT, WET,
+WEST, BST, CET, CEST, EET, EEST and MSK are understood; a programme with
+another name is skipped rather than stored at a wrong time, so for a guide
+with names such as EST set the source's time zone. Days in the API, the
 timeline and Telegram are UTC days.
 
 **Announced and observed times:** announced programmes are stored as the

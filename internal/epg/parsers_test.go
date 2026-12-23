@@ -366,3 +366,50 @@ func TestParseHTMLSpringForward(t *testing.T) {
 		}
 	}
 }
+
+// XMLTV allows a zone name ("BST") after the time and times without seconds.
+// The result must not depend on the server's own zone; a name that neither
+// the source's zone nor the fixed list knows drops the programme instead of
+// storing it at a wrong time.
+func TestParseXMLTVZoneNames(t *testing.T) {
+	budapest := budapest(t)
+	newYork, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	local := time.Local
+	defer func() { time.Local = local }()
+	for _, server := range []*time.Location{time.UTC, budapest} {
+		time.Local = server
+		for _, c := range []struct {
+			value string
+			zone  *time.Location
+			want  string
+		}{
+			{"20261210060000 CET", budapest, "2026-12-10T05:00:00Z"},
+			{"20261210060000 CET", time.UTC, "2026-12-10T05:00:00Z"},
+			{"20260710060000 CEST", budapest, "2026-07-10T04:00:00Z"},
+			{"20260710060000 CEST", time.UTC, "2026-07-10T04:00:00Z"},
+			{"20260710060000 BST", budapest, "2026-07-10T05:00:00Z"},
+			{"202607100600 BST", budapest, "2026-07-10T05:00:00Z"},
+			{"20261210060000 UTC", budapest, "2026-12-10T06:00:00Z"},
+			{"20261210060000 GMT", budapest, "2026-12-10T06:00:00Z"},
+			{"20261210060000Z", budapest, "2026-12-10T06:00:00Z"},
+			{"20261210060000 +0100", newYork, "2026-12-10T05:00:00Z"},
+			{"20261210060000 +01", newYork, "2026-12-10T05:00:00Z"},
+			{"202612100600 +0100", newYork, "2026-12-10T05:00:00Z"},
+			{"20261210060000 EST", newYork, "2026-12-10T11:00:00Z"},
+			{"20261210060000 EST", budapest, ""},
+		} {
+			guide := `<tv><programme start="` + c.value + `" channel="r"><title>A</title></programme></tv>`
+			list, _ := ParseXMLTV(strings.NewReader(guide), "r", "", c.zone, Window{})
+			got := ""
+			if len(list) == 1 {
+				got = list[0].Start.UTC().Format(time.RFC3339)
+			}
+			if got != c.want {
+				t.Errorf("server zone %s, source zone %s: %q was read as %q, want %q", server, c.zone, c.value, got, c.want)
+			}
+		}
+	}
+}

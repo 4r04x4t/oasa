@@ -1851,7 +1851,11 @@ az **Állomások → Műsorújság-források** alatt kezelik; egy állomásnak l
 
 **Időzónák:** az eltolás nélküli időket (órák, lebegő iCalendar-idők, eltolás
 nélküli XMLTV és JSON-LD) a forrás időzónájában, ennek híján az állomáséban,
-végül UTC-ben értelmezi. Az API, az idővonal és a Telegram napjai UTC-napok.
+végül UTC-ben értelmezi. Az XMLTV-időben eltolás helyett zónanév is állhat:
+ennek az időzónának a nevei, valamint az UTC, GMT, WET, WEST, BST, CET, CEST,
+EET, EEST és MSK érthetők; más névvel az adás kimarad, nem pedig rossz időre
+kerül, ezért például EST-t használó műsorújságnál állítsa be a forrás
+időzónáját. Az API, az idővonal és a Telegram napjai UTC-napok.
 
 **Meghirdetett és megfigyelt idők:** a meghirdetett adások úgy kerülnek
 tárolásra, ahogy a műsorszolgáltató közzétette őket; a megfigyelteket
