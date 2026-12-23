@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/useragent"
@@ -156,6 +157,12 @@ func (spec StationSpec) titleOptions() titleOptions {
 
 // ParseStationSpecs validates OASA_STATIONS.
 func ParseStationSpecs(value string) ([]StationSpec, error) {
+	return parseStationSpecs(value, epgMaxSources)
+}
+
+// parseStationSpecs validates stations with at most sources programme sources
+// each.
+func parseStationSpecs(value string, sources int) ([]StationSpec, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, nil
@@ -176,8 +183,10 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 		switch {
 		case !stationSlug.MatchString(spec.Slug) || seen[spec.Slug]:
 			return nil, fmt.Errorf("%s: slug must be unique letters, digits, - or _", where)
-		case spec.Name == "" || len(spec.Name) > 200:
+		case spec.Name == "":
 			return nil, fmt.Errorf("%s: name is required", where)
+		case utf8.RuneCountInString(spec.Name) > 200:
+			return nil, fmt.Errorf("%s: name is longer than 200 characters", where)
 		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || len(spec.URL) > 2048:
 			return nil, fmt.Errorf("%s: url must be an http or https stream address without credentials", where)
 		}
@@ -265,8 +274,8 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 				return nil, fmt.Errorf("%s: delete_recordings needs upload or destinations, so recordings are deleted only after a copy is verified", where)
 			}
 		}
-		if len(spec.EPG) > 10 {
-			return nil, fmt.Errorf("%s: at most 10 epg sources", where)
+		if len(spec.EPG) > sources {
+			return nil, fmt.Errorf("%s: at most %d epg sources", where, sources)
 		}
 		for j, e := range spec.EPG {
 			src, err := e.source()
@@ -416,19 +425,36 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 
 // syncEPGSources creates or updates the declared programme sources of a
 // station, matched on kind, address and label, and disables declared
-// sources that are no longer listed. Nothing is deleted.
+// sources that are no longer listed. Nothing is deleted. Sources that share
+// all three, such as guide files without a label, are told apart by their
+// configuration.
 func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGSpec, now time.Time, declared bool) error {
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	keep := map[int64]bool{}
+	sources := make([]epgSource, 0, len(specs))
 	for _, e := range specs {
 		src, err := e.source()
+		if err != nil {
+			return err
+		}
+		sources = append(sources, src)
+	}
+	for _, src := range sources {
+		others := []string{} // configurations of the other sources it could be mistaken for
+		for _, o := range sources {
+			if o.Kind == src.Kind && o.URL == src.URL && o.Label == src.Label && string(o.Config) != string(src.Config) {
+				others = append(others, string(o.Config))
+			}
+		}
+		exclude, err := json.Marshal(others)
 		if err != nil {
 			return err
 		}
 		var id int64
 		var config, ua string
 		err = tx.QueryRowContext(ctx, `SELECT id,config,user_agent FROM go_epg_sources WHERE station_id=? AND kind=? AND url=? AND label=?
-			ORDER BY declared DESC,id LIMIT 1`, station, src.Kind, src.URL, src.Label).Scan(&id, &config, &ua)
+			AND config NOT IN (SELECT value FROM json_each(?)) ORDER BY config=? DESC,declared DESC,id LIMIT 1`,
+			station, src.Kind, src.URL, src.Label, string(exclude), string(src.Config)).Scan(&id, &config, &ua)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			result, err := tx.ExecContext(ctx, `INSERT INTO go_epg_sources(station_id,kind,label,url,config,user_agent,enabled,priority,

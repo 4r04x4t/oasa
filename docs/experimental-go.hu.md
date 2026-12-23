@@ -442,8 +442,9 @@ A megadott állomás a műsorújság-forrásait is megadhatja (lásd
 [Műsorújság](#műsorújság-epg)), pl.
 `"epg":[{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu"}}]`.
 Minden elem a `kind`, `label`, `url`, `config`, `priority`, `refresh` (pl.
-`12h`), `enabled` és `user_agent` mezőt fogadja, állomásonként legfeljebb 10.
-A forrásokat típus, cím és felirat alapján párosítja; a listából kivett forrás
+`12h`), `enabled` és `user_agent` mezőt fogadja, állomásonként legfeljebb 20.
+A forrásokat típus, cím és felirat (ha több forrásnál mindhárom azonos, például
+felirat nélküli műsorfájloknál, a `config`) alapján párosítja; a listából kivett forrás
 csak kikapcsolódik, az adásai megmaradnak. Az `<OASA_STORAGE>/epg` mappa
 (XMLTV-fájlok) egyik mentésnek sem része.
 

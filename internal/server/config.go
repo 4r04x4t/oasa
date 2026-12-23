@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"reflect"
 	"sort"
@@ -232,7 +233,9 @@ func ParseConfig(raw []byte) (ConfigDocument, error) {
 	if err != nil {
 		return doc, err
 	}
-	specs, err := ParseStationSpecs(string(stations))
+	// A station can hold more programme sources than the interface lets an
+	// admin add, as sources removed from OASA_STATIONS are only disabled.
+	specs, err := parseStationSpecs(string(stations), math.MaxInt)
 	if err != nil {
 		return doc, err
 	}

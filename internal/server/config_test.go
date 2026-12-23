@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestConfigExportImportRoundTrip(t *testing.T) {
@@ -214,5 +217,116 @@ func TestConfigRoundTripKeepsRecordingMode(t *testing.T) {
 	changedFields(existing, bypass, false)
 	if got := encoding(existing); got != "bypass mp3 64k legacy" {
 		t.Errorf("after importing an unchanged copy: %q", got)
+	}
+}
+
+// TestConfigExportWithinInterfaceLimitsImports: whatever the interface
+// accepts (up to 20 programme sources per station, the generated name of an
+// extra stream) gives an export that OASA imports, also as a
+// configuration-only restore.
+func TestConfigExportWithinInterfaceLimitsImports(t *testing.T) {
+	ctx := context.Background()
+	reimport := func(t *testing.T, f *destFixture) {
+		t.Helper()
+		doc, err := ExportConfig(ctx, f.s.DB, false, *f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(doc)
+		if _, err := ParseConfig(raw); err != nil {
+			t.Errorf("OASA refuses its own export: %v", err)
+		}
+		if err := RestoreConfigOnly(ctx, filepath.Join(t.TempDir(), "new"), raw, func(string) string { return "" }, nil); err != nil {
+			t.Errorf("OASA_RESTORE_FROM=s3:config stops the start: %v", err)
+		}
+	}
+	t.Run("programme sources", func(t *testing.T) {
+		f := destServer(t)
+		f.s.EPG = &EPGConfig{}
+		for i := 1; i <= epgMaxSources; i++ {
+			body := fmt.Sprintf(`{"station_id":1,"kind":"xmltv","label":"Guide %d","url":"https://guide.example/%d.xml","config":{"channel":"c%d"}}`, i, i, i)
+			if code, out := f.call(t, "admin", http.MethodPost, "/api/epg/sources", body); code != http.StatusCreated {
+				t.Fatalf("source %d: %d %v", i, code, out)
+			}
+		}
+		// Sources removed from OASA_STATIONS are only disabled, so a station
+		// can hold more than the interface lets an admin add.
+		if _, err := f.s.DB.Exec(`INSERT INTO go_epg_sources(station_id,kind,label,url,enabled,declared,created_at,updated_at)
+			VALUES(1,'ics','Old','https://guide.example/old.ics',0,1,'x','x')`); err != nil {
+			t.Fatal(err)
+		}
+		reimport(t, f)
+	})
+	t.Run("extra stream of a long non-Latin name", func(t *testing.T) {
+		f := destServer(t)
+		name := strings.Repeat("Радио ", 17) + "Рек" // 198 bytes, 105 characters
+		code, out := f.call(t, "admin", http.MethodPost, "/api/stations", `{"name":"`+name+`","slug":"rek","stream_url":"https://r.example/live",
+			"mode":"bypass","segment_minutes":5,"retention_days":30}`)
+		if code != http.StatusCreated {
+			t.Fatalf("station of %d bytes: %d %v", len(name), code, out)
+		}
+		code, out = f.call(t, "admin", http.MethodPost, fmt.Sprintf("/api/stations/%v/streams", out["id"]),
+			`{"label":"MP3 128k","stream_url":"https://r.example/128"}`)
+		if code != http.StatusCreated {
+			t.Fatalf("stream: %d %v", code, out)
+		}
+		// The settings of the stream can also be saved in the form.
+		code, out = f.call(t, "admin", http.MethodPost, fmt.Sprintf("/api/stations/%v/settings", out["id"]), `{"name":"`+name+` (MP3 128k)",
+			"slug":"rek-mp3-128k","stream_url":"https://r.example/128","mode":"bypass","segment_minutes":5,"retention_days":30}`)
+		if code != http.StatusOK {
+			t.Errorf("settings of the stream: %d %v", code, out)
+		}
+		reimport(t, f)
+	})
+}
+
+// Two guide files without a label share kind, address (empty) and label;
+// an import must still create both, and importing again must add none.
+func TestConfigImportKeepsSeparateGuideFileSources(t *testing.T) {
+	s, _ := epgServer(t)
+	createSource(t, s, `{"station_id":1,"kind":"xmltv","config":{"file":"a.xml","channel":"a"}}`)
+	createSource(t, s, `{"station_id":1,"kind":"xmltv","config":{"file":"b.xml","channel":"b"}}`)
+	ctx := context.Background()
+	exported, err := ExportConfig(ctx, s.DB, false, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(exported)
+	doc, err := ParseConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDatabase(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	target := &Server{DB: db}
+	for run := 1; run <= 2; run++ {
+		if _, err := ImportConfig(ctx, db, doc, false, func(string) string { return "" }, nil, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range []string{"a.xml", "b.xml"} {
+			if n := count(t, target, `SELECT count(*) FROM go_epg_sources WHERE config LIKE '%'||?||'%'`, file); n != 1 {
+				t.Errorf("import %d: %d sources read %s, want 1", run, n, file)
+			}
+		}
+		if n := count(t, target, `SELECT count(*) FROM go_epg_sources`); n != 2 {
+			t.Errorf("import %d: %d sources, want 2", run, n)
+		}
+	}
+	// The same two files declared in OASA_STATIONS: the other file is changed
+	// in place, and the one that stays keeps its source.
+	kept := count(t, target, `SELECT id FROM go_epg_sources WHERE config LIKE '%a.xml%'`)
+	doc.Stations[0].EPG[0].Config, doc.Stations[0].EPG[1].Config =
+		json.RawMessage(`{"file":"c.xml","channel":"b"}`), doc.Stations[0].EPG[0].Config
+	if err := SyncStations(ctx, db, doc.Stations, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, target, `SELECT count(*) FROM go_epg_sources WHERE enabled=1 AND (config LIKE '%c.xml%' OR id=? AND config LIKE '%a.xml%')`, kept); n != 2 {
+		t.Errorf("declared: %d of 2 sources as listed", n)
+	}
+	if n := count(t, target, `SELECT count(*) FROM go_epg_sources`); n != 2 {
+		t.Errorf("declared: %d sources, want 2", n)
 	}
 }

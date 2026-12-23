@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/observer"
@@ -589,7 +590,7 @@ func (s *Server) collectTitlesOnly(w http.ResponseWriter, r *http.Request, mount
 		return
 	}
 	request.Name = strings.TrimSpace(request.Name)
-	if request.Name == "" || len(request.Name) > 200 || !stationSlug.MatchString(request.Slug) {
+	if request.Name == "" || utf8.RuneCountInString(request.Name) > 200 || !stationSlug.MatchString(request.Slug) {
 		failure(w, http.StatusBadRequest, "Invalid station details")
 		return
 	}

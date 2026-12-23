@@ -169,7 +169,7 @@ func (request *stationSettings) valid() string {
 		return invalidUserAgent
 	}
 	request.Name = strings.TrimSpace(request.Name)
-	if request.Name == "" || !utf8.ValidString(request.Name) || len(request.Name) > 200 {
+	if request.Name == "" || !utf8.ValidString(request.Name) || utf8.RuneCountInString(request.Name) > 200 {
 		return "Invalid station name"
 	}
 	if !stationSlug.MatchString(request.Slug) {

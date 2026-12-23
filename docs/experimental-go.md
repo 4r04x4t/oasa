@@ -411,8 +411,9 @@ A declared station can also declare its programme guide sources (see
 [Programme guide](#programme-guide-epg)), e.g.
 `"epg":[{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu"}}]`.
 Each entry takes `kind`, `label`, `url`, `config`, `priority`, `refresh`
-(e.g. `12h`), `enabled` and `user_agent`, at most 10 per station. Sources
-are matched on kind, address and label; one removed from the list is only
+(e.g. `12h`), `enabled` and `user_agent`, at most 20 per station. Sources
+are matched on kind, address and label (and on `config` when several share
+all three, such as guide files without a label); one removed from the list is only
 disabled, and its programmes are kept. `<OASA_STORAGE>/epg` (XMLTV files) is
 not part of any backup.
 
