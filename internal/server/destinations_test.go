@@ -405,6 +405,38 @@ func TestSegmentCopyProtectsFromRetention(t *testing.T) {
 	}
 }
 
+// A moved clip whose local file cannot be deleted does not hold up the other
+// copies.
+func TestUndeletableMovedClipDoesNotHoldOtherCopies(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may delete from a read-only directory")
+	}
+	f := destServer(t)
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3","move":true,"password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("move: %d %v", code, out)
+	}
+	if err := os.Chmod(f.s.Exports, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.s.Exports, 0700) })
+	if err := f.s.destinationPass(context.Background()); err == nil {
+		t.Fatal("fixture: the local clip was deleted")
+	}
+	id, _ := addOffloadSegment(t, f.s, f.now.Add(-3*time.Hour), []byte(strings.Repeat("segment audio ", 100)), false)
+	code, out = f.call(t, "admin", http.MethodPost, fmt.Sprintf("/api/segments/%d/send", id), `{"destination":"ftp"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("send segment: %d %v", code, out)
+	}
+	err := f.s.destinationPass(context.Background())
+	if status, _, _, message := copyState(t, f.s.DB, out["id"].(string)); status != "verified" {
+		t.Errorf("the segment copy is %s %q; last error: %v", status, message, err)
+	}
+	if err == nil {
+		t.Error("the failed deletion was not reported")
+	}
+}
+
 func TestUnconfiguredDestinationWaits(t *testing.T) {
 	f := destServer(t)
 	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"ftp"}`)

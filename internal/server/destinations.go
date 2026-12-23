@@ -910,7 +910,8 @@ func (s *Server) configuredList() []any {
 	return names
 }
 
-// destinationPass does one step of each kind of queue work.
+// destinationPass does one step of each kind of queue work. A failed step
+// does not keep the others from running.
 func (s *Server) destinationPass(ctx context.Context) error {
 	now := s.clock()
 	configured := s.configuredList()
@@ -939,30 +940,25 @@ func (s *Server) destinationPass(ctx context.Context) error {
 		{"status='pending' AND next_attempt_at<=?", []any{due}, nil},
 		{"status='verified' AND local_state='restoring' AND source_kind='export' AND next_attempt_at<=?", []any{due}, s.restoreLocalCopy},
 	}
-	if err := s.finishLocalRemoval(ctx); err != nil {
-		return err
-	}
+	var errs []error
 	for _, step := range steps {
 		if ctx.Err() != nil {
 			return nil
 		}
 		if step.run == nil {
-			if err := s.uploadPendingCopies(ctx, step.where, append(step.args, configured...)); err != nil {
-				return err
-			}
+			errs = append(errs, s.uploadPendingCopies(ctx, step.where, append(step.args, configured...)))
 			continue
 		}
 		c, ok, err := pick(step.where, step.args...)
-		if err != nil {
-			return err
-		}
 		if ok {
-			if err := step.run(ctx, c); err != nil {
-				return err
-			}
+			err = step.run(ctx, c)
 		}
+		errs = append(errs, err)
 	}
-	return s.applyLocalMoves(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return errors.Join(append(errs, s.applyLocalMoves(ctx))...)
 }
 
 // uploadPendingCopies uploads the oldest pending copies, up to
@@ -1263,8 +1259,9 @@ func (s *Server) abortSupersededCopy(ctx context.Context, c copyRow) error {
 	return s.setCopy(ctx, c.id, "superseded", "multipart_id=''")
 }
 
-// applyLocalMoves starts removing the local clip of verified moves.
-// Accepted uploads of the clip that still need the file finish first.
+// applyLocalMoves removes the local clip of verified moves and finishes
+// interrupted removals. Accepted uploads of the clip that still need the
+// file finish first.
 func (s *Server) applyLocalMoves(ctx context.Context) error {
 	_, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET local_state='removing',updated_at=?
 		WHERE status='verified' AND delete_local=1 AND local_state='kept' AND source_kind='export'

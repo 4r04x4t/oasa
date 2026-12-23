@@ -1853,3 +1853,65 @@ func TestUnreachableOffloadedSegmentDoesNotBlockPrivateCopies(t *testing.T) {
 		t.Errorf("the segment copy is %q with %d attempts and message %q: it is retried on every pass and never reported", segment, attempts, message)
 	}
 }
+
+// A queued copy of a segment that can no longer be downloaded from the
+// offload destination is reported and retried with a back-off. The other
+// copies, and the restore of a moved clip, go on meanwhile.
+func TestUndownloadableSegmentCopyIsReportedAndDoesNotHoldRestores(t *testing.T) {
+	f := offloadServer(t, "ftp")
+	s := f.s
+	ctx := context.Background()
+	// The clip was moved to S3: only the remote copy is left.
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/send", `{"destination":"s3","move":true,"password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("move clip: %d %v", code, out)
+	}
+	clip := out["id"].(string)
+	for i := 0; i < 3; i++ {
+		f.pass(t)
+	}
+	if status, local, _, message := copyState(t, s.DB, clip); status != "verified" || local != "removed" {
+		t.Fatalf("fixture: clip %s %s %s", status, local, message)
+	}
+	// A segment is stored only at the FTP destination, which is then removed
+	// from the settings.
+	id, path := addOffloadSegment(t, s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), bytes.Repeat([]byte("audio "), 100), false)
+	s.Offload.DeleteLocal = true
+	passOffload(t, s)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("fixture: the segment is still local: %v", err)
+	}
+	s.Offload = nil
+	delete(s.Destinations, "ftp")
+	if code, out = f.call(t, "admin", http.MethodPost, fmt.Sprintf("/api/segments/%d/send", id), `{"destination":"s3"}`); code != http.StatusAccepted {
+		t.Fatalf("send segment: %d %v", code, out)
+	}
+	segment := out["id"].(string)
+	if code, out = f.call(t, "admin", http.MethodPost, "/api/destination-uploads/"+clip+"/restore", `{}`); code != http.StatusAccepted {
+		t.Fatalf("restore clip: %d %v", code, out)
+	}
+	var last error
+	for i := 0; i < 5; i++ {
+		last = s.destinationPass(ctx)
+		*f.now = f.now.Add(time.Minute)
+	}
+	if _, local, _, _ := copyState(t, s.DB, clip); local != "kept" {
+		t.Errorf("the clip's local copy is %q after 5 passes; last error: %v", local, last)
+	}
+	var status, message, next string
+	var attempts int
+	if err := s.DB.QueryRow(`SELECT status,error,attempts,next_attempt_at FROM go_destination_uploads WHERE id=?`, segment).
+		Scan(&status, &message, &attempts, &next); err != nil {
+		t.Fatal(err)
+	}
+	if message == "" || attempts == 0 || next == "" {
+		t.Errorf("the segment copy is %q with %d attempts, message %q and next attempt %q", status, attempts, message, next)
+	}
+	for i := 0; i < 60; i++ {
+		_ = s.destinationPass(ctx)
+		*f.now = f.now.Add(time.Hour)
+	}
+	if status, _, _, message := copyState(t, s.DB, segment); status != "failed" || message == "" {
+		t.Errorf("after two and a half days the segment copy is %q with message %q", status, message)
+	}
+}
