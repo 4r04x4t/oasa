@@ -181,7 +181,7 @@ func (s *ftpSession) dataConn(ctx context.Context) (net.Conn, error) {
 		}
 		port, err = strconv.Atoi(message[start+4 : end])
 	case code >= 500:
-		code, message, err = s.cmd(227, "PASV")
+		_, message, err = s.cmd(227, "PASV")
 		if err != nil {
 			return nil, err
 		}

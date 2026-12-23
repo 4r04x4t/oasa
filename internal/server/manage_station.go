@@ -739,7 +739,7 @@ func (s *Server) deleteStationClips(ctx context.Context, op *manageOp, station i
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE export_jobs SET status='deleting' WHERE id=? AND status!='deleted'`, id); err == nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE export_jobs SET status='deleting' WHERE id=? AND status!='deleted'`, id); err == nil {
 			for _, statement := range []string{`DELETE FROM share_tokens WHERE export_id=?`, `DELETE FROM go_export_artifacts WHERE job_id=?`} {
 				if _, err = tx.ExecContext(ctx, statement, id); err != nil {
 					break

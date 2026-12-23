@@ -23,13 +23,12 @@ var epgDay = time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
 // guideServer serves programme guide fixtures and counts requests.
 type guideServer struct {
 	*httptest.Server
-	mu       sync.Mutex
-	bodies   map[string]string
-	etags    map[string]string
-	hits     map[string]int
-	agents   map[string]string
-	notMod   map[string]int
-	lastPath string
+	mu     sync.Mutex
+	bodies map[string]string
+	etags  map[string]string
+	hits   map[string]int
+	agents map[string]string
+	notMod map[string]int
 }
 
 func newGuideServer(t *testing.T) *guideServer {

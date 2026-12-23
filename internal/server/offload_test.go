@@ -1608,6 +1608,9 @@ func TestRemoteSegmentPlaybackAndTimeline(t *testing.T) {
 		t.Fatalf("range: %d %q", code, body)
 	}
 	code, out = f.call(t, "viewer", http.MethodGet, "/api/timeshift/timeline?station_id=1&date=2026-03-01", "")
+	if code != http.StatusOK {
+		t.Fatalf("timeline: %d", code)
+	}
 	if segs := out["segments"].([]any); segs[0].(map[string]any)["stored"] != "cached" {
 		t.Fatalf("after playback: %v", segs[0])
 	}

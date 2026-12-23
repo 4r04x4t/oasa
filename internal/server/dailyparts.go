@@ -68,8 +68,6 @@ func newPartLayout(window timeRange, spans []archive.Span, gaps []archive.Gap, f
 	return l
 }
 
-func (l partLayout) window() timeRange { return timeRange{l.Window[0], l.Window[1]} }
-
 func (l partLayout) recorded() time.Duration {
 	var total time.Duration
 	for _, span := range l.Spans {
@@ -130,15 +128,6 @@ func (l partLayout) positionBefore(at time.Time) time.Duration {
 		position += span.End.Sub(span.Start)
 	}
 	return position
-}
-
-func (l partLayout) lists(segmentID int64) bool {
-	for _, span := range l.Spans {
-		if span.Segment == segmentID {
-			return true
-		}
-	}
-	return false
 }
 
 type storedPart struct {

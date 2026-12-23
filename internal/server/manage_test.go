@@ -686,6 +686,26 @@ func TestStationDeleteRemovesEverything(t *testing.T) {
 	_ = ctx
 }
 
+// A database failure while the clips are marked must reach the operation as
+// it is, not as "The clip is not marked for deletion".
+func TestStationDeleteReportsTheClipDatabaseError(t *testing.T) {
+	s := manageServer(t)
+	path := clipFixture(t, s, "go-c1", "completed")
+	if _, err := s.DB.Exec(`CREATE TRIGGER full_disk BEFORE DELETE ON share_tokens BEGIN SELECT RAISE(ABORT,'database or disk is full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	err := s.deleteStationClips(context.Background(), &manageOp{}, 1)
+	if err == nil || !strings.Contains(err.Error(), "database or disk is full") {
+		t.Fatalf("error = %v", err)
+	}
+	if !exists(path) {
+		t.Fatal("the clip file is gone although its rows were kept")
+	}
+	if n := count(t, s, `SELECT count(*) FROM export_jobs WHERE id='go-c1' AND status='completed'`); n != 1 {
+		t.Fatal("the clip status was changed by a rolled-back transaction")
+	}
+}
+
 func TestStationDeleteRefusedWhileUploading(t *testing.T) {
 	s := manageServer(t)
 	segID, _ := addManagedSegment(t, s, 1, "radio", "run-1", "segment-a.mp3", manageNow.Add(-2*time.Hour))

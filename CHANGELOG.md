@@ -14,8 +14,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Cloudflare dashboard API/R2 tokens, a Caddy HTTPS snippet, and daily TXT
   tracklist locations, plus `docs/vps-verification-2026-12-16.md`.
 
+### Changed
+
+- The gate also runs staticcheck (bug and unused-code checks) and tests every
+  package except `internal/server` and the installer for data races, not only
+  the recorder, metadata and Telegram packages.
+
 ### Fixed
 
+- Deleting a station reports the real database error (for example a full disk)
+  when its clips cannot be removed, instead of "The clip is not marked for
+  deletion".
 - Station creation and updates in `bypass` mode now fill default legacy
   `transcode_codec` (`mp3`) and `bitrate` (`192k`) values when omitted, and
   station creation defaults omitted `retention_days` to `30`, returning

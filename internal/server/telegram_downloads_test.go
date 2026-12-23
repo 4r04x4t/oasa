@@ -234,10 +234,9 @@ func TestTelegramClipListAndGet(t *testing.T) {
 // documentSink is a fake Bot API that reads every opened file and checks
 // its digest.
 type documentSink struct {
-	mu      sync.Mutex
-	texts   []string
-	sent    map[string]string
-	digests map[string]string
+	mu    sync.Mutex
+	texts []string
+	sent  map[string]string
 }
 
 func (d *documentSink) SendMessage(_ context.Context, _ int64, text string) error {

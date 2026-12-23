@@ -48,6 +48,8 @@ jobs:
         run: |
           go build ./...
           go vet ./...
+      - name: Static analysis (bugs and unused code)
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks 'SA*,U1000' ./...
       - name: Test
         run: go test -timeout 45m ./...
       - name: Test and build with FTS5
@@ -60,7 +62,7 @@ jobs:
             node --check "$f"
           done
       - name: Test races
-        run: go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./internal/telegram/...
+        run: go test -race -timeout 45m $(go list ./... | grep -vE '/internal/(server|installer)$')
 
   browser:
     runs-on: ubuntu-24.04

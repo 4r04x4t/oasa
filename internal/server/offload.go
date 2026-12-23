@@ -454,17 +454,13 @@ func (s *Server) enqueueOffloads(ctx context.Context, limit int) error {
 }
 
 type offloadRow struct {
-	id                  int64
-	dest, key, sha      string
-	size                int64
-	attempts            int
-	stored              string
-	fSize, fMtime       int64
-	salvaged            bool
-	status, localState  string
-	grade, changedAt    string
-	stationID           int64
-	start, end, created string
+	id             int64
+	dest, key, sha string
+	size           int64
+	attempts       int
+	stored         string
+	fSize, fMtime  int64
+	salvaged       bool
 }
 
 func backoff(attempts int) time.Duration {
