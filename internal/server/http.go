@@ -400,6 +400,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.transcriptionAPI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/llm/"):
 		s.llmAPI(w, r, user)
+	case r.URL.Path == "/api/shares" && r.Method == http.MethodGet:
+		s.listShares(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/shares/") && r.Method == http.MethodDelete:
 		s.revokeShare(w, r)
 	case r.URL.Path == "/api/observer" || strings.HasPrefix(r.URL.Path, "/api/observer/"):

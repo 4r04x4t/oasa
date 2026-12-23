@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -119,5 +120,45 @@ func TestDailyFileShareAPI(t *testing.T) {
 	rows.Close()
 	if strings.Join(ids, ",") != "recent" {
 		t.Fatalf("after pruning: %v", ids)
+	}
+}
+
+// Admins can list the unexpired share links, whichever interface made them,
+// and revoke them; the list never holds the tokens.
+func TestAdminsListAndRevokeShareLinks(t *testing.T) {
+	f := destServer(t)
+	uiCheckExec(t, f.s.DB, `INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,'2026-03-01','verified','x','x')`)
+	uiCheckExec(t, f.s.DB, `INSERT INTO go_daily_archive_files(id,station_id,day,kind,item_id,filename,path,sha256,size_bytes,title,description,status,created_at,updated_at)
+		VALUES('f1',1,'2026-03-01','audio','','radio-2026-03-01.flac','radio-2026-03-01.flac','aa',1,'t','d','local','x','x')`)
+	code, made := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/share", `{"ttl_seconds":86400}`)
+	if code != http.StatusCreated {
+		t.Fatalf("share: %d %v", code, made)
+	}
+	web, webToken := fmt.Sprint(made["id"]), strings.TrimPrefix(fmt.Sprint(made["path"]), "/share/")
+	// The bot makes links with insertShare and never shows their ID.
+	bot, botToken, _, err := insertShare(t.Context(), f.s.DB, "go_daily_share_tokens", "f1", 24*time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _, _, err := insertShare(t.Context(), f.s.DB, "share_tokens", "go-clip1", time.Minute, time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.call(t, "admin", http.MethodGet, "/api/shares", "")
+	text := fmt.Sprint(out)
+	if code != http.StatusOK || !strings.Contains(text, web) || !strings.Contains(text, bot) {
+		t.Errorf("active share links cannot be listed: %d %v", code, out)
+	}
+	if strings.Contains(text, webToken) || strings.Contains(text, botToken) || strings.Contains(text, old) {
+		t.Errorf("the list holds a token or an expired link: %v", out)
+	}
+	if code, _ := f.call(t, "viewer", http.MethodGet, "/api/shares", ""); code != http.StatusForbidden {
+		t.Errorf("viewer lists share links: %d", code)
+	}
+	if code, _ := f.call(t, "admin", http.MethodDelete, "/api/shares/"+bot, ""); code != http.StatusOK {
+		t.Errorf("revoke: %d", code)
+	}
+	if _, out := f.call(t, "admin", http.MethodGet, "/api/shares", ""); strings.Contains(fmt.Sprint(out), bot) {
+		t.Errorf("a revoked link is still listed: %v", out)
 	}
 }

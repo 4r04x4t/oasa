@@ -266,3 +266,16 @@ func TestBrowserDraggingOverTheTimelineFillsTheClipTimes(t *testing.T) {
 	uiCheckProgramme(t, db, [2]string{"2026-03-01T06:00:00Z", "2026-03-01T18:00:00Z"})
 	runUICheck(t, app, "timelineDrag")
 }
+
+// The web page lists the active links, also one made by the bot, and revokes
+// them.
+func TestBrowserListsAndRevokesShareLinks(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckDay(t, db, 60)
+	uiCheckExec(t, db, `INSERT INTO export_jobs(id,station_id,title,start_time,end_time,format,output_path,output_filename,file_size,status,created_at)
+		VALUES('go-clip1',1,'Shared clip','2026-01-02T10:00:00Z','2026-01-02T10:05:00Z','mp3','/nonexistent/go-clip1.mp3','go-clip1.mp3',10,'completed','2026-01-02T11:00:00Z')`)
+	if _, _, _, err := insertShare(t.Context(), db, "go_daily_share_tokens", "f1", 24*time.Hour, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	runUICheck(t, app, "shareLinks")
+}

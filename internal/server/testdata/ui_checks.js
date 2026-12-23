@@ -269,6 +269,24 @@ const checks = {
     check("Start is about 08:24", (await page.locator("#clip-start").inputValue()).slice(0, 12), "2026-03-01T0");
     check("End is about 15:36", (await page.locator("#clip-end").inputValue()).slice(0, 13), "2026-03-01T15");
   },
+
+  async shareLinks({ page, poll, get }) {
+    const rows = page.locator("#share-rows tr");
+    check("links made elsewhere", await rows.locator("td:first-child").allTextContents(), ["Day file: alpha-20260102.mp3"]);
+    await page.locator("#clip-rows").getByRole("button", { name: "Share (24 hours)" }).click();
+    await page.locator("#share-result a").waitFor();
+    await sleep(500);
+    check("links after sharing a clip", (await rows.locator("td:first-child").allTextContents()).sort(), ["Clip: Shared clip", "Day file: alpha-20260102.mp3"]);
+    await rows.filter({ hasText: "Shared clip" }).getByRole("button", { name: "Revoke" }).click();
+    await sleep(500);
+    check("links after revoking the clip's link", await rows.locator("td:first-child").allTextContents(), ["Day file: alpha-20260102.mp3"]);
+    check("the revoked link is no longer shown", await page.locator("#share-result").textContent(), "");
+    await rows.getByRole("button", { name: "Revoke" }).click();
+    await sleep(500);
+    check("links on the server", (await get("/api/shares")).shares, []);
+    await poll();
+    check("the empty list is shown", await page.locator("#share-links").isVisible(), false);
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

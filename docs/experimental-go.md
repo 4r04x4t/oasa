@@ -339,9 +339,13 @@ Share links can now also be made for daily archive files: in the web
 interface, Daily archive → Share (24 hours) (admins), or
 `POST /api/daily-archive/files/{fileID}/share` with `{"ttl_seconds": 86400}`
 (60 seconds to 7 days). A link to a file that was removed after a verified
-Archive.org upload redirects to Archive.org. Links are revoked with
-`DELETE /api/shares/{shareID}` like clip shares; re-rendering a day removes
-its links, and expired daily links are deleted a day after they expire.
+Archive.org upload redirects to Archive.org. Under "Create an audio clip" the
+page lists the **active share links** to admins, also those made by the bot or
+the API, by file, creation time and end of validity, with a **Revoke** button;
+only hashes of the tokens are stored, so a link itself cannot be shown again.
+The API is `GET /api/shares` and `DELETE /api/shares/{shareID}`. Re-rendering
+a day removes its links, and expired daily links are deleted a day after they
+expire.
 
 Not tested against the real Bot API in the automatic tests (they use a fake
 server): check by hand in polling mode that a 10 MB clip arrives as a

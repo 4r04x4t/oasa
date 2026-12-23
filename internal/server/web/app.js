@@ -875,6 +875,47 @@ function updateClipFields() {
     : format === "flac" ? t("FLAC of a lossy stream is several times larger than the original and adds no quality.") : "";
 }
 
+// showShareLink shows a new share link in box, with a button that revokes it,
+// and lists it.
+function showShareLink(box, share) {
+  const link = document.createElement("a");
+  link.href = new URL(share.path, location.origin).href;
+  link.textContent = link.href;
+  box.dataset.share = share.id;
+  box.replaceChildren(t("Shareable link:") + " ", link, " ", button(t("Revoke"), () => revokeShare(share.id)));
+  loadShares().catch((err) => notice(err.message));
+}
+
+// loadShares lists the links that still work, also those made by the bot.
+async function loadShares() {
+  if (!isAdmin()) { $("share-links").hidden = true; return; }
+  const data = await request("/api/shares");
+  $("share-links").hidden = data.shares.length === 0;
+  const rows = $("share-rows");
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
+  for (const share of data.shares) {
+    const row = document.createElement("tr");
+    row.dataset.key = share.id;
+    cell(row, `${t(uploadKinds[share.kind] || share.kind)}: ${share.name}`);
+    cell(row, uploadTime(share.created_at));
+    cell(row, uploadTime(share.expires_at));
+    cell(row, "").appendChild(button(t("Revoke"), () => revokeShare(share.id)));
+    rows.appendChild(row);
+  }
+  refocus();
+}
+
+async function revokeShare(id) {
+  if (!confirm(t("Revoke this share link? It stops working at once."))) return;
+  await request(`/api/shares/${encodeURIComponent(id)}`, "DELETE");
+  for (const box of [$("share-result"), $("daily-share-result")]) {
+    if (box.dataset.share === id) box.replaceChildren();
+  }
+  notice(t("The share link was revoked."));
+  await loadShares();
+}
+
 async function loadClips() {
   const data = await request("/api/exports");
   const rows = $("clip-rows");
@@ -909,10 +950,7 @@ async function loadClips() {
       link.textContent = t("Download");
       actions.append(link, " ", button(t("Share (24 hours)"), async () => {
         const share = await request(`/api/exports/${encodeURIComponent(job.id)}/share`, "POST", { ttl_seconds: 86400 });
-        const link = document.createElement("a");
-        link.href = new URL(share.path, location.origin).href;
-        link.textContent = link.href;
-        $("share-result").replaceChildren(t("Shareable link:") + " ", link);
+        showShareLink($("share-result"), share);
       }));
     }
     if (isAdmin() && job.status !== "deleting" && job.status !== "running") {
@@ -1131,10 +1169,7 @@ async function loadDaily() {
         actions.append(button(t("Share (24 hours)"), async () => {
           try {
             const share = await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/share`, "POST", { ttl_seconds: 86400 });
-            const shared = document.createElement("a");
-            shared.href = new URL(share.path, location.origin).href;
-            shared.textContent = shared.href;
-            $("daily-share-result").replaceChildren(t("Shareable link:") + " ", shared);
+            showShareLink($("daily-share-result"), share);
           } catch (err) {
             $("daily-share-result").textContent = err.message;
           }
@@ -1587,7 +1622,7 @@ $("uploads-resume").addEventListener("click", async () => {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM(), loadDestinations(), loadUsage()]); await loadDaily(); await loadUploads(); await loadManagement(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadShares(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM(), loadDestinations(), loadUsage()]); await loadDaily(); await loadUploads(); await loadManagement(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }

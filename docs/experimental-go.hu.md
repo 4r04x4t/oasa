@@ -364,8 +364,11 @@ Napi archívum → Megosztás (24 óra) gombbal (adminoknak), vagy a
 `POST /api/daily-archive/files/{fileID}/share` hívással
 (`{"ttl_seconds": 86400}`, 60 másodperctől 7 napig). Az ellenőrzött
 Archive.org-feltöltés után helyben törölt fájl linkje az Archive.org-ra
-irányít át. A link a részletmegosztásokhoz hasonlóan a
-`DELETE /api/shares/{shareID}` hívással vonható vissza; a nap újrakészítése
+irányít át. A „Hangrészlet készítése” rész az adminoknak felsorolja az **aktív
+megosztási linkeket**, a bottal vagy az API-val készülteket is, a fájllal, a
+létrehozás és a lejárat idejével és egy **Visszavonás** gombbal; csak a tokenek hashei
+vannak eltárolva, ezért maga a link nem jeleníthető meg újra. Az API-hívások:
+`GET /api/shares` és `DELETE /api/shares/{shareID}`. A nap újrakészítése
 törli a linkjeit, a lejárt napi linkek pedig egy nappal a lejárat után
 törlődnek.
 
