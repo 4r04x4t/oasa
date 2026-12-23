@@ -677,6 +677,23 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 			return err
 		}
 	}
+	if op.Phase == "maintenance" || op.Phase == "wait" {
+		// The extra streams first: their own running work can take hours, and
+		// this station keeps recording until then.
+		for _, child := range p.Children {
+			var status string
+			if err := s.DB.QueryRowContext(ctx, `SELECT status FROM go_manage_ops WHERE id=?`, child).Scan(&status); err != nil {
+				return err
+			}
+			switch status {
+			case "completed":
+			case "failed", "cancelled":
+				return failOp("An extra stream could not be deleted; retry it first")
+			default:
+				return retryIn(5 * time.Second)
+			}
+		}
+	}
 	if op.Phase == "maintenance" {
 		if err := s.quiesceStation(ctx, op, station); err != nil {
 			return err
@@ -694,19 +711,6 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 		}
 	}
 	if op.Phase == "wait" {
-		for _, child := range p.Children {
-			var status string
-			if err := s.DB.QueryRowContext(ctx, `SELECT status FROM go_manage_ops WHERE id=?`, child).Scan(&status); err != nil {
-				return err
-			}
-			switch status {
-			case "completed":
-			case "failed", "cancelled":
-				return failOp("An extra stream could not be deleted; retry it first")
-			default:
-				return retryIn(5 * time.Second)
-			}
-		}
 		if err := recordIntent(ctx, s.DB, station, false); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}

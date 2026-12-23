@@ -2976,9 +2976,13 @@ restart it continues from there, and repeating a step is harmless. Renaming
 an identifier and deleting a station put the station in **maintenance**:
 every background worker skips it until the job is done (or fails before
 changing anything). The station keeps recording while the job waits for
-running work; it stops only for the last step of a rename and before the
-first file of a deletion goes. A job that is cancelled or fails before that
-leaves the station recording, and Retry waits and stops it again.
+running work, also for that of extra streams deleted with it; it stops only
+for the last step of a rename and before the first file of a deletion goes. A
+job that is cancelled or fails before that leaves the station recording, and
+Retry waits and stops it again. A rename that fails after a folder has moved
+keeps the station in maintenance until Retry finishes it. While the database
+is locked or its disk is full, a job tries again every 10 seconds and fails
+only after an hour.
 
 The audit log (Archive management → Audit log, `GET /api/audit`) records who
 asked for and confirmed each action and how it ended, plus automatic

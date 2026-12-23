@@ -101,6 +101,86 @@ func TestStationRecordsOnAfterADeletionThatChangedNothing(t *testing.T) {
 	}
 }
 
+// stationRecorders records several stations, each with its own state.
+type stationRecorders struct {
+	fakeRecorder
+	stopped map[int64]bool
+}
+
+func (r *stationRecorders) Start(id int64) error { r.stopped[id] = false; return nil }
+func (r *stationRecorders) Stop(_ context.Context, id int64) error {
+	r.stops++
+	r.stopped[id] = true
+	return nil
+}
+func (r *stationRecorders) Snapshot(id int64) (string, string, string) {
+	if r.stopped[id] {
+		return "stopped", "", ""
+	}
+	return "recording", "", ""
+}
+
+// A station whose extra stream is busy records on while the deletion waits
+// for the extra stream's work.
+func TestStationRecordsWhileTheDeletionWaitsForAnExtraStream(t *testing.T) {
+	ctx := context.Background()
+	for _, end := range []string{"cancelled", "deleted"} {
+		t.Run(end, func(t *testing.T) {
+			s := manageServer(t)
+			now := manageNow
+			s.Now = func() time.Time { return now }
+			rec := &stationRecorders{stopped: map[int64]bool{}}
+			s.Recorders = rec
+			extraStreamFixture(t, s)
+			for _, id := range []int64{1, 2} {
+				if err := s.setRecordingIntent(ctx, id, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.DB.Exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_total,created_at,updated_at)
+				VALUES('t1',2,'2026-12-01T00:00:00Z','2026-12-01T01:00:00Z','hu','local','running',1,'x','x')`); err != nil {
+				t.Fatal(err)
+			}
+			code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/delete",
+				`{"password":"`+adminPassword+`","confirm_slug":"radio","include_streams":true}`)
+			if code != http.StatusAccepted {
+				t.Fatalf("delete: %d %v", code, out)
+			}
+			op := out["op_id"].(string)
+			for minute := 0; minute < 60; minute++ {
+				if err := s.managementPass(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.reconcileRecorderIntents(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if rec.stops > 0 {
+					t.Fatalf("minute %d: stopped while the extra stream is busy: %v", minute, rec.stopped)
+				}
+				now = now.Add(time.Minute)
+			}
+			if status, phase, message := opState(t, s, op); status != "pending" || phase != "maintenance" {
+				t.Fatalf("the job does not wait: %s/%s %q", status, phase, message)
+			}
+			if end == "cancelled" {
+				if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ops/"+op+"/cancel", `{}`); code != http.StatusOK {
+					t.Fatalf("cancel: %d %v", code, out)
+				}
+			}
+			if _, err := s.DB.Exec(`UPDATE go_transcript_jobs SET status='completed'`); err != nil {
+				t.Fatal(err)
+			}
+			drainOps(t, s)
+			want := map[string][3]int{"cancelled": {1, 1, 0}, "deleted": {0, 2, 0}}[end]
+			got := [3]int{count(t, s, `SELECT count(*) FROM stations WHERE id=1`), rec.stops, count(t, s, `SELECT count(*) FROM stations WHERE id=2`)}
+			if got != want {
+				status, _, message := opState(t, s, op)
+				t.Errorf("%s: main station, stops, extra stream %v, want %v; job %s %q", end, got, want, status, message)
+			}
+		})
+	}
+}
+
 // extraStreamFixture gives station 1 one recording and its extra stream
 // (station 2) two recordings and a track title.
 func extraStreamFixture(t *testing.T, s *Server) {
