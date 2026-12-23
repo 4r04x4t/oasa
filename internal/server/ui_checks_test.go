@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/archive"
 )
 
 const uiCheckPassword = "synthetic-password-1"
@@ -133,4 +135,41 @@ func TestBrowserTranscriptReturnsToTheOriginalLanguage(t *testing.T) {
 	app, db := uiCheckServer(t)
 	uiCheckTranscript(t, db)
 	runUICheck(t, app, "translationToggle")
+}
+
+// uiCheckDay stores a finished archived day of Alpha with its audio file f1.
+func uiCheckDay(t *testing.T, db *sql.DB, recorded float64) {
+	t.Helper()
+	uiCheckExec(t, db, `INSERT INTO go_daily_archive_rules(station_id,enabled,upload,format,first_day,updated_at) VALUES(1,1,0,'auto','2026-01-01','2026-01-01')`)
+	uiCheckExec(t, db, `INSERT INTO go_daily_archive_days(station_id,day,status,recorded_seconds,gap_count,gap_seconds,created_at,updated_at)
+		VALUES(1,'2026-01-02','local',?,0,0,'2026-01-03','2026-01-03')`, recorded)
+	uiCheckExec(t, db, `INSERT INTO go_daily_archive_files(id,station_id,day,kind,filename,path,sha256,size_bytes,status,created_at,updated_at)
+		VALUES('f1',1,'2026-01-02','audio','alpha-20260102.mp3','alpha-20260102.mp3','x',10,'local','2026-01-03','2026-01-03')`)
+}
+
+// A completely recorded day must not read 00:00:00, and the links of its
+// notes, summary and translation must be told apart.
+func TestBrowserArchivedDaysShowAFullDayAndNameSummaryAndTranslation(t *testing.T) {
+	app, db := uiCheckServer(t)
+	// What renderDay stores for contiguous 7-minute segments over both midnights.
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	var segments []archive.Segment
+	for at := start.Add(-3 * time.Minute); at.Before(start.Add(24 * time.Hour)); at = at.Add(7 * time.Minute) {
+		segments = append(segments, archive.Segment{Start: at, End: at.Add(7 * time.Minute)})
+	}
+	spans, gaps := archive.DaySpans(segments, start, start.AddDate(0, 0, 1))
+	var recorded time.Duration
+	for _, span := range spans {
+		recorded += span.Length
+	}
+	if recorded != 24*time.Hour || len(gaps) != 0 {
+		t.Fatalf("fixture: %v recorded, %d gaps", recorded, len(gaps))
+	}
+	uiCheckDay(t, db, recorded.Seconds())
+	for id, file := range map[string][2]string{"f2": {"notes", "alpha-20260102.txt"},
+		"f3": {"summary", "alpha-20260102-summary.txt"}, "f4": {"translation", "alpha-20260102-transcript.hu.txt"}} {
+		uiCheckExec(t, db, `INSERT INTO go_daily_archive_files(id,station_id,day,kind,filename,path,sha256,size_bytes,status,created_at,updated_at)
+			VALUES(?,1,'2026-01-02',?,?,?,'x',10,'local','2026-01-03','2026-01-03')`, id, file[0], file[1], file[1])
+	}
+	runUICheck(t, app, "archivedDays")
 }

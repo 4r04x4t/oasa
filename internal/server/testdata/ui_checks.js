@@ -197,6 +197,16 @@ const checks = {
     check("status of a language without a translation", await page.locator("#llm-translation-status").textContent(),
       "No translation yet; use the button to translate the day's transcript.");
   },
+
+  async archivedDays({ page }) {
+    const row = page.locator("#daily-rows tr").first();
+    await row.waitFor();
+    check("recorded time of a complete day", await row.locator("td").nth(2).textContent(), "24:00:00");
+    const label = (id) => row.locator(`a[href*='${id}']`).first().textContent();
+    check("link of the notes", await label("f2"), "Notes");
+    check("link of the summary", await label("f3"), "Summary");
+    check("link of the translation", await label("f4"), "Translation (hu)");
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

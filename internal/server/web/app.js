@@ -1028,6 +1028,12 @@ async function loadHealth() {
   if ($("health").textContent !== text) $("health").textContent = text;
 }
 
+// clockLength writes a recorded time as HH:MM:SS; a whole day is 24:00:00.
+function clockLength(seconds) {
+  const s = Math.round(seconds);
+  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, "0")).join(":");
+}
+
 async function loadDaily() {
   const data = await request("/api/daily-archive");
   dailyRules = data.rules;
@@ -1057,7 +1063,7 @@ async function loadDaily() {
     row.dataset.key = `${day.station_id}/${day.day}`;
     cell(row, day.day);
     cell(row, day.station);
-    const recorded = new Date(day.recorded_seconds * 1000).toISOString().slice(11, 19);
+    const recorded = clockLength(day.recorded_seconds);
     if (day.status === "hourly") {
       const done = (day.parts || []).filter((part) => part.part.startsWith("h") && ["verified", "empty"].includes(part.status)).length;
       cell(row, t("{done} of 24 hours uploaded", { done }));
@@ -1285,7 +1291,9 @@ function dailyFileLabel(file) {
     if (name.endsWith(".cue")) return t("CUE sheet");
     return t("Metadata file");
   }
-  return t({ audio: "Audio", notes: "Notes", transcript: "Transcript", subtitles: "Subtitles" }[file.kind] || "Notes");
+  const label = t(uploadKindLabels[file.kind] || "Notes");
+  const language = file.kind === "translation" && /-transcript\.([a-z-]+)\.txt$/i.exec(file.filename || "");
+  return language ? `${label} (${language[1]})` : label;
 }
 $("daily-form").addEventListener("submit", async (event) => {
   event.preventDefault();
