@@ -206,6 +206,10 @@ func syncFile(path string) error {
 	return f.Close()
 }
 
+// errSegmentMissing is the failure of a segment that a run listed as complete
+// but that has neither a file nor a record of its removal.
+var errSegmentMissing = errors.New("the file does not exist")
+
 // indexManifest indexes only entries FFmpeg has written as complete. In the
 // absence of a durable anchor no UTC timestamp is invented. state carries the
 // run's progress and retry backoff; nil (recovery) tries every segment once,
@@ -243,6 +247,12 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 		// given up on.
 		if state == nil && (finalized.unchanged(path) || knownUnindexable(ctx, db, path)) {
 			continue
+		}
+		if state == nil {
+			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+				failures = append(failures, fmt.Errorf("%s: %w", row.name, errSegmentMissing))
+				continue
+			}
 		}
 		start := anchor.UTC.Add(startOffset)
 		// A FLAC segment becomes a standalone file first, so its duration,

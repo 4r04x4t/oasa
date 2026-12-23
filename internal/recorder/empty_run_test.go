@@ -68,3 +68,34 @@ func TestRecoverIgnoresRunsThatNeverReceivedAudio(t *testing.T) {
 		t.Errorf("audio files left: %v", left)
 	}
 }
+
+// After a restore onto a new disk, a run directory holds only the segments
+// that were downloaded from the offload storage since. The database knows
+// them, so nothing is incomplete; audio it does not know is still reported.
+func TestRecoverIgnoresDownloadedCopiesOfARun(t *testing.T) {
+	db, root, dir := salvageFixture(t)
+	w := Worker{DB: db, Root: root}
+	station := Station{ID: 1, Slug: "station"}
+	copied := filepath.Join(dir, "segment-000000000.mp3")
+	if err := os.WriteFile(copied, []byte("audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,status)
+		VALUES(1,'segment-000000000.mp3',?,'2026-01-01T00:00:00Z','2026-01-01T01:00:00Z','completed')`, copied); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := w.Recover(context.Background(), station); err != nil {
+			t.Errorf("a downloaded copy is reported as an incomplete recording: %v", err)
+		}
+	}
+	if data, err := os.ReadFile(copied); err != nil || string(data) != "audio" {
+		t.Errorf("the downloaded copy: %q, %v", data, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "segment-000000001.mp3"), []byte("audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Recover(context.Background(), station); err == nil || !strings.Contains(err.Error(), "run-1") {
+		t.Errorf("audio that is not indexed and has no time anchor is not reported: %v", err)
+	}
+}

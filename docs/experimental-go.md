@@ -1565,9 +1565,11 @@ command's transaction begins, so they do not hold the write lock and delay
 indexing.
 Startup recovery indexes every segment a previous run left unindexed, and the
 salvaged ends of runs that a database restored from a backup, or a new one,
-does not know (unless their files were deleted since); segments already
-finalized and unchanged are skipped. The directories of connection attempts
-that never received audio are removed.
+does not know. Segments whose files no longer exist are only counted in the
+server log. Segments already finalized and unchanged are skipped, and so are
+copies downloaded from the offload storage into a run directory that has no
+other files. The directories of connection attempts that never received audio
+are removed.
 
 ### Recovering old FLAC segments
 

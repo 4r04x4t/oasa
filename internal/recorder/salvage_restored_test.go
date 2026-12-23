@@ -84,7 +84,7 @@ func TestRecoveryIntoARestoredDatabaseIndexesSalvagedSegments(t *testing.T) {
 // A recording that was deleted after the backup was made neither comes back
 // nor keeps the rest of its run off the timeline.
 func TestRecoveryIntoARestoredDatabaseLeavesDeletedSalvageAlone(t *testing.T) {
-	for _, deleted := range []string{"segment-000000001.mp3", "salvaged-000000002.mp3"} {
+	for _, deleted := range []string{"segment-000000000.mp3", "segment-000000001.mp3", "salvaged-000000002.mp3"} {
 		t.Run(deleted, func(t *testing.T) {
 			db, root, dir := salvageFixture(t)
 			// One checkpointed segment, one closed after the checkpoint, and one
@@ -120,6 +120,14 @@ func TestRecoveryIntoARestoredDatabaseLeavesDeletedSalvageAlone(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(dir, deleted)); !os.IsNotExist(err) {
 				t.Errorf("the deleted recording was made again: %v", err)
+			}
+			// A backup older than the deletion still lists the recording. Its
+			// row is kept, because the file may only be out of reach.
+			if err := (&Worker{DB: db, Root: root}).Recover(context.Background(), station); err != nil {
+				t.Errorf("with a backup that still lists the recording: %v", err)
+			}
+			if n := count(t, db, "SELECT count(*) FROM segments"); n != 3 {
+				t.Errorf("segments in the older backup: %d, want 3", n)
 			}
 		})
 	}

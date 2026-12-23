@@ -1655,10 +1655,12 @@ szerver még a parancs tranzakciójának megkezdése előtt válaszol, így ezek
 tartják az írási zárat, és nem késleltetik az indexelést.
 Induláskor a helyreállítás minden olyan szegmenst indexel, amelyet
 egy korábbi futás indexeletlenül hagyott, valamint a futások mentett végét, ha
-egy biztonsági mentésből visszaállított vagy új adatbázis nem ismeri (kivéve,
-ha a fájlját azóta törölték); a már véglegesített, változatlan szegmenseket
-kihagyja. Az olyan csatlakozási kísérletek könyvtárait, amelyek nem kaptak
-hangot, eltávolítja.
+egy biztonsági mentésből visszaállított vagy új adatbázis nem ismeri. Azokat a
+szegmenseket, amelyek fájlja már nem létezik, csak megszámolja a
+kiszolgálónaplóban. Kihagyja a már véglegesített, változatlan szegmenseket,
+valamint a távoli tárhelyről letöltött másolatokat az olyan futáskönyvtárban,
+amelyben nincs más fájl. Az olyan csatlakozási kísérletek könyvtárait, amelyek
+nem kaptak hangot, eltávolítja.
 
 ### Régi FLAC-szegmensek helyreállítása
 
