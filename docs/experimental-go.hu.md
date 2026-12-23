@@ -3064,6 +3064,9 @@ közzétételi és lezárási sorok követik. „A műsorváltozások is…”
 bejelölésével a címek és lefedettségük pontosan az áthelyezett időszakokra
 költöznek. A már archivált napok, részletek és átiratok nem változnak; az
 előnézet felsorolja az elavult napokat, ezeknél használja az Újra gombot.
+Azok a szegmensek, amelyek helyi példányát a kiszervezés már törölte, nem
+helyezhetők át: a régi állomásnál maradnak, és a feladatok táblázata
+kihagyottként számolja őket.
 
 ### Felvételek áthelyezése másik tárhelyre
 

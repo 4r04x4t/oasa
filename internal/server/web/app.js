@@ -3135,6 +3135,7 @@ function describeOp(op) {
   let text = p.total ? t("{done} of {total}", { done: p.done || 0, total: p.total }) : "";
   if (p.bytes) text += (text ? ", " : "") + formatBytes(p.bytes);
   if (p.protected) text += (text ? ", " : "") + t("{count} kept", { count: p.protected });
+  if (p.skipped) text += (text ? ", " : "") + t("{n} skipped", { n: p.skipped });
   return text;
 }
 

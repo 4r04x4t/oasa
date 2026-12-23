@@ -2896,6 +2896,8 @@ IDs are kept, so publication and finalization rows follow. With "Also move
 the track history", the titles and their coverage move for exactly the moved
 time spans. Already archived days, clips and transcripts are not changed;
 the preview lists the days that are now out of date, use Retry on them.
+Segments whose local copy offload has removed cannot be moved: they stay with
+the old station, and the jobs table counts them as skipped.
 
 ### Moving recordings to other storage
 

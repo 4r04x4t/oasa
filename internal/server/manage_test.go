@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -776,5 +777,43 @@ func TestRangeOffloadCopiesThenFreesLocal(t *testing.T) {
 	}
 	if exists(p1) || exists(p2) || !exists(outside) {
 		t.Fatal("local copies not freed inside the range only")
+	}
+}
+
+// Segments whose local copy offload removed cannot be moved to another
+// station and stay. However many of them come first in the range, the local
+// segments after them must still be moved.
+func TestReassignMovesLocalSegmentsAfterManyRemoteOnlyOnes(t *testing.T) {
+	s := manageServer(t)
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	const remote, local = 101, 4
+	for i := 0; i < remote+local; i++ {
+		id, path := addManagedSegment(t, s, 1, "radio", "run-1", fmt.Sprintf("segment-%03d.mp3", i), base.Add(time.Duration(i)*5*time.Minute))
+		if i >= remote {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`INSERT INTO go_segment_offloads(segment_id,destination,object_key,size_bytes,sha256,status,verify_grade,local_state,created_at)
+			VALUES(?,'s3','segments/radio/'||?,1000,?,'verified','checksum','removed','x')`, id, id, strings.Repeat("a", 64)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ranges/reassign", `{"station_id":1,"target_station_id":2,
+		"start":"2026-12-01T00:00:00Z","end":"2026-12-02T00:00:00Z","password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("reassign: %d %v", code, out)
+	}
+	drainOps(t, s)
+	op, err := loadOp(context.Background(), s.DB, out["op_id"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved := count(t, s, `SELECT count(*) FROM segments WHERE station_id=2`); moved != local || op.Progress.Done != local {
+		t.Errorf("the job is %s (%q) with %+v, but %d of %d local segments were moved", op.Status, op.Error, op.Progress, moved, local)
+	}
+	if op.Progress.Skipped != remote {
+		t.Errorf("%d segments reported as skipped, not %d", op.Progress.Skipped, remote)
 	}
 }

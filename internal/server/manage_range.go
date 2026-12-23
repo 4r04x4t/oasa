@@ -428,6 +428,8 @@ func (s *Server) opRangeReassign(ctx context.Context, op *manageOp) error {
 }
 
 // reassignStep moves up to 100 segments and reports whether more remain.
+// Segments that cannot be moved do not count, so any number of them may come
+// before the ones that can.
 func (s *Server) reassignStep(ctx context.Context, op *manageOp, target int64, targetSlug string, start, end time.Time) (bool, error) {
 	plan, _, err := s.rangeCandidates(ctx, s.DB, op.StationID, start, end, false)
 	if err != nil {
@@ -437,10 +439,11 @@ func (s *Server) reassignStep(ctx context.Context, op *manageOp, target int64, t
 		op.Progress.Total = plan.Count
 	}
 	op.Progress.Protected, op.Progress.Partial, op.Progress.Missing = plan.Protected, plan.Partial, plan.Missing
+	op.Progress.Skipped = 0
 	moved := 0
 	var failures []error
-	for i, c := range plan.Candidates {
-		if i >= 100 || ctx.Err() != nil {
+	for _, c := range plan.Candidates {
+		if moved+len(failures) >= 100 || ctx.Err() != nil {
 			break
 		}
 		ok, err := s.moveSegment(ctx, op, c, target, targetSlug)
