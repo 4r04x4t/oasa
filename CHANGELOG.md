@@ -372,6 +372,82 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   count as local storage and no longer stop the recorders.
 - A storage cap no longer stops a recorder or removes recordings because the
   segment being recorded was counted twice.
+- A background queue that fails, for example because the database is locked
+  or the disk is full, is now logged and started again after 1 second to 1
+  minute instead of ending OASA and stopping every recording.
+- Background queues now wait for a locked database when OASA starts instead
+  of giving up after 5 seconds.
+- A database that is locked while OASA starts no longer makes it ignore the
+  settings saved in the web interface; OASA waits for the lock, and the reason
+  for any fallback to the environment settings is also in the server log.
+- A paused player or slow download no longer stops all recording for 30
+  seconds after Apply or prevents the backup at shutdown: connections still
+  open are closed after 3 seconds.
+- The settings page now refuses values that would fail at the next start,
+  such as a missing FFmpeg or whisper.cpp path or an `http://` transcription
+  address, and shows the reason when saved settings fail at startup.
+- The settings page refuses a Workers AI model name without the leading `@`,
+  which used to be saved and then made the next start ignore every saved
+  setting.
+- OASA now starts when the environment is valid only together with the
+  settings saved in the web interface.
+- Clearing the bot token on the settings page now turns the Telegram bot
+  off; the other Telegram settings stay stored for when a token is set again.
+- `OASA_STATIONS` and `OASA_SERVERS` can be up to 256 KiB long on the
+  settings page and in an imported configuration, and a value that is too long
+  or has line breaks is refused with the name of the setting.
+- A transcript or Archive.org upload interrupted by a crash no longer blocks
+  deleting it, or renaming and deleting its station, after the transcription
+  engines or Archive.org keys were removed.
+- A database restore that is interrupted at startup starts again at the next
+  start, instead of leaving a database for which recordings made after the
+  backup were never re-indexed.
+- Upgrading with `install.sh` keeps the installed paths, service user, data
+  store and address without repeating the options of the first run, so an
+  installation made with `--data-dir`, `--user` or `--config-dir` no longer
+  stops recording after an upgrade.
+- `install.sh` refuses a data directory or prefix under `/home`, `/root` or
+  `/run/user`, which the hardened service cannot reach, instead of installing
+  a service that never starts.
+- `oasa delete-old-storage` works after the service has run on the new
+  directory, and also when the service user cannot rename or remove the old
+  directory itself.
+- The next steps of `oasa move-storage` and the guides explain how to let
+  the systemd service write to the new data directory, without which it could
+  not start after the move.
+- Resuming an interrupted `oasa move-storage` needs free space only for the
+  files that are not copied yet.
+- In the cloud and Alpine containers, a Telegram webhook that was set up on
+  the Settings page now works instead of always being answered with 502.
+- The Cloud Run example shows build commands that work
+  (`docker build -f Dockerfile.cloud` and `docker push`).
+- A station declared with `"record": false` in `OASA_STATIONS` is no longer
+  started and recorded at startup.
+- The configuration export and import keep a station's recording mode,
+  transcode format and bit rate, so a transcoding station no longer comes back
+  as an unmodified stream copy.
+- The configuration export now carries the links between stations and
+  observed mounts, so an imported "Collect titles only" station takes its
+  titles from the status page again instead of keeping an audio connection
+  open.
+- A configuration export without secrets can be imported again, and restored
+  with `OASA_RESTORE_FROM=s3:config`, when a bot, S3, FTP, backups or a
+  transcription service was set up: settings whose password or key is missing
+  on the server are skipped and listed instead of refusing the whole file.
+- Importing a configuration from another machine leaves out and lists
+  FFmpeg, ffprobe and whisper.cpp paths that do not exist on this server, and
+  imports everything else.
+- OASA imports its own configuration export again when a station has more
+  than 10 programme sources or a long name in a non-Latin script;
+  `OASA_STATIONS` now takes up to 20 programme sources per station.
+- Several guide files without a label on one station no longer overwrite
+  each other when a configuration is imported or declared in `OASA_STATIONS`.
+- Renaming a station accepts names of up to 200 characters in any script, so
+  a station with a long non-Latin name can get a new folder name.
+- The export form, the bot's `/config` answer and the guide now say that an
+  export without passwords and keys still contains stream addresses, programme
+  source addresses and User-Agents, which may hold access tokens, so the file
+  and the backup bucket must be kept private.
 
 ### Known limitations
 
