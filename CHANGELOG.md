@@ -259,7 +259,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Changing a station's identifier while an hourly upload is being prepared now
   waits for that hour instead of leaving it failed.
 - Changing a station's identifier while its recordings are being offloaded no
-  longer marks the rest of the batch as failed.
+  longer marks the rest of the batch as failed; those segments are uploaded
+  from the new folder.
 - A management job, private copy or Archive.org upload whose last status could
   not be saved, for example because the database was locked or the disk was
   full, now recovers by itself instead of staying stuck until OASA is
@@ -315,6 +316,62 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Adding an extra stream whose label gives an already used folder name now
   says so and points to the folder name field, instead of claiming that the
   label exists.
+- Verified local copies are now removed from the disk even when more than 1000
+  older copies are protected, for example by another station's failed archive
+  day.
+- After a restore into an empty data directory, segments that were uploaded but
+  still stored locally at the time of the backup can be played, clipped and
+  transcribed again.
+- Offloaded recordings can be downloaded and played again when `OASA_STORAGE`
+  is reached through a symbolic link.
+- After you change the offload destination, new segments are uploaded to the
+  new one even if many segments still wait for the old one, and the interface
+  says why those wait.
+- After a restore, the re-index also recovers segments that were uploaded only
+  after the backup was made, instead of leaving them failed and unplayable.
+- A re-index from the offload destination now finishes when it meets a damaged
+  object or one waiting for deletion, shows how many it skipped, and retries
+  after network errors with back-off instead of every 30 seconds.
+- A re-index from the offload destination no longer brings back recordings that
+  an administrator deleted while their remote copies were kept.
+- A re-index requested while another one is running is no longer dropped; it
+  runs as soon as the first one has ended, also when that one fails and waits
+  for its next attempt.
+- Re-indexing from the offload destination no longer slows down with the number
+  of recordings that were deleted in the past.
+- Segments downloaded for playback, clips or daily files are now also removed
+  after an hour, or when they exceed `OASA_OFFLOAD_CACHE`, while segment
+  offload is off.
+- Clips and daily files of offloaded audio now fail with "Not enough free disk
+  space for the remote audio" before downloading anything, instead of filling
+  the disk that recording needs.
+- Playing offloaded audio while its station is renamed or deleted no longer
+  brings the old station folder back or leaves stray audio files on the disk.
+- When the recordings volume was detached for a while, local copies that became
+  due for removal in that time are removed after it returns instead of using
+  the disk for good.
+- The retention preview and the hourly retention pass are much faster on large
+  archives, because recording folders are no longer resolved again for every
+  file.
+- The stored-bytes cap of a destination now counts uploads that finished since
+  the last check, so the uploads of one minute together can no longer pass it.
+- A large S3 copy that fits the stored-bytes cap is no longer stopped partway
+  and restarted every 5 minutes.
+- The Telegram command `/usage` no longer holds up all database writes for up
+  to 5 seconds when several writers are waiting.
+- A station that only had "Start when the server starts" records again after a
+  storage or incoming data cap stopped it and there is room again.
+- A station that a cap or recorder limit refuses at startup is now tried again
+  until there is room, and an alert is sent if it does not record.
+- With a full storage cap and the `delete-oldest` or `offload` action,
+  recorders and the web interface start at once; space is freed right after the
+  start.
+- With the `offload` storage-cap action, recording continues up to 105% of the
+  cap while the queued uploads will free enough space.
+- Segments that a re-index adds, which exist only at the destination, no longer
+  count as local storage and no longer stop the recorders.
+- A storage cap no longer stops a recorder or removes recordings because the
+  segment being recorded was counted twice.
 
 ### Known limitations
 
