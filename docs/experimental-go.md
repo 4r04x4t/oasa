@@ -2986,6 +2986,22 @@ be used directly as HTTP handlers in an adapter within the same module. No
 specific cloud provider adapter or deployment is included. Sessions are held
 in the worker's memory; a new login is required after a restart.
 
+`oasa-frontend` speaks plain HTTP, so an HTTPS proxy normally stands in front of
+it, and without further settings that proxy counts as the one visitor in every
+per-IP limit: five failed logins a minute by a stranger then keep everyone from
+logging in. Set `OASA_FRONTEND_TRUSTED_PROXIES` in the frontend's environment
+to the addresses that proxy connects from (comma-separated IP addresses or CIDR
+ranges): for a Caddy on the same host `127.0.0.1`, or, when the frontend runs in
+a container whose port is published on that host's loopback address, the Docker
+bridge gateway, usually `172.17.0.1`. The cloud and Alpine images pass the
+variable on to the frontend. The visitor's address is then taken from
+`X-Forwarded-For`: from the right, the first address that is not a trusted
+proxy. Name only proxies that add the address they see to that header, and
+never a range visitors can connect from, because they could then choose the
+address that counts. From any other peer the header is ignored. The frontend
+does not start with an invalid value. The variable is read from the environment
+only; it is not on the settings page.
+
 Set the Telegram token created with BotFather only on the worker, as
 `OASA_TELEGRAM_TOKEN`. Also required are
 `OASA_TELEGRAM_SECRET` (16–256 letters/digits/hyphens/underscores),
@@ -3132,13 +3148,15 @@ The API and download limits did not exist before; they are keyed by
 session and generous, so normal use (the interface polls every 10 seconds)
 never reaches them. Set them to `0` for the earlier unlimited behaviour. The
 bot command and shared-link limits are off by default, as before they
-existed. Behind the hybrid frontend (`oasa-frontend`) the worker counts each
-visitor's own address: the frontend passes it in a header that the worker
-trusts only together with the backend secret. Behind any other reverse proxy
-every request comes from the proxy's address, so a per-IP limit
-(`OASA_SHARE_RATE`, `OASA_DOWNLOAD_PARALLEL` for shared links, the IP part of
-`OASA_LOGIN_RATE`) applies to all visitors together; keep `OASA_SHARE_RATE`
-at `0` there.
+existed. Behind a reverse proxy every request comes from the proxy's address,
+so a per-IP limit (`OASA_SHARE_RATE`, `OASA_DOWNLOAD_PARALLEL` for shared
+links, the IP part of `OASA_LOGIN_RATE`) applies to all visitors together;
+keep `OASA_SHARE_RATE` at `0` there. The hybrid frontend (`oasa-frontend`)
+passes the address of whoever connects to it to the worker, in a header that
+the worker trusts only together with the backend secret. That is the HTTPS
+proxy in front of it, unless `OASA_FRONTEND_TRUSTED_PROXIES` names that proxy;
+then each visitor's own address counts (see
+[Hybrid frontend and Telegram](#hybrid-frontend-and-telegram)).
 
 Network (outbound limits):
 

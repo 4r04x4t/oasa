@@ -3162,6 +3162,24 @@ HTTP handlerként is használható. Konkrét felhőszolgáltatói adapter vagy
 telepítés nincs mellékelve. A munkamenetek a worker memóriájában vannak;
 újraindításkor új bejelentkezés szükséges.
 
+Az `oasa-frontend` sima HTTP-t beszél, ezért rendszerint áll előtte egy
+HTTPS-proxy, és további beállítás nélkül minden IP-címenkénti korlátban ez a
+proxy számít az egyetlen látogatónak: egy idegen percenként öt sikertelen
+belépéssel mindenkit kizárhat a belépésből. Az előtér környezetében az
+`OASA_FRONTEND_TRUSTED_PROXIES` változóban adja meg azokat a címeket,
+amelyekről ez a proxy csatlakozik (vesszővel elválasztott IP-címek vagy
+CIDR-tartományok): ugyanazon a gépen futó Caddynél `127.0.0.1`, vagy ha az
+előtér olyan konténerben fut, amelynek portja a gép loopback címén van
+közzétéve, a Docker-híd átjárója, rendszerint `172.17.0.1`. A felhős és az
+Alpine-kép továbbadja a változót az előtérnek. A látogató címe ekkor az
+`X-Forwarded-For` fejlécből származik: jobbról az első olyan cím, amely nem
+megbízható proxyé. Csak olyan proxyt adjon meg, amely az általa látott címet
+hozzáfűzi ehhez a fejléchez, és soha ne olyan tartományt, ahonnan látogatók is
+csatlakozhatnak, mert ők így megválaszthatnák, melyik cím számítson. Más féltől
+érkező kérésnél a fejléc figyelmen kívül marad. Érvénytelen értékkel az előtér
+nem indul el. A változót csak a környezetből olvassa; a beállítások oldalán nem
+szerepel.
+
 A Telegram BotFatherrel létrehozott tokenjét csak a workeren állítsa be
 `OASA_TELEGRAM_TOKEN` néven. Szükséges még az
 `OASA_TELEGRAM_SECRET` (16–256 betű/szám/kötőjel/aláhúzás),
@@ -3311,14 +3329,16 @@ Az API- és a letöltési korlát korábban nem létezett; munkamenetenként
 számítanak, és bőkezűek, így a szokásos használat (a felület 10
 másodpercenként frissít) nem éri el őket. `0` értékkel visszaáll a korábbi
 korlátlan működés. A bot-parancs- és a megosztási korlát alapértelmezés
-szerint ki van kapcsolva, ahogy létezésük előtt. A hibrid frontend
-(`oasa-frontend`) mögött a worker minden látogatót a saját címe szerint
-számol: a frontend fejlécben adja át a címet, amelyet a worker csak a
-háttérkiszolgáló titkával együtt fogad el. Bármely más reverse proxy mögött
-minden kérés a proxy címéről érkezik, így az IP-címenkénti korlátok
+szerint ki van kapcsolva, ahogy létezésük előtt. Reverse proxy mögött minden
+kérés a proxy címéről érkezik, így az IP-címenkénti korlátok
 (`OASA_SHARE_RATE`, megosztott linkeknél az `OASA_DOWNLOAD_PARALLEL`, az
-`OASA_LOGIN_RATE` IP-címes része) az összes látogatóra együtt érvényesek;
-ott hagyja az `OASA_SHARE_RATE` értékét `0`-n.
+`OASA_LOGIN_RATE` IP-címes része) az összes látogatóra együtt érvényesek; ott
+hagyja az `OASA_SHARE_RATE` értékét `0`-n. A hibrid előtér (`oasa-frontend`) a
+hozzá csatlakozó fél címét adja át a workernek, egy fejlécben, amelyet a worker
+csak a háttérkiszolgáló titkával együtt fogad el. Ez az előtte álló
+HTTPS-proxy címe, hacsak az `OASA_FRONTEND_TRUSTED_PROXIES` meg nem nevezi ezt
+a proxyt; akkor minden látogató a saját címe szerint számít (lásd
+[Hibrid előtér és Telegram](#hibrid-előtér-és-telegram)).
 
 Hálózat (kimenő korlátok):
 
