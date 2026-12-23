@@ -156,9 +156,6 @@ func insertOp(ctx context.Context, tx *sql.Tx, now time.Time, op manageOp, detai
 // RunManagement runs the management jobs. Jobs interrupted by a restart
 // are resumed from their last finished phase.
 func (s *Server) RunManagement(ctx context.Context) error {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_manage_ops SET status='pending' WHERE status='running'`); err != nil {
-		return err
-	}
 	poll := s.managePoll
 	if poll <= 0 {
 		poll = 2 * time.Second
@@ -274,6 +271,12 @@ var errNotCancellable = errors.New("the operation cannot be cancelled")
 func (s *Server) runNextOp(ctx context.Context) (bool, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
+	// Every job runs under opMu, so a job still 'running' here was interrupted
+	// by a restart, or its last status write failed; it goes on from its last
+	// finished phase.
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_manage_ops SET status='pending' WHERE status='running'`); err != nil {
+		return false, err
+	}
 	var id string
 	err := s.DB.QueryRowContext(ctx, `SELECT id FROM go_manage_ops WHERE status='pending' AND not_before<=?
 		ORDER BY not_before,created_at,id LIMIT 1`, stamp(s.clock())).Scan(&id)

@@ -817,11 +817,6 @@ func (s *Server) destinationUploadAction(w http.ResponseWriter, r *http.Request,
 // RunDestinationUploads works the copy queue until ctx ends. Interrupted
 // uploads become uncertain and are verified before anything is sent again.
 func (s *Server) RunDestinationUploads(ctx context.Context) error {
-	stamp := s.clock().Format(time.RFC3339Nano)
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uncertain',
-		error='The upload was interrupted; waiting for verification',next_attempt_at='',updated_at=? WHERE status='uploading'`, stamp); err != nil {
-		return err
-	}
 	if s.Exports != "" {
 		temps, _ := filepath.Glob(filepath.Join(s.Exports, ".restore-*"))
 		for _, temp := range temps {
@@ -856,6 +851,13 @@ func (s *Server) configuredList() []any {
 // destinationPass does one step of each kind of queue work.
 func (s *Server) destinationPass(ctx context.Context) error {
 	now := s.clock()
+	// A pass waits for all its uploads, so a copy still 'uploading' here was
+	// interrupted, or its last status write failed: it is verified first.
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uncertain',
+		error='The upload was interrupted; waiting for verification',next_attempt_at='',updated_at=? WHERE status='uploading'`,
+		now.Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
 	configured := s.configuredList()
 	if _, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET error='The destination '||destination||' is not configured'
 		WHERE status IN ('pending','uncertain','deleting') AND destination NOT IN (?,?)
@@ -1078,6 +1080,10 @@ func (s *Server) verifyDestinationCopy(ctx context.Context, c copyRow) error {
 		return s.setCopy(ctx, c.id, "uncertain", "status='pending',error=''")
 	}
 	grade, ok, err := destination.Verify(ctx, d, c.key, c.fingerprint(), c.etag)
+	if ctx.Err() != nil {
+		// The worker is stopping; the check is repeated at the next start.
+		return nil
+	}
 	if err != nil {
 		log.Printf("destination copy %s (%s) verification: %v", c.id, c.dest, err)
 		return s.setCopy(ctx, c.id, "uncertain", "error=?,next_attempt_at=?", destination.Message(err), copyStamp(s.clock().Add(time.Minute)))

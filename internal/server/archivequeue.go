@@ -284,17 +284,6 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	if s.Archive == nil {
 		return errors.New("Archive.org is not configured")
 	}
-	now := s.clock()
-	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
-			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`,
-			copyStamp(now), now.Format(time.RFC3339Nano)); err != nil {
-			return err
-		}
-	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`); err != nil {
-		return err
-	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -312,11 +301,31 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	}
 }
 
+// resetInterruptedArchiveWork settles what an earlier pass or process left in
+// progress: after a crash, or when the last status write failed. Interrupted
+// uploads are verified before anything is sent again.
+func (s *Server) resetInterruptedArchiveWork(ctx context.Context) error {
+	now := s.clock()
+	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
+			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`,
+			copyStamp(now), now.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	_, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`)
+	return err
+}
+
 // processArchiveUpload uploads at most one file, or, when nothing could be
 // uploaded now, verifies staged files.
 func (s *Server) processArchiveUpload(ctx context.Context) error {
 	if s.Archive == nil {
 		return errors.New("Archive.org is not configured")
+	}
+	// One worker does all Archive.org writes, so nothing is in progress now.
+	if err := s.resetInterruptedArchiveWork(ctx); err != nil {
+		return err
 	}
 	worked, err := s.uploadNextArchiveFile(ctx)
 	if err != nil || worked {
