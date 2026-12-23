@@ -2789,3 +2789,31 @@ func TestOffloadTakesBackCopiesInBatches(t *testing.T) {
 		}
 	}
 }
+
+// A re-index requested while another one fails does not inherit its
+// back-off: it runs in the next pass, from its own first day.
+func TestReindexRequestedDuringFailingReindexRunsNext(t *testing.T) {
+	f := offloadServer(t, "s3")
+	ctx := context.Background()
+	if code, out := f.call(t, "admin", http.MethodPost, "/api/offload/reindex", `{"from_day":"2026-02-20"}`); code != http.StatusAccepted {
+		t.Fatalf("request: %d %v", code, out)
+	}
+	f.s.Offload.Store = &listHookStore{f.s.Offload.Store, func() {
+		if code, out := f.call(t, "admin", http.MethodPost, "/api/offload/reindex", `{"from_day":"2026-02-01"}`); code != http.StatusAccepted {
+			t.Errorf("request during the re-index: %d %v", code, out)
+		}
+		f.s3.FailNext(http.MethodGet, http.StatusForbidden, "AccessDenied")
+	}}
+	if err := f.s.OffloadPass(ctx); err == nil {
+		t.Fatal("the failed listing was not reported")
+	}
+	for key, want := range map[string]string{"reindex_pending": "1", "reindex_from_day": "2026-02-01", "reindex_attempts": "0", "reindex_next_at": ""} {
+		if got, err := getMeta(ctx, f.s.DB, key); err != nil || got != want {
+			t.Errorf("after the failure: %s=%q, want %q: %v", key, got, want, err)
+		}
+	}
+	passOffload(t, f.s)
+	if pending, err := getMeta(ctx, f.s.DB, "reindex_pending"); err != nil || pending != "0" {
+		t.Errorf("the newer request did not run in the next pass: pending %q %v", pending, err)
+	}
+}

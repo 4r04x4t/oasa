@@ -2098,7 +2098,7 @@ func (s *Server) runReindex(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return err
 			}
-			return errors.Join(err, s.delayReindex(ctx, requested, from))
+			return errors.Join(err, s.delayReindex(ctx, request, from))
 		}
 		log.Printf("offload: re-index: %d objects skipped: %v", skipped, err)
 	}
@@ -2129,22 +2129,31 @@ func (s *Server) runReindex(ctx context.Context) error {
 	return nil
 }
 
-// delayReindex postpones a failed re-index. It keeps the first day, which
-// would otherwise move with the uploads and re-indexed segments of the
-// meantime, unless another request replaced requested.
-func (s *Server) delayReindex(ctx context.Context, requested string, from time.Time) error {
-	value, err := getMeta(ctx, s.DB, "reindex_attempts")
+// delayReindex postpones the failed re-index of request. It keeps the first
+// day, which would otherwise move with the uploads and re-indexed segments
+// of the meantime. When another re-index was requested meanwhile, it changes
+// nothing, so that one runs next.
+func (s *Server) delayReindex(ctx context.Context, request string, from time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if current, err := getMeta(ctx, tx, "reindex_request"); err != nil || current != request {
+		return err
+	}
+	value, err := getMeta(ctx, tx, "reindex_attempts")
 	if err != nil {
 		return err
 	}
 	attempts, _ := strconv.Atoi(value)
 	now := s.clock()
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_offload_meta SET value=?,updated_at=? WHERE key='reindex_from_day' AND value=?`,
-		from.UTC().Format(dayLayout), stamp(now), requested); err != nil {
+	if err := errors.Join(setMeta(ctx, tx, "reindex_from_day", from.UTC().Format(dayLayout), now),
+		setMeta(ctx, tx, "reindex_attempts", strconv.Itoa(attempts+1), now),
+		setMeta(ctx, tx, "reindex_next_at", stamp(now.Add(backoff(attempts))), now)); err != nil {
 		return err
 	}
-	return errors.Join(setMeta(ctx, s.DB, "reindex_attempts", strconv.Itoa(attempts+1), now),
-		setMeta(ctx, s.DB, "reindex_next_at", stamp(now.Add(backoff(attempts))), now))
+	return tx.Commit()
 }
 
 // offloadStatusView is the cached offload state for health and the API.
