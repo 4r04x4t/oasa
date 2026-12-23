@@ -25,6 +25,9 @@ func TestDecodePageCharsets(t *testing.T) {
 		// Nothing is guessed; CleanText drops the invalid byte as before.
 		{"undeclared", "", "D\xe9li", "D\xe9li"},
 		{"damaged UTF-8", "utf-8", "Déli h\xc3", "Déli h\xc3"},
+		{"damaged UTF-8 declared as Latin 1", "iso-8859-1", `<meta charset="utf-8">Déli hírek` + "\xc5...", `<meta charset="utf-8">Déli hírek` + "\xc5..."},
+		// These bytes of a windows-1251 page happen to be valid UTF-8.
+		{"some valid pairs", "windows-1251", "\xcc\xb2\xd1\xd2\xce \xea\xe8\xbf\xe2", "МІСТО київ"},
 	} {
 		if got, err := DecodePage([]byte(c.body), c.charset); err != nil || string(got) != c.want {
 			t.Errorf("%s: %q %v, want %q", c.name, got, err, c.want)

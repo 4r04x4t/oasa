@@ -26,13 +26,31 @@ var pageCharsetNames = map[string]string{
 
 var metaCharset = regexp.MustCompile(`(?i)<meta[^>]*\bcharset\s*=\s*["']?\s*([a-z0-9_:.-]+)`)
 
+// mostlyUTF8 reports whether a document is UTF-8, apart from fewer damaged
+// bytes than it has letters outside ASCII: in another charset such letters
+// form valid UTF-8 only now and then.
+func mostlyUTF8(body []byte) bool {
+	letters, damaged := 0, 0
+	for len(body) > 0 {
+		r, size := utf8.DecodeRune(body)
+		if r == utf8.RuneError && size == 1 {
+			damaged++
+		} else if size > 1 {
+			letters++
+		}
+		body = body[size:]
+	}
+	return damaged == 0 || letters > damaged
+}
+
 // DecodePage returns a web document as UTF-8. charset is the one of its
 // Content-Type header; when that is empty, a <meta> element near the start of
-// the document is used. A document that is valid UTF-8 is kept whatever it
-// declares, and one that declares nothing or UTF-8 is not guessed at. For an
-// unsupported charset the error names it and the document is returned as is.
+// the document is used. A document that is UTF-8, even with a few damaged
+// bytes, is kept whatever it declares, and one that declares nothing or UTF-8
+// is not guessed at. For an unsupported charset the error names it and the
+// document is returned as is.
 func DecodePage(body []byte, charset string) ([]byte, error) {
-	if utf8.Valid(body) {
+	if mostlyUTF8(body) {
 		return body, nil
 	}
 	if charset == "" {
