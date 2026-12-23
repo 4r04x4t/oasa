@@ -3047,7 +3047,9 @@ vissza; kétség esetén előbb készítsen mentést.
 - **Egy nap Archive.org-fájljai:** csak `OASA_ARCHIVE_REMOTE_DELETE=true`
   mellett és a külön megerősítő jelölőnégyzettel. Az OASA minden fájlnév
   legutóbbi fájlját IA-S3 `DELETE` kéréssel (`x-archive-cascade-delete: 1`)
-  törli, leállítja az elem automatikus frissítését, majd 5 percenként
+  törli, leállítja az elem minden automatikus frissítését (átiratok,
+  összefoglalók, későbbi hang, metaadatfájlok és a leírás), amíg a napot az Újra
+  gomb újra nem archiválja, majd 5 percenként
   ellenőrzi a nyilvános metaadatokat, amíg a fájlok eltűnnek a listából
   (legfeljebb 48 óráig, utána a feladat sikertelen és újraindítható). A
   törlések a feltöltési sor ütemezésén mennek át: menetenként egy, mindegyik

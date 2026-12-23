@@ -182,13 +182,33 @@ func (s *Server) desiredMetadata(ctx context.Context, station int64, day string,
 	return m, metadataHash(m), nil
 }
 
+// notTakenDown is the SQL condition that a day d of go_daily_archive_days
+// has no files that were deleted, or are being deleted, on Archive.org.
+const notTakenDown = `NOT EXISTS (SELECT 1 FROM go_daily_archive_files t WHERE t.station_id=d.station_id AND t.day=d.day
+		AND t.status IN ('remote_deleting','remote_deleted'))
+	AND NOT EXISTS (SELECT 1 FROM go_manage_ops o WHERE o.kind='day-delete' AND o.station_id=d.station_id AND o.target=d.day
+		AND o.status IN ('pending','running'))`
+
+// takenDown reports whether a day's files were deleted, or are being
+// deleted, on Archive.org. Nothing may be published for such a day until
+// it is rendered again.
+func (s *Server) takenDown(ctx context.Context, station int64, day string) (bool, error) {
+	var taken bool
+	err := s.DB.QueryRowContext(ctx, `SELECT NOT (`+notTakenDown+`) FROM go_daily_archive_days d WHERE d.station_id=? AND d.day=?`,
+		station, day).Scan(&taken)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	return taken, err
+}
+
 // requestDayRefresh records an explicit refresh of an uploaded day (UI
 // Refresh, Telegram /refresh). It writes nothing when the day has no item.
 func requestDayRefresh(ctx context.Context, exec sqlExecer, station int64, day string, now time.Time) (bool, error) {
 	stamp := copyStamp(now)
 	result, err := exec.ExecContext(ctx, `INSERT INTO go_daily_archive_metadata(station_id,day,item_id,status,forced,refresh_requested_at,updated_at)
-		SELECT station_id,day,item_id,'init',1,?,? FROM go_daily_archive_days WHERE station_id=? AND day=? AND item_id!=''
-		AND status IN ('verified','updating','uploading','hourly')
+		SELECT station_id,day,item_id,'init',1,?,? FROM go_daily_archive_days d WHERE station_id=? AND day=? AND item_id!=''
+		AND status IN ('verified','updating','uploading','hourly') AND `+notTakenDown+`
 		ON CONFLICT(station_id,day) DO UPDATE SET refresh_requested_at=excluded.refresh_requested_at,forced=1,updated_at=excluded.updated_at`,
 		stamp, now.Format(time.RFC3339Nano), station, day)
 	if err != nil {
@@ -281,6 +301,11 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 						}
 					}
 				}
+				continue
+			}
+			if taken, err := s.takenDown(ctx, rule.StationID, d.day); err != nil {
+				return err
+			} else if taken {
 				continue
 			}
 			forced := d.requested != ""

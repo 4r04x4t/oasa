@@ -2879,8 +2879,10 @@ make a backup first if in doubt.
   copies. Days being rendered or uploaded are refused.
 - **Archive.org files of a day:** only with `OASA_ARCHIVE_REMOTE_DELETE=true`
   and the extra confirmation checkbox. OASA deletes the latest file of every
-  name with IA-S3 `DELETE` (`x-archive-cascade-delete: 1`), stops automatic
-  updates of the item and then checks the public metadata every 5 minutes
+  name with IA-S3 `DELETE` (`x-archive-cascade-delete: 1`), stops all
+  automatic updates of the item (transcripts, summaries, later audio, metadata
+  files and the description) until the day is archived again with Retry,
+  and then checks the public metadata every 5 minutes
   until the files are no longer listed (at most 48 hours, then the job fails
   and can be retried). The deletes go through the upload queue's pacing:
   one per pass, each after `check_limit` (nothing is sent while Archive.org
