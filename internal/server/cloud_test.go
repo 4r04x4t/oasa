@@ -148,6 +148,68 @@ func TestSyncStations(t *testing.T) {
 	}
 }
 
+// TestDeclaredRecordFalseStationDoesNotAutoStart: a station declared with
+// "record": false in OASA_STATIONS is not among the stations that OASA starts
+// at startup, neither in a new database nor at a later start, while a start
+// or stop requested in the interface is kept.
+func TestDeclaredRecordFalseStationDoesNotAutoStart(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDatabase(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	specs, err := ParseStationSpecs(`[{"slug":"on","name":"On","url":"https://on.example/"},
+		{"slug":"talk","name":"Talk","url":"https://talk.example/","record":false}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	sync := func() {
+		t.Helper()
+		if err := SyncStations(ctx, db, specs, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The condition serve() uses to choose the stations to start.
+	starts := func(slug string) bool {
+		t.Helper()
+		var desired bool
+		if err := db.QueryRow(`SELECT COALESCE(i.desired,s.auto_start)=1 FROM stations s
+			LEFT JOIN go_station_intents i ON i.station_id=s.id WHERE s.slug=?`, slug).Scan(&desired); err != nil {
+			t.Fatal(err)
+		}
+		return desired
+	}
+	sync()
+	if !starts("on") {
+		t.Error("a declared station without record does not start")
+	}
+	if starts("talk") {
+		t.Error(`new database: the "record": false station is started at startup`)
+	}
+	// An earlier version stored the station as started automatically.
+	if _, err := db.Exec(`UPDATE stations SET auto_start=1 WHERE slug='talk'`); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if starts("talk") {
+		t.Error(`database of an earlier version: the "record": false station is started at startup`)
+	}
+	// Start pressed in the interface stays in force.
+	var id int64
+	if err := db.QueryRow(`SELECT id FROM stations WHERE slug='talk'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordIntent(ctx, db, id, true); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if !starts("talk") {
+		t.Error("the start requested in the interface was undone")
+	}
+}
+
 func TestDailyRulesMigration(t *testing.T) {
 	dir := t.TempDir()
 	db, err := sql.Open("sqlite3", filepath.Join(dir, "data.db"))

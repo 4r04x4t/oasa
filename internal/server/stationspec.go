@@ -304,13 +304,14 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		return err
 	}
 	defer tx.Rollback()
+	record := spec.Record == nil || *spec.Record
 	var id int64
 	err = tx.QueryRowContext(ctx, `SELECT id FROM stations WHERE slug=?`, spec.Slug).Scan(&id)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		result, err := tx.ExecContext(ctx, `INSERT INTO stations(name,slug,stream_url,description,mode,transcode_codec,bitrate,
-			segment_minutes,auto_start,retention_days,is_recording,created_at) VALUES(?,?,?,?,'bypass','opus','96k',?,1,30,0,?)`,
-			spec.Name, spec.Slug, spec.URL, spec.Description, spec.SegmentMinutes, now.Format(time.RFC3339Nano))
+			segment_minutes,auto_start,retention_days,is_recording,created_at) VALUES(?,?,?,?,'bypass','opus','96k',?,?,30,0,?)`,
+			spec.Name, spec.Slug, spec.URL, spec.Description, spec.SegmentMinutes, record, now.Format(time.RFC3339Nano))
 		if err != nil {
 			return err
 		}
@@ -352,7 +353,7 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 	if err := setTitleOptions(ctx, tx, id, spec.titleOptions(), now); err != nil {
 		return err
 	}
-	if spec.Record == nil || *spec.Record {
+	if record {
 		if err := recordIntent(ctx, tx, id, true); err != nil {
 			return err
 		}
@@ -360,6 +361,9 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		if err := recordIntent(ctx, tx, id, false); err != nil {
 			return err
 		}
+	} else if _, err := tx.ExecContext(ctx, `UPDATE stations SET auto_start=0 WHERE id=?`, id); err != nil {
+		// A start or stop requested in the interface still counts.
+		return err
 	}
 	if spec.Retention != nil {
 		if _, err := tx.ExecContext(ctx, `UPDATE stations SET retention_days=? WHERE id=?`, spec.Retention.Days, id); err != nil {
