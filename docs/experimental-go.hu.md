@@ -2393,7 +2393,9 @@ feltöltés állomásonként választható többlet.
   másolhatja („Minden nap másolása az S3-tárolóba (privát)”, „Minden nap
   másolása az FTP-kiszolgálóra (privát)”), az Archive.org mellett vagy helyett.
   Egy nap addig `uploading`, amíg az Archive.org (ha be van kapcsolva) és
-  minden kiválasztott célhely igazolta a másolatát.
+  minden kiválasztott célhely igazolta a másolatát. Az a cél, amelynek a
+  kulcsait vagy beállításait törölték, bejelölve marad az űrlapon; vegye ki a
+  jelölését, hogy a szabály nélküle menthető legyen.
 - **Helyi példányok:** a `delete_recordings` helyi forráseltávolítást kér,
   de csak `OASA_RETENTION_DELETE=true` és beállított, erősen ellenőrzött
   távoli szegmensmásolat mellett. Minden érintett UTC-nap állapota `verified`

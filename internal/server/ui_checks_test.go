@@ -71,3 +71,12 @@ func TestBrowserLoginDetailsFormReportsSuccessAndSurvivesATypo(t *testing.T) {
 	app, _ := uiCheckServer(t)
 	runUICheck(t, app, "loginDetails")
 }
+
+// A rule whose Archive.org keys or S3 destination are gone must still be
+// possible to switch off in the daily archive form.
+func TestBrowserDailyRuleWithUnconfiguredTargetsCanBeSwitchedOff(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckExec(t, db, `INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,destinations,updated_at)
+		VALUES(1,1,1,'alpha-radio','auto','2026-01-01','2026-01-01','','2026-01-01'),(2,1,0,'','auto','2026-01-01','','s3','2026-01-01')`)
+	runUICheck(t, app, "dailyRuleWithoutTargets")
+}

@@ -68,6 +68,24 @@ const checks = {
     check("[app shown, login shown] after the change", [changed.app, changed.login], [false, true]);
     check("passwords left in the form", changed.fields, "");
   },
+
+  async dailyRuleWithoutTargets({ page, get }) {
+    for (const [id, box, name] of [["1", "#daily-upload", "Archive.org upload"], ["2", "#daily-dest-s3", "S3 copy"]]) {
+      await page.locator("#daily-station").selectOption(id);
+      await page.locator("#daily-enabled").uncheck();
+      if (await page.locator("#daily-rights").isVisible()) await page.locator("#daily-rights").check();
+      // What a user can do: untick the target when the page allows it.
+      if (await page.locator(box).isEnabled()) await page.locator(box).uncheck();
+      check(`${name}: an accidental untick can be undone`, await page.locator(box).isEnabled(), true);
+      const answered = page.waitForResponse("**/api/daily-archive/rules");
+      await page.locator("#daily-form").evaluate((form) => form.requestSubmit());
+      await answered;
+      await sleep(500);
+      const rule = (await get("/api/daily-archive")).rules.find((r) => r.station_id === Number(id));
+      check(`${name}: rule enabled after switching it off (notice: ${await page.locator("#notice").textContent()})`, rule.enabled, false);
+      check(`${name}: the target cannot be ticked once it is off`, await page.locator(box).isEnabled(), false);
+    }
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

@@ -980,7 +980,6 @@ async function loadDaily() {
   $("daily-state").textContent = t(data.archive_configured
     ? "A day is archived {hours} hours after it ends (UTC). Archive.org uploads are available."
     : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured, so days are kept locally only.", { hours: data.grace_hours });
-  $("daily-upload").disabled = !data.archive_configured;
   const extras = [];
   if (data.metadata_limit > 0) extras.push(t("Archive.org description updates in the last 24 hours: {count} of {limit}.", { count: data.metadata_writes_24h, limit: data.metadata_limit }));
   if (data.archive_configured && !data.update_days) extras.push(t("Automatic updates of uploaded days are off (settings)."));
@@ -1144,7 +1143,11 @@ function fillDailyForm() {
   $("daily-password").value = "";
   for (const box of $("daily-destinations").querySelectorAll("input[type=checkbox]")) {
     box.checked = Boolean(rule && (rule.destinations || []).includes(box.value));
+    box.disabled = !box.dataset.configured && !box.checked;
   }
+  // A target that is no longer configured stays usable while it is ticked, so
+  // that the rule can be saved without it.
+  $("daily-upload").disabled = !dailyConfigured && !$("daily-upload").checked;
   updateDailyFields();
 }
 
@@ -1172,6 +1175,7 @@ function renderDailyDestinations(destinations) {
   const key = JSON.stringify(destinations.map((d) => [d.name, d.configured]));
   if (box.dataset.key === key) return;
   box.dataset.key = key;
+  const ticked = selectedDailyDestinations();
   for (const old of box.querySelectorAll("div")) old.remove();
   for (const d of destinations) {
     const div = document.createElement("div");
@@ -1179,7 +1183,9 @@ function renderDailyDestinations(destinations) {
     input.type = "checkbox";
     input.id = `daily-dest-${d.name}`;
     input.value = d.name;
-    input.disabled = !d.configured;
+    input.dataset.configured = d.configured ? "1" : "";
+    input.checked = ticked.includes(d.name);
+    input.disabled = !d.configured && !input.checked;
     input.addEventListener("change", updateDailyFields);
     const label = document.createElement("label");
     label.htmlFor = input.id;

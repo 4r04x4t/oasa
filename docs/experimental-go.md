@@ -2265,7 +2265,8 @@ uploading is an extra, per-station choice.
   each day to S3 storage (private)", "Copy each day to the FTP server
   (private)"), next to Archive.org or instead of it. A day stays `uploading`
   until Archive.org (if chosen) and every selected destination have verified
-  their copies.
+  their copies. A target whose keys or settings have been removed stays
+  ticked in the form; untick it to save the rule without it.
 - **Local copies:** `delete_recordings` requests local source cleanup only
   with `OASA_RETENTION_DELETE=true` and a configured, strongly verified
   segment offload. Every touched UTC day must be `verified` or `updating`, proven layouts
