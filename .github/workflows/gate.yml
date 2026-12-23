@@ -66,7 +66,7 @@ jobs:
 
   browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     env:
       CGO_ENABLED: "1"
       TMPDIR: ${{ github.workspace }}/.tmp
@@ -102,7 +102,7 @@ jobs:
           const executable = requireGlobal("playwright").chromium.executablePath();
           appendFileSync(process.env.GITHUB_ENV, `PLAYWRIGHT_EXECUTABLE_PATH=${executable}\n`);
           JS
-      - name: Browser smoke in English and Hungarian
+      - name: Browser smoke in English and Hungarian, and interface checks
         env:
           OASA_BROWSER_TEST: "1"
-        run: go test -count=1 -timeout 5m -run '^TestBrowserArchivePlaybackAndSharing$' -v ./internal/server/...
+        run: go test -count=1 -timeout 15m -run '^TestBrowser' -v ./internal/server/...
