@@ -81,6 +81,9 @@ type change struct {
 	// current is set for entries of this connection, and for the last
 	// entry of an earlier one once this connection confirmed it.
 	current bool
+	// interruption is set once the title before it came back within
+	// flapWindow: such an entry is not a title another one can return to.
+	interruption bool
 }
 
 type pendingRow struct {
@@ -98,7 +101,8 @@ type pendingRow struct {
 //     reconnects while it is still open; the new connection then carries it
 //     (go_metadata_coverage.carried_id);
 //   - A→B→A with B shorter than 3 seconds is stored but B and the second A
-//     are marked as flapping;
+//     are marked as flapping; when B then comes again and stays, it is an
+//     entry of its own;
 //   - an empty or punctuation-only title is a "no title" entry that ends the
 //     previous track;
 //   - the same song again within 5 seconds in another case or order is kept
@@ -398,9 +402,9 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 		}
 	}
 	flap := false
-	if o.prev != nil && last != nil && o.prev.current && last.current && o.prev.noTitle == noTitle && o.prev.raw == raw &&
+	if o.prev != nil && last != nil && !o.prev.interruption && o.prev.current && last.current && o.prev.noTitle == noTitle && o.prev.raw == raw &&
 		at.Sub(last.at) < flapWindow {
-		flap = true
+		flap, last.interruption = true, true
 		if last.id > 0 {
 			if _, err := o.DB.ExecContext(ctx, `UPDATE metadata_logs SET flap=1 WHERE id=?`, last.id); err != nil {
 				log.Printf("station %d title flapping mark: %v", o.Station, err)

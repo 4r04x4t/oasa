@@ -354,3 +354,50 @@ func TestTrackListFileLeavesFlappingTitlesOut(t *testing.T) {
 		t.Errorf("the file has %q, the download %q", file, rendered)
 	}
 }
+
+// A title that takes over for good after the old one came back for a moment
+// is a new entry: only the short exchange at the change is flapping, in the
+// file, in the database and in the download.
+func TestTitleThatStaysAfterFlappingIsListed(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		raws []string
+		want string
+	}{
+		{"the new title stays", []string{"A - Old", "B - New", "A - Old", "B - New"}, "A - Old\nB - New\nC - Last\n"},
+		{"the old title stays", []string{"A - Old", "B - New", "A - Old", "B - New", "A - Old"}, "A - Old\nC - Last\n"},
+		{"the new title stays at the third try", []string{"A - Old", "B - New", "A - Old", "B - New", "A - Old", "B - New"},
+			"A - Old\nB - New\nC - Last\n"},
+	} {
+		dir := t.TempDir()
+		log, err := OpenTextLog(dir, "Test", "https://radio.example/live", FormatTracklist)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer log.Close()
+		o := observer(t, dynamicsDB(t), log, OrderArtistTitle)
+		at := time.Date(2026, 12, 10, 8, 10, 0, 0, time.UTC)
+		observe := func(raw string) {
+			t.Helper()
+			if _, _, err := o.Observe(context.Background(), Observation{At: at, Raw: raw, Source: SourceICY}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, raw := range test.raws {
+			observe(raw)
+			at = at.Add(time.Second)
+			if i == 0 {
+				at = at.Add(4 * time.Minute)
+			}
+		}
+		at = at.Add(4 * time.Minute)
+		observe("C - Last")
+		o.Flush(context.Background())
+		if file := fileBody(t, dir, "2026-12-10"); file != test.want {
+			t.Errorf("%s: the file has %q, want %q", test.name, file, test.want)
+		}
+		if rendered := renderedBody(t, o, FormatTracklist); rendered != test.want {
+			t.Errorf("%s: the download has %q, want %q", test.name, rendered, test.want)
+		}
+	}
+}

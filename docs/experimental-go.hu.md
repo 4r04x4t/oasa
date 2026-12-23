@@ -1194,7 +1194,8 @@ Az egymás után ismétlődő cím
 nem tárolódik újra, újrakapcsolódás vagy újraindítás után sem, amíg még
 szól; az új kapcsolat ilyenkor átviszi, így a mostani cím ismert marad. Az
 A→B→A váltás 3 másodpercen belül tárolódik, de villogásként jelölve, és a
-listák összevonják. Az üres vagy csak írásjelekből álló cím (reklám,
+listák összevonják; ha B ezután visszatér és megmarad, bekerül a listába. Az
+üres vagy csak írásjelekből álló cím (reklám,
 állomásazonosító) kifejezett „nincs cím” bejegyzés, amely lezárja az előző
 számot; exportban sosem üres sor. Ugyanaz a dal 5 másodpercen belül más
 kis- és nagybetűkkel vagy fordított sorrendben egyszer marad meg, a rendes

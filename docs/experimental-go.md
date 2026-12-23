@@ -1126,7 +1126,8 @@ when available; otherwise it uses the observation time. An identical consecutive
 is not stored again, also not after a reconnect or restart while it is still
 playing; the new connection then carries it, so the current title stays
 known. A→B→A within 3 seconds is stored but marked as flapping, and lists
-collapse it. An empty or punctuation-only title (ads, station IDs) is stored
+collapse it; when B then returns and stays, it is listed. An empty or
+punctuation-only title (ads, station IDs) is stored
 as an explicit "no title" entry that ends the previous track; it is never a
 blank line in an export. The same song again within 5 seconds in another case
 or order is kept once, preferring the proper-case version; case, punctuation
