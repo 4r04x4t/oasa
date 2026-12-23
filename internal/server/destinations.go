@@ -1016,7 +1016,8 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 	if held != "" {
 		return s.holdCopy(ctx, c.id, "pending", c.dest)
 	}
-	defer release()
+	uploaded := false
+	defer func() { release(uploaded) }()
 	result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uploading',md5=?,sha256=?,size_bytes=?,error='',
 		updated_at=? WHERE id=? AND status='pending'`, src.MD5, src.SHA256, src.Size, s.clock().Format(time.RFC3339Nano), c.id)
 	if err != nil {
@@ -1045,6 +1046,7 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 		}
 		return s.retryLater(ctx, c, "uploading", err)
 	}
+	uploaded = true
 	if err := s.setCopy(ctx, c.id, "uploading", "expected_etag=?,multipart_id=''", receipt.ExpectedETag); err != nil {
 		return err
 	}

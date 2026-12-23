@@ -3404,7 +3404,8 @@ itself counts as class A. Objects outside the prefix are not seen.
 
 Before every upload the queue checks that the whole upload (one PUT, or the
 multipart calls above 128 MiB) and its check fit every cap; each request is
-checked again before it is sent. Work that would pass a cap is held, not
+checked again before it is sent. Uploads that are running or finished since
+the last check are counted. Work that would pass a cap is held, not
 failed: copies and offload uploads wait with "Held: a usage cap is
 reached" (no attempt is counted) and are checked again every 5 minutes, so
 raising a cap lets them continue, and the reset next month does too. The

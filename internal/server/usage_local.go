@@ -279,12 +279,16 @@ func (s *Server) measureLocal(ctx context.Context, force bool) error {
 
 // manifestStored is what OASA has stored at each destination by its own
 // records: private copies, offloaded segments and their kept tombstones,
-// and backups.
-func manifestStored(ctx context.Context, q rowQuerier) (map[string]int64, error) {
+// and backups. running includes copies that are being uploaded now.
+func manifestStored(ctx context.Context, q rowQuerier, running bool) (map[string]int64, error) {
+	copies := `'uncertain','verified','deleting'`
+	if running {
+		copies += `,'uploading'`
+	}
 	out := map[string]int64{}
 	for _, query := range []struct{ table, sql string }{
 		{"go_destination_uploads", `SELECT destination,COALESCE(sum(size_bytes),0) FROM go_destination_uploads
-			WHERE status IN ('uploading','uncertain','verified','deleting') GROUP BY destination`},
+			WHERE status IN (` + copies + `) GROUP BY destination`},
 		{"go_segment_offloads", `SELECT destination,COALESCE(sum(size_bytes),0) FROM go_segment_offloads WHERE status='verified' GROUP BY destination`},
 		{"go_offload_remote_deletions", `SELECT destination,COALESCE(sum(size_bytes),0) FROM go_offload_remote_deletions
 			WHERE state IN ('pending','kept','failed') GROUP BY destination`},
@@ -316,9 +320,10 @@ func manifestStored(ctx context.Context, q rowQuerier) (map[string]int64, error)
 }
 
 // refreshStored sets each destination's stored bytes: the manifest plus
-// the other objects the last reconciliation found.
+// the other objects the last reconciliation found. Uploads that run now are
+// left out: PlanUpload has reserved their bytes.
 func (s *Server) refreshStored(ctx context.Context) error {
-	stored, err := manifestStored(ctx, s.DB)
+	stored, err := manifestStored(ctx, s.DB, false)
 	if err != nil {
 		return err
 	}
@@ -377,7 +382,7 @@ func (s *Server) reconcileStored(ctx context.Context) error {
 		}
 		after = next
 	}
-	manifest, err := manifestStored(ctx, s.DB)
+	manifest, err := manifestStored(ctx, s.DB, true)
 	if err != nil {
 		return err
 	}

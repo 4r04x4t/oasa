@@ -410,24 +410,28 @@ func s3Operations(dest string, size int64) (int64, int64) {
 
 // PlanUpload checks, before an upload starts, that the whole upload and its
 // check fit every cap of dest. It reserves the bytes until release is
-// called; reason is "" when the upload may start.
-func (m *UsageMeter) PlanUpload(dest string, size int64) (release func(), reason string) {
+// called; reason is "" when the upload may start. release(true) counts the
+// bytes as stored until the next check reads them from the records.
+func (m *UsageMeter) PlanUpload(dest string, size int64) (release func(stored bool), reason string) {
 	if m == nil {
-		return func() {}, ""
+		return func(bool) {}, ""
 	}
 	a, b := s3Operations(dest, size)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if reason := m.destinationReason(dest, destination.ClassFree, size, size, a, b, m.now()); reason != "" {
 		m.held()
-		return func() {}, reason
+		return func(bool) {}, reason
 	}
 	m.reserved[dest] += size
 	var once sync.Once
-	return func() {
+	return func(stored bool) {
 		once.Do(func() {
 			m.mu.Lock()
 			m.reserved[dest] -= size
+			if stored {
+				m.stored[dest] += size
+			}
 			m.mu.Unlock()
 		})
 	}, ""

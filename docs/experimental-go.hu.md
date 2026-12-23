@@ -3598,7 +3598,8 @@ előtagon kívüli objektumokat nem látja.
 
 Minden feltöltés előtt a sor ellenőrzi, hogy a teljes feltöltés (egy PUT,
 vagy 128 MiB fölött a többrészes hívások) és az ellenőrzése belefér-e minden
-korlátba; elküldés előtt minden kérést külön is ellenőriz. A korlátot átlépő
+korlátba; elküldés előtt minden kérést külön is ellenőriz. A futó és a legutóbbi
+ellenőrzés óta befejezett feltöltések is beleszámítanak. A korlátot átlépő
 munka visszatartásra kerül, nem hibásra: a másolatok és a távoli tárolás
 feltöltései „Visszatartva: egy használati korlát elérve” állapotban
 várakoznak (kísérletnek nem számít), és 5 percenként újra ellenőrződnek, így

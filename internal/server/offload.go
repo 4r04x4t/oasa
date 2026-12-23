@@ -566,7 +566,8 @@ func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 	if held != "" {
 		return s.holdOffload(ctx, r)
 	}
-	defer release()
+	uploaded := false
+	defer func() { release(uploaded) }()
 	receipt, err := store.Put(ctx, r.key, path, want, noParts)
 	grade := ""
 	if err == nil {
@@ -595,6 +596,7 @@ func (s *Server) uploadOne(ctx context.Context, r offloadRow) error {
 		s.offloadMem().state.Unlock()
 		return errors.Join(err, dbErr)
 	}
+	uploaded = true
 	_, err = s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET status='verified',verify_grade=?,uploaded_at=?,error='',next_attempt_at=''
 		WHERE segment_id=?`, grade, stamp(now), r.id)
 	return err
