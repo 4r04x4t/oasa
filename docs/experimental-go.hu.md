@@ -572,6 +572,13 @@ szolgáltatói kimenő forgalommal jár; a hiányzó, sérült vagy törléssel
 ütköző objektumot jelzi, és nem indexeli. Távoli törlést sem végez, amíg
 egy indexelt szegmens az objektumra hivatkozik.
 
+A napi archívum megvárja ezt az újraindexelést, mielőtt bármit ütemezne vagy
+összeállítana, így a már esedékes nap vagy óra nem a mentés utáni felvételek
+nélkül kerül archiválásra. Legfeljebb a visszaállítás utáni 24 óráig vár,
+mert egy olvashatatlan távoli objektum nyitva tartja az újraindexelést; ezután
+az addig ismert felvételekkel folytatja. A később kért újraindexelés nem
+tartja fel.
+
 Kézi visszaállítás: állítsa le az OASA-t, tegye félre a `data.db`,
 `data.db-wal` és `data.db-shm` fájlokat, és indítsa el egyszer
 `OASA_RESTORE_FROM=s3` (vagy `s3:backups/oasa-….sqlite.gz.enc`) értékkel.

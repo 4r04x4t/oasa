@@ -142,6 +142,14 @@ func (s *Server) dailyPass(ctx context.Context) error {
 		s.clock().Add(-24*time.Hour).Format(time.RFC3339Nano)); err != nil {
 		log.Printf("daily archive: pruning expired share links: %v", err)
 	}
+	if waiting, err := s.awaitsRestoreReindex(ctx); err != nil {
+		return err
+	} else if waiting {
+		s.reindexWaitLog.Do(func() {
+			log.Printf("daily archive: waiting for the re-index of offloaded recordings after the restore, at most %d hours", int(restoreReindexWait.Hours()))
+		})
+		return nil
+	}
 	if err := s.scheduleDays(ctx); err != nil {
 		return err
 	}
@@ -172,6 +180,29 @@ func (s *Server) dailyPass(ctx context.Context) error {
 		return err
 	}
 	return s.maybeRunIndexes(ctx)
+}
+
+// restoreReindexWait is how long after a restore the daily archive waits
+// for the re-index of offloaded recordings. The limit matters because an
+// object that cannot be read back keeps the re-index open.
+const restoreReindexWait = 24 * time.Hour
+
+// awaitsRestoreReindex reports whether the recordings made after a restored
+// backup are still to be found at the offload destination. A day rendered
+// before that would lack them and still be published as finished.
+func (s *Server) awaitsRestoreReindex(ctx context.Context) (bool, error) {
+	if s.Offload == nil {
+		return false, nil
+	}
+	if pending, err := getMeta(ctx, s.DB, "reindex_pending"); err != nil || pending != "1" {
+		return false, err
+	}
+	at, err := getMeta(ctx, s.DB, "restored_at")
+	if err != nil {
+		return false, err
+	}
+	restored, ok := parseStamp(at)
+	return ok && s.clock().Sub(restored) < restoreReindexWait, nil
 }
 
 func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, error) {

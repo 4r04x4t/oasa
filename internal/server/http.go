@@ -117,6 +117,9 @@ type Server struct {
 	// DailyGrace is how long after a UTC day ends its daily archive is made
 	// (default 2 hours).
 	DailyGrace time.Duration
+	// reindexWaitLog logs once that the daily archive waits for the re-index
+	// after a restore.
+	reindexWaitLog sync.Once
 	// Language is the default interface language and the language of
 	// operator alerts ("en" or "hu").
 	Language string

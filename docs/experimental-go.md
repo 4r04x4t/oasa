@@ -532,6 +532,13 @@ before adding a remote-only row. This uses provider egress; missing, corrupt
 or deletion-conflicted objects are reported and not indexed. A remote
 deletion is also refused while any indexed offload references that object.
 
+The daily archive waits for this re-index before it schedules or renders
+anything, so a day or hour that is already due is not archived without the
+recordings made after the backup. It waits at most 24 hours after the
+restore, because a remote object that cannot be read keeps the re-index
+open; then it continues with the recordings known so far. A re-index
+requested later does not hold it.
+
 Manual restore: stop OASA, move `data.db`, `data.db-wal` and `data.db-shm`
 aside, and start once with `OASA_RESTORE_FROM=s3` (or
 `s3:backups/oasa-….sqlite.gz.enc`).
