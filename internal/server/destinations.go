@@ -1146,8 +1146,9 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 // sent there. A database restored from an older backup does not know the
 // copies made after that backup, and they may be the better ones. The same
 // content is adopted (done); next to different content the copy gets the next
-// free .rN name. Names this database sent something to are its own: an
-// unfinished or failed copy there is replaced.
+// free .rN name, or takes over the verified copy with the same content that
+// an earlier try stored there. Names this database sent something to are its
+// own: an unfinished or failed copy there is replaced.
 func (s *Server) keepUnknownCopy(ctx context.Context, d Destination, c *copyRow, src uploadSource) (bool, error) {
 	want := destination.Fingerprint{Size: src.Size, MD5: src.MD5, SHA256: src.SHA256}
 	key := c.key
@@ -1195,10 +1196,38 @@ func (s *Server) keepUnknownCopy(ctx context.Context, d Destination, c *copyRow,
 				// right to list; otherwise the upload tells what is wrong.
 				return false, nil
 			}
+		} else if done, err := s.takeOverCopy(ctx, *c, key, src); err != nil || done {
+			return true, err
 		}
 		key = laterRevisionKey(c.key, n)
 	}
 	return true, s.setCopy(ctx, c.id, "pending", "status='failed',error=?", "Another copy uses this name")
+}
+
+// takeOverCopy gives the verified copy named key to c's file when it has the
+// same content, as insertDailyFile does, instead of storing the file again.
+func (s *Server) takeOverCopy(ctx context.Context, c copyRow, key string, src uploadSource) (bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	stamp := s.clock().Format(time.RFC3339Nano)
+	result, err := tx.ExecContext(ctx, `UPDATE go_destination_uploads SET (source_id,path,station_id,day)=(SELECT source_id,path,station_id,day
+		FROM go_destination_uploads WHERE id=?1),updated_at=?2 WHERE destination=?3 AND remote_key=?4 AND source_kind='daily' AND status='verified'
+		AND sha256=?5 AND size_bytes=?6 AND EXISTS (SELECT 1 FROM go_destination_uploads WHERE id=?1 AND status='pending')`,
+		c.id, stamp, c.dest, key, src.SHA256, src.Size)
+	if err != nil {
+		return false, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE go_destination_uploads SET status='superseded',error='',updated_at=? WHERE id=?`, stamp, c.id); err != nil {
+		return false, err
+	}
+	log.Printf("destination copy %s (%s): the same file is already stored; it is not sent again", c.id, c.dest)
+	return true, tx.Commit()
 }
 
 // verifyDestinationCopy checks an uncertain copy: verified copies are kept,

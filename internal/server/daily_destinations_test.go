@@ -273,11 +273,25 @@ func TestDailyRuleDestinationsAndPassword(t *testing.T) {
 	}
 }
 
+// archiveRenderedDay runs the workers until the day is archived or fails.
+func archiveRenderedDay(t *testing.T, s *Server) {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	runCopies(t, s, 10)
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // restoreOverArchivedDay archives a whole day with rule, then puts back a
 // database from before the archiving, and lets the workers archive the day
 // again. With lost, the restored database knows only the first two of the
-// five segments.
-func restoreOverArchivedDay(t *testing.T, lost bool, columns, values string) (n *Server, s3 *destinationtest.FakeS3, fake *updatingArchive, before map[string][]byte) {
+// five segments. The hooks run on Archive.org after the restore.
+func restoreOverArchivedDay(t *testing.T, lost bool, columns, values string, hooks ...func(*updatingArchive)) (n *Server, s3 *destinationtest.FakeS3, fake *updatingArchive, before map[string][]byte) {
 	t.Helper()
 	ctx := context.Background()
 	s, day := dailyFixture(t)
@@ -294,18 +308,7 @@ func restoreOverArchivedDay(t *testing.T, lost bool, columns, values string) (n 
 	if err := SnapshotDatabase(ctx, s.DB, filepath.Join(restored, "data.db")); err != nil {
 		t.Fatal(err)
 	}
-	archiveDay := func(s *Server) {
-		t.Helper()
-		if err := s.dailyPass(ctx); err != nil {
-			t.Fatal(err)
-		}
-		uploadAll(t, s)
-		runCopies(t, s, 10)
-		if err := s.dailyPass(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	archiveDay(s)
+	archiveRenderedDay(t, s)
 	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
 		t.Fatalf("the day was not archived: %s %s", status, message)
 	}
@@ -335,7 +338,10 @@ func restoreOverArchivedDay(t *testing.T, lost bool, columns, values string) (n 
 	}
 	n = New(db, s.Recordings, s.Exports, false)
 	n.Now, n.Archive, n.ArchiveUpdates, n.Destinations = s.Now, fake, s.ArchiveUpdates, s.Destinations
-	archiveDay(n)
+	for _, hook := range hooks {
+		hook(fake)
+	}
+	archiveRenderedDay(t, n)
 	return n, s3, fake, before
 }
 
@@ -541,6 +547,37 @@ func TestLaterRevisionKey(t *testing.T) {
 		{"daily/a/2026/a.r4.txt", 3, "daily/a/2026/a.r7.txt"}, {"daily/a.radio/2026/a.radio.mp3", 2, "daily/a.radio/2026/a.radio.r3.mp3"}} {
 		if got := laterRevisionKey(c.key, c.n); got != c.want {
 			t.Errorf("%s + %d = %s, want %s", c.key, c.n, got, c.want)
+		}
+	}
+}
+
+// Every Retry of a conflicting day finds the private copy that was stored
+// next to the unknown one; it does not store the same file again.
+func TestRetryOfConflictingDayStoresPrivateCopiesOnce(t *testing.T) {
+	n, s3, _, before := restoreOverArchivedDay(t, true, "upload,item_prefix,rights_confirmed_at,destinations", "1,'testradio','x','s3'")
+	restored := s3.Objects()
+	if len(before) != 2 || len(restored) != 4 {
+		t.Fatalf("fixture: %d copies before the restore, %d after it", len(before), len(restored))
+	}
+	for i := 0; i < 2; i++ {
+		if code, body := adminPost(t, n, "/api/daily-archive/days/1/2026-03-01/retry", `{}`); code != http.StatusAccepted {
+			t.Fatalf("retry: %d %s", code, body)
+		}
+		archiveRenderedDay(t, n)
+		if status, message := dayStatus(t, n, "2026-03-01"); status != "failed" {
+			t.Fatalf("day %s %q", status, message)
+		}
+		if after := s3.Objects(); len(after) != len(restored) {
+			t.Fatalf("retry %d: %d private copies, %d before it", i+1, len(after), len(restored))
+		}
+		if verified := count(t, n, `SELECT count(*) FROM go_destination_uploads u JOIN go_daily_archive_files f ON f.id=u.source_id AND f.path=u.path
+			WHERE u.source_kind='daily' AND u.status='verified'`); verified != 2 || dailyCopies(t, n, "verified") != 2 {
+			t.Fatalf("retry %d: %d of %d verified copies belong to the day's files", i+1, verified, dailyCopies(t, n, "verified"))
+		}
+	}
+	for key, data := range before {
+		if !bytes.Equal(s3.Objects()[key], data) {
+			t.Errorf("%s was overwritten", key)
 		}
 	}
 }
