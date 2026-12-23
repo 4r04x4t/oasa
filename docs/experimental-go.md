@@ -2353,7 +2353,10 @@ item per hour, and only 15 minutes after the last change. Refusals with
 "Refresh" on a day, or the bot's `/refresh ID DATE` (admins), checks the item
 again and writes at once, regardless of the rule option, but still within the
 one-minute gap and the 24-hour cap. A change of the station location rewrites
-an uploaded day only on an explicit refresh. Days uploaded before this
+an uploaded day only on an explicit refresh. When the station no longer
+uploads to Archive.org, a Refresh or a new title of an uploaded day still
+updates the title and description of its item, but adds no files; a day whose
+files were deleted there is not refreshed. Days uploaded before this
 version are rebuilt from the current recordings only when the totals match
 exactly; otherwise they are "not updated automatically".
 

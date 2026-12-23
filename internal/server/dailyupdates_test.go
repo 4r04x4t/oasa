@@ -1343,3 +1343,90 @@ func TestHourlyRenderingGoesOnBehindFiftyDaysWithAFailedHour(t *testing.T) {
 		t.Fatalf("a failed hour was rendered again: %t %v", found, err)
 	}
 }
+
+// A refresh request that cannot be served (the station's rule no longer
+// uploads) does not stop the automatic updates of the other stations.
+func TestUnservableRefreshDoesNotStopAutomaticUpdates(t *testing.T) {
+	s, _, day := uploadingFixture(t, "update_metadata=1")
+	ctx := context.Background()
+	for _, query := range []string{
+		`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(2,'Other','other','https://radio.example/other','2026-01-01')`,
+		`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+			VALUES(2,1,0,'other','original','2026-03-01','','x')`,
+		`INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at) VALUES(2,'2026-03-01','verified','other-20260301','x','x')`,
+	} {
+		if _, err := s.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	desired := func() string {
+		var sum string
+		_ = s.DB.QueryRow(`SELECT desired_sha256 FROM go_daily_archive_metadata WHERE station_id=1 AND day='2026-03-01'`).Scan(&sum)
+		return sum
+	}
+	at := day.Add(27 * time.Hour)
+	s.Now = func() time.Time { return at }
+	// follows reports whether a corrected title reaches station 1's
+	// description within 20 minutes of 30-second passes.
+	follows := func(title string) bool {
+		if _, err := s.DB.Exec(`UPDATE metadata_logs SET raw_text=? WHERE raw_text LIKE 'Artist - Second%'`, "Artist - Second "+title); err != nil {
+			t.Fatal(err)
+		}
+		before := desired()
+		for i := 0; i < 40; i++ {
+			at = at.Add(30 * time.Second)
+			if err := s.maybeScanDailyUpdates(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return desired() != before
+	}
+	if !follows("(one)") {
+		t.Fatal("the description does not follow titles before the refresh")
+	}
+	code, body := adminPost(t, s, "/api/daily-archive/days/2/2026-03-01/refresh", `{}`)
+	t.Logf("refresh of station 2's day: %d %s", code, body)
+	// A scan that was already due when the request came in still runs.
+	_ = follows("(two)")
+	if !follows("(three)") {
+		t.Error("after one refresh of station 2's day, station 1's description is no longer kept up to date")
+	}
+}
+
+// A day renamed after its station stopped uploading gets its new title on
+// Archive.org, because the administrator asked for that. Nothing else is
+// added to the public item, and the request is done.
+func TestRenameAfterUploadingWasTurnedOffChangesOnlyTheDescription(t *testing.T) {
+	s, fake, day := uploadingFixture(t, "update_metadata=1,late_transcripts=1")
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET upload=0`); err != nil {
+		t.Fatal(err)
+	}
+	llmDayFixture(t, s, day)
+	files, uploads := count(t, s, `SELECT count(*) FROM go_daily_archive_files`), fake.uploadCount()
+	if code, body := adminPost(t, s, "/api/daily-archive/days/1/2026-03-01/rename", `{"title":"Corrected title"}`); code != http.StatusOK ||
+		!strings.Contains(body, `"archive_org_update":true`) {
+		t.Fatalf("rename: %d %s", code, body)
+	}
+	now := day.Add(27 * time.Hour)
+	s.Now = func() time.Time { return now }
+	for i := 0; i < 4; i++ {
+		now = now.Add(11 * time.Minute)
+		if err := s.dailyPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.processArchiveMetadata(ctx); err != nil {
+			t.Fatal(err)
+		}
+		uploadAll(t, s)
+	}
+	if title := fake.items["testradio-20260301"].Metadata.Title; title != "Corrected title" || len(fake.writes) != 1 {
+		t.Errorf("the item's title is %q after %d writes", title, len(fake.writes))
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_daily_archive_metadata WHERE refresh_requested_at!=''`); n != 0 {
+		t.Errorf("%d requests are still open", n)
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_daily_archive_files`); n != files || fake.uploadCount() != uploads {
+		t.Errorf("%d new files, %d uploads for a station that no longer uploads", n-files, fake.uploadCount()-uploads)
+	}
+}

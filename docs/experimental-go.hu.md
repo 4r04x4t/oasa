@@ -2491,7 +2491,10 @@ napig tartjuk naprakészen (alapértelmezés 14, `0` kikapcsolja). Egy nap
 „Frissítés” gombja vagy a bot `/refresh ID DÁTUM` parancsa (adminoknak)
 újra ellenőrzi az elemet és azonnal ír, a szabálybeállítástól függetlenül,
 de a percenkénti időközön és a 24 órás korláton belül. Az állomás helyének
-változása egy feltöltött napot csak kifejezett frissítéskor ír át. Az e
+változása egy feltöltött napot csak kifejezett frissítéskor ír át. Ha az
+állomás már nem tölt fel az Archive.org-ra, egy feltöltött nap Frissítése vagy
+új címe akkor is frissíti az elem címét és leírását, de fájlt nem ad hozzá; az
+a nap, amelynek fájljait ott törölték, nem frissül. Az e
 verzió előtt feltöltött napok felépítését a jelenlegi felvételekből csak
 pontos egyezés esetén állítjuk helyre; különben „nem frissül automatikusan”.
 

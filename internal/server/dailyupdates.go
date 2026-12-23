@@ -211,7 +211,7 @@ func (s *Server) maybeScanDailyUpdates(ctx context.Context) error {
 	now := s.clock()
 	s.archiveState.mu.Lock()
 	due := now.Sub(s.archiveState.lastUpdateScan) >= updateScanEvery
-	if due || requested > 0 {
+	if due {
 		s.archiveState.lastUpdateScan = now
 	}
 	s.archiveState.mu.Unlock()
@@ -221,8 +221,11 @@ func (s *Server) maybeScanDailyUpdates(ctx context.Context) error {
 	return s.scanDailyUpdates(ctx, requested > 0 && !due)
 }
 
-// scanDailyUpdates detects changes of recent uploaded days. With
-// onlyRequested, only days with a refresh request are looked at.
+// scanDailyUpdates detects changes of recent uploaded days and carries out
+// refresh requests. With onlyRequested, only days with such a request are
+// looked at. A request is also carried out for a station that no longer
+// uploads, but only for the title and description: no file is added to the
+// item, and no revision that stays local replaces an uploaded file's record.
 func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error {
 	rules, err := s.dailyRules(ctx, s.DB)
 	if err != nil {
@@ -231,9 +234,6 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 	now := s.clock()
 	oldest := utcMidnight(now).AddDate(0, 0, -s.ArchiveUpdates.Days).Format(dayLayout)
 	for _, rule := range rules {
-		if !rule.Upload {
-			continue
-		}
 		rows, err := s.DB.QueryContext(ctx, `SELECT d.day,d.item_id,d.status,COALESCE(m.refresh_requested_at,'') FROM go_daily_archive_days d
 			LEFT JOIN go_daily_archive_metadata m ON m.station_id=d.station_id AND m.day=d.day
 			WHERE d.station_id=? AND ((d.item_id!='' AND d.status IN ('verified','updating','uploading','hourly')) OR d.status='empty')
@@ -249,7 +249,7 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 				rows.Close()
 				return err
 			}
-			if !onlyRequested || d.requested != "" {
+			if rule.Upload && !onlyRequested || d.requested != "" {
 				days = append(days, d)
 			}
 		}
@@ -258,6 +258,9 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 		}
 		if len(days) == 0 {
 			continue
+		}
+		if !rule.Upload {
+			rule.LateTranscripts, rule.LateAudio = false, false
 		}
 		var segments []archive.Segment
 		if rule.LateAudio && s.ArchiveUpdates.Days > 0 {
@@ -293,7 +296,7 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 					}
 				}
 			}
-			if (rule.UpdateMetadata || forced) && d.status != "hourly" {
+			if rule.Upload && (rule.UpdateMetadata || forced) && d.status != "hourly" {
 				if err := s.reviseDayMetaFiles(ctx, rule, d.day); err != nil {
 					log.Printf("daily archive: metadata files of station %d day %s: %v", rule.StationID, d.day, err)
 				}
