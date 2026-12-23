@@ -2961,7 +2961,8 @@ changing files. Each job records the phase it finished; after a crash or
 restart it continues from there, and repeating a step is harmless. Renaming
 an identifier and deleting a station put the station in **maintenance**:
 its recording stops and every background worker skips it until the job is
-done (or fails before changing anything).
+done (or fails before changing anything). A file that was just being prepared
+for an upload is not sent then; it is prepared again from the new folder.
 
 The audit log (Archive management → Audit log, `GET /api/audit`) records who
 asked for and confirmed each action and how it ended, plus automatic

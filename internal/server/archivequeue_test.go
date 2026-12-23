@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -510,5 +512,145 @@ func TestWithdrawnRevisionKeepsThePublicFile(t *testing.T) {
 	}
 	if status, _ := dayStatus(t, s, "2026-03-01"); states != "1:verified,2:skipped" || status != "verified" || fake.uploadCount() != before {
 		t.Fatalf("notes %s, day %s, %d uploads after the withdrawal", states, status, fake.uploadCount()-before)
+	}
+}
+
+// slowLimitArchive holds the first check_limit until resume is closed.
+type slowLimitArchive struct {
+	*updatingArchive
+	once            sync.Once
+	started, resume chan struct{}
+}
+
+func (a *slowLimitArchive) CheckLimit(ctx context.Context, item string) (bool, error) {
+	a.once.Do(func() {
+		close(a.started)
+		<-a.resume
+	})
+	return a.updatingArchive.CheckLimit(ctx, item)
+}
+
+// A day file whose Archive.org upload is being prepared (check_limit, item
+// metadata, duplicate search) while the station gets a new identifier is
+// uploaded from its new folder. Nothing was sent, so it must not wait 24
+// hours for a verification that can only fail.
+func TestArchiveUploadPreparedDuringStationRenameIsSent(t *testing.T) {
+	s, fake, _ := renderedDay(t, "")
+	withAdmin(t, s)
+	ctx := context.Background()
+	slow := &slowLimitArchive{updatingArchive: fake, started: make(chan struct{}), resume: make(chan struct{})}
+	s.Archive = slow
+	done := make(chan error, 1)
+	go func() { done <- s.processArchiveUpload(ctx) }()
+	select {
+	case <-slow.started:
+	case <-time.After(time.Minute):
+		t.Fatal("no upload was prepared")
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"renamed"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	if err := s.managementPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(slow.resume)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	drainOps(t, s)
+	if status, phase, message := opState(t, s, out["op_id"].(string)); status != "completed" {
+		t.Fatalf("rename: %s/%s %q", status, phase, message)
+	}
+	uploadAll(t, s)
+	var status, message, path string
+	if err := s.DB.QueryRow(`SELECT status,error,path FROM go_daily_archive_files WHERE kind='audio'`).Scan(&status, &message, &path); err != nil {
+		t.Fatal(err)
+	}
+	if status != "verified" {
+		t.Errorf("the audio file is %s (%q); it exists at its new path: %v", status, message, exists(path))
+	}
+	if day, message := dayStatus(t, s, "2026-03-01"); day != "verified" {
+		t.Errorf("the day is %s %q", day, message)
+	}
+}
+
+// readHook is a context that calls hook when the first file is fingerprinted.
+type readHook struct {
+	context.Context
+	once sync.Once
+	hook func()
+}
+
+func (c *readHook) Err() error {
+	if pc, _, _, ok := runtime.Caller(1); ok && strings.Contains(runtime.FuncForPC(pc).Name(), "contextReader") {
+		c.once.Do(c.hook)
+	}
+	return c.Context.Err()
+}
+
+// A day file that moves to the folder of the new identifier while it is read
+// for an upload is prepared again, for Archive.org and for a private copy.
+func TestUploadReadDuringStationRenameIsPreparedAgain(t *testing.T) {
+	for _, queue := range []string{"archive", "copy"} {
+		t.Run(queue, func(t *testing.T) {
+			ctx := context.Background()
+			s, _ := dailyFixture(t)
+			withAdmin(t, s)
+			s.Archive = newUpdatingArchive()
+			fakeDestinations(t, s, "download")
+			columns, table, pass := "upload,item_prefix,rights_confirmed_at) VALUES(1,1,'original','2026-03-01','x',1,'testradio','x')",
+				"go_daily_archive_files", s.processArchiveUpload
+			if queue == "copy" {
+				columns, table, pass = "upload,destinations) VALUES(1,1,'original','2026-03-01','x',0,'s3')", "go_destination_uploads", s.destinationPass
+			}
+			if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,format,first_day,updated_at,` + columns); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			renamed := false
+			reading := &readHook{Context: ctx, hook: func() {
+				code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/rename", `{"slug":"renamed"}`)
+				if code != http.StatusAccepted {
+					t.Errorf("rename: %d %v", code, out)
+					return
+				}
+				drainOps(t, s)
+				status, phase, message := opState(t, s, out["op_id"].(string))
+				if renamed = status == "completed"; !renamed {
+					t.Errorf("rename: %s/%s %q", status, phase, message)
+				}
+			}}
+			if err := pass(reading); err != nil {
+				t.Fatal(err)
+			}
+			if !renamed {
+				t.Fatal("the station was not renamed while the file was read")
+			}
+			var failed int
+			var message string
+			if err := s.DB.QueryRow(`SELECT count(*),COALESCE(max(error),'') FROM `+table+` WHERE status='failed'`).Scan(&failed, &message); err != nil {
+				t.Fatal(err)
+			}
+			if failed != 0 {
+				t.Errorf("%d failed uploads: %q", failed, message)
+			}
+			// The file waits a moment before it is prepared again.
+			later := s.clock().Add(10 * time.Minute)
+			s.Now = func() time.Time { return later }
+			if queue == "copy" {
+				runCopies(t, s, 10)
+				if err := s.dailyPass(ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				uploadAll(t, s)
+			}
+			if day, message := dayStatus(t, s, "2026-03-01"); day != "verified" {
+				t.Errorf("the day is %s %q", day, message)
+			}
+		})
 	}
 }

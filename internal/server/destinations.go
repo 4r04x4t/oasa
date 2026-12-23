@@ -1022,13 +1022,20 @@ func (s *Server) uploadDestinationCopy(ctx context.Context, c copyRow) error {
 		return s.holdCopy(ctx, c.id, "pending", c.dest)
 	}
 	defer release()
+	// Reading the file takes time: the station's files may be on the move
+	// since (a rename or a deletion).
 	result, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET status='uploading',md5=?,sha256=?,size_bytes=?,error='',
-		updated_at=? WHERE id=? AND status='pending'`, src.MD5, src.SHA256, src.Size, s.clock().Format(time.RFC3339Nano), c.id)
+		updated_at=? WHERE id=? AND status='pending' AND `+stationActive("go_destination_uploads.station_id"), src.MD5, src.SHA256, src.Size,
+		s.clock().Format(time.RFC3339Nano), c.id)
 	if err != nil {
 		return err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return err
+	}
+	if !src.unchanged() {
+		log.Printf("destination copy %s (%s): the file moved or changed while its upload was prepared; it is prepared again", c.id, c.dest)
+		return s.setCopy(ctx, c.id, "uploading", "status='pending'")
 	}
 	c.md5, c.sha, c.size, c.status = src.MD5, src.SHA256, src.Size, "uploading"
 	want := c.fingerprint()

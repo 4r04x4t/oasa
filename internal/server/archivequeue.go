@@ -601,14 +601,23 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// The checks above take time: uploading may have been turned off since.
+	// The checks above take time: uploading may have been turned off since,
+	// or the station's files may be on the move (a rename or a deletion).
 	result, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uploading',md5=?,size_bytes=?,error='',updated_at=? WHERE id=? AND status='pending'
-		AND `+archiveUploadAllowed(c.kind, table),
-		src.MD5, src.Size, now.Format(time.RFC3339Nano), c.id)
+		AND `+archiveUploadAllowed(c.kind, table)+` AND `+stationActive("?"),
+		src.MD5, src.Size, now.Format(time.RFC3339Nano), c.id, c.station)
 	if err != nil {
 		return false, err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return false, err
+	}
+	if !src.unchanged() {
+		// The station was renamed during the checks. Nothing was sent: the
+		// next pass reads the file's new place.
+		log.Printf("Archive.org job %s: the file moved or changed while its upload was prepared; it is prepared again", c.id)
+		_, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='pending',updated_at=? WHERE id=? AND status='uploading'`,
+			s.clock().Format(time.RFC3339Nano), c.id)
 		return false, err
 	}
 	if c.kind == "daily" && metaHash != "" {

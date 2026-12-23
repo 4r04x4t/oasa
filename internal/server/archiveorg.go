@@ -227,6 +227,12 @@ func (u uploadSource) release() {
 	}
 }
 
+// unchanged reports whether Path is still the file that was fingerprinted.
+func (u uploadSource) unchanged() bool {
+	now, err := os.Stat(u.Path)
+	return err == nil && os.SameFile(u.Before, now) && now.Size() == u.Size && now.ModTime().Equal(u.Before.ModTime())
+}
+
 // resolveUploadSource checks the local file of an upload source ("export",
 // "segment" or "daily") and fingerprints it. A non-empty message means the
 // source cannot be uploaded and is the operator-facing reason. Both the
@@ -314,6 +320,11 @@ func (s *Server) resolveUploadSource(ctx context.Context, kind, sourceID string)
 	after, statErr := os.Stat(path)
 	if ctx.Err() != nil {
 		return src, "", ctx.Err()
+	}
+	if errors.Is(statErr, os.ErrNotExist) {
+		// Renamed with its station, or deleted, while it was read: the next
+		// try tells which.
+		return src, "", fmt.Errorf("the local audio went away while it was read: %w", statErr)
 	}
 	if err != nil || statErr != nil || !os.SameFile(before, after) || before.Size() != size || after.Size() != size || !before.ModTime().Equal(after.ModTime()) {
 		return src, "The local audio has changed or cannot be read", nil
