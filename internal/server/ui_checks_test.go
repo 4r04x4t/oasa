@@ -298,6 +298,19 @@ func TestBrowserListsAndRevokesShareLinks(t *testing.T) {
 	runUICheck(t, app, "shareLinks")
 }
 
+// Turning a page of the clip table must not change the clip chosen for
+// publishing: another one would be made public.
+func TestBrowserPublishesTheChosenClipOfAnotherPage(t *testing.T) {
+	app, db := uiCheckServer(t)
+	app.Archive = newUpdatingArchive()
+	fakeDestinations(t, app, "download")
+	uiCheckExec(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<205)
+		INSERT INTO export_jobs(id,station_id,title,start_time,end_time,format,output_path,output_filename,file_size,status,created_at)
+		SELECT 'job-'||i,1,'Clip'||i,'2026-01-02T10:00:00Z','2026-01-02T10:05:00Z','mp3','/nonexistent/job-'||i||'.mp3','job-'||i||'.mp3',10,'completed',
+			strftime('%Y-%m-%dT%H:%M:%SZ','2026-01-02',i||' minutes') FROM n`)
+	runUICheck(t, app, "clipChoice")
+}
+
 // The timeline of the running day must go on reloading after the tab was in
 // the background and after a reload that failed.
 func TestBrowserLiveTimelineReloadsAgainAfterAHiddenTabAndAFailure(t *testing.T) {

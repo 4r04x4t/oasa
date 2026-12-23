@@ -819,7 +819,8 @@ copying Ogg and FLAC).
 
 The clip table shows the newest 100 clips of all stations; with more, "Older
 clips" and "Newer clips" turn the pages. The clip selectors for publishing
-and for private copies offer the finished clips of the shown page.
+and for private copies offer the finished clips of the shown page; a chosen clip
+stays chosen when the page is turned.
 `GET /api/exports?page=N` returns one page with `page`, `page_size` and
 `total`.
 

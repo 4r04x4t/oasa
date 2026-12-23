@@ -353,6 +353,49 @@ const checks = {
     check("the empty list is shown", await page.locator("#share-links").isVisible(), false);
   },
 
+  async clipChoice({ page }) {
+    const sent = [];
+    await page.route(/\/api\/exports\/[^/]+\/publish$/, (route) => {
+      sent.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+      return route.fulfill({ status: 202, json: { status: "pending" } });
+    });
+    const turn = async (button) => {
+      const loaded = page.waitForResponse("**/api/exports?page=*");
+      await page.locator(button).click();
+      await loaded;
+      await sleep(300);
+    };
+    const state = async () => [await page.locator("#publish-clip").inputValue(), await page.locator("#send-clip").inputValue(), await page.locator("#publish-rights").isChecked()];
+    await page.locator("#publish-clip").selectOption("job-190");
+    await page.locator("#send-clip").selectOption("job-180");
+    await page.locator("#publish-item").fill("my-interview-item");
+    await page.locator("#publish-title").fill("Interview of Clip190");
+    await page.locator("#publish-rights").check();
+    await turn("#clip-older");
+    check("[publish, copy, rights] on the next page", await state(), ["job-190", "job-180", true]);
+    check("a clip of the next page can be chosen", await page.locator("#publish-clip option[value=job-50]").count(), 1);
+    await page.locator("#publish-form").evaluate((form) => form.requestSubmit());
+    await sleep(500);
+    check("published", sent.map(([path, body]) => [path, body.title]), [["/api/exports/job-190/publish", "Interview of Clip190"]]);
+    // The chosen clip is deleted: no other one takes its place.
+    await turn("#clip-newer");
+    check("[publish, copy] back on the first page", (await state()).slice(0, 2), ["job-190", "job-180"]);
+    await page.locator("#publish-rights").check();
+    await page.locator("#clip-rows tr", { hasText: "Clip190" }).getByRole("button", { name: "Delete" }).click();
+    await page.locator("#confirm-password").fill(password);
+    const deleted = page.waitForResponse("**/api/exports/job-190/delete");
+    await page.locator("#confirm-ok").click();
+    check("status of the deletion", (await deleted).ok(), true);
+    await sleep(700);
+    check("[publish, copy, rights] after the chosen clip was deleted", await state(), ["", "job-180", false]);
+    await turn("#clip-older");
+    check("[publish, copy, rights] on the next page after that", await state(), ["", "job-180", false]);
+    await page.locator("#publish-rights").check();
+    await page.locator("#publish-form").evaluate((form) => form.requestSubmit());
+    await sleep(500);
+    check("nothing is published without a choice", [sent.length, await page.locator("#notice").textContent()], [1, "Choose audio to publish."]);
+  },
+
   async liveReload({ page }) {
     let loads = 0;
     let broken = false;

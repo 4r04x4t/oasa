@@ -933,6 +933,28 @@ async function revokeShare(id) {
 // clipPage is the shown page of the clip table, newest clips first.
 let clipPage = 1;
 
+// deletedClips are the clips deleted in this window; the list no longer names
+// them.
+const deletedClips = new Set();
+
+// updateClipChoices offers the clips of the shown page for publishing and for a
+// private copy. A chosen clip stays chosen when it is on another page. If it
+// cannot be sent any more, no clip is chosen: a form must never send another
+// clip than the one the user chose.
+function updateClipChoices(jobs, available) {
+  for (const id of ["publish-clip", "send-clip"]) {
+    const select = $(id);
+    const chosen = select.selectedOptions[0];
+    const first = select.options.length === 0;
+    const items = [...available];
+    if (chosen && !deletedClips.has(chosen.value) && !jobs.some((job) => job.id === chosen.value)) items.push([chosen.value, chosen.textContent]);
+    updateOptions(select, items);
+    if (first || chosen && select.value === chosen.value) continue;
+    select.selectedIndex = -1;
+    if (chosen && id === "publish-clip") $("publish-rights").checked = false;
+  }
+}
+
 async function loadClips(page = clipPage) {
   clipPage = page;
   const data = await request(`/api/exports?page=${page}`);
@@ -989,8 +1011,7 @@ async function loadClips(page = clipPage) {
     if (refocus) rows.appendChild(row);
   }
   if (refocus) refocus();
-  updateOptions($("publish-clip"), available);
-  updateOptions($("send-clip"), available);
+  updateClipChoices(data.jobs, available);
 }
 
 async function loadTranscripts() {
@@ -3436,6 +3457,7 @@ async function deleteClip(job) {
     password: "always", okLabel: t("Delete") });
   if (!answer) return;
   const result = await request(`/api/exports/${encodeURIComponent(job.id)}/delete`, "POST", { password: answer.password });
+  deletedClips.add(job.id);
   notice(result.status === "deleted" ? t("The clip was deleted.") : t("The operation is queued."));
   await Promise.all([loadClips(), loadManagement()]);
 }

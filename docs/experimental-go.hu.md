@@ -873,7 +873,8 @@ pontokat).
 A részletek táblázata az összes állomás legújabb 100 részletét mutatja; ha
 több van, a „Régebbi részletek” és az „Újabb részletek” gomb lapoz. A
 közzététel és a privát másolat részletválasztója a megjelenített oldal kész
-részleteit kínálja. A `GET /api/exports?page=N` egy oldalt ad vissza a `page`,
+részleteit kínálja; a kiválasztott részlet lapozáskor is kiválasztva marad.
+A `GET /api/exports?page=N` egy oldalt ad vissza a `page`,
 `page_size` és `total` mezővel.
 
 Költség: az Eredeti a legolcsóbb és a legkisebb; az Opus 96k jó, átlátszó
