@@ -1102,7 +1102,10 @@ titles carried inside the stream:
 - Vorbis comments (`TITLE`, `ARTIST`) of chained Ogg Vorbis, Opus and FLAC
   streams; every new chain is a new title.
 - Timed ID3 tags of HLS segments (only the start of each segment is read) and
-  `EXT-X-DATERANGE` entries with `X-TITLE`/`X-ARTIST`.
+  `EXT-X-DATERANGE` entries with `X-TITLE`/`X-ARTIST`. A station may send its
+  tag only when the title changes: the connection is kept once a tag was read
+  or while the MPEG-TS segments declare a timed ID3 stream, and otherwise ends
+  after five segments without a tag.
 
 The title connection follows the stream finder's address rules: the stream
 address, every redirect and every HLS variant or segment address must resolve

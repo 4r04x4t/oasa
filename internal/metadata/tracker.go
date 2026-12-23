@@ -500,6 +500,7 @@ func startCoverage(ctx context.Context, db *sql.DB, station int64, at time.Time)
 // readHLS reads the titles of an HLS stream with the HLS reader.
 func (t *Tracker) readHLS(ctx context.Context, ua string) error {
 	h := &HLSTracker{DB: t.DB, Station: t.Station, URL: t.URL, Fetch: t.fetchFunc(ua), StoreTracks: true, Observer: t.observer(),
+		GiveUp: t.GiveUp,
 		OnStatus: func(state string, err error) {
 			if state == "connected" {
 				t.status("connected", nil, nil)

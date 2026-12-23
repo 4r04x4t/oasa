@@ -297,6 +297,13 @@ func id3UserText(data []byte) (string, string, bool) {
 // 188-byte packets, reads the PAT and PMT, and reassembles the PES packets
 // of streams with stream_type 0x15 (metadata). At most 8 tags are returned.
 func TSID3(ts []byte) [][]byte {
+	tags, _ := tsID3(ts)
+	return tags
+}
+
+// tsID3 is TSID3 that also reports whether the PMT declares such a stream,
+// with or without a tag in this segment.
+func tsID3(ts []byte) ([][]byte, bool) {
 	start := -1
 	for i := 0; i+188 < len(ts) && i < 188; i++ {
 		if ts[i] == 0x47 && ts[i+188] == 0x47 {
@@ -308,7 +315,7 @@ func TSID3(ts []byte) [][]byte {
 		if len(ts) >= 188 && ts[0] == 0x47 {
 			start = 0
 		} else {
-			return nil
+			return nil, false
 		}
 	}
 	pmtPIDs := map[int]bool{}
@@ -374,7 +381,7 @@ func TSID3(ts []byte) [][]byte {
 	for pid := range pes {
 		finish(pid)
 	}
-	return tags
+	return tags, len(metaPIDs) > 0
 }
 
 // psiSection returns a PSI section with the given table_id from a payload

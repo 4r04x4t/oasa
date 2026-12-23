@@ -1169,7 +1169,10 @@ adásba ágyazott címeket olvassa:
 - Láncolt Ogg Vorbis, Opus és FLAC adások Vorbis-megjegyzései (`TITLE`,
   `ARTIST`); minden új lánc új cím.
 - HLS szegmensek időzített ID3 címkéi (minden szegmensnek csak az eleje
-  töltődik le) és az `X-TITLE`/`X-ARTIST` mezős `EXT-X-DATERANGE` sorok.
+  töltődik le) és az `X-TITLE`/`X-ARTIST` mezős `EXT-X-DATERANGE` sorok. Az
+  állomás küldheti a címkét csak címváltáskor is: a kapcsolat megmarad, ha
+  már érkezett címke, vagy ha az MPEG-TS szegmensek időzített ID3-adatfolyamot
+  jeleznek; egyébként öt címke nélküli szegmens után véget ér.
 
 A címkapcsolat a stream-kereső címszabályait követi: a stream címének, minden
 átirányításnak és minden HLS-változat- vagy szegmenscímnek nyilvános címre

@@ -221,6 +221,9 @@ type HLSTracker struct {
 	// Store; OnTrack then receives every title seen.
 	Observer *Observer
 	OnTrack  func(Track)
+	// GiveUp, when positive, ends a connection whose segments declare a timed
+	// ID3 stream but have carried no tag within it (see Tracker.GiveUp).
+	GiveUp time.Duration
 	// minGap is the least time between two requests (1 s).
 	minGap      time.Duration
 	lastRequest time.Time
@@ -319,28 +322,30 @@ func (t *HLSTracker) playlist(ctx context.Context) (MediaPlaylist, string, error
 	return MediaPlaylist{}, "", ErrNotPlaylist
 }
 
-// segmentTags downloads the start of a segment and returns its ID3 frames.
-func (t *HLSTracker) segmentTags(ctx context.Context, address string) (map[string]string, bool, error) {
+// segmentTags downloads the start of a segment and returns its ID3 frames,
+// whether it has a tag, and whether it declares a timed ID3 stream (which may
+// carry a tag only in some segments).
+func (t *HLSTracker) segmentTags(ctx context.Context, address string) (map[string]string, bool, bool, error) {
 	head, _, err := t.fetch(ctx, address, 65535)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if len(head) >= 10 && string(head[:3]) == "ID3" {
 		frames, size, err := ParseID3(head)
 		if errors.Is(err, ErrID3Short) && size <= MaxID3Size {
 			if head, _, err = t.fetch(ctx, address, int64(size-1)); err != nil {
-				return nil, false, err
+				return nil, false, false, err
 			}
 			frames, _, err = ParseID3(head)
 		}
 		if err != nil {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
-		return frames, true, nil
+		return frames, true, true, nil
 	}
 	if len(head) >= 188 && bytes.IndexByte(head[:188], 0x47) >= 0 {
 		merged := map[string]string{}
-		tags := TSID3(head)
+		tags, declared := tsID3(head)
 		for _, tag := range tags {
 			if frames, _, err := ParseID3(tag); err == nil {
 				for key, value := range frames {
@@ -348,9 +353,9 @@ func (t *HLSTracker) segmentTags(ctx context.Context, address string) (map[strin
 				}
 			}
 		}
-		return merged, len(tags) > 0, nil
+		return merged, len(tags) > 0, declared, nil
 	}
-	return nil, false, nil
+	return nil, false, false, nil
 }
 
 func epochOf(t time.Time) float64 { return float64(t.Unix()) + float64(t.Nanosecond())/1e9 }
@@ -379,7 +384,7 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 	lastFrame, haveFrame := "", false
 	lastTrack := ""
 	var lastRangeAt time.Time
-	withoutTags := 0
+	withoutTags, tagSeen, declared := 0, false, false
 	seenRanges := map[string]bool{}
 	firstPlaylist := true
 	for {
@@ -437,7 +442,7 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 				continue
 			}
 			last = sequence
-			frames, tagged, err := t.segmentTags(ctx, segment)
+			frames, tagged, declares, err := t.segmentTags(ctx, segment)
 			if err != nil {
 				return err
 			}
@@ -447,13 +452,22 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 				!p.SegmentTimes[i].After(seen) && seen.Sub(p.SegmentTimes[i]) < 10*time.Minute {
 				trackAt = p.SegmentTimes[i].UTC()
 			}
+			declared = declared || declares
 			if !tagged {
-				if withoutTags++; withoutTags >= 5 && len(seenRanges) == 0 {
+				// A station may send its tag only when the title changes: a
+				// connection that has read one, or whose segments declare a
+				// timed ID3 stream, waits for the next.
+				withoutTags++
+				switch {
+				case tagSeen || len(seenRanges) > 0:
+				case !declared && withoutTags >= 5:
 					return ErrNoTimedID3
+				case declared && t.GiveUp > 0 && time.Since(continuityStart) >= t.GiveUp:
+					return ErrNoInStreamTags
 				}
 				continue
 			}
-			withoutTags = 0
+			tagSeen = true
 			if t.StoreTracks {
 				artist, title := frames["TPE1"], frames["TIT2"]
 				raw := title

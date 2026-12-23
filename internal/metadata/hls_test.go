@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -297,5 +298,81 @@ func TestHLSTitlesContinueAfterMediaSequenceRestart(t *testing.T) {
 		if n > 1 {
 			t.Errorf("%s was read %d times", address, n)
 		}
+	}
+}
+
+// sparseTagSegment is an MPEG-TS segment; its PMT declares a timed ID3
+// stream when declared is set, and it carries a tag when title is set.
+func sparseTagSegment(declared bool, title string) []byte {
+	streams := []byte{0xe1, 0x01, 0xf0, 0, 0x0f, 0xe1, 0x01, 0xf0, 0}
+	if declared {
+		streams = append(streams, 0x15, 0xe1, 0x02, 0xf0, 0)
+	}
+	ts := tsPacket(0, true, psi(0, []byte{0, 1, 0xe1, 0x00}))
+	ts = append(ts, tsPacket(0x100, true, psi(2, streams))...)
+	if title != "" {
+		tag := id3Tag(map[string]string{"TPE1": "Artist", "TIT2": title})
+		pes := append([]byte{0, 0, 1, 0xbd, byte((len(tag) + 3) >> 8), byte(len(tag) + 3), 0x84, 0x80, 0}, tag...)
+		ts = append(ts, tsPacket(0x102, true, pes)...)
+	}
+	return append(ts, tsPacket(0x101, true, bytes.Repeat([]byte{0xaa}, 184))...)
+}
+
+// readSparseTagStation reads a station with one segment per playlist and a
+// tag only in the segments where a song of 18 segments starts. The first
+// segment read is number first; the station ends after segment 60.
+func readSparseTagStation(t *testing.T, first int, declared, tagged bool, giveUp time.Duration) ([]storedRow, error) {
+	t.Helper()
+	db := dynamicsDB(t)
+	next := first
+	fetch := func(_ context.Context, address string, _ int64) ([]byte, string, error) {
+		if strings.HasSuffix(address, ".m3u8") {
+			list := fmt.Sprintf("#EXTM3U\n#EXT-X-TARGETDURATION:0.001\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXTINF:10,\nseg%d.ts\n", next, next)
+			if next == 60 {
+				list += "#EXT-X-ENDLIST\n"
+			}
+			next++
+			return []byte(list), address, nil
+		}
+		var n int
+		if _, err := fmt.Sscanf(address[strings.LastIndex(address, "/")+1:], "seg%d.ts", &n); err != nil {
+			return nil, "", err
+		}
+		title := ""
+		if tagged && n%18 == 1 {
+			title = fmt.Sprintf("Song %d", n/18+1)
+		}
+		return sparseTagSegment(declared, title), address, nil
+	}
+	tracker := &HLSTracker{DB: db, Station: 1, URL: "https://radio.example/live.m3u8", Fetch: fetch, StoreTracks: true,
+		Observer: &Observer{DB: db, Station: 1}, GiveUp: giveUp, minGap: time.Microsecond}
+	err := tracker.readOnce(context.Background())
+	return storedRows(t, db), err
+}
+
+// A station that sends its timed ID3 tag only when the title changes keeps
+// its connection between two changes; only a stream that never showed a tag
+// (nor declares a timed ID3 stream) is given up.
+func TestHLSReaderKeepsStreamsThatTagOnlyTitleChanges(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		first int
+		want  int
+	}{{"connected at a title change", 1, 4}, {"connected in the middle of a song", 5, 3}} {
+		rows, err := readSparseTagStation(t, test.first, true, true, 0)
+		if errors.Is(err, ErrNoTimedID3) || len(rows) != test.want {
+			t.Errorf("%s: %d of %d titles stored, connection ended with %q", test.name, len(rows), test.want, err)
+		}
+	}
+	if _, err := readSparseTagStation(t, 1, false, false, 0); !errors.Is(err, ErrNoTimedID3) {
+		t.Errorf("a stream without timed ID3 is not given up: %v", err)
+	}
+	// A recording station does not read a stream twice for a declared tag
+	// that never comes; one tag is enough to keep the connection.
+	if _, err := readSparseTagStation(t, 1, true, false, time.Nanosecond); !errors.Is(err, ErrNoInStreamTags) {
+		t.Errorf("a stream that declares timed ID3 but never sends it is not given up: %v", err)
+	}
+	if rows, err := readSparseTagStation(t, 1, true, true, time.Nanosecond); errors.Is(err, ErrNoInStreamTags) || len(rows) != 4 {
+		t.Errorf("given up after a tag: %d titles, %v", len(rows), err)
 	}
 }
