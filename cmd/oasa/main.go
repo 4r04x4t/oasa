@@ -1056,7 +1056,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	mux := http.NewServeMux()
 	mux.Handle("/", appHandler)
 	if inbox != nil && !inbox.Polling {
-		mux.Handle("/telegram/webhook", inbox)
+		mux.Handle("/telegram/webhook", server.ConfirmBackend(inbox, cfg.backendSecret))
 		if cfg.telegramWorkerSecret != "" {
 			worker, err := telegram.WorkerHandler(inbox, cfg.telegramWorkerSecret)
 			if err != nil {

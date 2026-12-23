@@ -98,7 +98,11 @@ private. Details:
 - **Settings saved in the web interface** are stored in the database and are
   lost with it unless database backups are on; use environment attributes for
   anything that must survive.
-- Telegram webhooks through the frontend work when `OASA_TELEGRAM_SECRET` is
-  set and the mode is `webhook`; register them in Settings → Telegram.
+- Telegram webhooks through the frontend work for a bot configured in the
+  environment or in Settings → Telegram, in `webhook` mode; register them in
+  Settings → Telegram. A container that starts with `OASA_TELEGRAM_TOKEN`,
+  `OASA_TELEGRAM_SECRET` and webhook mode in its environment keeps checking
+  that secret: after changing the webhook secret in Settings, change the
+  variable too, otherwise Telegram gets 403.
 - Not tested on the real platforms during development: the image was built
   and run locally with Docker.

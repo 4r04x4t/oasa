@@ -93,3 +93,30 @@ func TestFrontendAcceptsPlainHTTPOnlyOnLoopback(t *testing.T) {
 		}
 	}
 }
+
+// A handler beside BackendHandler also serves direct requests: only the
+// frontend gets the mark that makes it pass the answer on, and the handler
+// never sees the backend secret.
+func TestConfirmBackendMarksOnlyTheFrontend(t *testing.T) {
+	secret := strings.Repeat("s", 40)
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(backendSecretHeader) != "" {
+			t.Error("the backend secret reached the handler")
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
+	for name, test := range map[string]struct{ configured, sent, mark string }{
+		"frontend": {secret, secret, "1"}, "direct": {secret, "", ""}, "wrong secret": {secret, strings.Repeat("x", 40), ""},
+		"no backend secret configured": {"", "", ""},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/telegram/webhook", nil)
+		if test.sent != "" {
+			r.Header.Set(backendSecretHeader, test.sent)
+		}
+		w := httptest.NewRecorder()
+		ConfirmBackend(next, test.configured).ServeHTTP(w, r)
+		if mark := w.Header().Get("X-Oasa-Backend-Authenticated"); w.Code != http.StatusAccepted || mark != test.mark {
+			t.Errorf("%s: %d, mark %q", name, w.Code, mark)
+		}
+	}
+}
