@@ -826,7 +826,8 @@ overview strip shows the whole day; clicking it moves the view.
 
 A selection fills the clip start and end and the playback start. It also
 fills the transcript range when it is at most 4 hours long, widened to whole
-seconds (the transcript fields take whole seconds); a longer selection leaves
+seconds (the transcript fields take whole seconds) but not beyond the edge of
+a recording; a longer selection leaves
 the transcript range unchanged and says so. Changing the clip times by hand
 or with the title list's Start/End buttons moves the selection on the bar. A
 selection that crosses a gap or is longer than 12 hours is allowed on the

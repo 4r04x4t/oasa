@@ -207,13 +207,13 @@ function initTimeline() {
 
 // fillRangeInputs copies a timeline selection into the clip times and the
 // playback start, and into the transcript times when it fits their 4-hour
-// limit (rounded outward to whole seconds, as those inputs require).
-function fillRangeInputs(startMs, endMs) {
+// limit (rounded to whole seconds, as those inputs require).
+function fillRangeInputs(startMs, endMs, gaps) {
   setInstantInput($("clip-start"), startMs);
   setInstantInput($("clip-end"), endMs);
   setInstantInput($("play-time"), startMs);
   if (endMs - startMs <= 4 * 3600 * 1000) {
-    const range = OasaTimeline.helpers.transcriptRange(startMs, endMs);
+    const range = OasaTimeline.helpers.transcriptRange(startMs, endMs, gaps);
     setInstantInput($("transcript-start"), range.start);
     setInstantInput($("transcript-end"), range.end);
   } else {
@@ -667,8 +667,9 @@ function renderTimeline(data) {
     cell(row, segment.offload === "failed" ? `${stored}, ${t("upload failed")}` : stored);
     const actions = cell(row, "");
     if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
-      actions.append(button(t("Play"), () => { setInstantInput($("play-time"), start.getTime()); if (timeline) timeline.setCursor(start.getTime()); }),
-        button(t("Start"), () => { setInstantInput($("clip-start"), start.getTime()); }),
+      const from = OasaTime.firstMs(segment.start_time);
+      actions.append(button(t("Play"), () => { setInstantInput($("play-time"), from); if (timeline) timeline.setCursor(from); }),
+        button(t("Start"), () => { setInstantInput($("clip-start"), from); }),
         button(t("End"), () => { setInstantInput($("clip-end"), end.getTime()); }));
     }
     if (segment.download_url) {
@@ -730,7 +731,7 @@ async function playAt(target) {
   const params = new URLSearchParams({ station_id: station, target_time: target });
   const result = await request(`/api/timeshift/resolve?${params}`);
   if (generation !== playGeneration) return;
-  playback = { station, start: Date.parse(result.start_time), end: result.end_time, generation };
+  playback = { station, start: OasaTime.firstMs(result.start_time), end: result.end_time, generation };
   lastTrackSecond = -1;
   const audio = $("audio");
   audio.src = result.stream_url;
@@ -2657,8 +2658,8 @@ async function clipProgramme(p) {
   }
   if (response.status === 401) showLogin();
   if (response.status === 400 && data.detail === "The programme is not completely recorded" && data.first_audio_time) {
-    const start = Date.parse(data.first_audio_time);
-    fillClipFromProgramme(p, start, Math.min(Date.parse(p.end_time), start + (Number(data.recorded_seconds) || 0) * 1000));
+    const start = OasaTime.firstMs(data.first_audio_time);
+    fillClipFromProgramme(p, start, Math.min(Date.parse(p.end_time), Date.parse(data.first_audio_time) + (Number(data.recorded_seconds) || 0) * 1000));
     notice(t("The programme is not completely recorded; the clip form has the first recorded part. Check the times and create the clip."));
     return;
   }
@@ -2695,8 +2696,8 @@ function renderProgrammes(data, zone) {
     const actions = cell(row, "");
     const play = button(t("Play from start"), () => {
       const target = p.first_audio_time || p.start_time;
-      setInstantInput($("play-time"), Date.parse(target));
-      if (timeline) timeline.setCursor(Date.parse(target));
+      setInstantInput($("play-time"), OasaTime.firstMs(target));
+      if (timeline) timeline.setCursor(OasaTime.firstMs(target));
       return playAt(target);
     });
     play.disabled = !p.first_audio_time;

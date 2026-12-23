@@ -881,7 +881,8 @@ nézetnyit lép.
 
 A kijelölés kitölti a részlet kezdetét és végét, valamint a lejátszás
 kezdetét. Az átirat tartományát is kitölti, ha legfeljebb 4 órás, egész
-másodpercekre kiterjesztve (az átiratmezők egész másodpercet fogadnak); a
+másodpercekre kiterjesztve (az átiratmezők egész másodpercet fogadnak), de a
+felvétel szélén túl nem; a
 hosszabb kijelölés ezt nem változtatja, és ezt jelzi is. A részlet idejének
 kézi módosítása vagy a címlista Kezdet/Vég gombja a sávon is áthelyezi a
 kijelölést. A kimaradáson átnyúló vagy 12 óránál hosszabb kijelölés a sávon
