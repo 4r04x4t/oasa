@@ -55,7 +55,9 @@ export async function forward(settings, body) {
   try {
     response = await fetch(settings.endpoint, {
       method: "POST",
-      redirect: "error",
+      // Not "error": Cloudflare Workers refuses it before 2026-12-22. A redirect
+      // answer is not followed and ends as 503 below.
+      redirect: "manual",
       signal: AbortSignal.timeout(15000),
       headers: {
         "authorization": `Bearer ${settings.workerSecret}`,
