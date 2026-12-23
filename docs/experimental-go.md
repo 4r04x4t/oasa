@@ -280,6 +280,12 @@ Telegram Serverless). Telegram Serverless manages the webhook of its
 bot, so that bot cannot use polling. Settings → Telegram shows the bot and
 webhook status, registers the webhook and sends a test alert.
 
+With a webhook, Telegram sends the messages of a chat one at a time and
+repeats one until it is acknowledged. OASA therefore also acknowledges the
+updates it refuses for good, such as plain text or a sender who is not
+allowed; they are not queued. Only a wrong secret, or an inbox that cannot
+store the update, makes Telegram send it again.
+
 ### Downloads through the bot
 
 The bot can list and send finished clips and daily archive days:

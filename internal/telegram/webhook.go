@@ -152,17 +152,34 @@ func (i *Inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+	if tooLarge(err) {
+		acknowledge(w)
+		return
+	}
 	if err != nil {
 		http.Error(w, "invalid update", http.StatusBadRequest)
 		return
 	}
 	switch status, message := i.Accept(r.Context(), body); status {
-	case http.StatusOK:
-		w.Header().Set("X-Oasa-Telegram-Accepted", "1")
-		w.WriteHeader(http.StatusOK)
+	case http.StatusOK, http.StatusBadRequest, http.StatusForbidden:
+		acknowledge(w)
 	default:
 		http.Error(w, message, status)
 	}
+}
+
+// acknowledge tells Telegram, or the relay in between, that an update was
+// queued or refused for good. Telegram repeats an update for up to a day on
+// any answer but 2xx, and holds back the later messages of its chat.
+func acknowledge(w http.ResponseWriter) {
+	w.Header().Set("X-Oasa-Telegram-Accepted", "1")
+	w.WriteHeader(http.StatusOK)
+}
+
+// tooLarge reports whether reading an update failed because of its size.
+func tooLarge(err error) bool {
+	var limit *http.MaxBytesError
+	return errors.As(err, &limit)
 }
 
 // Accept checks one update (as JSON) and queues it durably. It returns an

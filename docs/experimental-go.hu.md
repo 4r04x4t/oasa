@@ -301,6 +301,12 @@ webhookját, ezért az a bot nem használhat pollingot. A Beállítások → Tel
 rész mutatja a bot és a webhook állapotát, regisztrálja a webhookot és
 tesztriasztást küld.
 
+Webhook esetén a Telegram egy chat üzeneteit egyenként küldi, és mindegyiket a
+visszaigazolásig ismétli. Az OASA ezért a véglegesen elutasított frissítéseket
+(például sima szöveg vagy nem engedélyezett feladó) is visszaigazolja; ezek
+nem kerülnek sorba. A Telegram csak hibás titok miatt küldi újra a frissítést,
+vagy ha az OASA épp nem tudja eltárolni.
+
 ### Letöltés a boton keresztül
 
 A bot listázni és küldeni tudja a kész részleteket és a napi archívum napjait:

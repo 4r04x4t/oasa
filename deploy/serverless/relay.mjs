@@ -48,8 +48,10 @@ export function config(env) {
 }
 
 // forward sends one update (raw JSON text) to the worker. It returns the
-// status for Telegram: 200 when queued, 400/403 when the worker refuses the
-// update for good, 503 otherwise so Telegram delivers it again later.
+// status for Telegram: 200 when the worker queued the update or refused it for
+// good, 400/403 when it refused the request itself (a wrong secret), and 503
+// otherwise. Telegram sends an update again until the answer is 2xx, and holds
+// back the later messages of its chat for up to a day.
 export async function forward(settings, body) {
   let response;
   try {
@@ -82,7 +84,8 @@ export async function relay(request, env) {
   if (!settings) return text(500, "relay is not configured");
   if (!equal(request.headers.get("x-telegram-bot-api-secret-token") || "", settings.secret)) return text(403, "forbidden");
   const body = await request.text();
-  if (body.length > MAX_UPDATE) return text(400, "invalid update");
+  // Never accepted, so it must not hold back the messages after it.
+  if (body.length > MAX_UPDATE) return text(200, "");
   const status = await forward(settings, body);
   return text(status, status === 200 ? "" : status === 503 ? "worker unavailable" : "update rejected");
 }

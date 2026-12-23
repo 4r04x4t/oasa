@@ -57,6 +57,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+	if tooLarge(err) {
+		acknowledge(w)
+		return
+	}
 	if err != nil {
 		http.Error(w, "invalid update", http.StatusBadRequest)
 		return
@@ -83,6 +87,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "worker unavailable", http.StatusServiceUnavailable)
 		}
 	case http.StatusBadRequest, http.StatusForbidden:
+		// The request itself was refused, for example for a wrong secret; the
+		// worker acknowledges an update that it refuses for good.
 		http.Error(w, "update rejected", resp.StatusCode)
 	default:
 		http.Error(w, "worker unavailable", http.StatusServiceUnavailable)

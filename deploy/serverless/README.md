@@ -15,8 +15,11 @@ Telegram directly.
 Telegram → relay (checks `X-Telegram-Bot-Api-Secret-Token`) → worker
 `https://<worker>/internal/telegram/enqueue` with `Authorization: Bearer
 <worker secret>`. The worker queues the update durably before it answers.
-The relay answers Telegram with 200 when queued, 400/403 when the worker
-refuses the update for good, and 503 otherwise, so Telegram retries.
+The relay answers Telegram with 200 when the worker queued the update or
+refused it for good (plain text, a sender who is not allowed). Anything else
+makes Telegram send the update again, for up to 24 hours, and hold back the
+later messages of that chat: a wrong secret is answered with 403 and a worker
+that cannot be reached or cannot queue the update with 503.
 
 Settings for every relay (platform environment variables or secrets):
 
@@ -78,5 +81,6 @@ not run on Telegram's platform.**
 
 `go test ./internal/relaytest` builds the folders and drives every adapter
 with Node.js against the real worker endpoint: an allowed update is queued
-once, a wrong secret is refused without contacting the worker, a refused
-sender is passed on as a refusal, and a misconfigured relay fails closed.
+once, a wrong secret is refused without contacting the worker, an update the
+worker refuses is acknowledged but not queued, and a misconfigured relay fails
+closed.
