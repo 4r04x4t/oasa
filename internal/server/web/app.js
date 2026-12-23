@@ -92,6 +92,12 @@ function notice(text) {
   if ($("notice").textContent !== text) $("notice").textContent = text;
 }
 
+// A message belongs to the last action. Pressing a button starts a new one
+// and clears it, so that an answer given twice is shown and announced again.
+document.addEventListener("click", (event) => {
+  if (event.target.closest("button")) notice("");
+}, true);
+
 function showLogin() {
   authenticated = false;
   stopLiveReload();
@@ -114,7 +120,8 @@ async function request(path, method = "GET", body) {
   let data;
   try { data = await response.json(); } catch { data = {}; }
   if (!response.ok) {
-    if (response.status === 401) showLogin();
+    // A mistyped current password is a 401 too, but the session goes on.
+    if (response.status === 401 && data.detail !== "Wrong current password") showLogin();
     throw new Error(data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status }));
   }
   return data;
@@ -133,6 +140,53 @@ function button(text, fn) {
   el.textContent = text;
   el.addEventListener("click", () => { Promise.resolve().then(fn).catch((err) => notice(err.message)); });
   return el;
+}
+
+// redrawRows empties a table body that is about to be drawn again and
+// returns a function to call afterwards: it puts the focus back on the same
+// control of the same row (data-key), or on the row when the control is
+// gone, and keeps the choices made in the rows' lists. It returns null, and
+// the rows have to stay, while one of their fields is in use or one of
+// their buttons is pressed down.
+function redrawRows(rows) {
+  const active = rows.contains(document.activeElement) ? document.activeElement : null;
+  if (rows.matches(":active") || (active && active.matches("input, select"))) return null;
+  const keyOf = (element) => element.closest("tr").dataset.key;
+  const nameOf = (control) => control.dataset.control || control.textContent;
+  const named = (row, name) => Array.from(row.querySelectorAll("a, button")).filter((control) => nameOf(control) === name);
+  const focus = active && { key: keyOf(active), name: nameOf(active), nth: named(active.closest("tr"), nameOf(active)).indexOf(active) };
+  const chosen = new Map();
+  for (const select of rows.querySelectorAll("select")) {
+    if (select.value !== select.dataset.drawn) chosen.set(keyOf(select), select.value);
+  }
+  rows.replaceChildren();
+  return () => {
+    for (const select of rows.querySelectorAll("select")) {
+      select.dataset.drawn = select.value;
+      if (chosen.has(keyOf(select))) select.value = chosen.get(keyOf(select));
+    }
+    const row = focus && focus.key && Array.from(rows.children).find((other) => other.dataset.key === focus.key);
+    if (!row) return;
+    const control = named(row, focus.name)[focus.nth];
+    if (control && !control.disabled) { control.focus({ preventScroll: true }); return; }
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+  };
+}
+
+// The poll does not refill a form that is in use or has unsaved input.
+// Choosing the station whose settings a form shows is not input.
+for (const id of ["daily-form", "usage-form", "auto-form", "llm-auto-form"]) {
+  for (const type of ["input", "change"]) {
+    $(id).addEventListener(type, (event) => {
+      if (!["daily-station", "usage-station"].includes(event.target.id)) $(id).dataset.unsaved = "1";
+    });
+  }
+}
+
+function formInUse(form) {
+  const active = form.contains(document.activeElement) ? document.activeElement : null;
+  return form.dataset.unsaved === "1" || Boolean(active && active.matches("input, select"));
 }
 
 // ---- Time zones (helpers in time.js) ----
@@ -207,13 +261,13 @@ function initTimeline() {
 
 // fillRangeInputs copies a timeline selection into the clip times and the
 // playback start, and into the transcript times when it fits their 4-hour
-// limit (rounded outward to whole seconds, as those inputs require).
-function fillRangeInputs(startMs, endMs) {
+// limit (rounded to whole seconds, as those inputs require).
+function fillRangeInputs(startMs, endMs, gaps) {
   setInstantInput($("clip-start"), startMs);
   setInstantInput($("clip-end"), endMs);
   setInstantInput($("play-time"), startMs);
   if (endMs - startMs <= 4 * 3600 * 1000) {
-    const range = OasaTimeline.helpers.transcriptRange(startMs, endMs);
+    const range = OasaTimeline.helpers.transcriptRange(startMs, endMs, gaps);
     setInstantInput($("transcript-start"), range.start);
     setInstantInput($("transcript-end"), range.end);
   } else {
@@ -247,7 +301,7 @@ function scheduleLiveReload() {
     liveReloadTimer = 0;
     if (!authenticated || $("station-select").value !== station) return;
     if (document.visibilityState !== "visible") { scheduleLiveReload(); return; }
-    loadTimeline().catch((err) => notice(err.message));
+    loadTimeline().catch((err) => { notice(err.message); scheduleLiveReload(); });
   }, 60000);
 }
 
@@ -432,6 +486,9 @@ function copyStreamButton(station) {
   const el = document.createElement("button");
   el.type = "button";
   el.textContent = label();
+  el.dataset.control = "copy";
+  const left = (copiedUntil.get(station.id) || 0) - Date.now();
+  if (left > 0) setTimeout(() => { el.textContent = label(); }, left + 100);
   el.setAttribute("aria-label", t("Copy the stream URL of {name}", { name: station.name }));
   el.addEventListener("click", async () => {
     try {
@@ -469,10 +526,11 @@ async function loadStations() {
   // switch) it would show "All stations" alone until the next poll.
   if (typeof fillSearchStations === "function") fillSearchStations();
   syncInputZone();
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const station of groupStreams(data.stations)) {
     const row = document.createElement("tr");
+    row.dataset.key = String(station.id);
     if (station.parent_id) {
       row.className = "extra-stream";
       cell(row, "↳ " + t("Extra stream: {label}", { label: station.stream_label }));
@@ -538,6 +596,7 @@ async function loadStations() {
       notice(t("Action accepted."));
       await loadStations();
     });
+    toggle.dataset.control = "toggle";
     toggle.disabled = Boolean(station.maintenance_op);
     actions.appendChild(toggle);
     if (station.stream_url) actions.appendChild(copyStreamButton(station));
@@ -597,6 +656,7 @@ async function loadStations() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 async function loadTimeline() {
@@ -667,8 +727,9 @@ function renderTimeline(data) {
     cell(row, segment.offload === "failed" ? `${stored}, ${t("upload failed")}` : stored);
     const actions = cell(row, "");
     if (!Number.isNaN(start.getTime()) && !Number.isNaN(end.getTime())) {
-      actions.append(button(t("Play"), () => { setInstantInput($("play-time"), start.getTime()); if (timeline) timeline.setCursor(start.getTime()); }),
-        button(t("Start"), () => { setInstantInput($("clip-start"), start.getTime()); }),
+      const from = OasaTime.firstMs(segment.start_time);
+      actions.append(button(t("Play"), () => { setInstantInput($("play-time"), from); if (timeline) timeline.setCursor(from); }),
+        button(t("Start"), () => { setInstantInput($("clip-start"), from); }),
         button(t("End"), () => { setInstantInput($("clip-end"), end.getTime()); }));
     }
     if (segment.download_url) {
@@ -730,7 +791,7 @@ async function playAt(target) {
   const params = new URLSearchParams({ station_id: station, target_time: target });
   const result = await request(`/api/timeshift/resolve?${params}`);
   if (generation !== playGeneration) return;
-  playback = { station, start: Date.parse(result.start_time), end: result.end_time, generation };
+  playback = { station, start: OasaTime.firstMs(result.start_time), end: result.end_time, generation };
   lastTrackSecond = -1;
   const audio = $("audio");
   audio.src = result.stream_url;
@@ -821,14 +882,55 @@ function updateClipFields() {
     : format === "flac" ? t("FLAC of a lossy stream is several times larger than the original and adds no quality.") : "";
 }
 
+// showShareLink shows a new share link in box, with a button that revokes it,
+// and lists it.
+function showShareLink(box, share) {
+  const link = document.createElement("a");
+  link.href = new URL(share.path, location.origin).href;
+  link.textContent = link.href;
+  box.dataset.share = share.id;
+  box.replaceChildren(t("Shareable link:") + " ", link, " ", button(t("Revoke"), () => revokeShare(share.id)));
+  loadShares().catch((err) => notice(err.message));
+}
+
+// loadShares lists the links that still work, also those made by the bot.
+async function loadShares() {
+  if (!isAdmin()) { $("share-links").hidden = true; return; }
+  const data = await request("/api/shares");
+  $("share-links").hidden = data.shares.length === 0;
+  const rows = $("share-rows");
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
+  for (const share of data.shares) {
+    const row = document.createElement("tr");
+    row.dataset.key = share.id;
+    cell(row, `${t(uploadKinds[share.kind] || share.kind)}: ${share.name}`);
+    cell(row, uploadTime(share.created_at));
+    cell(row, uploadTime(share.expires_at));
+    cell(row, "").appendChild(button(t("Revoke"), () => revokeShare(share.id)));
+    rows.appendChild(row);
+  }
+  refocus();
+}
+
+async function revokeShare(id) {
+  if (!confirm(t("Revoke this share link? It stops working at once."))) return;
+  await request(`/api/shares/${encodeURIComponent(id)}`, "DELETE");
+  for (const box of [$("share-result"), $("daily-share-result")]) {
+    if (box.dataset.share === id) box.replaceChildren();
+  }
+  notice(t("The share link was revoked."));
+  await loadShares();
+}
+
 async function loadClips() {
   const data = await request("/api/exports");
   const rows = $("clip-rows");
   const available = [];
-  const preserveRows = rows.contains(document.activeElement);
-  if (!preserveRows) rows.replaceChildren();
+  const refocus = redrawRows(rows);
   for (const job of data.jobs) {
     const row = document.createElement("tr");
+    row.dataset.key = job.id;
     const label = clipFormatLabel(job);
     cell(row, job.title || job.output_filename || job.id);
     cell(row, label);
@@ -855,10 +957,7 @@ async function loadClips() {
       link.textContent = t("Download");
       actions.append(link, " ", button(t("Share (24 hours)"), async () => {
         const share = await request(`/api/exports/${encodeURIComponent(job.id)}/share`, "POST", { ttl_seconds: 86400 });
-        const link = document.createElement("a");
-        link.href = new URL(share.path, location.origin).href;
-        link.textContent = link.href;
-        $("share-result").replaceChildren(t("Shareable link:") + " ", link);
+        showShareLink($("share-result"), share);
       }));
     }
     if (isAdmin() && job.status !== "deleting" && job.status !== "running") {
@@ -867,8 +966,9 @@ async function loadClips() {
       remove.className = "danger";
       actions.append(remove);
     }
-    if (!preserveRows) rows.appendChild(row);
+    if (refocus) rows.appendChild(row);
   }
+  if (refocus) refocus();
   updateOptions($("publish-clip"), available);
   updateOptions($("send-clip"), available);
 }
@@ -886,10 +986,11 @@ async function loadTranscripts() {
   const chosen = $("transcript-engine").value;
   $("transcript-warning").hidden = !engines.some((engine) => engine.external && (engine.name === chosen || chosen === "auto"));
   const rows = $("transcript-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const job of data.jobs) {
     const row = document.createElement("tr");
+    row.dataset.key = job.id;
     const start = Date.parse(job.start_time);
     const end = Date.parse(job.end_time);
     cell(row, Number.isNaN(start) || Number.isNaN(end) ? `${job.start_time} – ${job.end_time}`
@@ -925,6 +1026,7 @@ async function loadTranscripts() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 async function loadPublishing() {
@@ -972,6 +1074,12 @@ async function loadHealth() {
   if ($("health").textContent !== text) $("health").textContent = text;
 }
 
+// clockLength writes a recorded time as HH:MM:SS; a whole day is 24:00:00.
+function clockLength(seconds) {
+  const s = Math.round(seconds);
+  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, "0")).join(":");
+}
+
 async function loadDaily() {
   const data = await request("/api/daily-archive");
   dailyRules = data.rules;
@@ -980,7 +1088,6 @@ async function loadDaily() {
   $("daily-state").textContent = t(data.archive_configured
     ? "A day is archived {hours} hours after it ends (UTC). Archive.org uploads are available."
     : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured, so days are kept locally only.", { hours: data.grace_hours });
-  $("daily-upload").disabled = !data.archive_configured;
   const extras = [];
   if (data.metadata_limit > 0) extras.push(t("Archive.org description updates in the last 24 hours: {count} of {limit}.", { count: data.metadata_writes_24h, limit: data.metadata_limit }));
   if (data.archive_configured && !data.update_days) extras.push(t("Automatic updates of uploaded days are off (settings)."));
@@ -990,16 +1097,19 @@ async function loadDaily() {
   if (queue.skipped_duplicates) extras.push(t("Skipped because already on Archive.org: {count} files ({size}).", { count: queue.skipped_duplicates, size: formatBytes(queue.bytes_saved) }));
   if (extras.length) $("daily-state").textContent += " " + extras.join(" ");
   renderDailyDestinations(data.destinations || []);
+  // Unsaved input belongs to the chosen station and goes when that is gone.
+  const chosenStation = $("daily-station").value;
   updateOptions($("daily-station"), Array.from($("station-select").options).map((option) => [option.value, option.textContent]));
-  if (!$("daily-form").contains(document.activeElement)) fillDailyForm();
+  if ($("daily-station").value !== chosenStation || !formInUse($("daily-form"))) fillDailyForm();
   const rows = $("daily-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const day of data.days) {
     const row = document.createElement("tr");
+    row.dataset.key = `${day.station_id}/${day.day}`;
     cell(row, day.day);
     cell(row, day.station);
-    const recorded = new Date(day.recorded_seconds * 1000).toISOString().slice(11, 19);
+    const recorded = clockLength(day.recorded_seconds);
     if (day.status === "hourly") {
       const done = (day.parts || []).filter((part) => part.part.startsWith("h") && ["verified", "empty"].includes(part.status)).length;
       cell(row, t("{done} of 24 hours uploaded", { done }));
@@ -1067,10 +1177,7 @@ async function loadDaily() {
         actions.append(button(t("Share (24 hours)"), async () => {
           try {
             const share = await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/share`, "POST", { ttl_seconds: 86400 });
-            const shared = document.createElement("a");
-            shared.href = new URL(share.path, location.origin).href;
-            shared.textContent = shared.href;
-            $("daily-share-result").replaceChildren(t("Shareable link:") + " ", shared);
+            showShareLink($("daily-share-result"), share);
           } catch (err) {
             $("daily-share-result").textContent = err.message;
           }
@@ -1119,9 +1226,11 @@ async function loadDaily() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 function fillDailyForm() {
+  delete $("daily-form").dataset.unsaved;
   const id = Number($("daily-station").value);
   const rule = dailyRules.find((item) => item.station_id === id);
   $("daily-enabled").checked = rule ? rule.enabled : false;
@@ -1144,7 +1253,11 @@ function fillDailyForm() {
   $("daily-password").value = "";
   for (const box of $("daily-destinations").querySelectorAll("input[type=checkbox]")) {
     box.checked = Boolean(rule && (rule.destinations || []).includes(box.value));
+    box.disabled = !box.dataset.configured && !box.checked;
   }
+  // A target that is no longer configured stays usable while it is ticked, so
+  // that the rule can be saved without it.
+  $("daily-upload").disabled = !dailyConfigured && !$("daily-upload").checked;
   updateDailyFields();
 }
 
@@ -1172,6 +1285,7 @@ function renderDailyDestinations(destinations) {
   const key = JSON.stringify(destinations.map((d) => [d.name, d.configured]));
   if (box.dataset.key === key) return;
   box.dataset.key = key;
+  const ticked = selectedDailyDestinations();
   for (const old of box.querySelectorAll("div")) old.remove();
   for (const d of destinations) {
     const div = document.createElement("div");
@@ -1179,7 +1293,9 @@ function renderDailyDestinations(destinations) {
     input.type = "checkbox";
     input.id = `daily-dest-${d.name}`;
     input.value = d.name;
-    input.disabled = !d.configured;
+    input.dataset.configured = d.configured ? "1" : "";
+    input.checked = ticked.includes(d.name);
+    input.disabled = !d.configured && !input.checked;
     input.addEventListener("change", updateDailyFields);
     const label = document.createElement("label");
     label.htmlFor = input.id;
@@ -1218,7 +1334,9 @@ function dailyFileLabel(file) {
     if (name.endsWith(".cue")) return t("CUE sheet");
     return t("Metadata file");
   }
-  return t({ audio: "Audio", notes: "Notes", transcript: "Transcript", subtitles: "Subtitles" }[file.kind] || "Notes");
+  const label = t(uploadKindLabels[file.kind] || "Notes");
+  const language = file.kind === "translation" && /-transcript\.([a-z-]+)\.txt$/i.exec(file.filename || "");
+  return language ? `${label} (${language[1]})` : label;
 }
 $("daily-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1302,11 +1420,12 @@ async function loadDestinations() {
   const admin = currentUser && currentUser.role === "admin";
   for (const field of $("send-form").querySelectorAll("input,select,button")) field.disabled = !configured.length || !admin;
   const rows = $("upload-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const copy of uploads.uploads || []) {
     if (copy.destination === "archiveorg") continue;
     const row = document.createElement("tr");
+    row.dataset.key = copy.id;
     cell(row, destinationName(copy.destination));
     cell(row, copySource(copy.source));
     cell(row, copy.target);
@@ -1331,6 +1450,7 @@ async function loadDestinations() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 $("send-type").addEventListener("change", () => {
@@ -1414,10 +1534,11 @@ async function loadUploads() {
     bytes.appendChild(row);
   }
   const stations = $("uploads-stations");
-  if (!stations.contains(document.activeElement)) {
-    stations.replaceChildren();
+  const refocusStations = redrawRows(stations);
+  if (refocusStations) {
     for (const u of data.stations || []) {
       const row = document.createElement("tr");
+      row.dataset.key = String(u.station_id);
       cell(row, u.parent_id ? "↳ " + u.name : u.name);
       cell(row, u.local_only ? t("local only") : u.destinations.map(destinationName).join(" + "));
       const frequency = [];
@@ -1444,6 +1565,7 @@ async function loadUploads() {
       if (isAdmin()) actions.appendChild(button(t("Edit"), () => openDailyRule(u.station_id)));
       stations.appendChild(row);
     }
+    refocusStations();
   }
   const recent = $("uploads-recent");
   recent.replaceChildren();
@@ -1463,10 +1585,11 @@ async function loadUploads() {
     recent.appendChild(li);
   }
   const failures = $("uploads-failures");
-  if (failures.contains(document.activeElement)) return;
-  failures.replaceChildren();
+  const refocus = redrawRows(failures);
+  if (!refocus) return;
   for (const f of data.failures || []) {
     const row = document.createElement("tr");
+    row.dataset.key = f.id;
     cell(row, t(uploadKinds[f.kind] || f.kind));
     cell(row, f.target);
     cell(row, f.error ? t(f.error) : t(f.status));
@@ -1487,6 +1610,7 @@ async function loadUploads() {
     }
     failures.appendChild(row);
   }
+  refocus();
 }
 
 $("uploads-pause").addEventListener("click", async () => {
@@ -1506,7 +1630,7 @@ $("uploads-resume").addEventListener("click", async () => {
 async function refresh() {
   if (!authenticated || polling) return;
   polling = true;
-  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM(), loadDestinations(), loadUsage()]); await loadDaily(); await loadUploads(); await loadManagement(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
+  try { await Promise.all([loadStations(), loadClipOptions(), loadClips(), loadShares(), loadPublishing(), loadHealth(), loadTranscripts(), loadTranscriptionPlus(), loadLLM(), loadDestinations(), loadUsage()]); await loadDaily(); await loadUploads(); await loadManagement(); if ($("capacity-details").open) await loadCapacity(); if (!$("epg-details").hidden && $("epg-details").open) await loadEPGSources(); }
   catch (err) { notice(err.message); }
   finally { polling = false; }
 }
@@ -1554,16 +1678,22 @@ $("login-form").addEventListener("submit", async (event) => {
 });
 
 $("logout").addEventListener("click", async () => {
-  try { await request("/api/auth/logout", "POST", {}); showLogin(); notice(t("Logged out.")); }
-  catch (err) { notice(err.message); }
+  try {
+    await request("/api/auth/logout", "POST", {});
+    showLogin();
+    // The next user sees the stored settings, not this unsaved input.
+    for (const form of document.querySelectorAll("form[data-unsaved]")) delete form.dataset.unsaved;
+    notice(t("Logged out."));
+  } catch (err) { notice(err.message); }
 });
 
 $("credentials-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  const form = event.currentTarget;
   try {
     await request("/api/auth/credentials", "POST", { current_password: $("current-password").value,
       new_identifier: $("new-identifier").value, new_password: $("new-password").value });
-    event.currentTarget.reset();
+    form.reset();
     showLogin();
     notice(t("Login details changed; log in again."));
   } catch (err) { notice(err.message); }
@@ -1651,9 +1781,9 @@ function finderTitles(c) {
     case "icy-empty": return t("Track titles: sent, but empty");
     case "icy-station": return t("Track titles: only the station name or address") + sample;
     case "icy-unknown": return t("Track titles: announced, none seen during the check");
-    case "ogg": return t("Track titles in Ogg comments; OASA records ICY titles only") + sample;
-    case "hls-daterange": return t("Track titles in the HLS playlist; OASA records ICY titles only");
-    case "hls-id3": return t("Track titles in HLS ID3 tags; OASA records ICY titles only");
+    case "ogg": return t("Track titles: yes, in Ogg comments") + sample;
+    case "hls-daterange": return t("Track titles: yes, in the HLS playlist");
+    case "hls-id3": return t("Track titles: yes, in HLS ID3 tags");
     case "none": return t("Track titles: none");
     default: return "";
   }
@@ -1680,7 +1810,7 @@ function finderVariant(c, groupName) {
   const titles = finderTitles(c);
   if (titles) {
     const line = document.createElement("small");
-    line.className = c.metadata === "icy" ? "finder-titles ok" : "finder-titles";
+    line.className = ["icy", "ogg", "hls-daterange", "hls-id3"].includes(c.metadata) ? "finder-titles ok" : "finder-titles";
     line.textContent = titles;
     item.appendChild(line);
   }
@@ -1957,9 +2087,6 @@ $("station-form").addEventListener("submit", async (event) => {
       lat: lat === "" ? null : Number(lat), lon: lon === "" ? null : Number(lon) };
     const titleIgnore = String(data.get("title_ignore") || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (titleIgnore.length > 20) throw new Error(t("At most 20 ignore patterns."));
-    for (const pattern of titleIgnore) {
-      try { new RegExp(pattern, "i"); } catch { throw new Error(t("Not a valid regular expression: {pattern}", { pattern })); }
-    }
     const saved = await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
       mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
@@ -2037,7 +2164,11 @@ function settingInput(item) {
   return input;
 }
 
-function renderSettings(data) {
+// renderSettings draws the settings. While one of them is in use only a save
+// draws them again; the focus then stays on the same setting. sent has the
+// inputs of that save with the values it sent: what was typed since then is
+// not saved yet and stays.
+function renderSettings(data, sent) {
   settingsData = data;
   const loadError = $("settings-load-error");
   loadError.hidden = !data.load_error;
@@ -2045,7 +2176,13 @@ function renderSettings(data) {
   $("settings-pending").hidden = !data.restart_pending;
   $("settings-apply").disabled = !data.can_apply;
   const groups = $("settings-groups");
-  if (groups.contains(document.activeElement)) return;
+  const active = groups.contains(document.activeElement) ? document.activeElement : null;
+  if (active && !sent) return;
+  const setting = active && active.closest(".setting");
+  const inUse = setting && setting.querySelector("[data-key]").id;
+  const typed = !sent ? [] : Array.from(groups.querySelectorAll("[data-key]"))
+    .filter((input) => input.value !== (sent.has(input) ? sent.get(input) : input.dataset.initial))
+    .map((input) => [input.id, input.value]);
   groups.replaceChildren();
   let fieldset = null;
   let current = "";
@@ -2104,6 +2241,8 @@ function renderSettings(data) {
   }
   loadTelegramPanel().catch(() => {});
   loadDestinationsPanel().catch(() => {});
+  for (const [id, value] of typed) if ($(id)) $(id).value = value;
+  if (inUse && $(inUse)) $(inUse).focus({ preventScroll: true });
 }
 
 async function loadDestinationsPanel() {
@@ -2148,8 +2287,10 @@ async function loadSettings() {
 
 async function saveSettings(extra) {
   const values = {};
+  const sent = new Map();
   for (const input of $("settings-groups").querySelectorAll("[data-key]")) {
     if (input.disabled) continue;
+    sent.set(input, input.value);
     if (input.value !== input.dataset.initial) values[input.dataset.key] = input.value;
   }
   for (const box of $("settings-groups").querySelectorAll("[data-clear]")) {
@@ -2160,7 +2301,7 @@ async function saveSettings(extra) {
   await request("/api/settings", "POST", body);
   $("settings-password").value = "";
   notice(t("Settings saved. Apply them to take effect."));
-  await loadSettings();
+  renderSettings(await request("/api/settings"), sent);
 }
 
 async function applySettings() {
@@ -2168,10 +2309,12 @@ async function applySettings() {
   const listen = settingsData && settingsData.settings.find((item) => item.key === "OASA_LISTEN");
   await request("/api/settings/apply", "POST", {});
   notice(t("Applying the settings…"));
-  for (let i = 0; i < 60; i++) {
+  // A restart may take 90 seconds. The old worker answers until it has stopped
+  // its recorders and still reports the waiting change; the new one does not.
+  for (let i = 0; i < 100; i++) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     try {
-      await request("/api/auth/me");
+      if ((await request("/api/settings")).restart_pending) continue;
       location.reload();
       return;
     } catch { /* still restarting, or the address changed */ }
@@ -2487,8 +2630,7 @@ $("station-select").addEventListener("change", () => {
   $("programme-empty").hidden = true;
   $("track-rows").replaceChildren();
   $("segment-rows").replaceChildren();
-  $("tracks-txt").removeAttribute("href");
-  $("tracks-csv").removeAttribute("href");
+  for (const id of ["tracks-txt", "tracks-csv", "tracks-json", "titles-tracklist", "titles-timestamps"]) $(id).removeAttribute("href");
   $("timeline-summary").textContent = "";
 });
 $("play").addEventListener("click", () => {
@@ -2658,8 +2800,10 @@ async function clipProgramme(p) {
   }
   if (response.status === 401) showLogin();
   if (response.status === 400 && data.detail === "The programme is not completely recorded" && data.first_audio_time) {
-    const start = Date.parse(data.first_audio_time);
-    fillClipFromProgramme(p, start, Math.min(Date.parse(p.end_time), start + (Number(data.recorded_seconds) || 0) * 1000));
+    // Recorded times are finer than the form's milliseconds: the start is
+    // rounded up into the recording and the end is cut off.
+    const start = OasaTime.firstMs(data.first_audio_time);
+    fillClipFromProgramme(p, start, Date.parse(data.first_part_end));
     notice(t("The programme is not completely recorded; the clip form has the first recorded part. Check the times and create the clip."));
     return;
   }
@@ -2696,8 +2840,8 @@ function renderProgrammes(data, zone) {
     const actions = cell(row, "");
     const play = button(t("Play from start"), () => {
       const target = p.first_audio_time || p.start_time;
-      setInstantInput($("play-time"), Date.parse(target));
-      if (timeline) timeline.setCursor(Date.parse(target));
+      setInstantInput($("play-time"), OasaTime.firstMs(target));
+      if (timeline) timeline.setCursor(OasaTime.firstMs(target));
       return playAt(target);
     });
     play.disabled = !p.first_audio_time;
@@ -2909,10 +3053,11 @@ async function loadEPGSources() {
   updateOptions($("epg-station"), stationList.map((station) => [String(station.id), station.name]));
   if (editing) $("epg-station").value = String((epgSources.find((s) => String(s.id) === editing) || {}).station_id || "");
   const rows = $("epg-source-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   for (const source of epgSources) {
     const row = document.createElement("tr");
+    row.dataset.key = String(source.id);
     cell(row, source.station);
     const kind = cell(row, epgKindLabel(source.kind));
     if (source.label) {
@@ -2945,11 +3090,13 @@ async function loadEPGSources() {
         enabled: !source.enabled, priority: source.priority, refresh_seconds: source.refresh_seconds, user_agent: source.user_agent });
       await loadEPGSources();
     });
+    toggle.dataset.control = "toggle";
     const remove = button(t("Delete"), () => deleteEPGSource(source));
     remove.disabled = source.declared;
     actions.append(edit, toggle, remove);
     rows.appendChild(row);
   }
+  refocus();
 }
 
 $("epg-kind").addEventListener("change", () => showEPGKindFields($("epg-kind").value));
@@ -3150,10 +3297,11 @@ async function loadManagement() {
   const offloadOption = $("manage-action").querySelector('option[value="offload"]');
   if (offloadOption) offloadOption.disabled = !data.offload_configured;
   const rows = $("manage-op-rows");
-  if (!rows.contains(document.activeElement)) {
-    rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (refocus) {
     for (const op of data.ops) {
       const row = document.createElement("tr");
+      row.dataset.key = op.id;
       cell(row, opKindLabel(op.kind));
       cell(row, op.kind === "clip-delete" || op.kind === "day-delete" ? `${op.station || ""} ${op.target}` : (op.station || op.target || ""));
       let status = opStatusLabel(op.status);
@@ -3176,6 +3324,7 @@ async function loadManagement() {
       }
       rows.appendChild(row);
     }
+    refocus();
   }
   if (data.ops.some((op) => op.status === "pending" || op.status === "running")) {
     manageTimer = setTimeout(() => {

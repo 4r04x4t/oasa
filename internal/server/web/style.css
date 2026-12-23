@@ -31,7 +31,10 @@ fieldset.settings-group { border: 1px solid #c6cedb; border-color: light-dark(#c
 .finder-list code { word-break: break-all; }
 audio { width: 100%; margin-top: 1rem; }
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
-#notice { min-height: 1.5em; }
+#notice { min-height: 1.5em; margin: .5rem 0; padding: .5rem; }
+/* The answer to an action is visible wherever on the long page it was started. */
+#notice:not(:empty) { position: sticky; top: 0; z-index: 10; outline: 1px solid #77889e; background: #f5f7fb; background: light-dark(#f5f7fb, #141922); }
+:root:has(#notice:not(:empty)) { scroll-padding-top: 4rem; }
 header label { margin-top: 0; font-weight: 400; }
 header select#language { width: auto; }
 tr.extra-stream td:first-child { padding-left: 1.5rem; }

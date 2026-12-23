@@ -189,8 +189,8 @@ func (request *stationSettings) valid() string {
 	if request.SegmentMinutes < 1 || request.SegmentMinutes > 60 {
 		return "Invalid segment length: 1 to 60 minutes"
 	}
-	if request.RetentionDays < 1 || request.RetentionDays > 365 {
-		return "Invalid retention period: 1 to 365 days"
+	if request.RetentionDays < 1 || request.RetentionDays > 3650 {
+		return "Invalid retention period: 1 to 3650 days"
 	}
 	if _, _, encodingErr := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3"); encodingErr != nil {
 		return "Invalid encoding settings"

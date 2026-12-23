@@ -41,6 +41,15 @@ func TestLookupPrecedence(t *testing.T) {
 	}
 }
 
+func TestBoolTextCoversTheSpellingsStartupAccepts(t *testing.T) {
+	for value, want := range map[string]string{"1": "true", "t": "true", "TRUE": "true", "True": "true", "yes": "true", "true": "true",
+		"0": "false", "F": "false", "False": "false", "no": "false", "false": "false", "": "", "sometimes": "sometimes"} {
+		if got := BoolText(value); got != want {
+			t.Errorf("BoolText(%q) = %q, want %q", value, got, want)
+		}
+	}
+}
+
 func TestLockedSettings(t *testing.T) {
 	env := map[string]string{"OASA_LOCKED_SETTINGS": "OASA_LISTEN, OASA_BACKEND_SECRET", "OASA_LISTEN": "127.0.0.1:8000"}
 	get := Lookup(map[string]string{"OASA_LISTEN": "127.0.0.1:9999", "OASA_LANGUAGE": "hu"}, func(key string) string { return env[key] })

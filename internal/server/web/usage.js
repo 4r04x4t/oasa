@@ -174,14 +174,20 @@ async function loadUsage() {
   fillUsageForm(data);
 }
 
+// usageValue is what a field of the form saves.
+function usageValue(input) {
+  return input.type === "checkbox" ? String(input.checked) : input.value.trim();
+}
+
 function fillUsageForm(data) {
   const form = $("usage-form");
-  if (form.contains(document.activeElement)) return;
+  if (formInUse(form)) return;
   const values = data.settings || {};
   for (const input of form.querySelectorAll("[data-usage-key]")) {
     const key = input.dataset.usageKey;
     if (input.type === "checkbox") input.checked = values[key] === "true";
     else input.value = values[key] || "";
+    input.dataset.filled = usageValue(input);
     input.disabled = (data.locked || []).includes(key);
   }
   const s3 = (data.destinations || []).find((d) => d.name === "s3");
@@ -204,17 +210,19 @@ function fillUsageStation() {
 }
 
 $("usage-station").addEventListener("change", fillUsageStation);
-$("usage-s3-suggestion").addEventListener("click", () => { $("usage-s3-preset").value = "r2-free"; });
+$("usage-s3-suggestion").addEventListener("click", () => {
+  $("usage-s3-preset").value = "r2-free";
+  $("usage-s3-preset").dispatchEvent(new Event("change", { bubbles: true }));
+});
 
 $("usage-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   try {
     const values = {};
-    const current = (usageData && usageData.settings) || {};
     for (const input of $("usage-form").querySelectorAll("[data-usage-key]")) {
       if (input.disabled) continue;
-      const value = input.type === "checkbox" ? String(input.checked) : input.value.trim();
-      if (value !== (current[input.dataset.usageKey] || "")) {
+      const value = usageValue(input);
+      if (value !== input.dataset.filled) {
         values[input.dataset.usageKey] = value;
       }
     }
@@ -227,7 +235,13 @@ $("usage-form").addEventListener("submit", async (event) => {
       body.stations.push({ station_id: id, storage_cap_bytes: cap, storage_cap_action: $("usage-station-action").value, data_cap_in_bytes: dataIn });
     }
     await request("/api/usage/caps", "POST", body);
+    // With the focus still in the form it is not filled again: what was saved
+    // is its new starting point.
+    for (const input of $("usage-form").querySelectorAll("[data-usage-key]")) {
+      if (input.dataset.usageKey in values) input.dataset.filled = values[input.dataset.usageKey];
+    }
     $("usage-password").value = "";
+    delete $("usage-form").dataset.unsaved;
     notice(t("The caps are saved and apply now."));
     await loadUsage();
   } catch (err) {

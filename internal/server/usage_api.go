@@ -223,6 +223,9 @@ func (s *Server) usageState(ctx context.Context, admin bool) (map[string]any, er
 	values, locked := map[string]string{}, []string{}
 	for key := range usageSettingKeys() {
 		values[key] = get(key)
+		if d, _ := settings.Find(key); d.Kind == settings.Bool {
+			values[key] = settings.BoolText(values[key])
+		}
 		if settings.Locked(env, key) {
 			locked = append(locked, key)
 		}

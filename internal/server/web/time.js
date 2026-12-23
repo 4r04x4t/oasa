@@ -57,8 +57,17 @@
     return `UTC${sign}${pad(Math.trunc(Math.abs(minutes) / 60))}:${pad(Math.abs(minutes) % 60)}`;
   }
 
-  // wall returns ms as "YYYY-MM-DDTHH:MM:SS.mmm" in zone.
+  // firstMs is the first whole millisecond at or after an ISO instant.
+  // Date.parse cuts the rest off, which for the start of a recording is a
+  // moment before its audio.
+  function firstMs(iso) {
+    return Date.parse(iso) + (/\.\d{3}\d*[1-9]/.test(iso) ? 1 : 0);
+  }
+
+  // wall returns ms as "YYYY-MM-DDTHH:MM:SS.mmm" in zone. A fraction of a
+  // millisecond is cut off: datetime-local inputs refuse more digits.
   function wall(ms, zone) {
+    ms = Math.floor(ms);
     const p = parts(ms, zone);
     const millis = ((ms % 1000) + 1000) % 1000;
     return `${pad(p.year, 4)}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}.${pad(millis, 3)}`;
@@ -112,7 +121,7 @@
     return from === to ? `${a} – ${end} ${to}` : `${a} ${from} – ${end} ${to}`;
   }
 
-  const OasaTime = { supported, zones, offsetMinutes, offsetLabel, wall, toUTC, stamp, range };
+  const OasaTime = { supported, zones, offsetMinutes, offsetLabel, firstMs, wall, toUTC, stamp, range };
   if (typeof window !== "undefined") window.OasaTime = OasaTime;
   if (typeof module !== "undefined") module.exports = OasaTime;
 })();

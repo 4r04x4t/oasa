@@ -22,6 +22,8 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1139,6 +1141,35 @@ func recordedCoverage(segments []archive.Segment, start, end time.Time) (time.Du
 		first = bands[0].Start
 	}
 	return archive.RecordedDuration(bands), first
+}
+
+// firstRecordedPart is the end of the part of a range that can be clipped
+// from first, its first recorded audio: the last end of a segment up to
+// which archive.Resolve finds no gap and no more segments than a clip may
+// have.
+func firstRecordedPart(segments []archive.Segment, first, end time.Time) time.Time {
+	var relevant []archive.Segment
+	var ends []time.Time
+	for _, segment := range segments {
+		if !segment.End.After(first) || !segment.Start.Before(end) {
+			continue
+		}
+		relevant = append(relevant, segment)
+		if segment.End.Before(end) {
+			ends = append(ends, segment.End)
+		} else {
+			ends = append(ends, end)
+		}
+	}
+	slices.SortFunc(ends, time.Time.Compare)
+	n := sort.Search(len(ends), func(i int) bool {
+		spans, err := archive.Resolve(relevant, first, ends[i])
+		return err != nil || len(spans) > 256
+	})
+	if n == 0 {
+		return first
+	}
+	return ends[n-1]
 }
 
 // programmeJSON is the API form of a programme.

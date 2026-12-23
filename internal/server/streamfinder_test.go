@@ -77,3 +77,17 @@ func TestStreamFinderEndpoint(t *testing.T) {
 		t.Errorf("waiting search did not run after the first finished: %d", code)
 	}
 }
+
+// The title connection stores the titles of Ogg comments, HLS playlists and
+// HLS ID3 tags too, so the finder must not say that they are not recorded.
+func TestStreamFinderTextsSayThatOggAndHLSTitlesAreAvailable(t *testing.T) {
+	script, err := webFiles.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{streamfind.MetadataOgg, streamfind.MetadataHLSDateRange, streamfind.MetadataHLSID3} {
+		if !strings.Contains(string(script), `case "`+kind+`": return t("Track titles: yes, in `) {
+			t.Errorf("%s titles are not shown as available", kind)
+		}
+	}
+}

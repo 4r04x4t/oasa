@@ -308,3 +308,16 @@ func Clean(value string) (string, bool) {
 	}
 	return strings.TrimSpace(value), true
 }
+
+// BoolText is "true" or "false" for every spelling of a Bool setting that
+// startup accepts (OASA_S3_RECONCILE also takes yes and no), so that the
+// interface shows the same state. Other text is returned unchanged.
+func BoolText(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "t", "true", "yes":
+		return "true"
+	case "0", "f", "false", "no":
+		return "false"
+	}
+	return value
+}

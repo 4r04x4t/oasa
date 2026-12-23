@@ -4,7 +4,8 @@
 // uses the helpers of app.js ($, t, request, notice, button, cell, ...),
 // which is loaded first.
 
-let transcriptPane = { station: "", day: "", lines: [], current: -1 };
+// original is the transcript itself; lines are shown, possibly translated.
+let transcriptPane = { station: "", day: "", lines: [], original: [], current: -1 };
 let autoRuleStation = "";
 
 // engineLabel names a transcription engine in the interface.
@@ -27,13 +28,15 @@ async function transcriptPaneLoad(station, day) {
   const params = new URLSearchParams({ station_id: station, date: day });
   const data = await request(`/api/transcription/day?${params}`);
   if ($("station-select").value !== station) return;
-  transcriptPane = { station, day, lines: data.segments || [], current: -1 };
+  const lines = data.segments || [];
+  transcriptPane = { station, day, lines, original: lines, current: -1 };
   renderTranscriptPane();
 }
 
 function renderTranscriptPane() {
   const list = $("transcript-pane-lines");
   list.replaceChildren();
+  transcriptPane.current = -1;
   const zone = displayZone(zoneOf(transcriptPane.station));
   const count = transcriptPane.lines.length;
   $("transcript-pane-status").textContent = count === 0 ? t("No transcript for this day.")
@@ -45,7 +48,7 @@ function renderTranscriptPane() {
   }
   transcriptPane.lines.forEach((line, index) => {
     const item = document.createElement("li");
-    const start = Date.parse(line.start);
+    const start = OasaTime.firstMs(line.start);
     const seek = button(OasaTime.wall(start, zone).slice(11, 19), () => {
       playAt(new Date(start).toISOString()).catch((err) => notice(err.message));
     });
@@ -124,10 +127,10 @@ async function loadAutoRule() {
   if (!station) { $("auto-transcription").hidden = true; return; }
   $("auto-transcription").hidden = false;
   const form = $("auto-form");
-  if (autoRuleStation === station && form.contains(document.activeElement)) return;
   const data = await request(`/api/transcription/auto?station_id=${encodeURIComponent(station)}`);
-  if ($("station-select").value !== station) return;
+  if ($("station-select").value !== station || (autoRuleStation === station && formInUse(form))) return;
   autoRuleStation = station;
+  delete form.dataset.unsaved;
   $("auto-enabled").checked = data.enabled;
   $("auto-mode").value = data.mode;
   $("auto-language").value = data.language;
@@ -166,6 +169,8 @@ $("auto-form").addEventListener("submit", async (event) => {
 });
 
 $("station-select").addEventListener("change", () => {
+  transcriptPane = { station: "", day: "", lines: [], original: [], current: -1 };
+  renderTranscriptPane();
   autoRuleStation = "";
   loadAutoRule().catch((err) => notice(err.message));
 });
@@ -232,7 +237,7 @@ async function openSearchHit(hit, play) {
   }
   $("day").value = utcDay(Date.parse(hit.start_time));
   await loadTimeline();
-  const ms = Date.parse(hit.start_time);
+  const ms = OasaTime.firstMs(hit.start_time);
   setInstantInput($("play-time"), ms);
   if (timeline) timeline.setCursor(ms);
   $("archive-heading").scrollIntoView({ block: "start" });

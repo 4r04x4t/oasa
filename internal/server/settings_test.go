@@ -129,3 +129,56 @@ func adminCallAs(t *testing.T, s *Server, cookie, method, path, body string) (in
 	defer func() { s.sessions["admin"] = previous }()
 	return adminCall(t, s, method, path, body)
 }
+
+// The settings page shows a boolean as on only for "true". Startup also
+// accepts 1, t, TRUE and True from the environment, so an enabled deletion
+// must not be shown as off.
+func TestSettingsPageShowsEverySpellingOfAnEnabledBoolean(t *testing.T) {
+	for _, c := range []struct{ key, spelling, want string }{
+		{"OASA_RETENTION_DELETE", "1", "true"},
+		{"OASA_RETENTION_DELETE", "TRUE", "true"},
+		{"OASA_STREAM_FINDER_ALLOW_PRIVATE", "True", "true"},
+		{"OASA_ARCHIVE_REMOTE_DELETE", "t", "true"},
+		{"OASA_AUTOSTART", "0", "false"},
+		{"OASA_S3_RECONCILE", "yes", "true"},
+	} {
+		s, _ := settingsServer(t)
+		s.Settings.Env = func(key string) string {
+			if key == c.key {
+				return c.spelling
+			}
+			return ""
+		}
+		_, out := adminCall(t, s, http.MethodGet, "/api/settings", "")
+		found := false
+		for _, raw := range out["settings"].([]any) {
+			setting := raw.(map[string]any)
+			if setting["key"] != c.key {
+				continue
+			}
+			found = true
+			if setting["value"] != c.want {
+				t.Errorf("%s=%s is shown as %v, startup reads it as %s", c.key, c.spelling, setting["value"], c.want)
+			}
+		}
+		if !found {
+			t.Errorf("%s is not listed", c.key)
+		}
+	}
+}
+
+// The caps form ticks a box only for "true", but startup also reads yes, 1
+// and TRUE from the environment as on.
+func TestUsagePageShowsEverySpellingOfAnEnabledBoolean(t *testing.T) {
+	for spelling, want := range map[string]string{"yes": "true", "1": "true", "TRUE": "true", "no": "false"} {
+		s, _ := settingsServer(t)
+		s.Settings.Env = func(key string) string {
+			return map[string]string{"OASA_S3_RECONCILE": spelling, "OASA_DATA_CAP_RESET_DAY": "1"}[key]
+		}
+		_, out := adminCall(t, s, http.MethodGet, "/api/usage", "")
+		shown, _ := out["settings"].(map[string]any)
+		if shown["OASA_S3_RECONCILE"] != want || shown["OASA_DATA_CAP_RESET_DAY"] != "1" {
+			t.Errorf("OASA_S3_RECONCILE=%s, reset day 1: shown as %v and %v", spelling, shown["OASA_S3_RECONCILE"], shown["OASA_DATA_CAP_RESET_DAY"])
+		}
+	}
+}

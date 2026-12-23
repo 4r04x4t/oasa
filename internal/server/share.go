@@ -209,6 +209,43 @@ func (s *Server) sharedDownload(w http.ResponseWriter, r *http.Request) {
 	s.serveDayFile(w, r, id)
 }
 
+// listShares lists the share links that still work, newest first, whichever
+// interface made them. The links themselves are unknown: only the hashes of
+// their tokens are stored, and those are not returned either.
+func (s *Server) listShares(w http.ResponseWriter, r *http.Request, user User) {
+	if user.Role != "admin" {
+		failure(w, http.StatusForbidden, "Administrator rights required")
+		return
+	}
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT t.id,'clip',e.id,COALESCE(NULLIF(e.title,''),NULLIF(e.output_filename,''),e.id),t.created_at,t.expires_at
+		FROM share_tokens t JOIN export_jobs e ON e.id=t.export_id
+		UNION ALL SELECT t.id,'daily',f.id,f.filename,t.created_at,t.expires_at
+		FROM go_daily_share_tokens t JOIN go_daily_archive_files f ON f.id=t.daily_file_id ORDER BY 5 DESC`)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The share cannot be read")
+		return
+	}
+	defer rows.Close()
+	list := []map[string]string{}
+	for rows.Next() {
+		var id, kind, target, name, created, expiresText string
+		if err := rows.Scan(&id, &kind, &target, &name, &created, &expiresText); err != nil {
+			failure(w, http.StatusInternalServerError, "The share cannot be read")
+			return
+		}
+		if expires, err := time.Parse(time.RFC3339Nano, expiresText); err != nil || !time.Now().Before(expires) {
+			continue
+		}
+		list = append(list, map[string]string{"id": id, "kind": kind, "target": target, "name": name,
+			"created_at": created, "expires_at": expiresText})
+	}
+	if rows.Err() != nil {
+		failure(w, http.StatusInternalServerError, "The share cannot be read")
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"shares": list})
+}
+
 func (s *Server) revokeShare(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/shares/")
 	if !safeJobID.MatchString(id) {

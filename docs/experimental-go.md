@@ -339,9 +339,13 @@ Share links can now also be made for daily archive files: in the web
 interface, Daily archive → Share (24 hours) (admins), or
 `POST /api/daily-archive/files/{fileID}/share` with `{"ttl_seconds": 86400}`
 (60 seconds to 7 days). A link to a file that was removed after a verified
-Archive.org upload redirects to Archive.org. Links are revoked with
-`DELETE /api/shares/{shareID}` like clip shares; re-rendering a day removes
-its links, and expired daily links are deleted a day after they expire.
+Archive.org upload redirects to Archive.org. Under "Create an audio clip" the
+page lists the **active share links** to admins, also those made by the bot or
+the API, by file, creation time and end of validity, with a **Revoke** button;
+only hashes of the tokens are stored, so a link itself cannot be shown again.
+The API is `GET /api/shares` and `DELETE /api/shares/{shareID}`. Re-rendering
+a day removes its links, and expired daily links are deleted a day after they
+expire.
 
 Not tested against the real Bot API in the automatic tests (they use a fake
 server): check by hand in polling mode that a 10 MB clip arrives as a
@@ -827,7 +831,8 @@ overview strip shows the whole day; clicking it moves the view.
 
 A selection fills the clip start and end and the playback start. It also
 fills the transcript range when it is at most 4 hours long, widened to whole
-seconds (the transcript fields take whole seconds); a longer selection leaves
+seconds (the transcript fields take whole seconds) but not beyond the edge of
+a recording; a longer selection leaves
 the transcript range unchanged and says so. Changing the clip times by hand
 or with the title list's Start/End buttons moves the selection on the bar. A
 selection that crosses a gap or is longer than 12 hours is allowed on the
@@ -836,7 +841,8 @@ bar but marked: the server refuses such clips.
 Times on the bar are shown in the same zone as the rest of the page: the
 station's time zone, or UTC when **Show and enter times in** is set to UTC.
 The day itself is always the UTC day. While the selected day is still
-running and the tab is visible, the bar reloads every 60 seconds. Each
+running and the tab is visible, the bar reloads every 60 seconds (after
+returning to a hidden tab, or after a failed reload, within a minute). Each
 reload reads the station's whole segment index (as **Load timeline** always
 has), so with very long retention it costs more.
 
@@ -943,8 +949,8 @@ same 256 KiB, so each result says whether track titles are available: yes
 (with a sample), sent but empty, only the station name or a web address, or
 none. Titles in Ogg comments (FLAC, Vorbis, Opus) and in HLS (EXT-X-DATERANGE
 tags, or ID3 tags in a segment, for which one media playlist and 32 KiB of
-one segment are read) are also reported, with the note that OASA records ICY
-titles only. ICY names and titles in Latin-1 are shown correctly. HLS masters
+one segment are read) count as available too: the title connection stores them.
+ICY names and titles in Latin-1 are shown correctly. HLS masters
 show the best variant's bit rate (`AVERAGE-BANDWIDTH` is no longer mistaken
 for `BANDWIDTH`) and all variants. FLAC is shown with its container ("FLAC in
 Ogg, lossless") and "bit rate unknown" when the stream does not say.
@@ -1330,7 +1336,9 @@ the status titles are not stored for it.
 
 **Collect titles only** creates a metadata-only station (capture "metadata",
 started at once and on every start of OASA) on the mount's listen address,
-linked with the title source "status". It never opens the audio: its titles
+linked with the title source "status". Its identifier comes from the mount's
+name, with a number added when another station has it. It never opens the
+audio: its titles
 come from the status page and also go to its plain-text title log. When the
 status has no title (the mount has none, is missing from the page, or the page
 cannot be read), it reads the stream for its titles, discarding the audio as
@@ -1608,8 +1616,8 @@ system failure.
 
 The ICY StreamTitle is watched by a separate connection; the buffering of the
 two connections may differ, so timing is approximate. Historical titles are
-shown only within verified metadata coverage. HLS timed ID3 and external
-recognition are not implemented; many stations provide no titles at all. The
+shown only within verified metadata coverage. External
+recognition is not implemented; many stations provide no titles at all. The
 raw title and the recognizable artist/title remain in the log. A clip's share
 link is an expiring bearer secret: anyone who obtains it can download the
 clip. Do not share it for confidential content with people who are not
@@ -1816,8 +1824,8 @@ the interface, only enabled, disabled or reprioritised; removing one from
 day with **Play from start** (from the first recorded audio of the
 programme), **Clip** (fills the clip form) and, for admins, **Create clip**.
 A programme that is not completely recorded cannot be clipped as a whole: the
-form is filled with its recorded part instead. The visual timeline shows the
-programmes in their own lane.
+form is filled with its first recorded part, up to the first gap, instead. The
+visual timeline shows the programmes in their own lane.
 
 **Privacy and safety:** sources are read only from public internet addresses
 unless `OASA_EPG_ALLOW_PRIVATE` is set (a 🔒 setting); every connection,
@@ -2200,7 +2208,11 @@ entries, even when no language model is configured any more.
 - In the Archive section, inside "Transcript of the day": a summary card with
   TXT and Markdown downloads and a button to summarize the day, and a
   "Show the transcript in" selector that switches the synced transcript pane
-  to a translation, with SRT, WebVTT and TXT downloads.
+  to a translation, with SRT, WebVTT and TXT downloads. The card opens in the
+  language of the station's automatic summaries. Until the whole day has been
+  translated, the translations of its transcripts (the automatic ones) are
+  shown together, without downloads. A queued summary or translation appears
+  by itself when it is finished.
 - Daily notes get a SUMMARY section when the station opted in. Notes uploaded
   to Archive.org (public) contain it only under the same `late_transcripts`
   opt-in and rights confirmation as the transcript. The same rule applies to
@@ -2224,6 +2236,8 @@ entries, even when no language model is configured any more.
 - `GET /api/llm/results?ref=…` (or `job_id`, `programme_id`, `station_id` and
   `date`) lists results and open jobs; `?job=ID` shows one job;
   `GET /api/llm/results/ID/download?format=txt|md|srt|vtt` exports.
+  For a day with `kind=translation` and `lang` but no translation of the whole
+  day, the list holds the translated lines of its transcripts, with the `id` 0.
 - `GET /api/llm/status` shows the providers, the shared budget and the queue;
   `GET`/`POST /api/llm/auto` the per-station settings (saving is admin-only).
 - Requests are for admins; with `OASA_LLM_USERS=true` every signed-in user
@@ -2322,7 +2336,8 @@ uploading is an extra, per-station choice.
   each day to S3 storage (private)", "Copy each day to the FTP server
   (private)"), next to Archive.org or instead of it. A day stays `uploading`
   until Archive.org (if chosen) and every selected destination have verified
-  their copies.
+  their copies. A target whose keys or settings have been removed stays
+  ticked in the form; untick it to save the rule without it.
 - **Local copies:** `delete_recordings` requests local source cleanup only
   with `OASA_RETENTION_DELETE=true` and a configured, strongly verified
   segment offload. Every touched UTC day must be `verified` or `updating`, proven layouts
@@ -3312,8 +3327,8 @@ separate steps:
 
 1. Per station, when editing the station, with the "Automatically remove older
    local copies" checkbox. The retention period is the existing
-   "Retention (days)" field; in old databases it defaults to 30, so on its
-   own it never deletes anything.
+   "Retention (days)" field (1 to 3650); in old databases it defaults to 30,
+   so on its own it never deletes anything.
 2. The operator enables actual deletion with `OASA_RETENTION_DELETE=true`.
    Without it, the worker only logs every hour what it would delete, while
    the "Retention and storage" part of the web interface and the

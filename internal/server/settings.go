@@ -102,6 +102,9 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request, user User)
 			Locked: settings.Locked(env, d.Key)}
 		if d.Kind != settings.Secret {
 			view.Value = value
+			if d.Kind == settings.Bool {
+				view.Value = settings.BoolText(value)
+			}
 		}
 		views = append(views, view)
 	}

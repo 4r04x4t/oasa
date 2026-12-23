@@ -13,7 +13,7 @@ async function pollPage(role, users) {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) {
-      elements.set(id, { id, value: "", hidden: true, elements: [], addEventListener() {}, replaceChildren() {}, append() {}, contains: () => false });
+      elements.set(id, { id, value: "", hidden: true, elements: [], dataset: {}, addEventListener() {}, replaceChildren() {}, append() {}, contains: () => false });
     }
     return elements.get(id);
   };

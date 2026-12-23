@@ -364,8 +364,11 @@ Napi archívum → Megosztás (24 óra) gombbal (adminoknak), vagy a
 `POST /api/daily-archive/files/{fileID}/share` hívással
 (`{"ttl_seconds": 86400}`, 60 másodperctől 7 napig). Az ellenőrzött
 Archive.org-feltöltés után helyben törölt fájl linkje az Archive.org-ra
-irányít át. A link a részletmegosztásokhoz hasonlóan a
-`DELETE /api/shares/{shareID}` hívással vonható vissza; a nap újrakészítése
+irányít át. A „Hangrészlet készítése” rész az adminoknak felsorolja az **aktív
+megosztási linkeket**, a bottal vagy az API-val készülteket is, a fájllal, a
+létrehozás és a lejárat idejével és egy **Visszavonás** gombbal; csak a tokenek hashei
+vannak eltárolva, ezért maga a link nem jeleníthető meg újra. Az API-hívások:
+`GET /api/shares` és `DELETE /api/shares/{shareID}`. A nap újrakészítése
 törli a linkjeit, a lejárt napi linkek pedig egy nappal a lejárat után
 törlődnek.
 
@@ -882,7 +885,8 @@ nézetnyit lép.
 
 A kijelölés kitölti a részlet kezdetét és végét, valamint a lejátszás
 kezdetét. Az átirat tartományát is kitölti, ha legfeljebb 4 órás, egész
-másodpercekre kiterjesztve (az átiratmezők egész másodpercet fogadnak); a
+másodpercekre kiterjesztve (az átiratmezők egész másodpercet fogadnak), de a
+felvétel szélén túl nem; a
 hosszabb kijelölés ezt nem változtatja, és ezt jelzi is. A részlet idejének
 kézi módosítása vagy a címlista Kezdet/Vég gombja a sávon is áthelyezi a
 kijelölést. A kimaradáson átnyúló vagy 12 óránál hosszabb kijelölés a sávon
@@ -891,7 +895,8 @@ megengedett, de jelölve van: ilyen részletet a szerver elutasít.
 A sáv idői ugyanabban a zónában látszanak, mint az oldal többi része: az
 állomás időzónájában, vagy UTC-ben, ha **Az idők megjelenítése és megadása**
 UTC-re van állítva. Maga a nap mindig az UTC-nap. Amíg a kiválasztott nap
-még tart és a lap látható, a sáv 60 másodpercenként újratölt. Minden
+még tart és a lap látható, a sáv 60 másodpercenként újratölt (a háttérből
+visszatérve vagy sikertelen újratöltés után egy percen belül). Minden
 újratöltés az állomás teljes szegmensindexét olvassa (ahogy az **Idővonal
 betöltése** eddig is), így nagyon hosszú megőrzésnél többe kerül.
 
@@ -1004,8 +1009,8 @@ első StreamTitle értéket, így minden találat jelzi, vannak-e számcímek: i
 (mintával), küldi, de üresek, csak az állomás neve vagy webcím, vagy nincsenek.
 Az Ogg-megjegyzésekben (FLAC, Vorbis, Opus) és a HLS-ben (EXT-X-DATERANGE
 címkék, illetve egy szegmens ID3-címkéi; ehhez egy médialistát és egy szegmens
-első 32 KiB-ját olvassa) lévő címeket is jelzi, azzal a megjegyzéssel, hogy az
-OASA csak ICY-címeket rögzít. A Latin-1 kódolású ICY-neveket és -címeket
+első 32 KiB-ját olvassa) lévő címek is elérhetőnek számítanak: a címkapcsolat
+ezeket is tárolja. A Latin-1 kódolású ICY-neveket és -címeket
 helyesen jeleníti meg. A HLS mesterlistáknál a legjobb változat bitrátáját
 (az `AVERAGE-BANDWIDTH` értéket már nem keveri össze a `BANDWIDTH` értékkel)
 és az összes változatot mutatja. A FLAC a tárolójával jelenik meg („FLAC
@@ -1412,7 +1417,9 @@ tárolódnak hozzá.
 
 A **Csak a címek gyűjtése** csak metaadatos állomást hoz létre („metadata”
 rögzítési mód, azonnal és az OASA minden indulásakor elindul) a csatolási pont
-hallgatási címével, „status” címforrással kapcsolva. Sosem nyitja meg a hangot:
+hallgatási címével, „status” címforrással kapcsolva. Azonosítója a csatolási
+pont nevéből készül, számmal kiegészítve, ha már más állomásé. Sosem nyitja
+meg a hangot:
 a címei az állapotoldalról jönnek, és a szöveges címnaplóba is bekerülnek. Ha
 az állapotoldalon nincs cím (a csatolási pontnak nincs, hiányzik az oldalról,
 vagy az oldal nem olvasható), a streamből olvassa a címeket, a hangot érkezéskor
@@ -1705,7 +1712,7 @@ ellen csak a mentés véd.
 
 Az ICY StreamTitle-t külön kapcsolat figyeli; a két kapcsolat pufferelése
 eltérhet, ezért az időzítés hozzávetőleges. A történeti cím csak igazolt
-metaadat-lefedettségen belül jelenik meg. HLS timed ID3 és külső felismerés
+metaadat-lefedettségen belül jelenik meg. Külső felismerés
 nincs megvalósítva; sok adó egyáltalán nem szolgáltat címet. A nyers cím
 és a felismerhető előadó/cím a naplóban marad. A részlet megosztási linkje
 lejáró bearer titok: bárki letöltheti, aki megszerzi. Ne ossza meg
@@ -1926,7 +1933,8 @@ megadott források a felületen nem szerkeszthetők és nem törölhetők, csak 
 **Lejátszás az elejétől** (az adás első rögzített hangjától), a **Részlet**
 (kitölti a részletűrlapot) és adminoknak a **Részlet létrehozása** gombbal.
 A nem teljesen rögzített adás egészben nem vágható ki: ilyenkor az űrlapba a
-rögzített része kerül. A vizuális idővonal saját sávban mutatja az adásokat.
+első rögzített része kerül, az első hiányig. A vizuális idővonal saját sávban
+mutatja az adásokat.
 
 **Adatvédelem és biztonság:** a források csak nyilvános internetcímekről
 olvashatók, hacsak nincs beállítva az `OASA_EPG_ALLOW_PRIVATE` (🔒 beállítás);
@@ -2325,7 +2333,11 @@ akkor is, ha már nincs nyelvi modell beállítva.
 - Az Archívum részben, „A nap átirata” paneljén: összefoglaló kártya TXT és
   Markdown letöltéssel és a nap összefoglalását indító gombbal, valamint „Az
   átirat nyelve” választó, amely a lejátszással szinkron átiratpanelt
-  fordításra váltja, SRT, WebVTT és TXT letöltéssel.
+  fordításra váltja, SRT, WebVTT és TXT letöltéssel. A kártya az állomás
+  automatikus összefoglalóinak nyelvén nyílik meg. Amíg a teljes nap nincs
+  lefordítva, az átiratok (például automatikus) fordításai együtt látszanak,
+  letöltés nélkül. A sorba állított összefoglaló vagy fordítás magától
+  megjelenik, amint elkészült.
 - A napi jegyzet SUMMARY részt kap, ha az állomás ezt bekapcsolta. Az
   Archive.org-ra (nyilvánosan) feltöltött jegyzetbe csak ugyanazzal a
   `late_transcripts` engedéllyel és jogmegerősítéssel kerül, mint az átirat.
@@ -2351,7 +2363,8 @@ akkor is, ha már nincs nyelvi modell beállítva.
 - A `GET /api/llm/results?ref=…` (vagy `job_id`, `programme_id`, `station_id`
   és `date`) az eredményeket és a nyitott feladatokat listázza; a `?job=ID`
   egy feladatot mutat; a `GET /api/llm/results/ID/download?format=txt|md|srt|vtt`
-  exportál.
+  exportál. Ha a `kind=translation` és `lang` paraméterrel kért napnak nincs
+  teljes fordítása, a lista az átiratainak lefordított sorait adja, 0 `id`-vel.
 - A `GET /api/llm/status` a szolgáltatókat, a közös keretet és a sort mutatja;
   a `GET`/`POST /api/llm/auto` az állomásonkénti beállításokat (mentés csak
   adminnak).
@@ -2450,7 +2463,9 @@ feltöltés állomásonként választható többlet.
   másolhatja („Minden nap másolása az S3-tárolóba (privát)”, „Minden nap
   másolása az FTP-kiszolgálóra (privát)”), az Archive.org mellett vagy helyett.
   Egy nap addig `uploading`, amíg az Archive.org (ha be van kapcsolva) és
-  minden kiválasztott célhely igazolta a másolatát.
+  minden kiválasztott célhely igazolta a másolatát. Az a cél, amelynek a
+  kulcsait vagy beállításait törölték, bejelölve marad az űrlapon; vegye ki a
+  jelölését, hogy a szabály nélküle menthető legyen.
 - **Helyi példányok:** a `delete_recordings` helyi forráseltávolítást kér,
   de csak `OASA_RETENTION_DELETE=true` és beállított, erősen ellenőrzött
   távoli szegmensmásolat mellett. Minden érintett UTC-nap állapota `verified`
@@ -3494,7 +3509,8 @@ külön lépéssel kapcsolható be:
 
 1. Az állomás szerkesztésekor a „Régebbi helyi példányok automatikus eltávolítása”
    jelölőnégyzettel állomásonként. A megőrzési idő a meglévő „Megőrzés (nap)”
-   mező; ez a régi adatbázisokban alapból 30, ezért önmagában soha nem töröl.
+   mező (1–3650); ez a régi adatbázisokban alapból 30, ezért önmagában soha nem
+   töröl.
 2. Az üzemeltető az `OASA_RETENTION_DELETE=true` beállítással engedélyezi a
    tényleges törlést. Enélkül a worker óránként csak naplózza, mit törölne, a
    webes felület „Megőrzés és tárhely” része és a hitelesített
