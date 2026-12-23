@@ -250,3 +250,52 @@ func TestHLSTrackerRefusesStreamsWithoutPlaylist(t *testing.T) {
 		t.Fatal("coverage written for a non-playlist stream")
 	}
 }
+
+// An encoder restart numbers its segments from 0 again (the default of
+// FFmpeg's HLS muxer) while the playlist stays reachable: the titles of the
+// new numbering are read, not skipped until it passes the old one. An older
+// copy of the playlist from a slow edge server is not such a restart.
+func TestHLSTitlesContinueAfterMediaSequenceRestart(t *testing.T) {
+	db := dynamicsDB(t)
+	polls := 0
+	segments := map[string]int{}
+	fetch := func(_ context.Context, address string, _ int64) ([]byte, string, error) {
+		if !strings.HasSuffix(address, ".m3u8") {
+			segments[address]++
+			title := "Before restart"
+			if strings.Contains(address, "/new") {
+				title = "After restart"
+			}
+			return id3Tag(map[string]string{"TPE1": "Artist", "TIT2": title}), address, nil
+		}
+		polls++
+		first, name := 5000+polls, "old"
+		switch {
+		case polls == 4:
+			first = 5002 // a stale copy: one segment behind
+		case polls > 6:
+			first, name = polls-7, "new"
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-TARGETDURATION:0.001\n#EXT-X-MEDIA-SEQUENCE:%d\n", first)
+		for i := range 3 {
+			fmt.Fprintf(&b, "#EXTINF:0.001,\n%s%d.aac\n", name, first+i)
+		}
+		if polls == 40 {
+			b.WriteString("#EXT-X-ENDLIST\n")
+		}
+		return []byte(b.String()), address, nil
+	}
+	tracker := &HLSTracker{DB: db, Station: 1, URL: "https://radio.example/live.m3u8", Fetch: fetch, StoreTracks: true,
+		Observer: &Observer{DB: db, Station: 1}, minGap: time.Millisecond}
+	err := tracker.readOnce(context.Background())
+	rows := storedRows(t, db)
+	if len(rows) != 2 || rows[1].raw != "Artist - After restart" {
+		t.Errorf("after %d playlists (%v) the stored titles are %+v", polls, err, rows)
+	}
+	for address, n := range segments {
+		if n > 1 {
+			t.Errorf("%s was read %d times", address, n)
+		}
+	}
+}

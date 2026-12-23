@@ -425,6 +425,12 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 			}
 		}
 		firstPlaylist = false
+		// A newest number well below the last one read is an encoder that
+		// numbers its segments from the start again, not a slow edge server's
+		// older copy: reading goes on at its newest segment, as at connect.
+		if newest := p.Sequence + int64(len(p.Segments)) - 1; newest < last-max(int64(len(p.Segments)), 3) {
+			last = newest - 1
+		}
 		for i, segment := range p.Segments {
 			sequence := p.Sequence + int64(i)
 			if sequence <= last {
