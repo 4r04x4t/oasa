@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- FLAC (lossless) as a recording format in the station form, 16-bit when the
+  stream is lossy.
 - `install.sh --env-file FILE` option to supply a pre-written `oasa.env`
   configuration (validated for loopback `OASA_LISTEN`) instead of generating a
   random administrator, plus a reverse-proxy hint on completion.
@@ -16,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The station form has one "Save recordings as" choice. Before, a chosen
+  transcode format was ignored unless "Recording" was switched to "Transcode"
+  as well.
 - **Play** beside a segment or a title starts playback. It only filled in the
   playback start before, and **Play back** had to be pressed as well.
 - Playing or clipping from the very start of a recording no longer answers "No

@@ -382,6 +382,10 @@ function codecName(codec, profile) {
 // "{0}" templates (for example "opus {0}k (efficient re-encode of {1})").
 function decisionText(decision) {
   if (!decision) return "";
+  // The format chosen in the station form, named as it is there.
+  if (decision === "legacy flac") return t("FLAC (lossless)");
+  const chosen = /^legacy (\w+) (\d+)k$/.exec(decision);
+  if (chosen) return `${codecName(chosen[1])} ${chosen[2]} kbit/s`;
   return decision === "copy" ? t("bit-identical copy") : t(decision);
 }
 
@@ -617,9 +621,11 @@ async function loadStations() {
     actions.appendChild(button(t("Edit"), () => {
       const form = $("station-form");
       form.dataset.edit = String(station.id);
-      for (const key of ["name", "slug", "stream_url", "description", "mode", "transcode_codec", "bitrate", "segment_minutes", "retention_days"]) {
+      for (const key of ["name", "slug", "stream_url", "description", "bitrate", "segment_minutes", "retention_days"]) {
         form.elements[key].value = station[key];
       }
+      form.elements.format.value = station.mode === "transcode" ? station.transcode_codec : "original";
+      updateStationFormat();
       form.elements.user_agent.value = station.user_agent || "";
       form.elements.timezone.value = !station.timezone || station.timezone === "UTC" ? "" : station.timezone;
       const location = station.location || {};
@@ -2031,6 +2037,7 @@ $("station-form").addEventListener("submit", async (event) => {
   const data = new FormData(form);
   try {
     const editing = form.dataset.edit;
+    const format = data.get("format");
     const userAgent = String(data.get("user_agent") || "").trim();
     if (!validUserAgent(userAgent)) throw new Error(t("The User-Agent may contain only printable ASCII characters, at most 256."));
     const retention = data.has("retention_enabled");
@@ -2050,7 +2057,9 @@ $("station-form").addEventListener("submit", async (event) => {
     }
     const saved = await request(editing ? `/api/stations/${editing}/settings` : "/api/stations", "POST", {
       name: data.get("name"), slug: data.get("slug"), stream_url: data.get("stream_url"), description: data.get("description"),
-      mode: data.get("mode"), transcode_codec: data.get("transcode_codec"), bitrate: data.get("bitrate"),
+      mode: format === "original" ? "bypass" : "transcode", transcode_codec: format === "original" ? "opus" : format,
+      // The field is off when the format has no bit rate; its value is kept.
+      bitrate: /^[0-9]{2,3}k$/.test($("station-bitrate").value) ? $("station-bitrate").value : "96k",
       segment_minutes: Number(data.get("segment_minutes")), retention_days: Number(data.get("retention_days")),
       password: $("station-password-field").hidden ? "" : $("station-password").value,
       auto_start: data.has("auto_start"), retention_enabled: retention, user_agent: userAgent,
@@ -2331,12 +2340,24 @@ function updateStationPassword() {
   if (!widened) $("station-password").value = "";
 }
 
+// updateStationFormat shows the bit rate only for formats that have one.
+function updateStationFormat() {
+  const format = $("station-format").value;
+  const rated = format !== "original" && format !== "flac";
+  $("station-bitrate-field").hidden = !rated;
+  $("station-bitrate").disabled = !rated;
+  $("station-flac-note").hidden = format !== "flac";
+}
+
+updateStationFormat();
+$("station-format").addEventListener("change", updateStationFormat);
 $("retention-enabled").addEventListener("change", updateStationPassword);
 $("retention-days").addEventListener("input", updateStationPassword);
 
 function resetStationForm() {
   const form = $("station-form");
   form.reset();
+  updateStationFormat();
   finderHint = null;
   delete form.dataset.edit;
   delete form.dataset.retentionWas;

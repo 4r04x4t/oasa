@@ -113,6 +113,28 @@ try {
     await page.locator("#station-name").fill("Local edited");
     await page.getByRole("button", { name: t("Save station"), exact: true }).click();
     await page.getByText("Local edited", { exact: true }).first().waitFor();
+    // The format chosen in the station form is the one that is saved.
+    const savedFormat = () => page.evaluate(async () => {
+      const station = (await (await fetch("/api/stations")).json()).stations.find((item) => item.id === 1);
+      return [station.mode, station.transcode_codec, station.bitrate].join(" ");
+    });
+    for (const [label, bitrate, want] of [["FLAC (lossless)", null, "transcode flac 96k"], ["Opus", "64k", "transcode opus 64k"],
+      ["MP3", "128k", "transcode mp3 128k"], ["Original (unchanged)", null, "bypass opus 128k"]]) {
+      await page.getByRole("button", { name: t("Edit"), exact: true }).first().click();
+      const name = language === "en" ? label : dictionary[label] || label; // Opus and MP3 stay as they are
+      await page.getByLabel(t("Save recordings as")).selectOption({ label: name });
+      if (await page.locator("#station-bitrate").isVisible() !== Boolean(bitrate)) throw new Error(`${label}: bit rate field`);
+      if (await page.locator("#station-flac-note").isVisible() !== (label === "FLAC (lossless)")) throw new Error(`${label}: FLAC note`);
+      if (bitrate) await page.locator("#station-bitrate").fill(bitrate);
+      const answered = page.waitForResponse("**/api/stations/1/settings");
+      await page.getByRole("button", { name: t("Save station"), exact: true }).click();
+      if ((await answered).status() !== 200) throw new Error(`${label}: not saved`);
+      if (await savedFormat() !== want) throw new Error(`${label}: saved as ${await savedFormat()}`);
+      await page.getByRole("button", { name: t("Edit"), exact: true }).first().click();
+      const shown = await page.locator("#station-format").evaluate((select) => select.selectedOptions[0].textContent);
+      if (shown !== name) throw new Error(`${label}: shown again as ${shown}`);
+      await page.locator("#station-cancel").click();
+    }
     await page.getByLabel(t("Day (UTC)"), { exact: true }).fill("2026-01-01");
     await page.getByRole("button", { name: t("Load timeline"), exact: true }).click();
     await page.getByText("First", { exact: true }).waitFor();

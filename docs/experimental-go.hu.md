@@ -1457,8 +1457,10 @@ eredményt és a választott kódolást az állomáslista „Forrás” sora és
 `/api/stations` `source` mezője mutatja. Élő adásnál a bitráta gyakran
 nem ismert; ilyenkor a döntés óvatos (másolás, illetve alapértelmezett
 Opus-bitráta). A profil csak leállított állomáson módosítható.
-Az új állomás változatlanul másolja a streamet (az állomásűrlapon „Eredeti
-másolása (bitre azonos)”, ugyanaz, mint a `copy` profil), amíg más profilt
+Az új állomás változatlanul másolja a streamet (az állomásűrlapon a „Felvételek
+mentési formátuma: Eredeti (változatlan)”, ugyanaz, mint a `copy` profil; ugyanitt
+választható az Opus, az MP3 és az AAC a megadott bitrátával, valamint a FLAC,
+amely veszteséges streamnél 16 bites), amíg más profilt
 nem választanak.
 
 | Profil | Mit csinál | Veszteség | Mikor ajánlott |
