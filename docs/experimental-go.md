@@ -558,6 +558,11 @@ changed before the upload is marked failed. Only segments recorded after
 offload was turned on are copied unless `OASA_OFFLOAD_BACKFILL=true`, which
 uploads the whole archive and can take long and cost requests.
 
+If you change the destination, new segments go to the new one. Segments still
+waiting for the old destination keep their local copies and show "The
+destination … is not configured"; they are uploaded when its settings are
+back. Queued remote deletions wait in the same way.
+
 With `OASA_OFFLOAD_DELETE_LOCAL=true` (for servers without lasting storage)
 a verified local copy is deleted `OASA_OFFLOAD_LOCAL_KEEP` after the end of
 the segment, through a crash-safe sequence that checks the remote copy

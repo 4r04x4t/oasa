@@ -599,6 +599,11 @@ rögzített szegmensek kerülnek fel, hacsak nem `OASA_OFFLOAD_BACKFILL=true`,
 amely az egész archívumot feltölti – ez sokáig tarthat és kérésköltséggel
 jár.
 
+Ha másik célhelyet állít be, az új szegmensek oda kerülnek. A régi célhelyre
+váró szegmensek helyi példánya megmarad, a felület az „Az … célhely nincs
+beállítva” üzenetet mutatja, és a feltöltés a régi beállítások visszatérése
+után folytatódik. A sorban álló távoli törlések ugyanígy várnak.
+
 `OASA_OFFLOAD_DELETE_LOCAL=true` esetén (tartós tárhely nélküli
 szerverekhez) az ellenőrzött helyi példány a szegmens vége után
 `OASA_OFFLOAD_LOCAL_KEEP` idővel törlődik, összeomlásbiztos lépésekben, a

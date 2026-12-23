@@ -236,6 +236,68 @@ func TestOffloadRetriesAndLocalChanges(t *testing.T) {
 	}
 }
 
+// Pending rows of a destination that is no longer configured stay queued
+// and say why, but do not keep new segments from the configured one.
+func TestOffloadUploadsDespiteBacklogOfUnconfiguredDestination(t *testing.T) {
+	f := offloadServer(t, "s3")
+	base := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)
+	for i := range 20 {
+		addOffloadSegment(t, f.s, base.Add(time.Duration(i)*5*time.Minute), fmt.Appendf(nil, "old %d", i), false)
+	}
+	if err := f.s.enqueueOffloads(context.Background(), 200); err != nil {
+		t.Fatal(err)
+	}
+	// S3 is removed from the settings and offload goes to FTP.
+	s3 := f.s.Destinations["s3"]
+	f.s.Offload.Store, f.s.Offload.Destination = f.s.Destinations["ftp"], "ftp"
+	delete(f.s.Destinations, "s3")
+	passOffload(t, f.s)
+	id, _ := addOffloadSegment(t, f.s, base.Add(2*time.Hour), []byte("new audio"), false)
+	passOffload(t, f.s)
+	if status, _, _, message := offloadRowState(t, f.s.DB, id); status != "verified" {
+		t.Fatalf("the new segment was not uploaded to the configured destination: %s %q, FTP files %d", status, message, len(f.ftp.Files()))
+	}
+	const reason = "The destination s3 is not configured"
+	if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE destination='s3' AND status='pending' AND error='`+reason+`'`); n != 20 {
+		t.Fatalf("%d of 20 old rows are pending with a reason", n)
+	}
+	if v := f.s.cachedOffloadStatus(); v.LastError != reason {
+		t.Fatalf("status %+v", v)
+	}
+	// They are uploaded once the old destination is back.
+	f.s.Destinations["s3"] = s3
+	passOffload(t, f.s)
+	if n := count(t, f.s, `SELECT count(*) FROM go_segment_offloads WHERE destination='s3' AND status='verified' AND error=''`); n != 20 {
+		t.Fatalf("%d of 20 old rows uploaded after the destination returned", n)
+	}
+}
+
+func TestOffloadDeletesRemoteDespiteTombstonesOfUnconfiguredDestination(t *testing.T) {
+	f := offloadServer(t, "ftp")
+	f.s.Offload.DeleteRemote = true
+	delete(f.s.Destinations, "s3")
+	add := func(dest, key string) {
+		t.Helper()
+		if _, err := f.s.DB.Exec(`INSERT INTO go_offload_remote_deletions(destination,object_key,station_id,reason,state,created_at,updated_at)
+			VALUES(?,?,1,'manual','pending','x','x')`, dest, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 50 {
+		add("s3", fmt.Sprintf("segments/radio/2026/03/01/%d.mp3", i))
+	}
+	const key = "segments/radio/2026/03/01/new.mp3"
+	add("ftp", key)
+	f.ftp.PutFile("/oasa/"+key, []byte("x"))
+	passOffload(t, f.s)
+	if n := count(t, f.s, `SELECT count(*) FROM go_offload_remote_deletions WHERE destination='ftp' AND state='deleted'`); n != 1 {
+		t.Fatal("the deletion at the configured destination was not tried")
+	}
+	if n := count(t, f.s, `SELECT count(*) FROM go_offload_remote_deletions WHERE destination='s3' AND state='pending'`); n != 50 {
+		t.Fatalf("%d of 50 deletions at the old destination are still pending", n)
+	}
+}
+
 func TestOffloadLocalRemovalRules(t *testing.T) {
 	f := offloadServer(t, "s3")
 	f.s.Offload.DeleteLocal = true

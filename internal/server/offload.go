@@ -165,6 +165,17 @@ func (s *Server) offloadStore(name string) destination.Store {
 	return nil
 }
 
+// offloadNames is the SQL list of destinations that have an offload store.
+func (s *Server) offloadNames() []any {
+	names := []any{"-", "-"}
+	for i, name := range destinationNames {
+		if s.offloadStore(name) != nil {
+			names[i] = name
+		}
+	}
+	return names
+}
+
 // offloadKey is the object name of an offloaded segment. It carries what a
 // re-index needs to rebuild the segment row: station, UTC start, duration,
 // kind (f finalized, s salvaged) and the SHA-256.
@@ -475,14 +486,21 @@ func backoff(attempts int) time.Duration {
 }
 
 // uploadPending uploads and verifies due rows; network errors retry with
-// back-off forever, local changes fail the row.
+// back-off forever, local changes fail the row. Rows of a destination that
+// is not configured keep waiting for it and say so.
 func (s *Server) uploadPending(ctx context.Context, batch int) error {
+	configured := s.offloadNames()
+	if _, err := s.DB.ExecContext(ctx, `UPDATE go_segment_offloads SET error='The destination '||destination||' is not configured'
+		WHERE status='pending' AND destination NOT IN (?,?)
+		AND error!='The destination '||destination||' is not configured'`, configured...); err != nil {
+		return err
+	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT o.segment_id,o.destination,o.object_key,o.sha256,o.size_bytes,o.attempts,g.filepath,
 		COALESCE(f.size_bytes,-1),COALESCE(f.mtime_ns,0),v.segment_id IS NOT NULL
 		FROM go_segment_offloads o JOIN segments g ON g.id=o.segment_id
 		LEFT JOIN go_finalized_segments f ON f.segment_id=g.id LEFT JOIN go_salvaged_segments v ON v.segment_id=g.id
-		WHERE o.status='pending' AND (o.next_attempt_at='' OR o.next_attempt_at<=?) AND `+stationActive("g.station_id")+`
-		ORDER BY o.next_attempt_at,o.segment_id LIMIT ?`, stamp(s.clock()), batch)
+		WHERE o.status='pending' AND o.destination IN (?,?) AND (o.next_attempt_at='' OR o.next_attempt_at<=?) AND `+stationActive("g.station_id")+`
+		ORDER BY o.next_attempt_at,o.segment_id LIMIT ?`, append(configured, stamp(s.clock()), batch)...)
 	if err != nil {
 		return err
 	}
@@ -589,7 +607,8 @@ func (s *Server) removeLocalCopies(ctx context.Context, limit int) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT o.segment_id,g.station_id,g.start_time,COALESCE(g.end_time,'')
 		FROM go_segment_offloads o JOIN segments g ON g.id=o.segment_id
 		WHERE o.status='verified' AND o.local_state='present' AND o.verify_grade IN ('checksum','download')
-		ORDER BY o.segment_id<=?,o.segment_id`, m.lastRemoval)
+		AND o.destination IN (?,?)
+		ORDER BY o.segment_id<=?,o.segment_id`, append(s.offloadNames(), m.lastRemoval)...)
 	if err != nil {
 		return err
 	}
@@ -1196,7 +1215,7 @@ func (s *Server) evictHydrated(ctx context.Context) error {
 // Legacy automatic deletions are held for inspection, not retried.
 func (s *Server) deleteRemoteTombstones(ctx context.Context) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,destination,object_key,attempts,updated_at FROM go_offload_remote_deletions
-		WHERE state='pending' AND reason NOT IN ('retention','cap','daily') ORDER BY id LIMIT 50`)
+		WHERE state='pending' AND destination IN (?,?) AND reason NOT IN ('retention','cap','daily') ORDER BY id LIMIT 50`, s.offloadNames()...)
 	if err != nil {
 		return err
 	}
