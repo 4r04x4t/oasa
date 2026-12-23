@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -407,6 +409,113 @@ func TestDayDeletedOnArchiveOrgIsNotPublishedAgain(t *testing.T) {
 				t.Errorf("the item description was written %d times after the deletion", n)
 			}
 		})
+	}
+}
+
+// Retry archives a day again after its files were deleted on Archive.org, also
+// when it had later revisions, or local files that were removed before.
+func TestRetryArchivesADayDeletedOnArchiveOrgAgain(t *testing.T) {
+	const item = "testradio-20260301"
+	for _, test := range []struct {
+		name, options, local string
+		hourly               bool
+	}{
+		{"with a later revision", "late_transcripts=1", "true", false},
+		{"with a later revision, day files removed", "late_transcripts=1,delete_after_verify=1", "true", false},
+		{"with metadata files kept local", "upload_indexes=0", "true", false},
+		{"hourly", "delete_after_verify=1", "true", true},
+		{"hourly, day files and no recordings left", "delete_after_verify=0", "false", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, day := dailyFixture(t)
+			fake := newUpdatingArchive()
+			if test.hourly {
+				s, fake, day = hourlyFixture(t)
+			} else if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+				VALUES(1,1,1,'testradio','original','2026-03-01','x','x')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET ` + test.options); err != nil {
+				t.Fatal(err)
+			}
+			s.ArchiveUpdates = ArchiveUpdatePolicy{Days: 14, MetadataPerDay: 50}
+			withAdmin(t, s)
+			ctx := context.Background()
+			archive := &takedownArchive{updatingArchive: fake}
+			s.Archive, s.ArchiveIndexes, s.ArchiveRemoteDelete = archive, true, true
+			now := day.Add(27 * time.Hour)
+			s.Now = func() time.Time { return now }
+			settle := func() string {
+				t.Helper()
+				for i := 0; i < 3; i++ {
+					now = now.Add(11 * time.Minute)
+					if err := s.dailyPass(ctx); err != nil {
+						t.Fatal(err)
+					}
+					uploadAll(t, s)
+				}
+				status, message := dayStatus(t, s, "2026-03-01")
+				return strings.TrimSpace(status + " " + message)
+			}
+			before := settle()
+			if !test.hourly {
+				// The transcript makes later files and a revision of the notes.
+				llmDayFixture(t, s, day)
+				before = settle()
+			}
+			files := archive.files(item)
+			sort.Strings(files)
+			if before != "verified" || len(files) < 2 {
+				t.Fatalf("before the deletion: %s, item %v", before, archive.files(item))
+			}
+			if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/daily-archive/days/1/2026-03-01/delete",
+				`{"password":"`+adminPassword+`","local":`+test.local+`,"remote":true,"confirm_remote":true}`); code != http.StatusAccepted {
+				t.Fatalf("delete: %d %v", code, out)
+			}
+			for i := 0; i < 2*len(files); i++ {
+				s.DB.Exec(`UPDATE go_manage_ops SET not_before=''`)
+				if err := s.managementPass(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if status := settle(); status != "deleted" || len(archive.files(item)) != 0 {
+				t.Fatalf("after the deletion: %s %s, item %v", status, fileStates(t, s), archive.files(item))
+			}
+			if test.local == "false" {
+				if _, err := s.DB.Exec(`DELETE FROM segments`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code, body := adminPost(t, s, "/api/daily-archive/days/1/2026-03-01/retry", `{}`); code != http.StatusAccepted {
+				t.Fatalf("retry: %d %s", code, body)
+			}
+			status := settle()
+			again := archive.files(item)
+			sort.Strings(again)
+			if status != "verified" || !slices.Equal(again, files) {
+				t.Errorf("after the retry: %s %s, item %v, want %v", status, fileStates(t, s), again, files)
+			}
+		})
+	}
+}
+
+// An hourly day whose local files were deleted before anything was uploaded
+// is rendered again hour by hour.
+func TestRetryRendersADeletedHourlyDayAgain(t *testing.T) {
+	s, fake, day := hourlyFixture(t)
+	s.Now = func() time.Time { return day.Add(27 * time.Hour) }
+	if _, err := s.DB.Exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,'2026-03-01','deleted','x','x')`); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := adminPost(t, s, "/api/daily-archive/days/1/2026-03-01/retry", `{}`); code != http.StatusAccepted {
+		t.Fatalf("retry: %d %s", code, body)
+	}
+	if err := s.dailyPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || fake.uploadCount() != 3 {
+		t.Errorf("after the retry: %s (%s), uploads %v", status, message, fake.uploads)
 	}
 }
 

@@ -1794,18 +1794,33 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	if err != nil {
 		return "", err
 	}
+	stamp := now.Format(time.RFC3339Nano)
+	deleted := status == "deleted"
+	if deleted {
+		// Nothing of the day is on Archive.org any more; removed files and older
+		// revisions do not keep it from being archived again.
+		if _, err := db.ExecContext(ctx, `DELETE FROM go_daily_archive_files WHERE station_id=? AND day=? AND status IN ('removed','superseded')`,
+			station, day); err != nil {
+			return "", err
+		}
+		// A day rendered as a whole before the rule changed to hourly uploads is
+		// rendered so again.
+		if err := db.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (SELECT 1 FROM go_daily_archive_parts WHERE station_id=? AND day=? AND part='day')
+			THEN 'day' ELSE ? END`, station, day, period).Scan(&period); err != nil {
+			return "", err
+		}
+	}
 	var kept int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE station_id=? AND day=?
 		AND status IN ('verified','removed','superseded','skipped_duplicate','staged','uncertain')`, station, day).Scan(&kept); err != nil {
 		return "", err
 	}
-	stamp := now.Format(time.RFC3339Nano)
 	if kept == 0 && period != "hour" && (status == "failed" || status == "empty" || status == "skipped" || status == "deleted") {
 		_, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='pending',error='',updated_at=? WHERE station_id=? AND day=?`,
 			stamp, station, day)
 		return "pending", err
 	}
-	if kept == 0 && period == "hour" && (status == "failed" || status == "skipped") {
+	if kept == 0 && period == "hour" && (status == "failed" || status == "skipped" || deleted) {
 		status = "hourly"
 	}
 	if status != "failed" && status != "verified" && status != "updating" && status != "uploading" && status != "hourly" && status != "local" {
@@ -1813,9 +1828,9 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	}
 	changed := 0
 	rows, err := db.QueryContext(ctx, `SELECT id,path,sha256,size_bytes,part,kind,status='local' FROM go_daily_archive_files f
-		WHERE station_id=? AND day=? AND (status='failed' OR ? AND `+unsentDayFile+`)
+		WHERE station_id=? AND day=? AND (status='failed' OR ? AND status='remote_deleted' OR ? AND `+unsentDayFile+`)
 		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision)`,
-		station, day, s.Archive != nil)
+		station, day, deleted, s.Archive != nil)
 	if err != nil {
 		return "", err
 	}
@@ -1851,8 +1866,9 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 			continue
 		}
 		// The local copy is gone or changed: an hour or late part is
-		// rendered again from the recordings.
-		if f.kind == "audio" && f.part != "day" {
+		// rendered again from the recordings, and so is any file of a deleted
+		// hourly day.
+		if f.kind == "audio" && f.part != "day" || deleted {
 			if _, err := db.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='pending',error='',updated_at=? WHERE station_id=? AND day=? AND part=?`,
 				stamp, station, day, f.part); err != nil {
 				return "", err
@@ -1862,6 +1878,15 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 			}
 			changed++
 		}
+	}
+	if deleted {
+		// An hour without a part is rendered.
+		if _, err := db.ExecContext(ctx, `DELETE FROM go_daily_archive_parts AS p WHERE p.station_id=? AND p.day=? AND p.status!='empty'
+			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=p.station_id AND f.day=p.day AND f.part=p.part
+				AND f.kind='audio')`, station, day); err != nil {
+			return "", err
+		}
+		changed++
 	}
 	result, err := db.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status=CASE WHEN EXISTS (SELECT 1 FROM go_daily_archive_files f
 		WHERE f.station_id=go_daily_archive_parts.station_id AND f.day=go_daily_archive_parts.day AND f.part=go_daily_archive_parts.part
