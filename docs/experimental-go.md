@@ -2388,13 +2388,19 @@ exactly; otherwise they are "not updated automatically".
 With "Upload: Every hour into the day's item" (`period: hour`, needs
 uploading), each finished UTC hour is rendered and uploaded as
 `ITEM-hHH.ext` into the day's item `PREFIX-YYYYMMDD`,
-`OASA_ARCHIVE_HOUR_GRACE` (default `15m`) after the hour ends, without
-derive. No full-day file is made. The description shows "Recording in
-progress: N of 24 hours uploaded" in the meantime. When all 24 hours are done
-and `OASA_ARCHIVE_DAILY_GRACE` has passed, the notes (with derive) and one
+`OASA_ARCHIVE_HOUR_GRACE` (default `15m`) after the hour ends, or 5 minutes
+more than the station's segment length if that is longer, so that the segment
+crossing the end of the hour is included. It is uploaded without derive. An
+hour interrupted by a restart is rendered again. No full-day file is made.
+The description shows "Recording in progress: N of 24 hours uploaded" in the
+meantime. When all 24 hours are done and `OASA_ARCHIVE_DAILY_GRACE` has
+passed, the notes (with derive) and one
 final description write follow, even when `update_metadata` is off. Hours
 without recordings are listed as gaps; "Skip" on an hourly day gives up the
-remaining hours and finishes it.
+remaining hours and finishes it. After a change to daily or local archiving the
+day in progress is still finished hour by hour, and the new setting starts
+with the next day. Once uploading is off, its remaining hours stay on this
+server and its Archive.org item keeps the interim description.
 
 #### Deletion with hourly uploads and later additions
 

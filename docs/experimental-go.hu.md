@@ -2527,12 +2527,19 @@ pontos egyezés esetén állítjuk helyre; különben „nem frissül automatiku
 „Feltöltés: Óránként, a nap elemébe” (`period: hour`, feltöltés kell hozzá)
 mellett minden lezárult UTC-óra `ELEM-hÓÓ.kit` néven, derive nélkül kerül a
 nap `ELŐTAG-ÉÉÉÉHHNN` elemébe, az óra vége után `OASA_ARCHIVE_HOUR_GRACE`
-idővel (alapértelmezés `15m`). Egész napos fájl nem készül. Közben a leírás
+idővel (alapértelmezés `15m`), illetve ha az állomás szegmenshossza plusz 5
+perc ennél több, akkor annyival később, hogy az óra végén átnyúló szegmens is
+bekerüljön. Az újraindítás miatt félbemaradt óra újra elkészül. Egész napos
+fájl nem készül. Közben a leírás
 ezt mutatja: „Recording in progress: N of 24 hours uploaded”. Ha mind a 24
 óra kész és letelt az `OASA_ARCHIVE_DAILY_GRACE`, következik a jegyzetfájl
 (derive-val) és egy végleges leírásírás, kikapcsolt `update_metadata`
 mellett is. A felvétel nélküli órák hézagként szerepelnek; egy óránkénti nap
-„Kihagyás” gombja feladja a hátralévő órákat és lezárja a napot.
+„Kihagyás” gombja feladja a hátralévő órákat és lezárja a napot. Napi vagy
+helyi archiválásra váltás után a folyamatban lévő nap még óránként fejeződik
+be, az új beállítás a következő nappal kezdődik. A feltöltés kikapcsolása után
+a nap hátralévő órái ezen a kiszolgálón maradnak, az Archive.org elem pedig
+megtartja a köztes leírását.
 
 #### Törlés óránkénti feltöltésnél és utólagos kiegészítéseknél
 

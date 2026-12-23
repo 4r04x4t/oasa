@@ -1243,6 +1243,55 @@ func TestRetryOfAFailedHourAfterTheRuleChanges(t *testing.T) {
 	}
 }
 
+// Segments are not aligned to the clock: with segments longer than the
+// hour grace, the one that crosses the end of an hour is still being
+// recorded when the grace has passed. The hour must include it.
+func TestHourIncludesSegmentFinishedAfterTheHourGrace(t *testing.T) {
+	s, _, day := hourlyFixture(t)
+	ctx := context.Background()
+	// segment_minutes=20: a segment from 00:57 to 01:17, indexed at 01:17.
+	path := filepath.Join(s.Recordings, "test", "run-1", "long.mp3")
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "1200",
+		"-c:a", "libmp3lame", "-b:a", "64k", path).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+	for _, query := range []string{`DELETE FROM segments WHERE filename LIKE 'hour-%'`, `UPDATE stations SET segment_minutes=20`} {
+		if _, err := s.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	from := day.Add(57 * time.Minute)
+	if _, err := s.DB.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+		VALUES(1,'long.mp3',?,?,?,1200,1,'mp3','completed','x')`, path, from.Format(time.RFC3339Nano),
+		from.Add(20*time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("status %s: %s", status, message)
+	}
+	var h00, h01 float64
+	if err := s.DB.QueryRow(`SELECT (SELECT recorded_seconds FROM go_daily_archive_parts WHERE day='2026-03-01' AND part='h00'),
+		(SELECT recorded_seconds FROM go_daily_archive_parts WHERE day='2026-03-01' AND part='h01')`).Scan(&h00, &h01); err != nil {
+		t.Fatal(err)
+	}
+	if h01 < 1000 {
+		t.Fatalf("hour 01 holds %.0f s of the segment, want 1020 s", h01)
+	}
+	// 10 s of the fixture and 00:57-01:00.
+	if h00 < 180 {
+		t.Errorf("hour 00 was recorded from 00:57 to 01:00, but its uploaded file holds only %.0f s", h00)
+	}
+}
+
 // Hourly days that wait for an administrator because one hour failed must
 // not keep the due hours of other stations from being rendered.
 func TestHourlyRenderingGoesOnBehindFiftyDaysWithAFailedHour(t *testing.T) {

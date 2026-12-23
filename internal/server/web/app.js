@@ -1421,7 +1421,7 @@ async function loadUploads() {
       cell(row, u.local_only ? t("local only") : u.destinations.map(destinationName).join(" + "));
       const frequency = [];
       if (u.frequency === "day") frequency.push(t("daily, {hours} h after the day ends", { hours: data.grace_hours }));
-      if (u.frequency === "hour") frequency.push(t("hourly, {minutes} min after the hour ends", { minutes: data.hour_grace_minutes }));
+      if (u.frequency === "hour") frequency.push(t("hourly, {minutes} min after the hour ends", { minutes: u.hour_delay_minutes }));
       if (u.clips) frequency.push(t("clips uploaded automatically"));
       cell(row, frequency.join("; ") || "—");
       cell(row, u.has_rule ? [t(u.format === "flac" ? "FLAC" : u.format === "original" ? "recorded codec" : "automatic"), u.item_prefix].filter(Boolean).join(" · ") : "—");

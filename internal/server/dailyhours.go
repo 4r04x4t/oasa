@@ -27,6 +27,18 @@ func (s *Server) hourGrace() time.Duration {
 	return s.ArchiveUpdates.HourGrace
 }
 
+// segmentIndexMargin is the time a finished segment may take to be
+// finalized and indexed.
+const segmentIndexMargin = 5 * time.Minute
+
+// hourDelay is how long after its end an hour is rendered for a station
+// with this segment length. Segments are not aligned to the clock, so the
+// one that crosses the end of the hour is finished up to one segment
+// length later.
+func (s *Server) hourDelay(segmentMinutes int) time.Duration {
+	return max(s.hourGrace(), time.Duration(segmentMinutes)*time.Minute+segmentIndexMargin)
+}
+
 // scheduleHours creates the days of hourly rules as soon as their first
 // hour can be rendered.
 func (s *Server) scheduleHours(ctx context.Context) error {
@@ -72,8 +84,8 @@ func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 	// Days whose hours were all handled wait for the end of the day or, with
 	// a failed hour, for an administrator; they may be many and must not
 	// hold up the others.
-	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,d.day FROM go_daily_archive_days d
-		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1
+	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,d.day,COALESCE(s.segment_minutes,5) FROM go_daily_archive_days d
+		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1 JOIN stations s ON s.id=d.station_id
 		WHERE d.status='hourly' AND (SELECT count(*) FROM go_daily_archive_parts p WHERE p.station_id=d.station_id AND p.day=d.day
 			AND p.part LIKE 'h%' AND p.status!='pending')<24
 		AND `+stationActive("d.station_id")+` ORDER BY d.day,d.station_id`)
@@ -83,11 +95,13 @@ func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 	type candidate struct {
 		station int64
 		day     string
+		// segment is the station's segment length in minutes.
+		segment int
 	}
 	var days []candidate
 	for rows.Next() {
 		var c candidate
-		if err := rows.Scan(&c.station, &c.day); err != nil {
+		if err := rows.Scan(&c.station, &c.day, &c.segment); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -113,7 +127,7 @@ func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 		for hour := 0; hour < 24; hour++ {
 			name := fmt.Sprintf("h%02d", hour)
 			from := start.Add(time.Duration(hour) * time.Hour)
-			if from.Add(time.Hour + s.hourGrace()).After(now) {
+			if from.Add(time.Hour + s.hourDelay(c.segment)).After(now) {
 				break
 			}
 			if st, ok := status[name]; ok && st != "pending" {

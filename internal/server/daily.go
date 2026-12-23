@@ -83,6 +83,9 @@ type dailyRule struct {
 	// UploadClips uploads every finished clip of the station to its
 	// monthly Archive.org item PREFIX-clips-YYYYMM (public).
 	UploadClips bool `json:"upload_clips"`
+	// SegmentMinutes is the station's segment length; it bounds how soon an
+	// hour is complete (see hourDelay).
+	SegmentMinutes int `json:"-"`
 }
 
 // parseDestinationList splits the stored comma-separated destinations,
@@ -212,7 +215,7 @@ func (s *Server) awaitsRestoreReindex(ctx context.Context) (bool, error) {
 func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, error) {
 	rows, err := q.QueryContext(ctx, `SELECT r.station_id,s.name,r.enabled,r.upload,r.item_prefix,r.format,r.first_day,
 		r.delete_after_verify,r.rights_confirmed_at,r.delete_recordings,r.destinations,r.period,r.update_metadata,r.late_transcripts,r.late_audio,
-		r.skip_partial,r.upload_indexes,r.upload_clips FROM go_daily_archive_rules r JOIN stations s ON s.id=r.station_id ORDER BY s.name,s.id`)
+		r.skip_partial,r.upload_indexes,r.upload_clips,COALESCE(s.segment_minutes,5) FROM go_daily_archive_rules r JOIN stations s ON s.id=r.station_id ORDER BY s.name,s.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +226,7 @@ func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, err
 		var destinations string
 		if err := rows.Scan(&r.StationID, &r.Station, &r.Enabled, &r.Upload, &r.ItemPrefix, &r.Format, &r.FirstDay,
 			&r.DeleteAfterVerify, &r.RightsConfirmedAt, &r.DeleteRecordings, &destinations, &r.Period, &r.UpdateMetadata, &r.LateTranscripts,
-			&r.LateAudio, &r.SkipPartial, &r.UploadIndexes, &r.UploadClips); err != nil {
+			&r.LateAudio, &r.SkipPartial, &r.UploadIndexes, &r.UploadClips, &r.SegmentMinutes); err != nil {
 			return nil, err
 		}
 		r.Destinations = parseDestinationList(destinations)
