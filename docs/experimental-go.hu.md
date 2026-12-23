@@ -535,7 +535,9 @@ OASA nem indul el.
 Az objektum neve `backups/oasa-ÉÉÉÉHHNNTÓÓPPMMZ.sqlite.gz.enc`; mellé kerül
 a `backups/oasa-….config.json`, a titkos adatok nélküli beállításexport
 (lásd [Beállítások exportja és importja](#beállítások-exportja-és-importja)),
-amely kulcs nélkül is olvasható. Feltöltés után a példányt ellenőrzi (méret
+amely kulcs nélkül is olvasható. A streamek és műsorforrások címe, valamint a
+User-Agentek ebben is benne vannak, és szolgáltatói tokent tartalmazhatnak,
+ezért a tároló maradjon privát. Feltöltés után a példányt ellenőrzi (méret
 és ellenőrzőösszeg, FTP-n visszaolvasás). Változatlan adatbázist nem tölt
 fel újra (a futás „változatlan, nincs feltöltve” jelzést kap). Minden
 ellenőrzött mentés után az `OASA_BACKUP_KEEP` feletti legrégebbieket a
@@ -687,9 +689,12 @@ beállításokkal és minden állomással: beállításai, további adásfolyama
 (`parent`, `stream_label`), napi archiválási szabálya
 (`rights_confirmed_at`-tel), műsorforrásai, megőrzése
 (`{"days":30,"enabled":true}`) és felvételi szándéka. A `stations` tömb
-változtatás nélkül használható `OASA_STATIONS`-ként. A titkos adatok csak a
-jelenlegi jelszóval kérve kerülnek bele; az ilyen fájl jelölése
-`"contains_secrets": true`, és a felület figyelmeztet.
+változtatás nélkül használható `OASA_STATIONS`-ként. A mentett jelszavak és
+kulcsok csak a jelenlegi jelszóval kérve kerülnek bele; az ilyen fájl jelölése
+`"contains_secrets": true`, és a felület figyelmeztet. A streamek és a
+műsorforrások címe, valamint a User-Agentek mindig benne vannak, mert a
+felvételhez szükségesek. Egyes szolgáltatók hozzáférési tokent
+tesznek beléjük, ezért minden exportot kezeljen bizalmasan.
 
 A dokumentum azt is tartalmazza, amit az `OASA_STATIONS` nem, a `stations`
 tömbön kívül, hogy az változatlanul használható maradjon: `observed_servers`

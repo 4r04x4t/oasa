@@ -498,7 +498,9 @@ key is refused at startup.
 The object is `backups/oasa-YYYYMMDDTHHMMSSZ.sqlite.gz.enc`; next to it
 OASA stores `backups/oasa-….config.json`, the configuration export without
 secrets (see [Configuration export and import](#configuration-export-and-import)),
-readable without the key. After the upload the copy is verified (size and
+readable without the key. It still holds stream and programme source addresses
+and User-Agents, which may contain provider tokens, so keep the bucket
+private. After the upload the copy is verified (size and
 checksum, or reading it back on FTP). An unchanged database is not uploaded
 again (the run is listed as "unchanged, not uploaded"). After each verified
 backup the oldest ones beyond `OASA_BACKUP_KEEP` are deleted together with
@@ -642,9 +644,12 @@ command `/config` (admins, private chat only) and the offline commands
 every station with its options, extra streams (`parent`, `stream_label`),
 daily archive rule (including `rights_confirmed_at`), programme sources,
 retention (`{"days":30,"enabled":true}`) and recording intent. The
-`stations` array can be used as `OASA_STATIONS` as it is. Secrets are left
-out unless they are requested with the current password; such a file is
-marked `"contains_secrets": true` and the interface warns.
+`stations` array can be used as `OASA_STATIONS` as it is. Saved passwords and
+keys are left out unless they are requested with the current password; such a
+file is marked `"contains_secrets": true` and the interface warns. The addresses
+of streams and programme sources and the User-Agents are always included,
+because OASA needs them to record. Some providers put access tokens in them, so
+keep every export private.
 
 The document also carries what `OASA_STATIONS` does not, outside the
 `stations` array so that array stays usable as it is: `observed_servers`

@@ -93,7 +93,7 @@ var helpLines = []string{
 	"/refresh ID DATE - update the day on Archive.org (admin)",
 	"/backups - backups and offload (admin)",
 	"/backup - back up the database now (admin)",
-	"/config - configuration export without secrets (admin, private chat)",
+	"/config - configuration export without passwords and keys (admin, private chat)",
 	"/ops - archive management jobs (admin)",
 	"/delete_clip JOB, /delete_day ID DAY [remote], /delete_range ID START END - delete after /confirm (admin, when enabled)",
 	"/confirm, /cancel_op - confirm or withdraw the pending deletion (admin)",

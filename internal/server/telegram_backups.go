@@ -134,7 +134,7 @@ func (h *TelegramCommands) configExport(ctx context.Context, tx *sql.Tx, u teleg
 	if err != nil {
 		return telegram.Reply{Text: i18n.T(h.Language, "The file is not available on this server.")}, nil
 	}
-	text := i18n.Tf(h.Language, "Configuration of %d stations, without secrets.", len(doc.Stations))
+	text := i18n.Tf(h.Language, "Configuration of %d stations, without the saved passwords and keys. Stream and programme source addresses and User-Agents may contain access tokens: keep the file private.", len(doc.Stations))
 	return telegram.Reply{Text: text, Documents: []telegram.Document{{Path: path, Name: name, Caption: name, Size: int64(len(raw)), SHA256: sum}}}, nil
 }
 
