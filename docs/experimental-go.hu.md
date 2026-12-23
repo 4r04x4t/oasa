@@ -2499,7 +2499,8 @@ pontos egyezés esetén állítjuk helyre; különben „nem frissül automatiku
   a nap átiratának gépi fordításai pedig `ELEM-transcript.NYELV.txt` néven
   (UTC idő és szöveg; az egész nap fordítása elsőbbséget élvez azoknak az
   átiratoknak a fordításaival szemben, amelyekből készült; a később elkészült
-  átiratok fordítása hozzáadódik) kerülnek az elembe. Az átirathoz hasonlóan
+  átiratok fordítása hozzáadódik, az újabb átirattal felváltott sorok nélkül)
+  kerülnek az elembe. Az átirathoz hasonlóan
   csak tartalmi változáskor készül új változatuk, az ütemezett soron át
   töltődnek fel, és a szabály saját célhelyeire is átmásolódnak; a jegyzet
   felsorolja őket. Ezek is nyilvánosak.

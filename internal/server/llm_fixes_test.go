@@ -443,6 +443,57 @@ func TestPublishedDayTranslationFollowsARetranscribedRange(t *testing.T) {
 	}
 }
 
+// The translation has no lines of a transcript that a newer one has replaced,
+// also when the newer one found nothing at that time.
+func TestPublishedTranslationLeavesOutReplacedLines(t *testing.T) {
+	for name, wholeDay := range map[string]bool{"with a day translation": true, "with transcript translations only": false} {
+		t.Run(name, func(t *testing.T) {
+			s, _, origin := llmServer(t)
+			ctx, day := context.Background(), origin.Truncate(24*time.Hour)
+			add := func(ref, at string, offsets ...time.Duration) {
+				t.Helper()
+				var lines []transcribe.TimedLine
+				for _, offset := range offsets {
+					lines = append(lines, transcribe.TimedLine{Start: origin.Add(offset), End: origin.Add(offset + time.Second), Text: ref})
+				}
+				text, err := segmentsJSON(lines)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.DB.Exec(`INSERT INTO go_llm_results(kind,ref,station_id,lang,provider,model,prompt_version,text,created_at)
+					VALUES('translation',?,1,'en','local','m','1',?,?)`, ref, text, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The first transcript has lines at 12:00:05 and 12:01:10; the
+			// newer one of the whole hour has only one at 12:30.
+			if _, err := s.DB.Exec(`UPDATE go_transcript_jobs SET end_time='2026-01-01T12:10:00Z',updated_at='2026-01-01T13:00:00Z';
+				INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_done,chunks_total,created_at,updated_at)
+				VALUES('tr-better',1,'2026-01-01T12:00:00Z','2026-01-01T13:00:00Z','hu','workers-ai','completed',6,6,'2026-01-01T14:00:00Z','2026-01-01T14:10:00Z');
+				INSERT INTO go_transcript_lines(job_id,seq,start_epoch,end_epoch,text) VALUES('tr-better',0,?,?,'Valódi beszéd')`,
+				epochSeconds(origin.Add(30*time.Minute)), epochSeconds(origin.Add(30*time.Minute+time.Second))); err != nil {
+				t.Fatal(err)
+			}
+			add("job:"+llmTestJob, "2026-01-01T13:05:00Z", 5*time.Second, 70*time.Second)
+			add("job:tr-better", "2026-01-01T14:20:00Z", 30*time.Minute)
+			if wholeDay {
+				add("day:1:2026-01-01", "2026-01-01T15:00:00Z", 30*time.Minute)
+			}
+			transcript, err := s.dayTranscript(ctx, 1, day, day.AddDate(0, 0, 1))
+			if err != nil || len(transcript) != 1 {
+				t.Fatalf("transcript %+v %v", transcript, err)
+			}
+			translations, err := dayTranslations(ctx, s.DB, 1, "2026-01-01", day, day.AddDate(0, 0, 1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lines := translations["en"]; len(lines) != 1 || !lines[0].Start.Equal(transcript[0].start) {
+				t.Errorf("the transcript has one line, its translation has %+v", lines)
+			}
+		})
+	}
+}
+
 // With automatic transcription the planner makes one transcript per ten
 // minutes. Finished transcripts of the last days that are already translated
 // must not keep the new ones from being translated.

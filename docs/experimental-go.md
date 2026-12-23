@@ -2365,7 +2365,8 @@ exactly; otherwise they are "not updated automatically".
   one) and each machine translation of the day's transcript as
   `ITEM-transcript.LANG.txt` (UTC time and text; a translation of the whole
   day wins over the translations of the transcripts it was made from;
-  transcripts finished later add theirs). Like the transcript
+  transcripts finished later add theirs, without the lines that a newer
+  transcript has replaced). Like the transcript
   they are written again only when their content changed, go through the
   paced queue and are copied to the rule's private destinations; the notes
   list them. They are public too.
