@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/cookiejar"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -137,5 +141,53 @@ func TestFailingBackgroundQueueDoesNotStopTheWorker(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the queue was not started again")
 		}
+	}
+}
+
+// writerFunc is a log output.
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// The environment alone is only for saved settings that do not work. A
+// database that another program keeps locked for longer than the 5 s busy
+// timeout says nothing about them: startup waits and uses them.
+func TestLockedDatabaseAtStartupKeepsTheSavedSettings(t *testing.T) {
+	needMediaTools(t)
+	for name, lockAt := range map[string]string{"while the settings are read": "", "while the run starts": "encoder effort:"} {
+		t.Run(name, func(t *testing.T) {
+			storage := t.TempDir()
+			prepareDatabase(t, storage, `INSERT INTO go_settings(key,value,updated_at) VALUES('OASA_MAX_RECORDERS','3','x')`)
+			other, err := sql.Open("sqlite3", "file:"+filepath.Join(storage, "data.db")+"?_txlock=immediate&_busy_timeout=5000")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			lock := sync.OnceFunc(func() {
+				tx, err := other.Begin()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				time.AfterFunc(6*time.Second, func() { _ = tx.Rollback() })
+			})
+			if lockAt == "" {
+				lock()
+			} else {
+				old := log.Writer()
+				defer log.SetOutput(old)
+				log.SetOutput(writerFunc(func(line []byte) (int, error) {
+					if strings.Contains(string(line), lockAt) {
+						lock()
+					}
+					return old.Write(line)
+				}))
+			}
+			w := startWorker(t, storage, nil)
+			if got := w.maxRecorders(); got != float64(3) {
+				_, out := w.call(http.MethodGet, "/api/settings", "")
+				t.Fatalf("max_recorders is %v, the saved value is 3; load error: %v", got, out["load_error"])
+			}
+		})
 	}
 }

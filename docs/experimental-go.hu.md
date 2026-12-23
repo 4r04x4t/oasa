@@ -265,9 +265,10 @@ másodpercet ad nekik, az újraindítás legfeljebb 90 másodpercet vár, és
 naplózza, melyik munkás vagy állomás lassú, így a régi és az új munkások
 sosem futnak egyszerre. Ha egy háttérmunkás az OASA futása közben hibával
 leáll, a hiba a naplóba kerül, és a munkás 1 másodperc és 1 perc közötti
-szünet után újraindul; a felvétel nem szakad meg. Ha a mentett értékekkel az indulás
-valaha sikertelen, a worker csak a környezettel indul, és az oldal megmutatja
-az okát.
+szünet után újraindul; a felvétel nem szakad meg. Ha a mentett értékekkel az
+indulás valaha sikertelen, a worker csak a környezettel indul, és az oldal, valamint
+a szervernapló megmutatja az okát. Ha induláskor egy másik program zárolva
+tartja az adatbázist, az nem ilyen hiba: a worker megvárja, amíg felszabadul.
 
 - A 🔒 jelű beállításokhoz (figyelési cím, biztonságos sütik,
   programútvonalak, törlés, privát hálózati stream-keresés, külső átírás,

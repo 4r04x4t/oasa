@@ -629,6 +629,23 @@ func main() {
 	}
 }
 
+// readSettings reads the settings saved in the web interface. It waits while
+// another writer keeps the database locked: that says nothing about the
+// settings, and the environment alone would turn off what they configure.
+func readSettings(ctx context.Context, storage string) (map[string]string, error) {
+	for {
+		saved, err := server.ReadSettings(ctx, storage)
+		if !server.DatabaseBusy(err) || ctx.Err() != nil {
+			return saved, err
+		}
+		log.Printf("reading the saved settings: %v; trying again", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 // serve runs the worker with the effective settings (saved in the web
 // interface, then the environment, then defaults) and starts it again when
 // the settings page applies changes. If the saved settings are invalid or
@@ -642,7 +659,7 @@ func serve(ctx context.Context, envCfg config) error {
 	for {
 		cfg, loadError := envCfg, ""
 		if useSaved {
-			saved, err := server.ReadSettings(ctx, envCfg.storage)
+			saved, err := readSettings(ctx, envCfg.storage)
 			switch {
 			case err != nil:
 				loadError = "The saved settings cannot be read; the environment settings are used: " + err.Error()
@@ -665,6 +682,9 @@ func serve(ctx context.Context, envCfg config) error {
 		if err != nil {
 			return err
 		}
+		if loadError != "" {
+			log.Print(loadError)
+		}
 		runCtx, cancel := context.WithCancel(ctx)
 		var restarting atomic.Bool
 		started := time.Now()
@@ -681,6 +701,14 @@ func serve(ctx context.Context, envCfg config) error {
 			}
 			log.Printf("applying the saved settings")
 			useSaved = true
+		case server.DatabaseBusy(err):
+			// The settings are not at fault: start again with the same ones.
+			log.Printf("starting: %v; trying again", err)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(time.Second):
+			}
 		case err != nil && useSaved && loadError == "" && time.Since(started) < time.Minute:
 			log.Printf("startup with the saved settings failed: %v; starting with the environment settings", err)
 			useSaved = false

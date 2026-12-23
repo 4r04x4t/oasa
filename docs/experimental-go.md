@@ -248,8 +248,10 @@ background workers have stopped: a plain shutdown gives them 30 seconds, a
 restart waits up to 90 seconds and logs which worker or station is slow, so
 old and new workers never overlap. A background worker that ends with an
 error while OASA runs is logged and started again after a pause of 1 second
-up to 1 minute; recording is not interrupted. If saved values ever fail at startup, the worker starts with the
-environment alone and the page shows why.
+up to 1 minute; recording is not interrupted. If saved values ever fail at
+startup, the worker starts with the environment alone, and the page and the
+server log show why. A database that another program keeps locked at startup
+is not such a failure: the worker waits until it is free.
 
 - Settings marked 🔒 (listen address, secure cookies, program paths,
   deletion, private-network stream finding, external transcription, all
