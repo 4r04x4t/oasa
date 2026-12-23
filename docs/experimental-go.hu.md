@@ -2102,7 +2102,8 @@ legfeljebb egyórás lépésekben, ha legalább 10 perc új anyag van. Az állom
 bármely meglévő feladata (kézi vagy hibás is) által lefedett tartomány soha
 nem kerül újra a sorba; a hibás feladatokat adminisztrátor folytathatja. Az
 automatikus feladatoknak saját korlátjuk van (100); a 20 feladatos korlát csak
-a kézi kérésekre vonatkozik.
+a kézi kérésekre vonatkozik. Az ütemező a leginkább lemaradt állomással kezdi,
+így az állomások osztoznak a soron, ha a motor nem győzi a munkát.
 
 **A beszédfelismerés becslés, nem osztályozó.** Az FFmpeg `silencedetect`,
 `astats` (RMS-szint) és `aspectralstats` (spektrális laposság) szűrői 32 ms-os
@@ -2115,7 +2116,11 @@ kategóriájú adásban (news, talk, interview, hírek, beszélgetés, …). A l
 `OASA_SPEECH_MIN_SCORE` (alapértelmezés 0,5) pontszámú ablakok összevonódnak
 (legfeljebb 10 mp-es hézaggal), 2 mp ráhagyást kapnak, és legalább 15 mp
 hosszúság esetén maradnak meg. Az `OASA_SPEECH_SILENCE_DB` (alapértelmezés
--40 dBFS) a szünet szintje. Az elemzés helyben fut, semmit nem küld el. Csak
+-40 dBFS) a szünet szintje. Az elemzés helyben fut, semmit nem küld el; a csak a
+távoli célhelyen tárolt szegmenseket letölti hozzá. A nem olvasható hanggal
+egyórás koráig újra próbálkozik (24 óráig, ha a letöltés nem sikerül); utána a
+környező legfeljebb 10 perc kimarad, erről sor kerül a szervernaplóba, és az
+ütemezés továbblép. Az a tartomány kézzel továbbra is kérhető. A felismerést csak
 generált hangjel- és beszédszerű zaj-mintákkal teszteltük: a zenei aláfestésű
 beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezért
 állítsa be a küszöböket a saját állomásaihoz.

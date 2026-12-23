@@ -1985,7 +1985,9 @@ transcribed; a planner looks at new recordings every minute, in steps of up
 to an hour once at least 10 minutes are new. A range covered by any existing
 job of the station (also a manual or failed one) is never queued again;
 failed jobs are resumed by an administrator. Automatic jobs have their own
-queue limit (100); the 20-job limit applies to manual requests only.
+queue limit (100); the 20-job limit applies to manual requests only. The
+station that is furthest behind is planned first, so stations share the queue
+when the engine cannot keep up.
 
 **Speech detection is a heuristic, not a classifier.** FFmpeg's
 `silencedetect`, `astats` (RMS level) and `aspectralstats` (spectral flatness)
@@ -1998,7 +2000,11 @@ whose category suggests speech (news, talk, interview, hírek, beszélgetés,
 …). Windows scoring at least `OASA_SPEECH_MIN_SCORE` (default 0.5) are joined
 (gaps up to 10 s), padded by 2 s and kept when at least 15 s long.
 `OASA_SPEECH_SILENCE_DB` (default -40 dBFS) is the pause level. The analysis
-runs locally and sends nothing. It was tested with generated tone and
+runs locally and sends nothing; segments stored only at the offload destination
+are downloaded for it. Audio that cannot be read is tried again until it is an
+hour old (24 hours when it cannot be downloaded); then up to 10 minutes around
+it are left out, with a line in the server log, and planning goes on. You can
+still request that range by hand. Detection was tested with generated tone and
 speech-like noise fixtures only: speech over a music bed, rap or very dynamic
 music can be misjudged, so tune the thresholds on your stations.
 

@@ -41,6 +41,11 @@ const (
 	titlePenalty    = 0.25
 	blankTitleBonus = 0.10
 	speechGenre     = 0.20
+
+	// How long speech detection tries audio again that it cannot read: a
+	// recording on this disk, and one to download from the offload destination.
+	planRetryLocal  = time.Hour
+	planRetryRemote = 24 * time.Hour
 )
 
 // speechCategories are programme categories that suggest speech.
@@ -306,8 +311,11 @@ func (s *Server) RunTranscriptionPlanner(ctx context.Context, interval time.Dura
 	}
 }
 
+// planTranscripts plans the enabled stations, the one that is furthest behind
+// first: when the engine cannot keep up, the free places of the automatic
+// queue then go round instead of all going to one station.
 func (s *Server) planTranscripts(ctx context.Context) error {
-	rows, err := s.DB.QueryContext(ctx, `SELECT station_id FROM go_transcribe_auto WHERE enabled=1 ORDER BY station_id`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT station_id FROM go_transcribe_auto WHERE enabled=1 ORDER BY planned_until,station_id`)
 	if err != nil {
 		return err
 	}
@@ -479,7 +487,9 @@ func coveredByJobs(ctx context.Context, q rowQuerier, station int64, from, to ti
 
 // speechIntervals keeps the parts of candidates that the local heuristic
 // scores as speech. Audio is analysed in pieces of up to 10 minutes; the
-// station's titles and programme categories adjust the scores.
+// station's titles and programme categories adjust the scores. A piece that
+// cannot be read is an error at first and is left out later (planRetryLocal,
+// planRetryRemote).
 func (s *Server) speechIntervals(ctx context.Context, station int64, segments []archive.Segment, candidates []interval) ([]interval, error) {
 	cfg := s.transcriptionConfig()
 	workDir := filepath.Join(s.Exports, ".transcribe-plan")
@@ -504,9 +514,24 @@ func (s *Server) speechIntervals(ctx context.Context, station int64, segments []
 			if err != nil {
 				continue
 			}
-			windows, err := s.analyzePiece(ctx, workDir, spans, cfg.Speech)
+			// Offloaded segments are downloaded, as for the transcription.
+			var windows []transcribe.SpeechWindow
+			retry := planRetryRemote
+			release, err := s.materializeSpans(ctx, spans)
+			if err == nil {
+				retry = planRetryLocal
+				windows, err = s.analyzePiece(ctx, workDir, spans, cfg.Speech)
+				release()
+			}
 			if err != nil {
-				return nil, err
+				// The next pass tries again. A piece that stays unreadable is
+				// skipped, so it does not stop the station's planning.
+				if ctx.Err() != nil || s.clock().Sub(end) < retry {
+					return nil, err
+				}
+				log.Printf("automatic transcription, station %d: %s to %s is skipped: %v", station,
+					start.Format(time.RFC3339), end.Format(time.RFC3339), err)
+				continue
 			}
 			for i := range windows {
 				windows[i].Score = signals.adjust(windows[i].Score, start.Add(windows[i].Start), start.Add(windows[i].End))

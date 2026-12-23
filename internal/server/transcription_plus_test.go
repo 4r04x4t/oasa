@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -730,5 +733,175 @@ func TestDayTranscriptKeepsOlderLinesAnUnfinishedJobHasNotReached(t *testing.T) 
 				t.Errorf("a %s job with 1 of 6 parts hides the finished transcript: %+v", status, lines)
 			}
 		})
+	}
+}
+
+// One damaged or missing recording does not stop the speech planner of a
+// station: after an hour the plan mark moves past it.
+func TestSpeechPlannerMovesPastAnUnreadableSegment(t *testing.T) {
+	for name, breakFile := range map[string]func(string) error{
+		"damaged": func(path string) error { return os.WriteFile(path, []byte("not audio"), 0600) },
+		"missing": os.Remove,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, origin := transcriptServer(t)
+			s.Transcribers = map[string]transcribe.Engine{"local": &fakeEngine{name: "local"}}
+			defer func(previous time.Duration) { planMinNew = previous }(planMinNew)
+			planMinNew = time.Second
+			clock := origin.Add(-time.Minute)
+			s.Now = func() time.Time { return clock }
+			if w := call(s, http.MethodPost, "/api/transcription/auto", "admin",
+				`{"station_id":1,"enabled":true,"mode":"speech","window_start":"00:00","window_end":"00:00"}`); w.Code != http.StatusOK {
+				t.Fatalf("save=%d %s", w.Code, w.Body)
+			}
+			if err := breakFile(filepath.Join(s.Recordings, "0.mp3")); err != nil {
+				t.Fatal(err)
+			}
+			plan := func(at time.Time) (planned, lastError string) {
+				t.Helper()
+				clock = at
+				if err := s.planTranscripts(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.DB.QueryRow(`SELECT planned_until,last_error FROM go_transcribe_auto`).Scan(&planned, &lastError); err != nil {
+					t.Fatal(err)
+				}
+				return planned, lastError
+			}
+			// At first it is tried again (a full disk looks the same), and the
+			// form shows the problem.
+			if planned, lastError := plan(origin.Add(30 * time.Minute)); planned != origin.Add(-time.Minute).Format(time.RFC3339Nano) || lastError == "" {
+				t.Errorf("after half an hour: plan mark %s, error %q", planned, lastError)
+			}
+			if planned, lastError := plan(origin.Add(2 * time.Hour)); planned != origin.Add(6*time.Second).Format(time.RFC3339Nano) {
+				t.Errorf("after two hours the plan mark is still %s: %.120s", planned, lastError)
+			}
+		})
+	}
+}
+
+// Segments whose local file was removed after offloading are downloaded for
+// the speech analysis, as they are for the transcription itself.
+func TestSpeechPlannerReadsOffloadedSegments(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	f := offloadServer(t, "s3")
+	s := f.s
+	s.Offload.DeleteLocal = true
+	s.FFmpeg, s.FFprobe = "ffmpeg", "ffprobe"
+	source := filepath.Join(t.TempDir(), "source.mp3")
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=300",
+		"-ac", "1", "-b:a", "32k", source).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	_, first := addOffloadSegment(t, s, start, data, false)
+	addOffloadSegment(t, s, start.Add(5*time.Minute), data, false)
+	passOffload(t, s)
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatalf("the local copy was not removed: %v", err)
+	}
+	s.Transcribers = map[string]transcribe.Engine{"local": &fakeEngine{name: "local"}}
+	if _, err := s.DB.Exec(`INSERT INTO go_transcribe_auto(station_id,enabled,mode,planned_until,updated_at) VALUES(1,1,'speech',?,'x')`,
+		start.Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(at time.Time) (planned, lastError string) {
+		t.Helper()
+		*f.now = at
+		if err := s.planTranscripts(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DB.QueryRow(`SELECT planned_until,last_error FROM go_transcribe_auto`).Scan(&planned, &lastError); err != nil {
+			t.Fatal(err)
+		}
+		return planned, lastError
+	}
+	mark := start.Format(time.RFC3339Nano)
+	next := start.Add(10 * time.Minute).Format(time.RFC3339Nano)
+	// While the destination does not answer, the audio is tried again for a
+	// day; then the plan moves on.
+	store := s.Offload.Store
+	s.Offload.Store = &unavailableOffloadStore{Store: store}
+	if planned, lastError := plan(start.Add(20 * time.Hour)); lastError == "" || planned != mark {
+		t.Errorf("destination down: planned until %s, error %q", planned, lastError)
+	}
+	if planned, lastError := plan(start.Add(26 * time.Hour)); lastError != "" || planned != next {
+		t.Errorf("destination down for a day: planned until %s, error %q", planned, lastError)
+	}
+	if _, err := s.DB.Exec(`UPDATE go_transcribe_auto SET planned_until=?`, mark); err != nil {
+		t.Fatal(err)
+	}
+	s.Offload.Store = store
+	if planned, lastError := plan(start.Add(20 * time.Hour)); lastError != "" || planned != next {
+		t.Errorf("planned until %s, error %q", planned, lastError)
+	}
+}
+
+// When the engine cannot keep up, the free places of the automatic queue are
+// shared by the enabled stations instead of all going to the lowest id.
+func TestAutomaticTranscriptionQueueIsSharedByStations(t *testing.T) {
+	f := destServer(t)
+	s := f.s
+	s.Transcribers = map[string]transcribe.Engine{"local": &fakeEngine{name: "local"}}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO stations(id,name,slug,stream_url,segment_minutes,created_at) VALUES(2,'Two','two','https://two.example/',5,'x')`)
+	origin := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	for station := 1; station <= 2; station++ {
+		for hour := 0; hour < 200; hour++ {
+			start := origin.Add(time.Duration(hour) * time.Hour)
+			exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+				VALUES(?,?,?,?,?,3600,5,'mp3','completed','x')`, station, fmt.Sprint(hour), fmt.Sprintf("%d-%d", station, hour),
+				start.Format(time.RFC3339Nano), start.Add(time.Hour).Format(time.RFC3339Nano))
+		}
+		exec(`INSERT INTO go_transcribe_auto(station_id,enabled,mode,language,planned_until,updated_at) VALUES(?,1,'all','hu',?,'x')`, station,
+			origin.Format(time.RFC3339Nano))
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	plan := func() {
+		t.Helper()
+		if err := s.planTranscripts(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := func(station int) int {
+		return count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE station_id=?`, station)
+	}
+	for i := 0; i < 60; i++ {
+		plan()
+	}
+	one, two := jobs(1), jobs(2)
+	if pending := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE status='pending'`); pending != autoMaxPending {
+		t.Fatalf("fixture: %d pending jobs, station 1 has %d and station 2 %d", pending, one, two)
+	}
+	// The planner runs every minute, so it runs after each finished job.
+	for i := 0; i < 40; i++ {
+		if _, err := s.DB.Exec(`UPDATE go_transcript_jobs SET status='completed'
+			WHERE id=(SELECT id FROM go_transcript_jobs WHERE status='pending' ORDER BY rowid LIMIT 1)`); err != nil {
+			t.Fatal(err)
+		}
+		plan()
+	}
+	one, two = jobs(1)-one, jobs(2)-two
+	if one+two < 38 || two < 10 || one < 10 {
+		t.Fatalf("of the places freed by 40 finished jobs station 1 got %d and station 2 got %d", one, two)
 	}
 }
