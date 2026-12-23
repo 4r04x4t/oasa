@@ -377,3 +377,56 @@ func TestFetcherUserAgents(t *testing.T) {
 		t.Errorf("request override: %q %v", got, err)
 	}
 }
+
+// Mounts are often sent as application/ogg, some as application/octet-stream;
+// the pasted address of such a stream is checked itself, not read as a web page.
+func TestDirectAddressWithoutAudioTypeIsVerified(t *testing.T) {
+	needTools(t)
+	ogg := makeAudio(t, "live.ogg", "-ac", "2", "-c:a", "flac", "-f", "ogg")
+	mux := http.NewServeMux()
+	header := map[string]string{"icy-name": "Test FM"}
+	mux.HandleFunc("/audio-type", streamHandler("audio/ogg", ogg, header))
+	mux.HandleFunc("/application-type", streamHandler("application/ogg", ogg, header))
+	mux.HandleFunc("/unlabelled-icecast", streamHandler("application/octet-stream", ogg, header))
+	mux.HandleFunc("/unlabelled", streamHandler("application/octet-stream", ogg, nil))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	f := NewFinder(NewFetcher(true), "ffprobe", nil)
+	for _, path := range []string{"/audio-type", "/application-type", "/unlabelled-icecast", "/unlabelled"} {
+		result, err := f.FromPage(context.Background(), srv.URL+path, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Candidates) != 1 || !working(result.Candidates) || result.Candidates[0].Container != "ogg" {
+			t.Errorf("%s: candidates %+v, notes %q", path, result.Candidates, result.Notes)
+		}
+	}
+}
+
+// audio/mpegurl is a playlist type; only audio/mpeg itself is MP3 audio.
+func TestMpegurlPlaylistIsExpanded(t *testing.T) {
+	needTools(t)
+	mp3 := makeAudio(t, "live.mp3", "-ac", "2", "-c:a", "libmp3lame", "-b:a", "128k")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/live", streamHandler("audio/mpeg", mp3, map[string]string{"icy-name": "Test FM"}))
+	// An MP3 stream whose mount ends in .m3u is still audio.
+	mux.HandleFunc("/mount.m3u", streamHandler("audio/mpeg", mp3, map[string]string{"icy-name": "Test FM"}))
+	for path, contentType := range map[string]string{"/x.m3u": "audio/x-mpegurl", "/plain.m3u": "audio/mpegurl", "/charset.m3u": "audio/mpegurl; charset=utf-8"} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", contentType)
+			fmt.Fprint(w, "#EXTM3U\n#EXTINF:-1,Test FM\n/live\n")
+		})
+	}
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	f := NewFinder(NewFetcher(true), "ffprobe", nil)
+	for path, stream := range map[string]string{"/x.m3u": "/live", "/plain.m3u": "/live", "/charset.m3u": "/live", "/mount.m3u": "/mount.m3u"} {
+		result, err := f.FromPage(context.Background(), srv.URL+path, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, ok := byURL(result.Candidates)[srv.URL+stream]; !ok || !c.Verified || c.Kind != "audio" {
+			t.Errorf("%s: %s not verified; candidates %+v", path, stream, result.Candidates)
+		}
+	}
+}
