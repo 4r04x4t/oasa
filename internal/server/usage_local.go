@@ -638,8 +638,9 @@ func (s *Server) stopForCap(ctx context.Context, ids []int64, why string) {
 
 // applyCapActions runs the action of every storage cap at 100 %, refuses
 // new recordings at a full inbound cap, and stores the storage blocks that
-// clips check.
-func (s *Server) applyCapActions(ctx context.Context, meters []capMeter) error {
+// clips check. At startup it frees nothing, because reading copies back can
+// take long: the first regular check does that.
+func (s *Server) applyCapActions(ctx context.Context, meters []capMeter, startup bool) error {
 	cfg := s.Usage.Config()
 	blocks := map[string]bool{}
 	var failures []error
@@ -660,13 +661,23 @@ func (s *Server) applyCapActions(ctx context.Context, meters []capMeter) error {
 					log.Printf("usage caps: %s is full; delete-oldest needs OASA_RETENTION_DELETE=true, so new recordings are refused instead", c.ID)
 					break
 				}
+				if startup {
+					pending = true
+					break
+				}
 				freed, err = s.capDeleteOldest(ctx, c.StationID, need)
 			case usage.ActionOffload:
 				if s.Offload == nil || s.Offload.Err != nil || s.Offload.Store == nil {
 					log.Printf("usage caps: %s is full; offload is not configured, so new recordings are refused instead", c.ID)
 					break
 				}
-				freed, pending, err = s.capOffloadOldest(ctx, c.StationID, need)
+				if startup {
+					pending = true
+					break
+				}
+				// Uploads that already run may take the use up to 105 % of
+				// the cap.
+				freed, pending, err = s.capOffloadOldest(ctx, c.StationID, need, c.Used <= c.Cap*105/100)
 			}
 			if err != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", c.ID, err))
@@ -883,23 +894,30 @@ func (s *Server) capDeleteOldest(ctx context.Context, station, need int64) (int6
 // capOffloadOldest frees space by moving the oldest segments to the offload
 // destination: segments already verified there lose their local copy; the
 // others are queued for upload first, at most 50 per check. pending is true
-// when copies were queued: space is freed once they are verified, and
-// meanwhile recording continues.
-func (s *Server) capOffloadOldest(ctx context.Context, station, need int64) (int64, bool, error) {
+// when copies were queued, or, with mayWait, when the copies that are
+// queued already will free enough: space is freed once they are verified,
+// and meanwhile recording continues. Copies that are held or keep failing do
+// not count.
+func (s *Server) capOffloadOldest(ctx context.Context, station, need int64, mayWait bool) (int64, bool, error) {
 	candidates, err := s.capCandidates(ctx, station, false)
 	if err != nil {
 		return 0, false, err
 	}
-	var freed int64
+	var freed, waiting int64
 	queued := 0
 	var failures []error
 	for _, c := range candidates {
 		if freed >= need || queued >= 50 || ctx.Err() != nil {
 			break
 		}
-		var status, grade, local string
-		err := s.DB.QueryRowContext(ctx, `SELECT status,verify_grade,local_state FROM go_segment_offloads WHERE segment_id=?`, c.cand.id).
-			Scan(&status, &grade, &local)
+		var status, grade, local, dest, message string
+		var attempts int
+		err := s.DB.QueryRowContext(ctx, `SELECT status,verify_grade,local_state,destination,error,attempts FROM go_segment_offloads
+			WHERE segment_id=?`, c.cand.id).Scan(&status, &grade, &local, &dest, &message, &attempts)
+		if errors.Is(err, sql.ErrNoRows) && mayWait && freed+waiting >= need {
+			// Enough is on its way already.
+			break
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			ok, err := s.queueSegmentOffload(ctx, c.station, c.cand)
@@ -911,6 +929,10 @@ func (s *Server) capOffloadOldest(ctx context.Context, station, need int64) (int
 			continue
 		case err != nil:
 			return freed, queued > 0, err
+		}
+		if status == "pending" && attempts < 3 && message != msgCapHeld && s.offloadStore(dest) != nil {
+			waiting += c.cand.size
+			continue
 		}
 		if status != "verified" || local != "present" || grade != destination.GradeChecksum && grade != destination.GradeDownload {
 			continue
@@ -932,7 +954,7 @@ func (s *Server) capOffloadOldest(ctx context.Context, station, need int64) (int
 	if freed > 0 {
 		log.Printf("usage caps: the local copies of offloaded segments were removed, %d bytes", freed)
 	}
-	return freed, queued > 0, errors.Join(failures...)
+	return freed, queued > 0 || mayWait && freed+waiting >= need, errors.Join(failures...)
 }
 
 // UsagePass measures, counts, warns and enforces once.
@@ -971,7 +993,7 @@ func (s *Server) UsagePass(ctx context.Context, notifier LivenessNotifier) error
 	if err := s.checkCapAlerts(ctx, meters, notifier); err != nil {
 		failures = append(failures, err)
 	}
-	if err := s.applyCapActions(ctx, meters); err != nil {
+	if err := s.applyCapActions(ctx, meters, false); err != nil {
 		failures = append(failures, err)
 	}
 	if err := m.Flush(ctx); err != nil {
@@ -1025,7 +1047,8 @@ func (s *Server) RunUsage(ctx context.Context, notifier LivenessNotifier) error 
 
 // PrepareUsage measures once and sets the blocks before the recorders
 // start, so a station over its cap is not started only to be stopped a
-// moment later. Alerts are left to the first regular check.
+// moment later. Alerts, and freeing space, are left to the first regular
+// check.
 func (s *Server) PrepareUsage(ctx context.Context) error {
 	if s.Usage == nil {
 		return nil
@@ -1043,5 +1066,5 @@ func (s *Server) PrepareUsage(ctx context.Context) error {
 	if err := s.refreshStored(ctx); err != nil {
 		return err
 	}
-	return s.applyCapActions(ctx, s.capMeters())
+	return s.applyCapActions(ctx, s.capMeters(), true)
 }

@@ -3380,8 +3380,16 @@ programme guide, database and other files. At 100% the action
   not enough was freed, it also behaves like `stop`.
 - `offload`: the oldest segments are queued for the offload destination (see
   [Segment offload](#segment-offload)) and their local copies are removed once
-  verified there by checksum. Without a configured offload destination it
-  behaves like `stop`.
+  verified there by checksum. Recording continues while segments are being
+  queued and, up to 105% of the cap, while the uploads that are queued will
+  free enough space. Uploads that are held by a cap of the destination or
+  failed three times do not count. Otherwise, and without a configured
+  offload destination, it behaves like `stop`.
+
+At startup `delete-oldest` and `offload` do not free space before the
+recorders start, because reading copies back can take long: the first check
+does that directly after the start, and stops the recorders if it cannot free
+enough.
 
 `OASA_DISK_MIN_FREE` stays the separate free-space guard.
 

@@ -3572,7 +3572,16 @@ lefut a művelet (`OASA_STORAGE_CAP_ACTION`, vagy az állomás saját beállít�
 - `offload`: a legrégebbi szegmensek a távoli tárolás célhelyére kerülnek a
   sorba (lásd [Szegmensek távoli tárolása](#szegmensek-távoli-tárolása)), és
   helyi példányuk akkor törlődik, amikor ott ellenőrzőösszeggel igazolták őket.
-  Beállított távoli tárolás nélkül `stop`-ként viselkedik.
+  A rögzítés folytatódik, amíg kerülnek újabb szegmensek a sorba, illetve a
+  korlát 105%-áig addig is, amíg a sorban álló feltöltések elég helyet fognak
+  felszabadítani. A célhely korlátja miatt visszatartott vagy háromszor
+  meghiúsult feltöltés nem számít bele. Egyébként, és beállított távoli
+  tárolás nélkül, `stop`-ként viselkedik.
+
+Induláskor a `delete-oldest` és az `offload` nem szabadít fel helyet a
+rögzítők indítása előtt, mert a másolatok visszaolvasása sokáig tarthat: ezt
+az első ellenőrzés végzi el közvetlenül az indulás után, és leállítja a
+rögzítőket, ha nem tud elég helyet felszabadítani.
 
 Az `OASA_DISK_MIN_FREE` továbbra is külön szabadhely-védelem.
 
