@@ -171,6 +171,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   identifier used.
 - Playing, clipping or transcribing from the very start of a recording works in
   the web interface; it is no longer refused as a time without audio.
+- The Cloudflare Workers relay forwards Telegram updates again; it answered
+  503 to every update. Rebuild and redeploy a relay that is already deployed.
+- Telegram `/start_recording` and `/stop_recording` on a main station now
+  also start and stop its extra streams, like the web interface.
+- Telegram `/day` sends the notes and the audio first, names every file
+  correctly, and no longer reports files beyond the third as not available on
+  this server.
+- A running "Collect titles only" station reads its stream again when its
+  observed server is removed with `/unobserve`, disabled by an import, or its
+  title source is changed to the stream.
+- A search hit of 12 hours or more no longer stops the Telegram bot from
+  answering, and its Clip button works in the bot and in the web interface.
+- The search and Telegram `/search` find programmes of the programme guide
+  again; programmes already stored are indexed at the first start after the
+  update.
+- Deleting a station with many transcripts and the hourly search index
+  cleanup no longer block other database writes for many seconds.
+- Building the search index for an existing archive leaves room for other
+  database writes, so a start no longer falls back to the environment settings
+  because of it.
+- The Telegram Serverless relay template uses the `tgcloud/` project layout
+  that the current `tgcloud` CLI requires.
+- The Telegram Serverless relay tries an update again for about an hour when
+  the OASA worker is unreachable, instead of losing it.
+- The free hosting guide says that a bot on Telegram Serverless cannot use
+  polling mode as well.
+- The Telegram Serverless relay no longer fails with "URL is not defined",
+  and its guide says the worker must answer on the standard HTTPS port.
+- In webhook mode, plain text, a typo or a message from someone who is not
+  allowed no longer stops the Telegram bot in that chat for up to 24 hours.
+- The serverless Telegram relays and the hybrid frontend acknowledge messages
+  that OASA refuses, so Telegram no longer holds back the next commands of that
+  chat.
+- The bot now also deletes an admin's `/ia_keys` message when the Archive.org
+  keys were pasted with labels or other extra words.
+- The Telegram bot answers a mistyped command with its usage and an unknown
+  command with a pointer to `/help`, instead of staying silent.
+- A file requested with a button in the Telegram bot now arrives even when
+  the tap had to wait behind a long upload.
+- In polling mode the Telegram bot keeps receiving commands after you change
+  the bot token or after Telegram restarts its update numbering.
+- Search results for tracks now show and clip the whole track instead of only
+  its first minute.
+- When the Telegram bot refuses a command, the server log now names the user
+  ID, the chat ID and the setting to check, at most once an hour per sender, so
+  a wrong ID in the allowed users, chats or admins can be found.
+- The Telegram Serverless relay template tries an update again for about an
+  hour when the worker answers 400 or 403, so commands sent while a secret is
+  being changed are not lost; copy the new template and deploy it again to get
+  this.
 
 ### Known limitations
 
