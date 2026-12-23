@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -303,8 +304,17 @@ func (s *Server) llmRequestAPI(w http.ResponseWriter, r *http.Request, kind stri
 	if !request.Refresh && parsed.kind != "summary" {
 		if res, err := scanLLMResult(s.DB.QueryRowContext(ctx, `SELECT `+llmResultColumns+` FROM go_llm_results WHERE kind=? AND ref=? AND lang=?
 			ORDER BY created_at DESC,id DESC LIMIT 1`, resultKind, ref, request.Lang)); err == nil {
-			jsonResponse(w, http.StatusOK, map[string]any{"status": "completed", "result": res})
-			return
+			current := true
+			if kind == "translation" && parsed.kind == "day" {
+				if current, err = dayTranslationCurrent(ctx, s.DB, parsed, res); err != nil {
+					failure(w, http.StatusInternalServerError, "The results cannot be read")
+					return
+				}
+			}
+			if current {
+				jsonResponse(w, http.StatusOK, map[string]any{"status": "completed", "result": res})
+				return
+			}
 		}
 	}
 	id, existing, err := queueLLMJob(ctx, s.DB, s.clock(), llmRequest{Kind: kind, Ref: ref, Lang: request.Lang, Origin: "manual"})
@@ -320,6 +330,23 @@ func (s *Server) llmRequestAPI(w http.ResponseWriter, r *http.Request, kind stri
 		return
 	}
 	jsonResponse(w, http.StatusAccepted, map[string]any{"status": "pending", "job": id, "existing": existing})
+}
+
+// dayTranslationCurrent reports whether a stored translation of a day still has
+// the lines of the day's transcript: a day translated while it was running
+// lacks the transcripts that were finished later.
+func dayTranslationCurrent(ctx context.Context, q sqlQuerier, ref llmRef, res llmResultJSON) (bool, error) {
+	day, err := time.Parse("2006-01-02", ref.day)
+	if err != nil {
+		return false, err
+	}
+	lines, err := dayTranscript(ctx, q, ref.station, day, day.AddDate(0, 0, 1))
+	if err != nil || len(lines) == 0 {
+		return true, err
+	}
+	return slices.EqualFunc(lines, res.Segments, func(line transcribe.TimedLine, segment map[string]string) bool {
+		return line.Start.UTC().Format(time.RFC3339Nano) == segment["start"]
+	}), nil
 }
 
 // translateTextAPI translates a short text right away (track titles,

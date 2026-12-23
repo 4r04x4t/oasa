@@ -2298,7 +2298,9 @@ akkor is, ha már nincs nyelvi modell beállítva.
 - A `POST /api/llm/summarize` és a `POST /api/llm/translate` `job_id`,
   `programme_id`, `station_id` és `date`, `summary_id` (fordításhoz) vagy
   `ref`, valamint `lang` mezőt vár; tárolt eredmény esetén 200-zal, sorba
-  állított feladat esetén 202-vel válaszol. A `POST /api/llm/translate` `text`
+  állított feladat esetén 202-vel válaszol. Egy nap fordítása újra elkészül, ha a
+  nap átirata azóta megváltozott; a változatlan sorok a gyorsítótárból jönnek.
+  A `POST /api/llm/translate` `text`
   (legfeljebb 2000 bájt) és `from` mezővel rövid szöveget azonnal lefordít.
 - A `GET /api/llm/results?ref=…` (vagy `job_id`, `programme_id`, `station_id`
   és `date`) az eredményeket és a nyitott feladatokat listázza; a `?job=ID`
@@ -2488,8 +2490,9 @@ pontos egyezés esetén állítjuk helyre; különben „nem frissül automatiku
   Ugyanezzel az engedéllyel a nap legutóbbi, gépi úton készült összefoglalója
   `ELEM-summary.txt` néven (az állomás összefoglaló-nyelvén, ha van ilyen),
   a nap átiratának gépi fordításai pedig `ELEM-transcript.NYELV.txt` néven
-  (UTC idő és szöveg; az egész nap fordítása elsőbbséget élvez az egyes
-  átiratok fordításaival szemben) kerülnek az elembe. A átirathoz hasonlóan
+  (UTC idő és szöveg; az egész nap fordítása elsőbbséget élvez azoknak az
+  átiratoknak a fordításaival szemben, amelyekből készült; a később elkészült
+  átiratok fordítása hozzáadódik) kerülnek az elembe. Az átirathoz hasonlóan
   csak tartalmi változáskor készül új változatuk, az ütemezett soron át
   töltődnek fel, és a szabály saját célhelyeire is átmásolódnak; a jegyzet
   felsorolja őket. Ezek is nyilvánosak.

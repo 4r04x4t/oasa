@@ -2173,7 +2173,9 @@ entries, even when no language model is configured any more.
 - `POST /api/llm/summarize` and `POST /api/llm/translate` take `job_id`,
   `programme_id`, `station_id` with `date`, `summary_id` (translations) or a
   `ref`, plus `lang`; they answer 200 with a stored result or 202 with a
-  queued job. `POST /api/llm/translate` with `text` (at most 2,000 bytes) and
+  queued job. A translation of a day is made again when the day's transcript has
+  changed since; unchanged lines come from the cache.
+  `POST /api/llm/translate` with `text` (at most 2,000 bytes) and
   `from` translates a short text right away.
 - `GET /api/llm/results?ref=…` (or `job_id`, `programme_id`, `station_id` and
   `date`) lists results and open jobs; `?job=ID` shows one job;
@@ -2355,7 +2357,8 @@ exactly; otherwise they are "not updated automatically".
   as `ITEM-summary.txt` (in the station's summary language when there is
   one) and each machine translation of the day's transcript as
   `ITEM-transcript.LANG.txt` (UTC time and text; a translation of the whole
-  day wins over the translations of single transcripts). Like the transcript
+  day wins over the translations of the transcripts it was made from;
+  transcripts finished later add theirs). Like the transcript
   they are written again only when their content changed, go through the
   paced queue and are copied to the rule's private destinations; the notes
   list them. They are public too.
