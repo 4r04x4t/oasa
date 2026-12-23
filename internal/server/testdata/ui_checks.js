@@ -587,7 +587,11 @@ async function prepare(page) {
     };
     await refreshed(() => page.locator("#login-form button").click());
     await checks[chosen]({ page,
-      poll: () => refreshed(() => page.clock.runFor(10500)),
+      // A refresh that is still running would end with older answers.
+      poll: async () => {
+        await page.waitForFunction(() => !polling);
+        await refreshed(() => page.clock.runFor(10500));
+      },
       get: (path) => page.evaluate(async (p) => (await fetch(p)).json(), path) });
   } finally {
     await browser.close();
