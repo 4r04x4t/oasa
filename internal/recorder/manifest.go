@@ -212,6 +212,12 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 		return err
 	}
 	var failures []error
+	var finalized finalizedFiles
+	if state == nil {
+		if finalized, err = finalizedIn(ctx, db, stationID, dir); err != nil {
+			return err
+		}
+	}
 	indexed := false
 	for _, row := range rows {
 		if row.end > float64(anchor.TrustedUS)/1e6 {
@@ -226,7 +232,7 @@ func indexManifest(ctx context.Context, db *sql.DB, root string, stationID int64
 		// Recovery indexes what is missing: segments a run left unindexed
 		// (orphans), not those already finalized unchanged, nor those
 		// given up on.
-		if state == nil && (alreadyFinalized(ctx, db, stationID, path) || knownUnindexable(ctx, db, path)) {
+		if state == nil && (finalized.unchanged(path) || knownUnindexable(ctx, db, path)) {
 			continue
 		}
 		start := anchor.UTC.Add(startOffset)
@@ -288,9 +294,9 @@ func segmentFailure(ctx context.Context, db *sql.DB, stationID int64, path strin
 func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]bool, error) {
 	var queries []string
 	for table, query := range map[string]string{
-		"go_retention_deletions": `SELECT filepath FROM go_retention_deletions WHERE substr(filepath,1,?)=?`,
-		"go_segment_offloads": `SELECT s.filepath FROM go_segment_offloads o JOIN segments s ON s.id=o.segment_id
-			WHERE substr(s.filepath,1,?)=?`,
+		"go_retention_deletions": `SELECT filepath FROM go_retention_deletions WHERE filepath>=? AND filepath<?`,
+		"go_segment_offloads": `SELECT s.filepath FROM segments s CROSS JOIN go_segment_offloads o ON o.segment_id=s.id
+			WHERE s.filepath>=? AND s.filepath<?`,
 	} {
 		var tables int
 		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&tables); err != nil {
@@ -309,9 +315,9 @@ func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]b
 	}
 	removed := make(map[string]bool)
 	for _, d := range dirs {
-		prefix := d + string(filepath.Separator)
+		first, after := pathRange(d)
 		for _, query := range queries {
-			rows, err := db.QueryContext(ctx, query, len(prefix), prefix)
+			rows, err := db.QueryContext(ctx, query, first, after)
 			if err != nil {
 				return nil, err
 			}
@@ -333,17 +339,50 @@ func retentionRemoved(ctx context.Context, db *sql.DB, dir string) (map[string]b
 	return removed, nil
 }
 
-// alreadyFinalized reports whether path is indexed and finalized and has
-// not changed since.
-func alreadyFinalized(ctx context.Context, db *sql.DB, stationID int64, path string) bool {
-	info, err := os.Stat(path)
+// pathRange returns the bounds of the paths below dir (first <= path <
+// after), for a range of the file path index: a run directory is looked up
+// without reading the index of the whole archive.
+func pathRange(dir string) (first, after string) {
+	return dir + string(filepath.Separator), dir + string(filepath.Separator+1)
+}
+
+// finalizedFiles holds size and modification time of finalized segments.
+type finalizedFiles map[string][2]int64
+
+// finalizedIn returns the station's finalized segments in dir. One query
+// serves the whole run: recovery looks at every run of a station before it
+// records again. The + keeps SQLite from reading all segments of the station
+// instead of the path range.
+func finalizedIn(ctx context.Context, db *sql.DB, stationID int64, dir string) (finalizedFiles, error) {
+	first, after := pathRange(dir)
+	rows, err := db.QueryContext(ctx, `SELECT s.filepath,f.size_bytes,f.mtime_ns FROM segments s
+		CROSS JOIN go_finalized_segments f ON f.segment_id=s.id
+		WHERE s.filepath>=? AND s.filepath<? AND +s.station_id=?`, first, after, stationID)
 	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	files := make(finalizedFiles)
+	for rows.Next() {
+		var path string
+		var size, modified int64
+		if err := rows.Scan(&path, &size, &modified); err != nil {
+			return nil, err
+		}
+		files[path] = [2]int64{size, modified}
+	}
+	return files, rows.Err()
+}
+
+// unchanged reports whether path is indexed and finalized and has not
+// changed since.
+func (f finalizedFiles) unchanged(path string) bool {
+	known, ok := f[path]
+	if !ok {
 		return false
 	}
-	var n int
-	err = db.QueryRowContext(ctx, `SELECT count(*) FROM go_finalized_segments f JOIN segments s ON s.id=f.segment_id
-		WHERE s.station_id=? AND s.filepath=? AND f.size_bytes=? AND f.mtime_ns=?`, stationID, path, info.Size(), info.ModTime().UnixNano()).Scan(&n)
-	return err == nil && n > 0
+	info, err := os.Stat(path)
+	return err == nil && info.Size() == known[0] && info.ModTime().UnixNano() == known[1]
 }
 
 func markFinalized(ctx context.Context, db *sql.DB, stationID int64, path string) error {
