@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/aibudget"
+	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/limits"
 	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
@@ -780,6 +781,80 @@ func TestSpeechPlannerMovesPastAnUnreadableSegment(t *testing.T) {
 	}
 }
 
+// A planner that is behind (after downtime, or while the queue was full) meets
+// audio that is hours old. One failed pass must not leave it out: how long
+// reading has failed counts, not the age of the audio.
+func TestSpeechPlannerRetriesOldAudio(t *testing.T) {
+	s, origin := transcriptServer(t)
+	ctx := context.Background()
+	defer func(previous time.Duration) { planMinNew = previous }(planMinNew)
+	planMinNew = time.Second
+	s.Transcribers = map[string]transcribe.Engine{"local": &fakeEngine{name: "local"}}
+	s.Transcription = &TranscriptionConfig{Order: []string{"local"}, MinScore: -10}
+	// A damaged recording, a gap and a good recording.
+	good := origin.Add(time.Minute)
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=20",
+		"-c:a", "libmp3lame", filepath.Join(s.Recordings, "1.mp3")).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(s.Recordings, "0.mp3"), []byte("not audio"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i, start := range []time.Time{origin, good} {
+		if _, err := s.DB.Exec(`UPDATE segments SET start_time=?,end_time=?,duration_sec=20 WHERE filename=?`, start.Format(time.RFC3339Nano),
+			start.Add(20*time.Second).Format(time.RFC3339Nano), fmt.Sprintf("%d.mp3", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark := origin.Add(-time.Minute).Format(time.RFC3339Nano)
+	if _, err := s.DB.Exec(`INSERT INTO go_transcribe_auto(station_id,enabled,mode,planned_until,updated_at) VALUES(1,1,'speech',?,'x')`, mark); err != nil {
+		t.Fatal(err)
+	}
+	var clock time.Time
+	s.Now = func() time.Time { return clock }
+	plan := func(at time.Duration, ffmpeg string) (planned, lastError string) {
+		t.Helper()
+		clock, s.FFmpeg = origin.Add(at), ffmpeg
+		if err := s.planTranscripts(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DB.QueryRow(`SELECT planned_until,last_error FROM go_transcribe_auto`).Scan(&planned, &lastError); err != nil {
+			t.Fatal(err)
+		}
+		return planned, lastError
+	}
+	// The damaged recording is five hours old and is tried for an hour. The good
+	// one cannot be read in a single pass, just when that hour is over.
+	for _, pass := range []struct {
+		at     time.Duration
+		ffmpeg string
+	}{{5 * time.Hour, "/bin/false"}, {5*time.Hour + 50*time.Minute, "ffmpeg"}, {6*time.Hour + 5*time.Minute, "/bin/false"}} {
+		if planned, lastError := plan(pass.at, pass.ffmpeg); planned != mark || lastError == "" {
+			t.Fatalf("after %s: plan mark %s, error %q", pass.at, planned, lastError)
+		}
+	}
+	planned, lastError := plan(6*time.Hour+6*time.Minute, "ffmpeg")
+	if planned != good.Add(20*time.Second).Format(time.RFC3339Nano) {
+		t.Errorf("the plan mark is still %s: %s", planned, lastError)
+	}
+	if jobs := count(t, s, `SELECT count(*) FROM go_transcript_jobs WHERE start_time=?`, good.Format(time.RFC3339Nano)); jobs != 1 {
+		t.Errorf("%d jobs for the good recording", jobs)
+	}
+	// The form says for a day what was left out, in both languages.
+	if want := "Speech detection left out audio that it could not read, between 2026-01-01 12:00 and 2026-01-01 12:00 (UTC)"; lastError != want {
+		t.Errorf("note %q", lastError)
+	}
+	if text := webTranslate(i18n.Dictionary(i18n.Hungarian), lastError); !strings.HasPrefix(text, "A beszédfelismerés kihagyta") {
+		t.Errorf("Hungarian note %q", text)
+	}
+	if _, lastError := plan(7*time.Hour, "ffmpeg"); lastError == "" {
+		t.Error("the note is gone after an hour")
+	}
+	if _, lastError := plan(31*time.Hour, "ffmpeg"); lastError != "" {
+		t.Errorf("the note is still shown after a day: %q", lastError)
+	}
+}
+
 // Segments whose local file was removed after offloading are downloaded for
 // the speech analysis, as they are for the transcription itself.
 func TestSpeechPlannerReadsOffloadedSegments(t *testing.T) {
@@ -831,14 +906,18 @@ func TestSpeechPlannerReadsOffloadedSegments(t *testing.T) {
 	if planned, lastError := plan(start.Add(20 * time.Hour)); lastError == "" || planned != mark {
 		t.Errorf("destination down: planned until %s, error %q", planned, lastError)
 	}
-	if planned, lastError := plan(start.Add(26 * time.Hour)); lastError != "" || planned != next {
+	// The first failure counts, not the age of the audio.
+	if planned, lastError := plan(start.Add(26 * time.Hour)); lastError == "" || planned != mark {
+		t.Errorf("destination down for six hours: planned until %s, error %q", planned, lastError)
+	}
+	if planned, lastError := plan(start.Add(45 * time.Hour)); !strings.HasPrefix(lastError, "Speech detection left out audio") || planned != next {
 		t.Errorf("destination down for a day: planned until %s, error %q", planned, lastError)
 	}
 	if _, err := s.DB.Exec(`UPDATE go_transcribe_auto SET planned_until=?`, mark); err != nil {
 		t.Fatal(err)
 	}
 	s.Offload.Store = store
-	if planned, lastError := plan(start.Add(20 * time.Hour)); lastError != "" || planned != next {
+	if planned, lastError := plan(start.Add(70 * time.Hour)); lastError != "" || planned != next {
 		t.Errorf("planned until %s, error %q", planned, lastError)
 	}
 }

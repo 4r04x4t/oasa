@@ -42,11 +42,23 @@ const (
 	blankTitleBonus = 0.10
 	speechGenre     = 0.20
 
-	// How long speech detection tries audio again that it cannot read: a
+	// How long speech detection keeps trying audio that it cannot read: a
 	// recording on this disk, and one to download from the offload destination.
 	planRetryLocal  = time.Hour
 	planRetryRemote = 24 * time.Hour
+	// planNoteShown is how long the form says which audio was left out.
+	planNoteShown = 24 * time.Hour
 )
+
+// planTrouble is the audio of a station that speech detection could not read. A
+// restart forgets it; reading is then only tried for longer.
+type planTrouble struct {
+	mark   string         // the plan mark at which reading fails
+	since  time.Time      // the first failed pass at mark
+	pieces map[int64]bool // the start of the pieces that failed at mark
+	note   string         // the audio that was left out last, for the form
+	noted  time.Time
+}
 
 // speechCategories are programme categories that suggest speech.
 var speechCategories = []string{"news", "talk", "speech", "interview", "magazine", "documentary", "podcast",
@@ -332,8 +344,11 @@ func (s *Server) planTranscripts(ctx context.Context) error {
 		return err
 	}
 	for _, station := range stations {
-		message := ""
-		if err := s.planTranscriptsFor(ctx, station); err != nil {
+		message, err := "", s.planTranscriptsFor(ctx, station)
+		if trouble := s.planTroubles[station]; s.clock().Sub(trouble.noted) < planNoteShown {
+			message = trouble.note
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -421,7 +436,7 @@ func (s *Server) planTranscriptsFor(ctx context.Context, station int64) error {
 	}
 	candidates = subtract(candidates, covered)
 	if rule.Mode == "speech" && len(candidates) > 0 {
-		if candidates, err = s.speechIntervals(ctx, station, segments, candidates); err != nil {
+		if candidates, err = s.speechIntervals(ctx, station, segments, candidates, rule.PlannedUntil); err != nil {
 			return err
 		}
 		// Padding can reach into covered time again.
@@ -488,9 +503,11 @@ func coveredByJobs(ctx context.Context, q rowQuerier, station int64, from, to ti
 // speechIntervals keeps the parts of candidates that the local heuristic
 // scores as speech. Audio is analysed in pieces of up to 10 minutes; the
 // station's titles and programme categories adjust the scores. A piece that
-// cannot be read is an error at first and is left out later (planRetryLocal,
-// planRetryRemote).
-func (s *Server) speechIntervals(ctx context.Context, station int64, segments []archive.Segment, candidates []interval) ([]interval, error) {
+// cannot be read is an error at first and is left out when planning has failed
+// at the same plan mark for a while (planRetryLocal, planRetryRemote). The age of
+// the audio does not count: a planner that is behind tries it as long.
+func (s *Server) speechIntervals(ctx context.Context, station int64, segments []archive.Segment, candidates []interval,
+	mark string) ([]interval, error) {
 	cfg := s.transcriptionConfig()
 	workDir := filepath.Join(s.Exports, ".transcribe-plan")
 	if err := os.MkdirAll(workDir, 0700); err != nil {
@@ -501,6 +518,7 @@ func (s *Server) speechIntervals(ctx context.Context, station int64, segments []
 		return nil, err
 	}
 	var out []interval
+	var skipped interval
 	for _, c := range candidates {
 		for start := c.from; start.Before(c.to); start = start.Add(speechPiece) {
 			end := start.Add(speechPiece)
@@ -526,11 +544,15 @@ func (s *Server) speechIntervals(ctx context.Context, station int64, segments []
 			if err != nil {
 				// The next pass tries again. A piece that stays unreadable is
 				// skipped, so it does not stop the station's planning.
-				if ctx.Err() != nil || s.clock().Sub(end) < retry {
+				if ctx.Err() != nil || s.planFailingFor(station, mark, start) < retry {
 					return nil, err
 				}
 				log.Printf("automatic transcription, station %d: %s to %s is skipped: %v", station,
 					start.Format(time.RFC3339), end.Format(time.RFC3339), err)
+				if skipped.from.IsZero() {
+					skipped.from = start
+				}
+				skipped.to = end
 				continue
 			}
 			for i := range windows {
@@ -541,7 +563,32 @@ func (s *Server) speechIntervals(ctx context.Context, station int64, segments []
 			}
 		}
 	}
+	if trouble := s.planTroubles[station]; !skipped.from.IsZero() {
+		trouble.note = fmt.Sprintf("Speech detection left out audio that it could not read, between %s and %s (UTC)",
+			skipped.from.UTC().Format("2006-01-02 15:04"), skipped.to.UTC().Format("2006-01-02 15:04"))
+		trouble.noted = s.clock()
+		s.planTroubles[station] = trouble
+	}
 	return mergeIntervals(out), nil
+}
+
+// planFailingFor notes that a piece of audio at the plan mark of a station
+// cannot be read, and returns for how long planning has failed there; 0 when it
+// is the piece's first failure.
+func (s *Server) planFailingFor(station int64, mark string, piece time.Time) time.Duration {
+	now, trouble := s.clock(), s.planTroubles[station]
+	if trouble.mark != mark {
+		trouble.mark, trouble.since, trouble.pieces = mark, now, map[int64]bool{}
+	}
+	if trouble.pieces[piece.UnixNano()] {
+		return now.Sub(trouble.since)
+	}
+	trouble.pieces[piece.UnixNano()] = true
+	if s.planTroubles == nil {
+		s.planTroubles = map[int64]planTrouble{}
+	}
+	s.planTroubles[station] = trouble
+	return 0
 }
 
 func (s *Server) analyzePiece(ctx context.Context, workDir string, spans []archive.Span, opts transcribe.SpeechOptions) ([]transcribe.SpeechWindow, error) {

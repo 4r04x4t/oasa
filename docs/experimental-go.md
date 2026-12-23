@@ -2009,9 +2009,10 @@ whose category suggests speech (news, talk, interview, hírek, beszélgetés,
 (gaps up to 10 s), padded by 2 s and kept when at least 15 s long.
 `OASA_SPEECH_SILENCE_DB` (default -40 dBFS) is the pause level. The analysis
 runs locally and sends nothing; segments stored only at the offload destination
-are downloaded for it. Audio that cannot be read is tried again until it is an
-hour old (24 hours when it cannot be downloaded); then up to 10 minutes around
-it are left out, with a line in the server log, and planning goes on. You can
+are downloaded for it. Audio that cannot be read is tried again for an hour (24
+hours when it cannot be downloaded), however old it is; then what is still
+unreadable is left out, in pieces of up to 10 minutes, and planning goes on. The
+server log says so, and so does the station's form for a day. You can
 still request that range by hand. Detection was tested with generated tone and
 speech-like noise fixtures only: speech over a music bed, rap or very dynamic
 music can be misjudged, so tune the thresholds on your stations.

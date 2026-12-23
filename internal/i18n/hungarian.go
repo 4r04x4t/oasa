@@ -2337,6 +2337,7 @@ var hungarian = map[string]string{
 	"The transcription API cannot be reached; no audio was sent":                                         "Az átírási API nem érhető el; az OASA nem küldött hangot",
 	"Workers AI refused the token (HTTP {0}, code {1}); check that it has the Workers AI permission":     "A Workers AI visszautasította a tokent (HTTP {0}, kód: {1}); ellenőrizze, hogy megvan-e a Workers AI jogosultsága",
 	"the engine is not available; retrying later":                                                        "a motor nem érhető el; később újrapróbálva",
+	"Speech detection left out audio that it could not read, between {0} and {1} (UTC)":                  "A beszédfelismerés kihagyta a nem olvasható hangot {0} és {1} között (UTC)",
 	"Workers AI refused the token; check that it has the Workers AI permission":                          "A Workers AI visszautasította a tokent; ellenőrizze, hogy megvan-e a Workers AI jogosultsága",
 	"Invalid station name": "Érvénytelen állomásnév",
 	"Invalid station identifier: use letters, digits, hyphens and underscores":                   "Érvénytelen állomásazonosító: használjon betűket, számokat, kötőjeleket és aláhúzásokat",

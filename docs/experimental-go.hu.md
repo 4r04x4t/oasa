@@ -2125,10 +2125,11 @@ kategóriájú adásban (news, talk, interview, hírek, beszélgetés, …). A l
 (legfeljebb 10 mp-es hézaggal), 2 mp ráhagyást kapnak, és legalább 15 mp
 hosszúság esetén maradnak meg. Az `OASA_SPEECH_SILENCE_DB` (alapértelmezés
 -40 dBFS) a szünet szintje. Az elemzés helyben fut, semmit nem küld el; a csak a
-távoli célhelyen tárolt szegmenseket letölti hozzá. A nem olvasható hanggal
-egyórás koráig újra próbálkozik (24 óráig, ha a letöltés nem sikerül); utána a
-környező legfeljebb 10 perc kimarad, erről sor kerül a szervernaplóba, és az
-ütemezés továbblép. Az a tartomány kézzel továbbra is kérhető. A felismerést csak
+távoli célhelyen tárolt szegmenseket letölti hozzá. A nem olvasható hanggal egy
+órán át újra próbálkozik (24 órán át, ha a letöltés nem sikerül), bármilyen régi
+is; utána a még mindig olvashatatlan részek legfeljebb 10 perces darabokban
+kimaradnak, és az ütemezés továbblép. Ezt a szervernapló, és egy napig az állomás
+űrlapja is jelzi. Az a tartomány kézzel továbbra is kérhető. A felismerést csak
 generált hangjel- és beszédszerű zaj-mintákkal teszteltük: a zenei aláfestésű
 beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezért
 állítsa be a küszöböket a saját állomásaihoz.
