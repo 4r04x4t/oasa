@@ -198,13 +198,36 @@ func splitTerminated(encoding byte, data []byte) ([]byte, []byte, bool) {
 	return data, nil, false
 }
 
+// decodeDeclaredUTF8 decodes the text of a frame that declares UTF-8. Text
+// with a multi-byte character is UTF-8 and loses only its broken bytes. Any
+// other text follows the rule of the other title sources (Latin-1 under the
+// wrong label), unless all that is wrong is a character cut at its end.
+func decodeDeclaredUTF8(data []byte) string {
+	if text := strings.ToValidUTF8(string(data), ""); utf8.RuneCountInString(text) < len(text) {
+		return text
+	}
+	head := bytes.IndexFunc(data, func(r rune) bool { return r >= utf8.RuneSelf })
+	if head < 0 {
+		return string(data)
+	}
+	// A single byte left of a character counts as cut when it starts an
+	// accented Latin letter (C2 to C5) or typographic punctuation (E2); the
+	// others are far more likely Latin-1 letters ("Beyoncé").
+	cut := bytes.TrimRight(data[head:], " ")
+	if !utf8.FullRune(cut) && (len(cut) > 1 || bytes.IndexByte([]byte("\xc2\xc3\xc4\xc5\xe2"), cut[0]) >= 0) {
+		return string(data[:head])
+	}
+	return DecodeBytes(data)
+}
+
 func decodeID3(encoding byte, data []byte) (string, bool) {
 	var text string
 	switch encoding {
-	case 0, 3:
-		// Tags often claim the wrong one of Latin-1 and UTF-8, so both follow
-		// the rule of the other title sources.
+	case 0:
+		// Tags often call UTF-8 or Windows-1252 text Latin-1.
 		text = DecodeBytes(data)
+	case 3:
+		text = decodeDeclaredUTF8(data)
 	case 1, 2:
 		bigEndian := encoding == 2
 		if encoding == 1 {

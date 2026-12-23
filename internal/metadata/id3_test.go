@@ -203,3 +203,27 @@ func TestID3TextUsesTheTitleDecodingRules(t *testing.T) {
 		}
 	}
 }
+
+// A frame that declares UTF-8 loses only the character that was cut, also
+// when it is the only accented one or more text follows it.
+func TestID3TextCutInsideACharacterStaysUTF8(t *testing.T) {
+	for _, test := range []struct{ name, text, want string }{
+		{"the only accented letter", "\x03Omega - Gy\xc3", "Omega - Gy"},
+		{"the only accented letter, padded", "\x03Omega - Gy\xc3  ", "Omega - Gy"},
+		{"two bytes of an apostrophe", "\x03Don\xe2\x80", "Don"},
+		{"padded with a space", "\x03Gyöngyhaj\xc3 ", "Gyöngyhaj"},
+		{"followed by a title", "\x03Magyar Rádi\xc3 - Tűz", "Magyar Rádi - Tűz"},
+		{"at the end", "\x03Gyöngyhaj\xc3", "Gyöngyhaj"},
+		// Latin-1 under the wrong label still keeps its last letter.
+		{"Latin-1 with one accented letter", "\x03Beyonc\xe9", "Beyoncé"},
+		{"Latin-1 with one accented capital", "\x03BEYONC\xc9", "BEYONCÉ"},
+	} {
+		frames, _, err := ParseID3(buildID3(4, false, false, id3Frame{"TIT2", []byte(test.text)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if frames["TIT2"] != test.want {
+			t.Errorf("%s: %q, want %q", test.name, frames["TIT2"], test.want)
+		}
+	}
+}
