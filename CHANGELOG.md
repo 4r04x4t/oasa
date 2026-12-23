@@ -518,8 +518,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A `first_day` in `OASA_STATIONS` moves the first day of an uploading
   station back only when its value was changed, so a restart or an update does
   not publish older days by itself.
-- The daily archive list and the Archive.org job list no longer show bucket
-  names, host names and upload error messages to users who are not admins.
+- The daily archive list, the Archive.org job list and the uploads overview no
+  longer show bucket names, remote keys, host names and upload error messages to
+  users who are not admins.
 - Temporary copies left by a killed process or a power failure (segment
   downloads, FLAC rewriting, day file tagging, partial clips, database restore)
   are removed at the next start instead of filling the disk.
@@ -561,6 +562,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Retry of a failed upload from the uploads list or from Telegram no longer
   blocks all database writes while it makes a lost notes or metadata file again
   or reads a large day file.
+- A day or hour is no longer archived, and the re-index after a restore no
+  longer started, while a recorder still adds recordings that a crash, a power
+  failure or a restored backup left out of the timeline. The day could be
+  published without them, or recordings be listed twice.
+- Importing a configuration no longer moves the first archive day of an
+  uploading station back when the station has archived days. An export of an
+  earlier version could publish older days this way.
+- Playing offloaded audio while an identifier change is under way no longer
+  brings the old station folder back, which made the change fail for good and
+  let the station record under the old identifier, and it no longer keeps the
+  station from recording during the download.
+- Cancelling an archive management job that has already begun to delete
+  something is refused in every case; a half-deleted station could be left
+  behind.
+- A backup that ends while the database is locked for long stores its result
+  afterwards instead of staying "running", which refused "Back up now" until a
+  restart.
+- A file promised in a Telegram reply is also sent when the database was locked
+  right after the reply.
+- Turning a page of the clip table, or making a new clip, no longer changes the
+  clip chosen for publishing or for a private copy.
+- `oasa remove-user` also works after the user changed the login details: users
+  without administrator rights can change their password, but no longer their
+  identifier. A change of login details is recorded in the audit log.
+- While the Archive.org keys are missing, the daily archive rule of a station
+  that uploads can be changed without turning the upload off, and the form asks
+  before turning it off gives up the days that still wait for their upload.
+- A private copy that is given up no longer says that it is tried again.
+- The Hungarian bot shows the message about a refused Workers AI token in
+  Hungarian.
 
 ### Known limitations
 
