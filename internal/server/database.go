@@ -316,6 +316,8 @@ CREATE TABLE IF NOT EXISTS segments (
 );
 CREATE INDEX IF NOT EXISTS idx_segments_station_time ON segments(station_id,start_time);
 CREATE INDEX IF NOT EXISTS idx_segments_filepath ON segments(filepath);
+-- Ends with the rowid, so it gives the newest segment of a station (health, liveness).
+CREATE INDEX IF NOT EXISTS idx_segments_station ON segments(station_id);
 CREATE TABLE IF NOT EXISTS go_finalized_segments (
   segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
   size_bytes INTEGER NOT NULL, mtime_ns INTEGER NOT NULL
