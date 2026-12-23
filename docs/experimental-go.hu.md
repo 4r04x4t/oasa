@@ -1886,7 +1886,8 @@ megadott források a felületen nem szerkeszthetők és nem törölhetők, csak 
 **Lejátszás az elejétől** (az adás első rögzített hangjától), a **Részlet**
 (kitölti a részletűrlapot) és adminoknak a **Részlet létrehozása** gombbal.
 A nem teljesen rögzített adás egészben nem vágható ki: ilyenkor az űrlapba a
-rögzített része kerül. A vizuális idővonal saját sávban mutatja az adásokat.
+első rögzített része kerül, az első hiányig. A vizuális idővonal saját sávban
+mutatja az adásokat.
 
 **Adatvédelem és biztonság:** a források csak nyilvános internetcímekről
 olvashatók, hacsak nincs beállítva az `OASA_EPG_ALLOW_PRIVATE` (🔒 beállítás);

@@ -581,6 +581,7 @@ var (
 type programmeIncomplete struct {
 	recorded   time.Duration
 	firstAudio time.Time
+	firstEnd   time.Time // where the first part that can be clipped ends
 }
 
 func (e *programmeIncomplete) Error() string { return msgProgrammeIncomplete }
@@ -617,7 +618,11 @@ func queueProgrammeExport(ctx context.Context, tx *sql.Tx, exportsDir string, id
 	spans, err := archive.Resolve(segments, start, end)
 	if err != nil || len(spans) > 256 {
 		recorded, first := recordedCoverage(segments, start, end)
-		return "", "", "", &programmeIncomplete{recorded: recorded, firstAudio: first}
+		incomplete := &programmeIncomplete{recorded: recorded, firstAudio: first}
+		if !first.IsZero() {
+			incomplete.firstEnd = firstRecordedPart(segments, first, end)
+		}
+		return "", "", "", incomplete
 	}
 	ext, err := opts.Extension(spans)
 	if err != nil {
@@ -669,12 +674,13 @@ func (s *Server) clipProgramme(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, msgProgrammeTooLong)
 		return
 	case errors.As(err, &incomplete):
-		var first any
+		var first, firstEnd any
 		if !incomplete.firstAudio.IsZero() {
 			first = incomplete.firstAudio.UTC().Format(time.RFC3339Nano)
+			firstEnd = incomplete.firstEnd.UTC().Format(time.RFC3339Nano)
 		}
 		jsonResponse(w, http.StatusBadRequest, map[string]any{"detail": msgProgrammeIncomplete,
-			"first_audio_time": first, "recorded_seconds": incomplete.recorded.Seconds()})
+			"first_audio_time": first, "first_part_end": firstEnd, "recorded_seconds": incomplete.recorded.Seconds()})
 		return
 	case errors.Is(err, errExportQueueFull):
 		failure(w, http.StatusServiceUnavailable, "The export queue is full")

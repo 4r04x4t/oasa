@@ -1778,8 +1778,8 @@ the interface, only enabled, disabled or reprioritised; removing one from
 day with **Play from start** (from the first recorded audio of the
 programme), **Clip** (fills the clip form) and, for admins, **Create clip**.
 A programme that is not completely recorded cannot be clipped as a whole: the
-form is filled with its recorded part instead. The visual timeline shows the
-programmes in their own lane.
+form is filled with its first recorded part, up to the first gap, instead. The
+visual timeline shows the programmes in their own lane.
 
 **Privacy and safety:** sources are read only from public internet addresses
 unless `OASA_EPG_ALLOW_PRIVATE` is set (a 🔒 setting); every connection,

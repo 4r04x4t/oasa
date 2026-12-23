@@ -238,6 +238,37 @@ const checks = {
     check("the page asks to apply again", await page.locator("#settings-pending").isVisible(), false);
     check("the running worker has changes waiting", (await get("/api/settings")).restart_pending, false);
   },
+
+  async partlyRecordedProgramme({ page }) {
+    await clipProgramme(page);
+    check("End is filled in", await page.locator("#clip-end").inputValue() !== "", true);
+    await page.locator("#clip-form button").last().click();
+    await sleep(1500);
+    check("notice after sending the form", await page.locator("#notice").textContent(), "The clip has been queued for processing.");
+  },
+
+  async programmeWithGap({ page }) {
+    await clipProgramme(page);
+    check("End", (await page.locator("#clip-end").inputValue()).slice(0, 19).padEnd(19, ":00"), "2026-03-01T10:05:00");
+  },
+
+  async timelineDrag({ page }) {
+    await loadDay(page, "2026-03-01");
+    const bar = page.locator("#tl-bar");
+    await bar.waitFor({ state: "visible" });
+    await sleep(1000);
+    await bar.scrollIntoViewIfNeeded();
+    const box = await bar.boundingBox();
+    const x = (part) => Math.round(box.x + box.width * part);
+    const y = Math.round(box.y + box.height / 2);
+    await page.mouse.move(x(0.35), y);
+    await page.mouse.down();
+    await page.mouse.move(x(0.65), y, { steps: 5 });
+    await page.mouse.up();
+    await sleep(500);
+    check("Start is about 08:24", (await page.locator("#clip-start").inputValue()).slice(0, 12), "2026-03-01T0");
+    check("End is about 15:36", (await page.locator("#clip-end").inputValue()).slice(0, 13), "2026-03-01T15");
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

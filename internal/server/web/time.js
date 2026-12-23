@@ -57,8 +57,10 @@
     return `UTC${sign}${pad(Math.trunc(Math.abs(minutes) / 60))}:${pad(Math.abs(minutes) % 60)}`;
   }
 
-  // wall returns ms as "YYYY-MM-DDTHH:MM:SS.mmm" in zone.
+  // wall returns ms as "YYYY-MM-DDTHH:MM:SS.mmm" in zone. A fraction of a
+  // millisecond is cut off: datetime-local inputs refuse more digits.
   function wall(ms, zone) {
+    ms = Math.floor(ms);
     const p = parts(ms, zone);
     const millis = ((ms % 1000) + 1000) % 1000;
     return `${pad(p.year, 4)}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}.${pad(millis, 3)}`;

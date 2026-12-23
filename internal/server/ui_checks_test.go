@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -212,4 +213,56 @@ func TestBrowserApplyWaitsForTheRestartedWorker(t *testing.T) {
 	if n := applied.Load(); n != 1 {
 		t.Errorf("restarts: %d, want 1", n)
 	}
+}
+
+// uiCheckProgramme stores a programme of Alpha from 10:00 to 10:30 on
+// 2026-03-01 and the given recordings.
+func uiCheckProgramme(t *testing.T, db *sql.DB, segments ...[2]string) {
+	t.Helper()
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(30 * time.Minute)
+	uiCheckExec(t, db, `INSERT INTO go_epg_programmes(station_id,source_kind,external_id,title,start_epoch,end_epoch,start_time,end_time,first_seen,updated_at)
+		VALUES(1,'ics','p1','Morning show',?,?,?,?,'2026-03-01T00:00:00Z','2026-03-01T00:00:00Z')`,
+		start.Unix(), end.Unix(), start.Format(time.RFC3339), end.Format(time.RFC3339))
+	for i, segment := range segments {
+		from, err := time.Parse(time.RFC3339Nano, segment[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		to, err := time.Parse(time.RFC3339Nano, segment[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := fmt.Sprintf("%d.mp3", i)
+		uiCheckExec(t, db, `INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,status,created_at)
+			VALUES(1,?,?,?,?,?,1000,'completed',?)`, name, "/nonexistent/"+name, segment[0], segment[1], to.Sub(from).Seconds(), segment[0])
+	}
+}
+
+// Recorded times have fractions of a millisecond. The clip form must still
+// get a valid start and end inside the recorded part, so that it can be sent.
+func TestBrowserCreateClipOfAPartlyRecordedProgrammeFillsAUsableForm(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckProgramme(t, db, [2]string{"2026-03-01T10:00:05.904532724Z", "2026-03-01T10:01:05.907797989Z"})
+	runUICheck(t, app, "partlyRecordedProgramme")
+	var clips int
+	if err := db.QueryRow(`SELECT count(*) FROM export_jobs`).Scan(&clips); err != nil || clips != 1 {
+		t.Errorf("clips queued: %d %v, want 1", clips, err)
+	}
+}
+
+// With a gap in the programme, the form must hold the first recorded part,
+// as the notice says, and not run past the gap.
+func TestBrowserCreateClipOfAProgrammeWithAGapFillsTheFirstPart(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckProgramme(t, db, [2]string{"2026-03-01T09:59:00Z", "2026-03-01T10:05:00Z"}, [2]string{"2026-03-01T10:10:00Z", "2026-03-01T10:20:00Z"})
+	runUICheck(t, app, "programmeWithGap")
+}
+
+// Dragging over the timeline must fill the clip times: a pixel is rarely a
+// whole number of milliseconds.
+func TestBrowserDraggingOverTheTimelineFillsTheClipTimes(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckProgramme(t, db, [2]string{"2026-03-01T06:00:00Z", "2026-03-01T18:00:00Z"})
+	runUICheck(t, app, "timelineDrag")
 }

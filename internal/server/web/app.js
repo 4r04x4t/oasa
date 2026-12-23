@@ -2749,8 +2749,10 @@ async function clipProgramme(p) {
   }
   if (response.status === 401) showLogin();
   if (response.status === 400 && data.detail === "The programme is not completely recorded" && data.first_audio_time) {
-    const start = Date.parse(data.first_audio_time);
-    fillClipFromProgramme(p, start, Math.min(Date.parse(p.end_time), start + (Number(data.recorded_seconds) || 0) * 1000));
+    // Recorded times are finer than the form's milliseconds: the start is
+    // rounded up into the recording and the end is cut off.
+    const start = Date.parse(data.first_audio_time) + (/\.\d{3}\d*[1-9]/.test(data.first_audio_time) ? 1 : 0);
+    fillClipFromProgramme(p, start, Date.parse(data.first_part_end));
     notice(t("The programme is not completely recorded; the clip form has the first recorded part. Check the times and create the clip."));
     return;
   }

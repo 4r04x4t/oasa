@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/epg"
 	"onlineaudiostreamarchiver/internal/streamfind"
 )
@@ -578,6 +579,9 @@ func TestEPGTimelineResolveAndClip(t *testing.T) {
 	if code != http.StatusBadRequest || out["detail"] != msgProgrammeIncomplete || out["first_audio_time"] != epgDay.Add(5*time.Hour+30*time.Minute).Format(time.RFC3339Nano) {
 		t.Fatalf("incomplete: %d %v", code, out)
 	}
+	if out["first_part_end"] != epgDay.Add(6*time.Hour).Format(time.RFC3339Nano) {
+		t.Fatalf("end of the first recorded part: %v", out)
+	}
 	var long int64
 	s.DB.QueryRow(`SELECT id FROM go_epg_programmes WHERE title='Long'`).Scan(&long)
 	if code, out := epgCall(t, s, "admin", http.MethodPost, fmt.Sprintf("/api/epg/programmes/%d/clip", long), `{}`); code != http.StatusBadRequest || out["detail"] != msgProgrammeTooLong {
@@ -780,5 +784,36 @@ func TestEPGFetchUsesConfiguredUserAgent(t *testing.T) {
 	}
 	if g.agents["/page.html"] != "Scraper/2.0 (+https://example.org)" || len(storedProgrammes(t, s.DB)) != 1 {
 		t.Fatalf("agent %q", g.agents["/page.html"])
+	}
+}
+
+// The first part of a partly recorded programme ends at the first gap, at
+// the programme's end, or after as many segments as a clip may have.
+func TestFirstRecordedPartCanBeClipped(t *testing.T) {
+	minutes := func(count int) []archive.Segment {
+		var list []archive.Segment
+		for i := range count {
+			start := epgDay.Add(time.Duration(i)*time.Minute + 904532724)
+			list = append(list, archive.Segment{ID: int64(i + 1), Start: start, End: start.Add(time.Minute)})
+		}
+		return list
+	}
+	gap := append(minutes(3), archive.Segment{ID: 9, Start: epgDay.Add(time.Hour), End: epgDay.Add(2 * time.Hour)})
+	first := gap[0].Start
+	for name, c := range map[string]struct {
+		segments  []archive.Segment
+		end, want time.Time
+	}{
+		"gap":              {gap, epgDay.Add(3 * time.Hour), first.Add(3 * time.Minute)},
+		"programme's end":  {minutes(3), first.Add(90 * time.Second), first.Add(90 * time.Second)},
+		"too many of them": {minutes(300), epgDay.Add(12 * time.Hour), first.Add(256 * time.Minute)},
+	} {
+		got := firstRecordedPart(c.segments, first, c.end)
+		if !got.Equal(c.want) {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+		if spans, err := archive.Resolve(c.segments, first, got); err != nil || len(spans) > 256 {
+			t.Errorf("%s: %d spans, %v", name, len(spans), err)
+		}
 	}
 }
