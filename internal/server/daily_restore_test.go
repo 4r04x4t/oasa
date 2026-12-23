@@ -179,3 +179,94 @@ func TestDailyArchiveWaitForReindexIsBounded(t *testing.T) {
 		})
 	}
 }
+
+// After a crash, or a restore onto the same disk, the recorder's recovery adds
+// recordings to the timeline while the daily archive already runs. A day or an
+// hour of such a station waits; those of other stations do not.
+func TestDailyArchiveWaitsForRecorderRecovery(t *testing.T) {
+	ctx := context.Background()
+	for _, period := range []string{"day", "hour"} {
+		t.Run(period, func(t *testing.T) {
+			s, _ := dailyFixture(t)
+			s.Archive = newUpdatingArchive()
+			recorders := stateRecorder{1: "recovering", 2: "recording"}
+			s.Recorders = recorders
+			if _, err := s.DB.Exec(`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(2,'Other','other','https://radio.example/other','x');
+				INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+					SELECT 2,filename,filepath||'.other',start_time,end_time,duration_sec,size_bytes,codec,status,created_at FROM segments;
+				INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,period,updated_at)
+					SELECT id,1,1,'radio'||id,'original','2026-03-01','x',?,'x' FROM stations`, period); err != nil {
+				t.Fatal(err)
+			}
+			// The first segment is found only by the recovery.
+			var path string
+			if err := s.DB.QueryRow(`SELECT filepath FROM segments WHERE station_id=1 ORDER BY id LIMIT 1`).Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.CopyFS(filepath.Join(s.Recordings, "other"), os.DirFS(filepath.Join(s.Recordings, "test"))); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.DB.Exec(`UPDATE segments SET filepath=replace(replace(filepath,'.other',''),'/test/','/other/') WHERE station_id=2;
+				UPDATE segments SET status='found' WHERE filepath=?`, path); err != nil {
+				t.Fatal(err)
+			}
+			recorded := func(station int64) float64 {
+				t.Helper()
+				var seconds float64
+				parts, err := loadParts(ctx, s.DB, station, "2026-03-01")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, p := range parts {
+					seconds += p.Layout.recorded().Seconds()
+				}
+				return seconds
+			}
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if one, two := recorded(1), recorded(2); one != 0 || two != 10 {
+				t.Fatalf("while station 1 is recovering: %.0f s archived of it and %.0f s of station 2, want 0 and 10", one, two)
+			}
+			// The recovery is over, also when it ended with an error.
+			if _, err := s.DB.Exec(`UPDATE segments SET status='completed'`); err != nil {
+				t.Fatal(err)
+			}
+			recorders[1] = "connecting"
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if one := recorded(1); one != 10 {
+				t.Errorf("after the recovery %.0f s of station 1 are archived, want 10", one)
+			}
+		})
+	}
+}
+
+// Recordings made after the backup can still be on the disk. The recorder's
+// recovery adds them under their own path, so the re-index waits for it and
+// then knows them by their start.
+func TestReindexWaitsForRecorderRecovery(t *testing.T) {
+	ctx := context.Background()
+	s, _, day := restoreBeforeReindex(t, `SELECT 1`, 4*time.Second)
+	recorders := stateRecorder{1: "recovering"}
+	s.Recorders = recorders
+	at := day.Add(26 * time.Hour)
+	s.Now = func() time.Time { return at }
+	for i := 0; i < 2; i++ {
+		at = at.Add(30 * time.Second)
+		if err := s.OffloadPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := count(t, s, `SELECT count(*) FROM segments`); n != 2 {
+		t.Fatalf("%d segments while the recorder is recovering, want the 2 of the backup", n)
+	}
+	recorders[1] = "recording"
+	if err := s.OffloadPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, s, `SELECT count(*) FROM segments`); n != 5 {
+		t.Errorf("%d segments after the re-index, want 5", n)
+	}
+}

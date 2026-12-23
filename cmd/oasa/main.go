@@ -1128,37 +1128,37 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	if err := app.PrepareUsage(ctx); err != nil {
 		log.Printf("usage caps: %v", err)
 	}
-	if cfg.autoStart {
-		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
-			WHERE COALESCE(i.desired,s.auto_start)=1 AND s.id NOT IN (SELECT station_id FROM go_station_maintenance) ORDER BY s.id`)
-		if err != nil {
-			return err
-		}
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
+	// A station with a saved start request is started here too, before the
+	// workers: the daily archive waits for recorders that are recovering.
+	rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
+		WHERE COALESCE(i.desired,s.auto_start AND ?)=1 AND s.id NOT IN (SELECT station_id FROM go_station_maintenance) ORDER BY s.id`, cfg.autoStart)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return err
 		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		for _, id := range ids {
-			if err := manager.Start(id); err != nil {
-				log.Printf("station %d could not start: %v", id, err)
-				if errors.Is(err, recorder.ErrCapReached) || errors.Is(err, recorder.ErrCapacity) {
-					// Refused only for now: with a saved start request it
-					// is tried again until there is room.
-					if err := server.KeepRecordingIntent(ctx, db, id); err != nil {
-						log.Printf("station %d: the start request could not be saved: %v", id, err)
-					}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := manager.Start(id); err != nil {
+			log.Printf("station %d could not start: %v", id, err)
+			if errors.Is(err, recorder.ErrCapReached) || errors.Is(err, recorder.ErrCapacity) {
+				// Refused only for now: with a saved start request it
+				// is tried again until there is room.
+				if err := server.KeepRecordingIntent(ctx, db, id); err != nil {
+					log.Printf("station %d: the start request could not be saved: %v", id, err)
 				}
 			}
 		}

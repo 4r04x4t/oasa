@@ -337,8 +337,14 @@ func (s *Server) OffloadPass(ctx context.Context) error {
 		if pending, err := getMeta(ctx, s.DB, "reindex_pending"); err != nil {
 			failures = append(failures, err)
 		} else if pending == "1" {
-			if err := s.runReindex(ctx); err != nil {
-				failures = append(failures, fmt.Errorf("re-index: %w", err))
+			// A recorder that is still looking for recordings on the disk may
+			// find the same ones; the next pass then knows them.
+			if recovering, err := s.recoveringStations(ctx); err != nil {
+				failures = append(failures, err)
+			} else if len(recovering) == 0 {
+				if err := s.runReindex(ctx); err != nil {
+					failures = append(failures, fmt.Errorf("re-index: %w", err))
+				}
 			}
 		}
 	}

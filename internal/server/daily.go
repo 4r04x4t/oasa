@@ -213,6 +213,47 @@ func (s *Server) awaitsRestoreReindex(ctx context.Context) (bool, error) {
 	return ok && s.clock().Sub(restored) < restoreReindexWait, nil
 }
 
+// recoveringStations are the stations whose recorder has just started and
+// still adds what it finds on the disk to the timeline: the end of a run that
+// was cut off, or the recordings made after a restored backup. A day rendered
+// or re-indexed before that would not know them. A recorder leaves this state
+// also when its recovery fails.
+func (s *Server) recoveringStations(ctx context.Context) ([]int64, error) {
+	if s.Recorders == nil {
+		return nil, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM stations ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ids, func(id int64) bool {
+		state, _, _ := s.Recorders.Snapshot(id)
+		return state != "recovering"
+	}), nil
+}
+
+// stationSettled is the SQL predicate that skips recovering stations; alias is
+// the column or alias holding the station id.
+func stationSettled(alias string, recovering []int64) string {
+	ids := make([]string, len(recovering))
+	for i, id := range recovering {
+		ids[i] = strconv.FormatInt(id, 10)
+	}
+	return alias + " NOT IN (" + strings.Join(ids, ",") + ")"
+}
+
 func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, error) {
 	rows, err := q.QueryContext(ctx, `SELECT r.station_id,s.name,r.enabled,r.upload,r.item_prefix,r.format,r.first_day,
 		r.delete_after_verify,r.rights_confirmed_at,r.delete_recordings,r.destinations,r.period,r.update_metadata,r.late_transcripts,r.late_audio,
@@ -298,11 +339,16 @@ func (s *Server) setDayStatus(ctx context.Context, station int64, day, status, m
 // renderNextDay renders the oldest pending day and reports whether there
 // was one.
 func (s *Server) renderNextDay(ctx context.Context) (bool, error) {
+	recovering, err := s.recoveringStations(ctx)
+	if err != nil {
+		return false, err
+	}
 	var station int64
 	var day string
-	err := s.DB.QueryRowContext(ctx, `SELECT d.station_id,d.day FROM go_daily_archive_days d
+	err = s.DB.QueryRowContext(ctx, `SELECT d.station_id,d.day FROM go_daily_archive_days d
 		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1
-		WHERE d.status='pending' AND `+stationActive("d.station_id")+` ORDER BY d.day,d.station_id LIMIT 1`).Scan(&station, &day)
+		WHERE d.status='pending' AND `+stationActive("d.station_id")+` AND `+stationSettled("d.station_id", recovering)+`
+		ORDER BY d.day,d.station_id LIMIT 1`).Scan(&station, &day)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

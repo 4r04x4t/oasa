@@ -78,6 +78,10 @@ func (s *Server) scheduleHours(ctx context.Context) error {
 // day in progress is finished hour by hour even if its rule has changed to
 // daily or local archiving since.
 func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
+	recovering, err := s.recoveringStations(ctx)
+	if err != nil {
+		return false, err
+	}
 	// Days whose hours were all handled wait for the end of the day or, with
 	// a failed hour, for an administrator; they may be many and must not
 	// hold up the others.
@@ -85,7 +89,7 @@ func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1 JOIN stations s ON s.id=d.station_id
 		WHERE d.status='hourly' AND (SELECT count(*) FROM go_daily_archive_parts p WHERE p.station_id=d.station_id AND p.day=d.day
 			AND p.part LIKE 'h%' AND p.status!='pending')<24
-		AND `+stationActive("d.station_id")+` ORDER BY d.day,d.station_id`)
+		AND `+stationActive("d.station_id")+` AND `+stationSettled("d.station_id", recovering)+` ORDER BY d.day,d.station_id`)
 	if err != nil {
 		return false, err
 	}
