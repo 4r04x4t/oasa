@@ -448,6 +448,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   export without passwords and keys still contains stream addresses, programme
   source addresses and User-Agents, which may hold access tokens, so the file
   and the backup bucket must be kept private.
+- A private copy is tried again after a stalled S3 upload or a connection
+  lost during the FTP server's TLS handshake, instead of failing at once.
+- A large S3 upload whose last answer is lost is recognised as complete
+  instead of being reported as failed.
+- Deleting a station no longer gets stuck when one of its segments is
+  published meanwhile; Retry also finishes deletions that are already stuck.
+- Turning Archive.org uploading off now also stops day files, index files
+  and automatic clips that are still waiting in the queue, and Retry no
+  longer publishes them; their local files are kept.
+- Turning Archive.org uploading off and on again no longer creates public
+  items with only notes, transcripts or metadata for days whose audio was
+  withdrawn; such additions stay local and in the private copies.
+- One segment that cannot be downloaded back from the offload destination no
+  longer stops the Archive.org queue or the private copies; it waits alone
+  and shows the reason.
+- After a restore the public archive index on Archive.org is updated again,
+  and an index item that OASA did not create is never written to, also on
+  later days.
+- Changing a station's identifier while one of its files was being prepared
+  for Archive.org, S3 or FTP no longer marks that file and its day as failed;
+  the file is uploaded from the new folder.
+- After a restore from an older backup, OASA no longer overwrites the more
+  complete day files on S3 or FTP, and no longer replaces the Archive.org
+  description of a day whose audio there is a different version.
+- After restoring an older backup, the description of a day on Archive.org
+  is no longer replaced while the day's audio still waits in the upload queue.
+- Deleting the local files of a day that conflicts with Archive.org no longer
+  lets OASA overwrite the public description, or count the other files there
+  as its own.
+- Retrying a day that conflicts with Archive.org after a restore no longer
+  stores the same file again on S3 or FTP under a new `.rN` name each time.
+- Partial uploads that a lost connection leaves on the FTP server
+  (`.oasa-….part` files) or in the S3 bucket are now removed before the
+  next attempt instead of staying there for good.
+- One private copy, move or clip deletion that keeps failing no longer stops
+  the other S3 and FTP copies, moves and restores.
+- A clip whose local file was lost, for example with the disk, can be brought
+  back with Restore from its verified S3 or FTP copy, even if it was never
+  moved there.
+- Moving a clip to S3 or FTP keeps the local file until the clip's other
+  accepted uploads, such as one to Archive.org, have finished, failed or
+  been cancelled.
+- Restoring a clip that has copies on both S3 and FTP makes it available
+  for download and sharing again, whichever copy it came from, instead of
+  leaving it listed as stored only at the other destination.
 
 ### Known limitations
 
