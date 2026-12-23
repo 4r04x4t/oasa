@@ -599,6 +599,13 @@ one after repairing them. After a network, provider or database error the
 whole range is tried again with back-off (1 minute to 1 hour). A remote
 deletion is also refused while any indexed offload references that object.
 
+The daily archive waits for this re-index before it schedules or renders
+anything, so a day or hour that is already due is not archived without the
+recordings made after the backup. It waits at most 24 hours after the
+restore, because a remote object that cannot be read keeps the re-index
+open; then it continues with the recordings known so far. A re-index
+requested later does not hold it.
+
 Manual restore: stop OASA, move `data.db`, `data.db-wal` and `data.db-shm`
 aside, and start once with `OASA_RESTORE_FROM=s3` (or
 `s3:backups/oasa-….sqlite.gz.enc`).
@@ -809,6 +816,12 @@ container: `.mp3`, `.aac`, `.opus`, `.ogg` or `.flac`. The cut behaviour was
 checked with FFmpeg n9.1 only (each span is cut with output-side `-ss/-t`
 and stream copy, because the concat demuxer ignores in- and outpoints when
 copying Ogg and FLAC).
+
+The clip table shows the newest 100 clips of all stations; with more, "Older
+clips" and "Newer clips" turn the pages. The clip selectors for publishing
+and for private copies offer the finished clips of the shown page.
+`GET /api/exports?page=N` returns one page with `page`, `page_size` and
+`total`.
 
 Cost guidance: Original is the cheapest and smallest; Opus 96k is a good,
 transparent default for speech and music; FLAC of a lossy stream is several
@@ -2444,7 +2457,13 @@ uploading is an extra, per-station choice.
 - **When:** a day is processed once it has ended and a grace period has passed
   (`OASA_ARCHIVE_DAILY_GRACE`, default `2h`, at most `48h`), so late segments
   and recovery are complete. At most 31 days are scheduled per pass, from the
-  rule's "First day (UTC)" on; a backlog is worked through day by day.
+  rule's "First day (UTC)" on; a backlog is worked through day by day. Moving
+  the first day back also archives the older days that were left out (and
+  uploads them, if the rule uploads); their recordings are kept until then.
+  A `first_day` in `OASA_STATIONS` is applied at every start, but it moves the
+  first day of an uploading station back only when its value has changed since
+  the last start, so a restart or an update does not publish older days by
+  itself.
 - **File:** the day's segments are joined in time order into FLAC (lossless
   encoding of the recorded audio) or the recorded codec unchanged ("original";
   cuts at day boundaries and between overlapping segments are then at frame
@@ -2485,8 +2504,13 @@ uploading is an extra, per-station choice.
   rights confirmation, which is stored with the time of confirmation and has
   to be given again whenever the rule is saved with uploads on. The rights
   confirmation is needed only for this public upload.
+  While the keys are missing (cleared, being replaced, or lost in a
+  restore), days, hours and later files are still rendered and copied to the
+  private destinations, but wait as `uploading` with "Archive.org is not
+  configured"; they are uploaded once the keys are set.
   Saving the rule with uploads off withdraws it: day files and index files
-  still waiting in the queue are not published, also not by Retry. They are
+  still waiting in the queue, also those waiting for missing keys, are not
+  published, neither by Retry nor when the keys are set later. They are
   marked `skipped`, the day finishes with its local files and private copies,
   and the local files of such a day are never deleted automatically. Turning
   uploads on again covers later days, not the skipped files. Later additions
@@ -2514,7 +2538,9 @@ uploading is an extra, per-station choice.
   day files marked removed are also held because their prior verification
   cannot be distinguished. The worker scans at most 100 segment rows and
   attempts at most 10 readbacks per pass, persisting and wrapping its cursor
-  so later offloads are retried. Cleanup can therefore take many passes.
+  so later offloads are retried. Cleanup can therefore take many passes. It
+  pauses while a retention pass reads remote copies back; rendering and
+  uploading go on.
   **Upgrade:** an existing enabled rule with `delete_recordings=true` may
   now remove eligible local copies when these requirements are met; disable
   the option before upgrading if that is not desired.
@@ -2526,6 +2552,7 @@ uploading is an extra, per-station choice.
   has verified its copy, and only when every private copy was verified with a
   checksum or by reading it back; a copy checked by size only keeps
   the day files (the day shows "Not deleted: a copy was verified by size only").
+  Files that were sent nowhere, such as metadata files kept local, stay.
   Turning either configured deletion option on needs the current password.
 - **States:** `pending`, `rendering`, `local` (rendered, not uploaded),
   `hourly` (hour parts in progress), `uploading`, `updating` (verified, with
@@ -2547,6 +2574,14 @@ uploading is an extra, per-station choice.
   different content. With the FTP check `size`, a file of the same size counts
   as the same.
   A retry is refused while a copy of the day is uploading or being deleted.
+  Days that an earlier version closed as `local` or `verified` while the
+  Archive.org keys were missing can be retried too: with the keys set and
+  the rule still uploading, their unsent files are uploaded if the local
+  copies are unchanged.
+- **List:** the page and `GET /api/daily-archive` show the newest 100 days of
+  all stations, and `failed` and `hourly` days whatever their age (the 400
+  oldest), because these keep the station's recordings until they are
+  retried, skipped or finished.
 
 #### Keeping uploaded days up to date
 
@@ -2570,7 +2605,10 @@ item per hour, and only 15 minutes after the last change. Refusals with
 "Refresh" on a day, or the bot's `/refresh ID DATE` (admins), checks the item
 again and writes at once, regardless of the rule option, but still within the
 one-minute gap and the 24-hour cap. A change of the station location rewrites
-an uploaded day only on an explicit refresh. Days uploaded before this
+an uploaded day only on an explicit refresh. When the station no longer
+uploads to Archive.org, a Refresh or a new title of an uploaded day still
+updates the title and description of its item, but adds no files; a day whose
+files were deleted there is not refreshed. Days uploaded before this
 version are rebuilt from the current recordings only when the totals match
 exactly; otherwise they are "not updated automatically". While a day's audio
 is in `conflict` with a different file on Archive.org, or was skipped so that
@@ -2617,13 +2655,19 @@ yet what the item already holds.
 With "Upload: Every hour into the day's item" (`period: hour`, needs
 uploading), each finished UTC hour is rendered and uploaded as
 `ITEM-hHH.ext` into the day's item `PREFIX-YYYYMMDD`,
-`OASA_ARCHIVE_HOUR_GRACE` (default `15m`) after the hour ends, without
-derive. No full-day file is made. The description shows "Recording in
-progress: N of 24 hours uploaded" in the meantime. When all 24 hours are done
-and `OASA_ARCHIVE_DAILY_GRACE` has passed, the notes (with derive) and one
+`OASA_ARCHIVE_HOUR_GRACE` (default `15m`) after the hour ends, or 5 minutes
+more than the station's segment length if that is longer, so that the segment
+crossing the end of the hour is included. It is uploaded without derive. An
+hour interrupted by a restart is rendered again. No full-day file is made.
+The description shows "Recording in progress: N of 24 hours uploaded" in the
+meantime. When all 24 hours are done and `OASA_ARCHIVE_DAILY_GRACE` has
+passed, the notes (with derive) and one
 final description write follow, even when `update_metadata` is off. Hours
 without recordings are listed as gaps; "Skip" on an hourly day gives up the
-remaining hours and finishes it.
+remaining hours and finishes it. After a change to daily or local archiving the
+day in progress is still finished hour by hour, and the new setting starts
+with the next day. Once uploading is off, its remaining hours stay on this
+server and its Archive.org item keeps the interim description.
 
 #### Deletion with hourly uploads and later additions
 
@@ -2692,7 +2736,9 @@ files, clips, segments, revisions and later additions:
 - **No duplicates:** before an item's first upload OASA reads it. A file
   with the same name and MD5 is adopted as verified without uploading; the
   same name with different content is never overwritten but marked
-  `conflict` (an admin can upload it as `<name>.r2<ext>` or skip it); an
+  `conflict` (an admin can upload it as `<name>.r2<ext>` or skip it; the
+  day is then completed like any other, but with a skipped file neither its
+  day files nor its recordings are deleted automatically); an
   existing item not created by OASA for this station is not written to.
   Every upload carries `oasa-source` (SHA-256 of the stream URL without
   credentials, query or fragment), `oasa-station`, `oasa-start`, `oasa-end`,
@@ -2812,7 +2858,8 @@ the read-only overview; admins also see the account details and can act.
 The upload list (`GET /api/uploads`) follows the same rule: every user sees
 the destination, source, status, grade and size of each copy, while the
 remote key and the error message (which may name hosts, paths or a
-provider's answer) are kept for admins.
+provider's answer) are kept for admins. So are the destinations' addresses and
+the error messages in `GET /api/daily-archive` and `GET /api/archiveorg/jobs`.
 
 - **Per station:** the destinations (Archive.org, S3, FTP, or "local only"),
   the frequency (daily, the configured delay after the UTC day ends; hourly,
@@ -2991,7 +3038,9 @@ verification never allows deletion, and a daily rule combining it with a
 deletion option is refused.
 
 **Queue and retries.** Copies are a durable queue worked by one background
-worker, one at a time, at most 200 active copies. Files above 128 MiB use S3
+worker, one at a time, at most 200 active copies. Copies of daily archive
+files do not count and are never refused, so a long backlog or an outage
+fails no day and leaves room for other copies. Files above 128 MiB use S3
 multipart uploads (64 MiB parts); FTP uploads go to a temporary
 `.oasa-….part` name, are checked with `SIZE` and then renamed. Transient
 errors (a stalled or lost connection, also during the FTP server's TLS
@@ -3125,8 +3174,12 @@ make a backup first if in doubt.
   copies. Days being rendered or uploaded are refused.
 - **Archive.org files of a day:** only with `OASA_ARCHIVE_REMOTE_DELETE=true`
   and the extra confirmation checkbox. OASA deletes the latest file of every
-  name with IA-S3 `DELETE` (`x-archive-cascade-delete: 1`), stops automatic
-  updates of the item and then checks the public metadata every 5 minutes
+  name with IA-S3 `DELETE` (`x-archive-cascade-delete: 1`), stops all
+  automatic updates of the item (transcripts, summaries, later audio, metadata
+  files and the description) until the day is archived again with Retry
+  (with hourly uploads, the hour files still on this server are uploaded
+  again and the others are rendered again),
+  and then checks the public metadata every 5 minutes
   until the files are no longer listed (at most 48 hours, then the job fails
   and can be retried). The deletes go through the upload queue's pacing:
   one per pass, each after `check_limit` (nothing is sent while Archive.org
@@ -3547,7 +3600,9 @@ this purpose either.
 
 A 128 kbit/s stream is about 1.38 GB/day/station, 96 kbit/s about
 1.04 GB/day, excluding container and metadata overhead. Leave room for
-exports, WAL, temporary files and backups; size the network and transcoding
+exports, WAL, temporary files and backups. Temporary copies that a killed
+process leaves (clips, downloads, tagging, FLAC rewriting, a database restore) are
+removed at the next start. Size the network and transcoding
 CPU per station. The authenticated `/api/health` reports database and media
 tool checks, free space on Linux, and the segment-based recording status
 described above; this does not prove gap-free or audibly correct recording

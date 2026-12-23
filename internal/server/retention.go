@@ -762,19 +762,20 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 }
 
 // RetentionPass applies every enabled station's policy once. Without
-// RetentionDelete it only logs what it would remove locally.
+// RetentionDelete it only logs what it would remove locally. Every removal
+// reads the remote copy back, so other deletions get their turn in between.
 func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
-	s.retentionMu.Lock()
-	defer s.retentionMu.Unlock()
 	pass := retentionPass{At: s.clock(), Mode: "report"}
 	if s.RetentionDelete {
 		pass.Mode = "delete"
 	}
 	var failures []error
+	s.retentionMu.Lock()
 	if err := s.finishTombstones(ctx); err != nil {
 		failures = append(failures, fmt.Errorf("unfinished deletions: %w", err))
 	}
 	plan, err := s.RetentionPlan(ctx)
+	s.retentionMu.Unlock()
 	if err != nil {
 		failures = append(failures, err)
 	}
@@ -794,7 +795,9 @@ func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
 		}
 		deleted, freed := 0, int64(0)
 		for _, c := range station.candidates {
+			s.retentionMu.Lock()
 			removed, err := s.startLocalRemoval(ctx, c.id, &automaticRemoval{station: station.StationID, candidate: c, reason: "retention"})
+			s.retentionMu.Unlock()
 			if err != nil {
 				failures = append(failures, fmt.Errorf("station %d: %w", station.StationID, err))
 				continue

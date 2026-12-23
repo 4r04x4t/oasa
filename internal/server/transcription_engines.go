@@ -127,7 +127,13 @@ func (s *Server) reserveChunk(ctx context.Context, engine string, audio time.Dur
 		return aibudget.Reservation{}, nil
 	}
 	n := transcribe.NeuronsFor(audio)
-	reserved, ok, reset, err := budget.Reserve(ctx, n)
+	var reserved aibudget.Reservation
+	var ok bool
+	var reset time.Time
+	err := whileLocked(ctx, func() (err error) {
+		reserved, ok, reset, err = budget.Reserve(ctx, n)
+		return err
+	})
 	if err != nil {
 		return aibudget.Reservation{}, err
 	}
@@ -180,18 +186,14 @@ func (s *Server) holdTranscript(ctx context.Context, id string, hold *holdError)
 	if hold.reason == "rate_limited" {
 		message = "The provider is busy; the transcript continues later"
 	}
-	now := s.clock().Format(time.RFC3339Nano)
 	if hold.reason == "unavailable" {
 		message = hold.message
-		result, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='pending',engine='auto',model='',error=?,updated_at=?
-			WHERE id=? AND chunks_done=0 AND engine<>'auto'`, message, now, id)
-		if err != nil || oneRow(result, nil) {
-			return err
-		}
 	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='pending',hold_until=?,hold_reason=?,error=?,updated_at=?
-		WHERE id=?`, hold.until.UTC().Format(holdLayout), hold.reason, message, now, id)
-	return err
+	const again = `?1='unavailable' AND chunks_done=0 AND engine<>'auto'`
+	return s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='pending',error=?2,updated_at=?3,
+		engine=CASE WHEN `+again+` THEN 'auto' ELSE engine END,model=CASE WHEN `+again+` THEN '' ELSE model END,
+		hold_until=CASE WHEN `+again+` THEN hold_until ELSE ?4 END,hold_reason=CASE WHEN `+again+` THEN hold_reason ELSE ?1 END
+		WHERE id=?5`, hold.reason, message, s.clock().Format(time.RFC3339Nano), hold.until.UTC().Format(holdLayout), id)
 }
 
 // resolveAutoEngine fixes the engine of an automatic job when it starts. It
@@ -203,10 +205,15 @@ func (s *Server) resolveAutoEngine(ctx context.Context, job transcriptJob) (stri
 	}
 	paused := s.pausedEngines()
 	selection := s.selectEngine(ctx, chunk, paused)
+	if ctx.Err() != nil {
+		// The budget could not be read any more; the next start queues the job
+		// again.
+		return "", ctx.Err()
+	}
 	now := s.clock()
 	switch {
 	case selection.Engine != "":
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET engine=?,model=?,updated_at=? WHERE id=? AND engine='auto'`,
+		err := s.execFinal(ctx, `UPDATE go_transcript_jobs SET engine=?,model=?,updated_at=? WHERE id=? AND engine='auto'`,
 			selection.Engine, engineModel(s.Transcribers[selection.Engine]), now.Format(time.RFC3339Nano), job.ID)
 		return selection.Engine, err
 	case selection.WaitBudget:
@@ -218,7 +225,7 @@ func (s *Server) resolveAutoEngine(ctx context.Context, job transcriptJob) (stri
 		}
 		return "", s.holdTranscript(ctx, job.ID, hold)
 	default:
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='failed',error='No transcription engine is available',updated_at=?
+		err := s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='failed',error='No transcription engine is available',updated_at=?
 			WHERE id=?`, now.Format(time.RFC3339Nano), job.ID)
 		return "", err
 	}

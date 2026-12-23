@@ -642,6 +642,13 @@ teljes időszakot növekvő várakozással (1 perctől 1 óráig) próbálja új
 Távoli törlést sem végez, amíg egy indexelt szegmens az objektumra
 hivatkozik.
 
+A napi archívum megvárja ezt az újraindexelést, mielőtt bármit ütemezne vagy
+összeállítana, így a már esedékes nap vagy óra nem a mentés utáni felvételek
+nélkül kerül archiválásra. Legfeljebb a visszaállítás utáni 24 óráig vár,
+mert egy olvashatatlan távoli objektum nyitva tartja az újraindexelést; ezután
+az addig ismert felvételekkel folytatja. A később kért újraindexelés nem
+tartja fel.
+
 Kézi visszaállítás: állítsa le az OASA-t, tegye félre a `data.db`,
 `data.db-wal` és `data.db-shm` fájlokat, és indítsa el egyszer
 `OASA_RESTORE_FROM=s3` (vagy `s3:backups/oasa-….sqlite.gz.enc`) értékkel.
@@ -862,6 +869,12 @@ vagy `.flac`. A vágást csak az FFmpeg n9.1-gyel ellenőriztük (minden
 szakaszt kimeneti oldali `-ss/-t` és streammásolás vág, mert a concat
 demuxer Ogg és FLAC másolásakor figyelmen kívül hagyja a be- és kilépési
 pontokat).
+
+A részletek táblázata az összes állomás legújabb 100 részletét mutatja; ha
+több van, a „Régebbi részletek” és az „Újabb részletek” gomb lapoz. A
+közzététel és a privát másolat részletválasztója a megjelenített oldal kész
+részleteit kínálja. A `GET /api/exports?page=N` egy oldalt ad vissza a `page`,
+`page_size` és `total` mezővel.
 
 Költség: az Eredeti a legolcsóbb és a legkisebb; az Opus 96k jó, átlátszó
 alapérték beszédhez és zenéhez; veszteséges stream FLAC-ja többszörösen
@@ -2580,7 +2593,13 @@ feltöltés állomásonként választható többlet.
   (`OASA_ARCHIVE_DAILY_GRACE`, alapértelmezés `2h`, legfeljebb `48h`), így a
   késő szegmensek és a helyreállítás már lezárultak. Egy menetben legfeljebb
   31 nap kerül ütemezésre a szabály „Első nap (UTC)” értékétől; a lemaradást
-  napról napra dolgozza fel.
+  napról napra dolgozza fel. Az első nap korábbra állításakor a kimaradt
+  régebbi napok is archiválásra kerülnek (feltöltő szabálynál fel is
+  töltődnek); a felvételeik addig megmaradnak.
+  Az `OASA_STATIONS` `first_day` értéke minden indításkor érvényesül, de egy
+  feltöltő állomás első napját csak akkor teszi korábbra, ha az értéke az
+  előző indítás óta megváltozott; egy újraindítás vagy frissítés így magától
+  nem tesz közzé régebbi napokat.
 - **Fájl:** a nap szegmensei időrendben FLAC-ba (a rögzített hang
   veszteségmentes kódolása) vagy változatlan kodekkel („original”) kerülnek
   egymás után; utóbbinál a napi határokon és az átfedő szegmensek között a
@@ -2621,9 +2640,15 @@ feltöltés állomásonként választható többlet.
   Archive.org kulcsok és jognyilatkozat kell; ezt a megerősítés idejével
   tároljuk, és minden mentésnél újra meg kell adni, ha a feltöltés be van
   kapcsolva. A jognyilatkozat csak ehhez a nyilvános feltöltéshez kell.
+  Amíg a kulcsok hiányoznak (törölték vagy cserélik őket, vagy egy
+  visszaállításkor elvesztek), a napok, órák és későbbi fájlok továbbra is
+  elkészülnek és a privát célhelyekre másolódnak, de `uploading` állapotban,
+  „Az Archive.org nincs beállítva” jelzéssel várnak; a kulcsok megadása után
+  feltöltődnek.
   Ha a szabályt kikapcsolt feltöltéssel menti, azzal a nyilatkozatot
-  visszavonja: a sorban még várakozó napi fájlok és indexfájlok nem jelennek
-  meg nyilvánosan, újrapróbálással sem. `skipped` állapotba kerülnek, a nap a
+  visszavonja: a sorban még várakozó napi fájlok és indexfájlok, a hiányzó
+  kulcsokra várók is, nem jelennek meg nyilvánosan, sem újrapróbálással, sem a
+  kulcsok későbbi megadásakor. `skipped` állapotba kerülnek, a nap a
   helyi fájlokkal és a privát másolatokkal befejeződik, és az ilyen nap helyi
   fájljait soha semmi nem törli automatikusan. A feltöltés újbóli bekapcsolása
   a későbbi napokra érvényes, a kihagyott fájlokra nem. Az olyan nap
@@ -2655,7 +2680,9 @@ feltöltés állomásonként választható többlet.
   így járunk el, mert a korábbi ellenőrzés nem különböztethető meg. A feldolgozó
   menetenként legfeljebb 100 szegmenssort vizsgál és 10 visszaolvasást
   indít, mentett, körbeforduló kurzorral, így a későbbi távoli másolatokat
-  is újra megpróbálja. A feldolgozás sok menetig tarthat.
+  is újra megpróbálja. A feldolgozás sok menetig tarthat. Szünetel, amíg egy
+  megőrzési menet távoli példányokat olvas vissza; az összeállítás és a
+  feltöltés közben folytatódik.
   **Frissítés:** egy meglévő, engedélyezett `delete_recordings=true` szabály
   e feltételek mellett már eltávolíthat megfelelő helyi példányokat; ha ezt
   nem kívánja, a frissítés előtt kapcsolja ki.
@@ -2668,7 +2695,9 @@ feltöltés állomásonként választható többlet.
   másolatok) igazolta a másolatát, és csak ha minden privát másolatot
   ellenőrzőösszeggel vagy visszaolvasással igazoltunk; egy csak méret alapján
   ellenőrzött másolat mindent megtart (a nap ezt mutatja: „Nincs törölve: egy
-  másolatot csak méret alapján igazoltunk”). Bármelyik törlési lehetőség
+  másolatot csak méret alapján igazoltunk”). A sehová el nem küldött fájlok,
+  például a helyben tartott metaadatfájlok, megmaradnak. Bármelyik törlési
+  lehetőség
   bekapcsolásához a jelenlegi jelszó kell.
 - **Állapotok:** `pending`, `rendering`, `local` (kész, nincs feltöltve),
   `hourly` (órarészek folyamatban), `uploading`, `updating` (igazolt, későbbi
@@ -2691,6 +2720,14 @@ feltöltés állomásonként választható többlet.
   nevét a célhelyen, az azonos tartalmat átveszi, az eltérőt megtartja. `size`
   ellenőrzésű FTP-nél az azonos méretű fájl azonosnak számít. Amíg a nap egy
   másolata feltöltés vagy törlés alatt áll, az újrapróbálás nem lehetséges.
+  Az a nap is újrapróbálható, amelyet egy korábbi verzió az Archive.org
+  kulcsok hiányában `local` vagy `verified` állapottal lezárt: ha a kulcsok
+  megvannak és a szabály továbbra is feltölt, az el nem küldött fájlok
+  feltöltődnek, ha a helyi példányuk változatlan.
+- **Lista:** az oldal és a `GET /api/daily-archive` az összes állomás
+  legújabb 100 napját mutatja, valamint kortól függetlenül a `failed` és
+  `hourly` napokat (a 400 legrégebbit), mert ezek az újrapróbálásig,
+  kihagyásig vagy befejezésig megtartják az állomás felvételeit.
 
 #### Feltöltött napok naprakészen tartása
 
@@ -2715,7 +2752,10 @@ napig tartjuk naprakészen (alapértelmezés 14, `0` kikapcsolja). Egy nap
 „Frissítés” gombja vagy a bot `/refresh ID DÁTUM` parancsa (adminoknak)
 újra ellenőrzi az elemet és azonnal ír, a szabálybeállítástól függetlenül,
 de a percenkénti időközön és a 24 órás korláton belül. Az állomás helyének
-változása egy feltöltött napot csak kifejezett frissítéskor ír át. Az e
+változása egy feltöltött napot csak kifejezett frissítéskor ír át. Ha az
+állomás már nem tölt fel az Archive.org-ra, egy feltöltött nap Frissítése vagy
+új címe akkor is frissíti az elem címét és leírását, de fájlt nem ad hozzá; az
+a nap, amelynek fájljait ott törölték, nem frissül. Az e
 verzió előtt feltöltött napok felépítését a jelenlegi felvételekből csak
 pontos egyezés esetén állítjuk helyre; különben „nem frissül automatikusan”.
 Amíg a nap hangfájlja `conflict` állapotú (az Archive.org-on eltérő fájl van),
@@ -2763,12 +2803,19 @@ tudni, mit tartalmaz már az elem.
 „Feltöltés: Óránként, a nap elemébe” (`period: hour`, feltöltés kell hozzá)
 mellett minden lezárult UTC-óra `ELEM-hÓÓ.kit` néven, derive nélkül kerül a
 nap `ELŐTAG-ÉÉÉÉHHNN` elemébe, az óra vége után `OASA_ARCHIVE_HOUR_GRACE`
-idővel (alapértelmezés `15m`). Egész napos fájl nem készül. Közben a leírás
+idővel (alapértelmezés `15m`), illetve ha az állomás szegmenshossza plusz 5
+perc ennél több, akkor annyival később, hogy az óra végén átnyúló szegmens is
+bekerüljön. Az újraindítás miatt félbemaradt óra újra elkészül. Egész napos
+fájl nem készül. Közben a leírás
 ezt mutatja: „Recording in progress: N of 24 hours uploaded”. Ha mind a 24
 óra kész és letelt az `OASA_ARCHIVE_DAILY_GRACE`, következik a jegyzetfájl
 (derive-val) és egy végleges leírásírás, kikapcsolt `update_metadata`
 mellett is. A felvétel nélküli órák hézagként szerepelnek; egy óránkénti nap
-„Kihagyás” gombja feladja a hátralévő órákat és lezárja a napot.
+„Kihagyás” gombja feladja a hátralévő órákat és lezárja a napot. Napi vagy
+helyi archiválásra váltás után a folyamatban lévő nap még óránként fejeződik
+be, az új beállítás a következő nappal kezdődik. A feltöltés kikapcsolása után
+a nap hátralévő órái ezen a kiszolgálón maradnak, az Archive.org elem pedig
+megtartja a köztes leírását.
 
 #### Törlés óránkénti feltöltésnél és utólagos kiegészítéseknél
 
@@ -2844,7 +2891,9 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   elemet. Az azonos nevű és MD5-ű fájlt feltöltés nélkül igazoltnak veszi; az
   azonos nevű, eltérő tartalmú fájlt sosem írja felül, hanem `conflict`
   állapotba teszi (egy admin `<név>.r2<kit>` néven feltöltheti vagy
-  kihagyhatja); a nem az OASA által ehhez az állomáshoz létrehozott, már
+  kihagyhatja; a nap ezután ugyanúgy lezárul, mint a többi, de kihagyott
+  fájllal sem a napi fájljai, sem a felvételei nem törlődnek automatikusan); a
+  nem az OASA által ehhez az állomáshoz létrehozott, már
   létező elembe nem ír. Minden feltöltés viszi az `oasa-source` (a stream URL
   SHA-256-ja hitelesítő adatok, lekérdezés és töredék nélkül), `oasa-station`,
   `oasa-start`, `oasa-end`, `oasa-coverage` és `oasa-audio-md5` mezőket. Egy
@@ -2973,7 +3022,9 @@ A feltöltési lista (`GET /api/uploads`) ugyanezt a szabályt követi: minden
 felhasználó látja az egyes másolatok célhelyét, forrását, állapotát,
 minősítését és méretét, a távoli kulcs és a hibaüzenet (amely gépneveket,
 útvonalakat vagy a szolgáltató válaszát tartalmazhatja) viszont csak az
-adminoké.
+adminoké. Ugyanígy csak az adminok látják a célhelyek címét és a
+hibaüzeneteket a `GET /api/daily-archive` és a `GET /api/archiveorg/jobs`
+válaszában.
 
 - **Állomásonként:** a célhelyek (Archive.org, S3, FTP vagy „csak helyben”),
   a gyakoriság (naponta, a beállított késleltetéssel az UTC-nap vége után;
@@ -3162,7 +3213,10 @@ törlést, és az ezt törlési lehetőséggel együtt kérő napi szabályt a m
 elutasítja.
 
 **Sor és újrapróbálás.** A másolatok tartós sorban vannak, amelyet egyetlen
-háttérfolyamat dolgoz fel egyenként, legfeljebb 200 aktív másolattal. A
+háttérfolyamat dolgoz fel egyenként, legfeljebb 200 aktív másolattal. A napi
+archívum fájljainak másolatai nem számítanak bele, és sosem utasítjuk el őket,
+így hosszú lemaradás vagy kiesés miatt egyetlen nap sem lesz sikertelen, és a
+többi másolatnak is marad hely. A
 128 MiB feletti fájlok S3 többrészes feltöltéssel mennek (64 MiB-os részek);
 az FTP-feltöltés ideiglenes `.oasa-….part` névre kerül, `SIZE` ellenőrzés után
 átnevezzük. Átmeneti hiba (elakadt vagy megszakadt kapcsolat, az FTP-szerver
@@ -3298,7 +3352,10 @@ vissza; kétség esetén előbb készítsen mentést.
 - **Egy nap Archive.org-fájljai:** csak `OASA_ARCHIVE_REMOTE_DELETE=true`
   mellett és a külön megerősítő jelölőnégyzettel. Az OASA minden fájlnév
   legutóbbi fájlját IA-S3 `DELETE` kéréssel (`x-archive-cascade-delete: 1`)
-  törli, leállítja az elem automatikus frissítését, majd 5 percenként
+  törli, leállítja az elem minden automatikus frissítését (átiratok,
+  összefoglalók, későbbi hang, metaadatfájlok és a leírás), amíg a napot az Újra
+  gomb újra nem archiválja (óránkénti feltöltésnél a kiszolgálón még meglévő
+  órafájlok újra feltöltődnek, a többi újra elkészül), majd 5 percenként
   ellenőrzi a nyilvános metaadatokat, amíg a fájlok eltűnnek a listából
   (legfeljebb 48 óráig, utána a feladat sikertelen és újraindítható). A
   törlések a feltöltési sor ütemezésén mennek át: menetenként egy, mindegyik
@@ -3744,7 +3801,9 @@ API-t ehhez sem szabad nyilvánossá tenni.
 
 128 kbit/s folyam közel 1,38 GB/nap/adó, 96 kbit/s közel 1,04 GB/nap,
 a konténer- és metaadat-többlet nélkül. Hagyjon helyet az exportoknak,
-WAL-nak, átmeneti fájloknak és a mentésnek; a hálózatot és transzkódolási
+WAL-nak, átmeneti fájloknak és a mentésnek. A kilőtt folyamat után maradt
+átmeneti másolatokat (részletek, letöltés, címkézés, FLAC-újraírás, adatbázis-visszaállítás)
+a következő indulás törli. A hálózatot és transzkódolási
 CPU-t adónként méretezze. Az autentikált `/api/health` adatbázis- és
 médiaeszköz-ellenőrzést, Linuxon szabad helyet, valamint a fent leírt
 szegmensalapú rögzítési állapotot jelzi; ez sem igazolja a hézagmentes

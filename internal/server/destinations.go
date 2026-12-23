@@ -68,8 +68,9 @@ type destinationCopy struct {
 }
 
 // queueDestinationCopy adds a pending copy inside tx. It returns
-// errCopyQueueFull when 200 copies are active and errDuplicateCopy when a
-// live copy already uses the remote name.
+// errCopyQueueFull when 200 copies other than those of day files are active
+// (a daily backlog must neither fail days nor hold up manual copies) and
+// errDuplicateCopy when a live copy already uses the remote name.
 func queueDestinationCopy(ctx context.Context, tx *sql.Tx, c destinationCopy, now time.Time) (string, error) {
 	if !validDestinationName(c.Destination) || !destination.ValidKey(c.RemoteKey) ||
 		c.SourceKind != "export" && c.SourceKind != "segment" && c.SourceKind != "daily" && c.SourceKind != "index" && c.SourceKind != "titlelog" {
@@ -84,9 +85,10 @@ func queueDestinationCopy(ctx context.Context, tx *sql.Tx, c destinationCopy, no
 	result, err := tx.ExecContext(ctx, `INSERT INTO go_destination_uploads(id,destination,source_kind,source_id,station_id,day,
 		remote_key,path,status,delete_local,requested_by,created_at,updated_at)
 		SELECT ?,?,?,?,?,?,?,?,'pending',?,?,?,? WHERE
-		(SELECT count(*) FROM go_destination_uploads WHERE status IN ('pending','uploading','uncertain','deleting'))<?`,
+		?='daily' OR (SELECT count(*) FROM go_destination_uploads WHERE source_kind!='daily'
+			AND status IN ('pending','uploading','uncertain','deleting'))<?`,
 		id, c.Destination, c.SourceKind, c.SourceID, c.StationID, c.Day, c.RemoteKey, c.Path, c.DeleteLocal, c.RequestedBy,
-		stamp, stamp, maxActiveCopies)
+		stamp, stamp, c.SourceKind, maxActiveCopies)
 	if err != nil {
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
@@ -1029,10 +1031,7 @@ func (s *Server) uploadPendingCopies(ctx context.Context, where string, args []a
 
 // setCopy changes a copy's status only if it still has the expected one.
 func (s *Server) setCopy(ctx context.Context, id, from string, set string, args ...any) error {
-	if ctx.Err() != nil {
-		ctx = context.Background()
-	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE go_destination_uploads SET `+set+`,updated_at=? WHERE id=? AND status=?`,
+	err := s.execFinal(ctx, `UPDATE go_destination_uploads SET `+set+`,updated_at=? WHERE id=? AND status=?`,
 		append(args, s.clock().Format(time.RFC3339Nano), id, from)...)
 	if err != nil {
 		return fmt.Errorf("save copy %s status: %w", id, err)

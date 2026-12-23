@@ -55,6 +55,8 @@ type stationUploads struct {
 	// LateTranscripts is true when the day's transcript, subtitles,
 	// summary and translations are added beside the day file.
 	LateTranscripts bool `json:"late_transcripts"`
+	// HourDelay is how many minutes after its end an hour is uploaded.
+	HourDelay float64 `json:"hour_delay_minutes,omitempty"`
 	// Files counts the station's uploaded and waiting files by kind
 	// (stationFileCounts).
 	Files []uploadKindCount `json:"files"`
@@ -115,15 +117,18 @@ func uploadBadge(rule dailyRule) map[string]any {
 
 // nextScheduledUpload is when the station's next period is due: the end
 // of the current UTC day plus the grace delay, or the end of the current
-// hour plus the hourly delay; never before the first day, and never before
-// the queue's next allowed upload.
+// hour plus the station's hourly delay; never before the first day and never
+// before the queue's next allowed upload.
 func (s *Server) nextScheduledUpload(rule dailyRule, now time.Time, queueNext time.Time) time.Time {
 	if !rule.Enabled || !rule.Upload && len(rule.Destinations) == 0 {
 		return time.Time{}
 	}
 	var next time.Time
 	if rule.Upload && rule.Period == "hour" {
-		next = now.Truncate(time.Hour).Add(s.hourGrace())
+		next = now.Truncate(time.Hour).Add(s.hourDelay(rule.SegmentMinutes))
+		for next.After(now.Add(time.Hour)) {
+			next = next.Add(-time.Hour)
+		}
 		for !next.After(now) {
 			next = next.Add(time.Hour)
 		}
@@ -139,7 +144,7 @@ func (s *Server) nextScheduledUpload(rule dailyRule, now time.Time, queueNext ti
 	if first, err := time.Parse(dayLayout, rule.FirstDay); err == nil {
 		grace := s.dailyGrace()
 		if rule.Upload && rule.Period == "hour" {
-			grace = time.Hour + s.hourGrace() - 24*time.Hour
+			grace = time.Hour + s.hourDelay(rule.SegmentMinutes) - 24*time.Hour
 		}
 		if earliest := first.Add(24 * time.Hour).Add(grace); next.Before(earliest) {
 			next = earliest
@@ -218,6 +223,7 @@ func (s *Server) stationUploadList(ctx context.Context, q rowQuerier, queueNext 
 			u.Frequency = "day"
 			if rule.Upload && rule.Period == "hour" {
 				u.Frequency = "hour"
+				u.HourDelay = s.hourDelay(rule.SegmentMinutes).Minutes()
 			}
 			if next := s.nextScheduledUpload(rule, now, queueNext); !next.IsZero() {
 				u.NextUpload = next.UTC().Format(time.RFC3339)
@@ -637,9 +643,7 @@ func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action
 		}
 		// The day is checked again; a skipped file means its recordings are
 		// never deleted automatically.
-		_, err = db.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='uploading',error='',updated_at=?
-			WHERE station_id=? AND day=? AND status='failed'`, stamp, station, day)
-		return "skipped", err
+		return "skipped", reopenDay(ctx, db, id, now)
 	case "index":
 		if action == "retry" {
 			return changed("pending", `UPDATE go_archive_index_files SET status='pending',attempts=0,next_attempt_at='',next_check_at='',

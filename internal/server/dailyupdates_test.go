@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1045,5 +1046,507 @@ func TestDayFileRevisionsAreSerialised(t *testing.T) {
 	}
 	if n != 8 {
 		t.Fatalf("revisions: %d", n)
+	}
+}
+
+// An hour whose rendering is cut off by a restart is rendered again, so the
+// hourly day can finish.
+func TestInterruptedHourIsRenderedAgainAfterRestart(t *testing.T) {
+	s, _, day := hourlyFixture(t)
+	partStatus := func(part string) string {
+		var status string
+		_ = s.DB.QueryRow(`SELECT status FROM go_daily_archive_parts WHERE station_id=1 AND day='2026-03-01' AND part=?`, part).Scan(&status)
+		return status
+	}
+	// The process stops while ffmpeg renders hour 00.
+	dir := t.TempDir()
+	started, slow, real := filepath.Join(dir, "started"), filepath.Join(dir, "ffmpeg"), s.FFmpeg
+	if err := os.WriteFile(slow, []byte("#!/bin/sh\n: > '"+started+"'\nexec sleep 60\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.FFmpeg = slow
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_ = s.dailyPass(ctx)
+	}()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatal("rendering did not start")
+		}
+	}
+	stop()
+	<-stopped
+	t.Logf("hour 00 after the stop: %s", partStatus("h00"))
+
+	// The service starts again; one pass renders the rest of the day.
+	s.FFmpeg = real
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	ctx, stop = context.WithCancel(context.Background())
+	finished := make(chan error, 1)
+	go func() { finished <- s.RunDailyArchive(ctx, time.Hour) }()
+	for deadline := time.Now().Add(2 * time.Minute); partStatus("h23") != "empty" && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	stop()
+	if err := <-finished; err != nil {
+		t.Fatal(err)
+	}
+	if status := partStatus("h23"); status != "empty" {
+		t.Fatalf("the pass after the restart did not reach hour 23: %q", status)
+	}
+	if status := partStatus("h00"); status != "rendered" && status != "verified" {
+		t.Errorf("hour 00 is %q after the restart", status)
+	}
+	// The first round uploads the hours and finishes the day, the second
+	// uploads the notes.
+	uploadAll(t, s)
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Errorf("the day is stuck: %s (%s)", status, message)
+	}
+}
+
+// A stop while an hourly day is being finished changes nothing about the day:
+// the next start writes its notes.
+func TestStopWhileAnHourlyDayIsFinishedDoesNotFailIt(t *testing.T) {
+	s, _, day := hourlyFixture(t)
+	at := day.Add(25*time.Hour + 16*time.Minute)
+	s.Now = func() time.Time { return at }
+	if err := s.dailyPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "hourly" {
+		t.Fatalf("before the end of the grace: %s (%s)", status, message)
+	}
+	// The worker is stopped once it has found the day to finish.
+	ctx, stop := context.WithCancel(context.Background())
+	at = day.Add(26*time.Hour + time.Minute)
+	s.Now = func() time.Time { stop(); return at }
+	if err := s.finishHourlyDays(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "hourly" || message != "" {
+		t.Errorf("after the stop the day is %s (%s)", status, message)
+	}
+	s.Now = func() time.Time { return at }
+	uploadAll(t, s)
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || !strings.Contains(fileStates(t, s), "notes:verified") {
+		t.Errorf("after the restart the day is %s (%s), files %s", status, message, fileStates(t, s))
+	}
+}
+
+// An hourly day that failed while its notes were written, after all its hours
+// were done, has no failed file or part; Retry finishes it all the same.
+func TestRetryFinishesAnHourlyDayWhoseNotesFailed(t *testing.T) {
+	s, fake, day := hourlyFixture(t)
+	ctx := context.Background()
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	blocked := filepath.Join(s.Exports, "daily", "test", "testradio-20260301-notes.txt")
+	if err := os.MkdirAll(filepath.Join(blocked, "x"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "failed" {
+		t.Fatalf("without room for the notes: %s (%s)", status, message)
+	}
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := adminPost(t, s, "/api/daily-archive/days/1/2026-03-01/retry", `{}`); code != http.StatusAccepted {
+		t.Fatalf("retry: %d %s", code, body)
+	}
+	uploadAll(t, s)
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || fake.uploadCount() != 3 {
+		t.Errorf("after the retry the day is %s (%s), uploads %v", status, message, fake.uploads)
+	}
+	// Nothing is left to retry.
+	if code, body := adminPost(t, s, "/api/daily-archive/days/1/2026-03-01/retry", `{}`); code != http.StatusConflict {
+		t.Errorf("retry of the finished day: %d %s", code, body)
+	}
+}
+
+// A day that was started with hourly uploads is finished, and its
+// remaining hours are archived, after the rule changes to daily or local.
+func TestHourlyDayFinishesAfterTheRuleChanges(t *testing.T) {
+	for name, rule := range map[string]string{
+		"daily": `{"station_id":1,"enabled":true,"upload":true,"item_prefix":"testradio","format":"original","first_day":"2026-03-01","rights_confirmed":true,"period":"day"}`,
+		"local": `{"station_id":1,"enabled":true,"upload":false,"format":"original","first_day":"2026-03-01"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, day := hourlyFixture(t)
+			ctx := context.Background()
+			s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if code, body := adminPost(t, s, "/api/daily-archive/rules", rule); code != http.StatusOK {
+				t.Fatalf("save %d %s", code, body)
+			}
+			for days := 1; days <= 3; days++ {
+				at := day.Add(time.Duration(days)*24*time.Hour + 3*time.Hour)
+				s.Now = func() time.Time { return at }
+				if err := s.dailyPass(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			uploadAll(t, s)
+			if status, message := dayStatus(t, s, "2026-03-01"); status == "hourly" {
+				t.Errorf("two days after its end the day is still %q (%s)", status, message)
+			}
+			// 10 s in hour 00, then 00:59:59-01:00:01 and 01:00:10-01:00:12.
+			var recorded float64
+			_ = s.DB.QueryRow(`SELECT COALESCE(sum(recorded_seconds),0) FROM go_daily_archive_parts WHERE station_id=1 AND day='2026-03-01'`).Scan(&recorded)
+			if recorded < 13.5 {
+				t.Errorf("only %.1f of 14 recorded seconds were archived", recorded)
+			}
+			if from, ok, err := dailyProtectFrom(ctx, s.DB, 1); err != nil || !ok || from.Before(day.AddDate(0, 0, 1)) {
+				t.Errorf("retention still keeps everything from %v (%v %v)", from, ok, err)
+			}
+		})
+	}
+}
+
+// Hours queued before uploading was turned off settle the day; the hours
+// after it stay on this server, and nothing else is sent to Archive.org.
+func TestHourlyDayKeepsLaterHoursLocalWhenUploadingIsTurnedOff(t *testing.T) {
+	const local = `{"station_id":1,"enabled":true,"upload":false,"format":"original","first_day":"2026-03-01"}`
+	for name, uploaded := range map[string]bool{"after the first hour": true, "before the first hour": false} {
+		t.Run(name, func(t *testing.T) {
+			s, fake, day := hourlyFixture(t)
+			ctx := context.Background()
+			s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+			if uploaded {
+				if err := s.dailyPass(ctx); err != nil {
+					t.Fatal(err)
+				}
+				uploadAll(t, s)
+			} else if err := s.scheduleHours(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if code, body := adminPost(t, s, "/api/daily-archive/rules", local); code != http.StatusOK {
+				t.Fatalf("save %d %s", code, body)
+			}
+			s.Now = func() time.Time { return day.Add(27 * time.Hour) }
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			uploadAll(t, s)
+			for i := 0; i < 3; i++ {
+				if err := s.processArchiveMetadata(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var item string
+			var public, kept int
+			if err := s.DB.QueryRow(`SELECT item_id,(SELECT count(*) FROM go_daily_archive_files WHERE item_id!=''),
+				(SELECT count(*) FROM go_daily_archive_files WHERE item_id='' AND status='local') FROM go_daily_archive_days
+				WHERE day='2026-03-01'`).Scan(&item, &public, &kept); err != nil {
+				t.Fatal(err)
+			}
+			// The files are the two hours with recordings and the notes.
+			want, status, files := 0, "local", 3
+			if uploaded {
+				want, status, files = 1, "verified", 2
+			}
+			if fake.uploadCount() != want || len(fake.writes) != 0 || public != want || kept != files || (item != "") != uploaded {
+				t.Errorf("uploads %v, %d description writes, item %q, %d public and %d local files", fake.uploads, len(fake.writes), item, public, kept)
+			}
+			if got, message := dayStatus(t, s, "2026-03-01"); got != status {
+				t.Errorf("the day is %q (%s), want %q", got, message, status)
+			}
+			if hours, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "test", "testradio-20260301-h0[01].mp3")); len(hours) != 2 {
+				t.Errorf("hour files on this server: %v", hours)
+			}
+		})
+	}
+}
+
+// Retry uploads and renders failed hours again after the rule has changed to
+// daily.
+func TestRetryOfAFailedHourAfterTheRuleChanges(t *testing.T) {
+	s, fake, day := hourlyFixture(t)
+	ctx := context.Background()
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_files SET status='failed',error='refused'`); err != nil {
+		t.Fatal(err)
+	}
+	real := s.FFmpeg
+	s.FFmpeg = filepath.Join(t.TempDir(), "missing")
+	s.Now = func() time.Time { return day.Add(27 * time.Hour) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	s.FFmpeg = real
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET period='day'`); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := s.retryDay(ctx, 1, "2026-03-01", s.clock()); err != nil || status != "hourly" {
+		t.Fatalf("retry: %q %v", status, err)
+	}
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || fake.uploadCount() != 3 {
+		t.Errorf("the day is %q (%s), uploads %v", status, message, fake.uploads)
+	}
+}
+
+// Segments are not aligned to the clock: with segments longer than the
+// hour grace, the one that crosses the end of an hour is still being
+// recorded when the grace has passed. The hour must include it.
+func TestHourIncludesSegmentFinishedAfterTheHourGrace(t *testing.T) {
+	s, _, day := hourlyFixture(t)
+	ctx := context.Background()
+	// segment_minutes=20: a segment from 00:57 to 01:17, indexed at 01:17.
+	path := filepath.Join(s.Recordings, "test", "run-1", "long.mp3")
+	if out, err := exec.Command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "1200",
+		"-c:a", "libmp3lame", "-b:a", "64k", path).CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v %s", err, out)
+	}
+	for _, query := range []string{`DELETE FROM segments WHERE filename LIKE 'hour-%'`, `UPDATE stations SET segment_minutes=20`} {
+		if _, err := s.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	from := day.Add(57 * time.Minute)
+	if _, err := s.DB.Exec(`INSERT INTO segments(station_id,filename,filepath,start_time,end_time,duration_sec,size_bytes,codec,status,created_at)
+		VALUES(1,'long.mp3',?,?,?,1200,1,'mp3','completed','x')`, path, from.Format(time.RFC3339Nano),
+		from.Add(20*time.Minute).Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+	if err := s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	uploadAll(t, s)
+	if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+		t.Fatalf("status %s: %s", status, message)
+	}
+	var h00, h01 float64
+	if err := s.DB.QueryRow(`SELECT (SELECT recorded_seconds FROM go_daily_archive_parts WHERE day='2026-03-01' AND part='h00'),
+		(SELECT recorded_seconds FROM go_daily_archive_parts WHERE day='2026-03-01' AND part='h01')`).Scan(&h00, &h01); err != nil {
+		t.Fatal(err)
+	}
+	if h01 < 1000 {
+		t.Fatalf("hour 01 holds %.0f s of the segment, want 1020 s", h01)
+	}
+	// 10 s of the fixture and 00:57-01:00.
+	if h00 < 180 {
+		t.Errorf("hour 00 was recorded from 00:57 to 01:00, but its uploaded file holds only %.0f s", h00)
+	}
+}
+
+// Hourly days that wait for an administrator because one hour failed must
+// not keep the due hours of other stations from being rendered.
+func TestHourlyRenderingGoesOnBehindFiftyDaysWithAFailedHour(t *testing.T) {
+	f := destServer(t)
+	s := f.s
+	tx, err := s.DB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO stations(id,name,slug,stream_url,segment_minutes,created_at) VALUES(2,'Two','two','https://two.example/',5,'x')`)
+	for station := 1; station <= 2; station++ {
+		exec(`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at,period)
+			VALUES(?,1,1,?,'original','2026-01-01','x','x','hour')`, station, fmt.Sprintf("prefix%d", station))
+	}
+	first := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 50; i++ {
+		day := first.AddDate(0, 0, i).Format(dayLayout)
+		exec(`INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at) VALUES(1,?,'hourly','x','x','x')`, day)
+		for hour := 0; hour < 24; hour++ {
+			status := "verified"
+			if hour == 7 {
+				status = "failed"
+			}
+			exec(`INSERT INTO go_daily_archive_parts(station_id,day,part,window_start,window_end,status,created_at,updated_at)
+				VALUES(1,?,?,'x','x',?,'x','x')`, day, fmt.Sprintf("h%02d", hour), status)
+		}
+	}
+	exec(`INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at) VALUES(2,'2026-03-01','hourly','x','x','x')`)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 24; i++ {
+		if found, err := s.renderNextHour(context.Background()); err != nil || !found {
+			t.Fatalf("hour %d of 24 due hours of station 2 is not rendered (found work: %t, %v)", i, found, err)
+		}
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_daily_archive_parts WHERE station_id=2 AND status='empty'`); n != 24 {
+		t.Fatalf("%d of 24 hours of station 2 are done", n)
+	}
+	// The failed hours still wait for Retry or Skip.
+	if found, err := s.renderNextHour(context.Background()); err != nil || found {
+		t.Fatalf("a failed hour was rendered again: %t %v", found, err)
+	}
+}
+
+// A refresh request that cannot be served (the station's rule no longer
+// uploads) does not stop the automatic updates of the other stations.
+func TestUnservableRefreshDoesNotStopAutomaticUpdates(t *testing.T) {
+	s, _, day := uploadingFixture(t, "update_metadata=1")
+	ctx := context.Background()
+	for _, query := range []string{
+		`INSERT INTO stations(id,name,slug,stream_url,created_at) VALUES(2,'Other','other','https://radio.example/other','2026-01-01')`,
+		`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,updated_at)
+			VALUES(2,1,0,'other','original','2026-03-01','','x')`,
+		`INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at) VALUES(2,'2026-03-01','verified','other-20260301','x','x')`,
+	} {
+		if _, err := s.DB.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	desired := func() string {
+		var sum string
+		_ = s.DB.QueryRow(`SELECT desired_sha256 FROM go_daily_archive_metadata WHERE station_id=1 AND day='2026-03-01'`).Scan(&sum)
+		return sum
+	}
+	at := day.Add(27 * time.Hour)
+	s.Now = func() time.Time { return at }
+	// follows reports whether a corrected title reaches station 1's
+	// description within 20 minutes of 30-second passes.
+	follows := func(title string) bool {
+		if _, err := s.DB.Exec(`UPDATE metadata_logs SET raw_text=? WHERE raw_text LIKE 'Artist - Second%'`, "Artist - Second "+title); err != nil {
+			t.Fatal(err)
+		}
+		before := desired()
+		for i := 0; i < 40; i++ {
+			at = at.Add(30 * time.Second)
+			if err := s.maybeScanDailyUpdates(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return desired() != before
+	}
+	if !follows("(one)") {
+		t.Fatal("the description does not follow titles before the refresh")
+	}
+	code, body := adminPost(t, s, "/api/daily-archive/days/2/2026-03-01/refresh", `{}`)
+	t.Logf("refresh of station 2's day: %d %s", code, body)
+	// A scan that was already due when the request came in still runs.
+	_ = follows("(two)")
+	if !follows("(three)") {
+		t.Error("after one refresh of station 2's day, station 1's description is no longer kept up to date")
+	}
+}
+
+// A day renamed after its station stopped uploading gets its new title on
+// Archive.org, because the administrator asked for that. Nothing else is
+// added to the public item, and the request is done.
+func TestRenameAfterUploadingWasTurnedOffChangesOnlyTheDescription(t *testing.T) {
+	s, fake, day := uploadingFixture(t, "update_metadata=1,late_transcripts=1")
+	ctx := context.Background()
+	if _, err := s.DB.Exec(`UPDATE go_daily_archive_rules SET upload=0`); err != nil {
+		t.Fatal(err)
+	}
+	llmDayFixture(t, s, day)
+	files, uploads := count(t, s, `SELECT count(*) FROM go_daily_archive_files`), fake.uploadCount()
+	if code, body := adminPost(t, s, "/api/daily-archive/days/1/2026-03-01/rename", `{"title":"Corrected title"}`); code != http.StatusOK ||
+		!strings.Contains(body, `"archive_org_update":true`) {
+		t.Fatalf("rename: %d %s", code, body)
+	}
+	now := day.Add(27 * time.Hour)
+	s.Now = func() time.Time { return now }
+	for i := 0; i < 4; i++ {
+		now = now.Add(11 * time.Minute)
+		if err := s.dailyPass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.processArchiveMetadata(ctx); err != nil {
+			t.Fatal(err)
+		}
+		uploadAll(t, s)
+	}
+	if title := fake.items["testradio-20260301"].Metadata.Title; title != "Corrected title" || len(fake.writes) != 1 {
+		t.Errorf("the item's title is %q after %d writes", title, len(fake.writes))
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_daily_archive_metadata WHERE refresh_requested_at!=''`); n != 0 {
+		t.Errorf("%d requests are still open", n)
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_daily_archive_files`); n != files || fake.uploadCount() != uploads {
+		t.Errorf("%d new files, %d uploads for a station that no longer uploads", n-files, fake.uploadCount()-uploads)
+	}
+}
+
+// The transcript added to a published day is built from that day's jobs, no
+// matter how many newer transcripts the station has. Automatic transcription
+// of everything makes about 144 jobs a day, and a day is rebuilt for 14 days.
+func TestPublishedDayTranscriptKeepsLinesBehindManyNewerJobs(t *testing.T) {
+	s, _, day := uploadingFixture(t, "late_transcripts=1")
+	ctx := context.Background()
+	add := func(id string, start, end time.Time, text string) {
+		t.Helper()
+		if _, err := s.DB.Exec(`INSERT INTO go_transcript_jobs(id,station_id,start_time,end_time,language,engine,status,chunks_done,chunks_total,created_at,updated_at,origin)
+			VALUES(?,1,?,?,'en','local','completed',1,1,?,?,'auto')`, id, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano),
+			end.Add(time.Minute).Format(time.RFC3339Nano), end.Add(time.Minute).Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.Exec(`INSERT INTO go_transcript_lines(job_id,seq,start_epoch,end_epoch,text) VALUES(?,0,?,?,?)`,
+			id, epochSeconds(start.Add(time.Second)), epochSeconds(start.Add(2*time.Second)), text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	published := func() (int, string) {
+		t.Helper()
+		var revision int
+		var path string
+		if err := s.DB.QueryRow(`SELECT revision,path FROM go_daily_archive_files WHERE kind='transcript' ORDER BY revision DESC LIMIT 1`).
+			Scan(&revision, &path); err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return revision, string(body)
+	}
+	add("tr-day-a", day, day.Add(5*time.Second), "first sentence")
+	add("tr-day-b", day.Add(10*time.Second), day.Add(20*time.Second), "second sentence")
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if revision, body := published(); revision != 1 || !strings.Contains(body, "first sentence") || !strings.Contains(body, "second sentence") {
+		t.Fatalf("revision %d: %s", revision, body)
+	}
+	uploadAll(t, s)
+	// The next days are transcribed too: 199 newer jobs, about 33 hours.
+	for i := 0; i < 199; i++ {
+		start := day.AddDate(0, 0, 1).Add(time.Duration(i) * 10 * time.Minute)
+		add(fmt.Sprintf("tr-next-%d", i), start, start.Add(10*time.Minute), "a later day")
+	}
+	if err := s.scanDailyUpdates(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	revision, body := published()
+	if revision != 1 || !strings.Contains(body, "first sentence") || !strings.Contains(body, "second sentence") {
+		t.Fatalf("newer jobs of other days changed the published transcript: revision %d\n%s", revision, body)
 	}
 }

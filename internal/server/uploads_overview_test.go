@@ -72,6 +72,21 @@ func TestNextScheduledUploadFollowsPeriodGraceAndPacing(t *testing.T) {
 	if got := s.nextScheduledUpload(hour, at("2026-12-10T10:20:00Z"), at("2026-12-10T12:00:00Z")); !got.Equal(at("2026-12-10T12:00:00Z")) {
 		t.Errorf("pacing: %s", got)
 	}
+	// Long segments: the one crossing the end of the hour is finished first.
+	long := hour
+	long.SegmentMinutes = 60
+	for now, want := range map[string]string{
+		"2026-12-10T10:01:00Z": "2026-12-10T10:05:00Z",
+		"2026-12-10T10:20:00Z": "2026-12-10T11:05:00Z",
+	} {
+		if got := s.nextScheduledUpload(long, at(now), time.Time{}); !got.Equal(at(want)) {
+			t.Errorf("60-minute segments at %s: %s, want %s", now, got, want)
+		}
+	}
+	long.FirstDay = "2026-12-20"
+	if got := s.nextScheduledUpload(long, at("2026-12-10T03:00:00Z"), time.Time{}); !got.Equal(at("2026-12-20T02:05:00Z")) {
+		t.Errorf("first hour with 60-minute segments: %s", got)
+	}
 	future := day
 	future.FirstDay = "2026-12-20"
 	if got := s.nextScheduledUpload(future, at("2026-12-10T03:00:00Z"), time.Time{}); !got.Equal(at("2026-12-21T02:00:00Z")) {

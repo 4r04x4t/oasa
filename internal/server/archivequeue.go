@@ -411,7 +411,8 @@ func (s *Server) nextArchiveCandidate(ctx context.Context, now time.Time) (archi
 	stamp := copyStamp(now)
 	var start, end string
 	// Daily rows of one item are ordered so the derive-carrying file (the
-	// notes) goes last; only the latest revision of a name is uploaded.
+	// notes) goes last; only the latest revision of a name is uploaded, and
+	// nothing whose uploading was turned off (see archiveUploadAllowed).
 	err := s.DB.QueryRowContext(ctx, `SELECT kind,id,source_id,item_id,filename,title,description,station_id,day,part,file_kind,revision,derive,
 		start_time,end_time FROM (
 		SELECT 'export' AS kind,j.id,j.export_id AS source_id,j.item_id,j.filename,j.title,j.description,COALESCE(e.station_id,0) AS station_id,

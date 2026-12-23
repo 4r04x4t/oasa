@@ -930,8 +930,21 @@ async function revokeShare(id) {
   await loadShares();
 }
 
-async function loadClips() {
-  const data = await request("/api/exports");
+// clipPage is the shown page of the clip table, newest clips first.
+let clipPage = 1;
+
+async function loadClips(page = clipPage) {
+  clipPage = page;
+  const data = await request(`/api/exports?page=${page}`);
+  if (page !== clipPage) return; // Another page was opened meanwhile.
+  const pages = Math.max(1, Math.ceil(data.total / data.page_size));
+  if (page > pages) return loadClips(pages);
+  const before = (page - 1) * data.page_size;
+  $("clip-pages").hidden = pages === 1;
+  const shown = t("Clips {from}–{to} of {total}", { from: before + 1, to: before + data.jobs.length, total: data.total });
+  if ($("clip-range").textContent !== shown) $("clip-range").textContent = shown;
+  $("clip-newer").disabled = page === 1;
+  $("clip-older").disabled = page === pages;
   const rows = $("clip-rows");
   const available = [];
   const refocus = redrawRows(rows);
@@ -1094,7 +1107,7 @@ async function loadDaily() {
   dailyIndexes = Boolean(data.indexes);
   $("daily-state").textContent = t(data.archive_configured
     ? "A day is archived {hours} hours after it ends (UTC). Archive.org uploads are available."
-    : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured, so days are kept locally only.", { hours: data.grace_hours });
+    : "A day is archived {hours} hours after it ends (UTC). Archive.org is not configured: days are kept locally, and those to be uploaded there wait for its keys.", { hours: data.grace_hours });
   const extras = [];
   if (data.metadata_limit > 0) extras.push(t("Archive.org description updates in the last 24 hours: {count} of {limit}.", { count: data.metadata_writes_24h, limit: data.metadata_limit }));
   if (data.archive_configured && !data.update_days) extras.push(t("Automatic updates of uploaded days are off (settings)."));
@@ -1199,7 +1212,7 @@ async function loadDaily() {
       link.textContent = "Archive.org";
       actions.append(link, " ");
     }
-    const retryable = ["failed", "empty", "skipped", "deleted"].includes(day.status) ||
+    const retryable = day.unpublished || ["failed", "empty", "skipped", "deleted"].includes(day.status) ||
       (["verified", "updating", "hourly"].includes(day.status) && (day.files.some((file) => file.status === "failed") ||
         (day.parts || []).some((part) => part.status === "failed") || (metadata && metadata.status === "failed")));
     if (currentUser && currentUser.role === "admin" && day.item_id && ["verified", "updating"].includes(day.status)) {
@@ -1550,7 +1563,7 @@ async function loadUploads() {
       cell(row, u.local_only ? t("local only") : u.destinations.map(destinationName).join(" + "));
       const frequency = [];
       if (u.frequency === "day") frequency.push(t("daily, {hours} h after the day ends", { hours: data.grace_hours }));
-      if (u.frequency === "hour") frequency.push(t("hourly, {minutes} min after the hour ends", { minutes: data.hour_grace_minutes }));
+      if (u.frequency === "hour") frequency.push(t("hourly, {minutes} min after the hour ends", { minutes: u.hour_delay_minutes }));
       if (u.clips) frequency.push(t("clips uploaded automatically"));
       cell(row, frequency.join("; ") || "—");
       cell(row, u.has_rule ? [t(u.format === "flac" ? "FLAC" : u.format === "original" ? "recorded codec" : "automatic"), u.item_prefix].filter(Boolean).join(" · ") : "—");
@@ -2667,9 +2680,12 @@ $("clip-form").addEventListener("submit", async (event) => {
     if (!$("clip-bitrate-field").hidden && $("clip-bitrate").value) clip.bitrate = $("clip-bitrate").value;
     await request("/api/exports/slice", "POST", clip);
     notice(t("The clip has been queued for processing."));
-    await loadClips();
+    await loadClips(1);
   } catch (err) { notice(err.message); }
 });
+
+$("clip-newer").addEventListener("click", () => { loadClips(clipPage - 1).catch((err) => notice(err.message)); });
+$("clip-older").addEventListener("click", () => { loadClips(clipPage + 1).catch((err) => notice(err.message)); });
 
 $("clip-format").addEventListener("change", updateClipFields);
 for (const id of ["clip-start", "clip-end"]) {
@@ -2807,7 +2823,7 @@ async function clipProgramme(p) {
   try { data = await response.json(); } catch { data = {}; }
   if (response.ok) {
     notice(t("The clip has been queued for processing."));
-    await loadClips();
+    await loadClips(1);
     return;
   }
   if (response.status === 401) showLogin();

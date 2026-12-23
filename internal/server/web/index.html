@@ -389,6 +389,7 @@
           <tbody id="clip-rows"></tbody>
         </table>
       </div>
+      <p id="clip-pages" hidden><span id="clip-range" aria-live="polite"></span> <button id="clip-newer" type="button">Newer clips</button> <button id="clip-older" type="button">Older clips</button></p>
       <p id="share-result"></p>
       <div id="share-links" hidden>
         <div class="table-wrap">
@@ -483,7 +484,7 @@
         <div class="wide"><input id="daily-upload" type="checkbox"><label for="daily-upload">Also upload each day to Archive.org (public)</label></div>
         <div id="daily-upload-fields" class="wide grid" hidden>
           <div><label for="daily-prefix">Archive.org item prefix</label><input id="daily-prefix" maxlength="80" pattern="[a-z0-9][a-z0-9._-]{0,79}"><small>Each day becomes the item PREFIX-YYYYMMDD. Lowercase letters, digits, - _ and . only.</small></div>
-          <div><label for="daily-period">Upload</label><select id="daily-period"><option value="day">Once a day</option><option value="hour">Every hour into the day's item</option></select><small>Hourly: each finished hour is uploaded about 15 minutes after it ends; the notes and the final description follow at the end of the day.</small></div>
+          <div><label for="daily-period">Upload</label><select id="daily-period"><option value="day">Once a day</option><option value="hour">Every hour into the day's item</option></select><small>Hourly: each finished hour is uploaded about 15 minutes after it ends, or later if the station has longer segments; the notes and the final description follow at the end of the day.</small></div>
           <div class="wide"><input id="daily-update-metadata" type="checkbox"><label for="daily-update-metadata">Keep the Archive.org title and description up to date (new titles, transcripts, station name)</label></div>
           <div class="wide"><input id="daily-late-transcripts" type="checkbox"><label for="daily-late-transcripts">Add transcripts finished later to the day's item (public)</label><small>Transcripts can contain anything said on air, including personal data; they become public like the audio.</small></div>
           <div class="wide"><input id="daily-late-audio" type="checkbox"><label for="daily-late-audio">Add audio recovered later to the day's item as extra files (public)</label></div>

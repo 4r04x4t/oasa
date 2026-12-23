@@ -106,6 +106,146 @@ func TestArchiveDifferentContentIsAConflict(t *testing.T) {
 	}
 }
 
+// takenName puts a different file with that name into the day's own item.
+func takenName(fake *updatingArchive, name string) {
+	item := fake.items["testradio-20260301"]
+	if item == nil {
+		item = &internetarchive.Item{Exists: true, Metadata: internetarchive.Metadata{Title: "x",
+			Extra: map[string]string{"oasa-source": sourceHash("https://radio.example/live")}}}
+		fake.items["testradio-20260301"] = item
+	}
+	item.Files = append(item.Files, internetarchive.RemoteFile{Name: name, MD5: strings.Repeat("0", 32), Size: 5})
+}
+
+// settleConflict settles the only file in conflict through the API.
+func settleConflict(t *testing.T, s *Server, action string) {
+	t.Helper()
+	var id string
+	if err := s.DB.QueryRow(`SELECT id FROM go_daily_archive_files WHERE status='conflict'`).Scan(&id); err != nil {
+		t.Fatalf("no conflict among %s: %v", fileStates(t, s), err)
+	}
+	if code, body := adminPost(t, s, "/api/daily-archive/files/"+id+"/resolve", `{"action":"`+action+`"}`); code != http.StatusAccepted {
+		t.Fatalf("resolve %d %s", code, body)
+	}
+}
+
+// Settling a name conflict lets the day finish, whichever way it is
+// settled, and retention no longer waits for the day.
+func TestResolvedConflictCompletesTheDay(t *testing.T) {
+	for _, action := range []string{"revision", "skip"} {
+		t.Run(action, func(t *testing.T) {
+			s, fake, _ := renderedDay(t, "")
+			takenName(fake, "testradio-20260301.mp3")
+			uploadAll(t, s)
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "failed" || !strings.Contains(message, "different file") {
+				t.Fatalf("fixture: the day is %s (%s)", status, message)
+			}
+			settleConflict(t, s, action)
+			uploadAll(t, s)
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" || message != "" {
+				t.Errorf("the day stays %q (%s) with files %s", status, message, fileStates(t, s))
+			}
+			if from, ok, err := dailyProtectFrom(context.Background(), s.DB, 1); err != nil || !ok || from.Before(time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)) {
+				t.Errorf("retention still keeps everything from %v (%v %v)", from, ok, err)
+			}
+		})
+	}
+}
+
+// The day fails again while another of its files is still in conflict.
+func TestResolvedConflictLeavesTheOtherConflictOpen(t *testing.T) {
+	s, fake, _ := renderedDay(t, "")
+	takenName(fake, "testradio-20260301.mp3")
+	takenName(fake, "testradio-20260301-notes.txt")
+	uploadAll(t, s)
+	var id string
+	if err := s.DB.QueryRow(`SELECT id FROM go_daily_archive_files WHERE kind='audio' AND status='conflict'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := adminPost(t, s, "/api/daily-archive/files/"+id+"/resolve", `{"action":"revision"}`); code != http.StatusAccepted {
+		t.Fatalf("resolve %d %s", code, body)
+	}
+	uploadAll(t, s)
+	if status, _ := dayStatus(t, s, "2026-03-01"); status != "failed" || fileStates(t, s) != "audio:verified,notes:conflict" {
+		t.Fatalf("the day is %s with files %s", status, fileStates(t, s))
+	}
+}
+
+// One hour of an hourly day settled by hand, also with Skip in the list of
+// failed uploads, does not keep the day open for ever.
+func TestSettledHourCompletesTheHourlyDay(t *testing.T) {
+	for _, action := range []string{"revision", "skip", "skip failed upload"} {
+		t.Run(action, func(t *testing.T) {
+			s, fake, day := hourlyFixture(t)
+			takenName(fake, "testradio-20260301-h00.mp3")
+			s.Now = func() time.Time { return day.Add(time.Hour + 16*time.Minute) }
+			if err := s.dailyPass(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if action == "skip failed upload" {
+				if _, err := s.DB.Exec(`UPDATE go_daily_archive_files SET status='failed',error='x'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			uploadAll(t, s)
+			part := func() (status string) {
+				_ = s.DB.QueryRow(`SELECT status FROM go_daily_archive_parts WHERE day='2026-03-01' AND part='h00'`).Scan(&status)
+				return status
+			}
+			if part() != "failed" {
+				t.Fatalf("fixture: hour 00 is %s", part())
+			}
+			if action == "skip failed upload" {
+				var id string
+				if err := s.DB.QueryRow(`SELECT id FROM go_daily_archive_files`).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				if code, body := adminPost(t, s, "/api/uploads/jobs/"+id+"/skip", ""); code != http.StatusAccepted {
+					t.Fatalf("skip %d %s", code, body)
+				}
+			} else {
+				settleConflict(t, s, action)
+			}
+			s.Now = func() time.Time { return day.Add(26*time.Hour + time.Minute) }
+			for i := 0; i < 3; i++ {
+				uploadAll(t, s)
+			}
+			if status, message := dayStatus(t, s, "2026-03-01"); status != "verified" {
+				t.Errorf("the day stays %q (%s): hour 00 is %q, files %s", status, message, part(), fileStates(t, s))
+			}
+		})
+	}
+}
+
+// A conflict of a later addition leaves the day verified with a note; once
+// settled, the note goes away.
+func TestResolvedConflictOfALaterAddition(t *testing.T) {
+	for _, action := range []string{"revision", "skip"} {
+		t.Run(action, func(t *testing.T) {
+			s, fake, day := uploadingFixture(t, "")
+			s.Now = func() time.Time { return day.Add(28 * time.Hour) }
+			takenName(fake, "testradio-20260301-transcript.txt")
+			if _, err := s.writeTextRevision(context.Background(), 1, "2026-03-01", "transcript", "day",
+				"testradio-20260301-transcript.txt", []byte("text")); err != nil {
+				t.Fatal(err)
+			}
+			uploadAll(t, s)
+			note := func() (message string) {
+				_ = s.DB.QueryRow(`SELECT update_error FROM go_daily_archive_days`).Scan(&message)
+				return message
+			}
+			if status, _ := dayStatus(t, s, "2026-03-01"); status != "verified" || note() == "" {
+				t.Fatalf("fixture: the day is %s (%s) with files %s", status, note(), fileStates(t, s))
+			}
+			settleConflict(t, s, action)
+			uploadAll(t, s)
+			if status, _ := dayStatus(t, s, "2026-03-01"); status != "verified" || note() != "" {
+				t.Errorf("the day is %s (%s) with files %s", status, note(), fileStates(t, s))
+			}
+		})
+	}
+}
+
 func TestArchiveForeignItemIsNotWritten(t *testing.T) {
 	s, fake, _ := renderedDay(t, "")
 	fake.items["testradio-20260301"] = &internetarchive.Item{Exists: true, Metadata: internetarchive.Metadata{Title: "someone else"}}
@@ -565,6 +705,10 @@ func TestWithdrawnDayIsNotPublishedByLaterAdditions(t *testing.T) {
 			}
 			if fake.uploadCount() != 0 {
 				t.Errorf("published later: %v", fake.uploads)
+			}
+			// Retry does not take them for files that only waited for the keys.
+			if listed := listedDays(t, s)[0]; listed["unpublished"] == true {
+				t.Errorf("Retry would publish the additions: %s", fileStates(t, s))
 			}
 		})
 	}

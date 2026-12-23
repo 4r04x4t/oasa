@@ -49,7 +49,8 @@ Cloudflare Workers, free storage) see [../FREE-HOSTING.md](../FREE-HOSTING.md).
    (`{"name": "Budapest", "country": "HU", "lat": 47.5, "lon": 19.04}`, all
    parts optional, coordinates both or neither; omitted resets it to none).
    Archive fields: `format` (`auto` default, `original`,
-   `flac`), `first_day` (default: the first start), `upload`,
+   `flac`), `first_day` (default: the first start; for an uploading station an
+   earlier day counts only when the value was changed), `upload`,
    `item_prefix` and `rights_confirmed: true` (uploads are **public**),
    `keep_day_files` (default false: day files are removed after Archive.org
    verified them), `delete_recordings` (deletes the day's recordings after a

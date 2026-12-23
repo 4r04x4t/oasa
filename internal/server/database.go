@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -77,6 +79,10 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
 	if err := migrateDailyArchiveUpdates(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
+	if err := migrateDailyFirstDay(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
@@ -232,6 +238,36 @@ func migrateDailyArchiveUpdates(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err
 		}
+	}
+	return tx.Commit()
+}
+
+// migrateDailyFirstDay moves the first day of uploading rules to the start
+// of their unbroken run of scheduled days, once. Earlier versions ignored a
+// first day moved back before days already scheduled; without this, the
+// update would publish those older days without anyone asking for it now.
+func migrateDailyFirstDay(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	const key = "daily_first_day_aligned"
+	if done, err := getMeta(ctx, tx, key); err != nil || done != "" {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_rules SET first_day=a.day FROM (
+		SELECT d.station_id,max(d.day) AS day FROM go_daily_archive_days d WHERE NOT EXISTS (SELECT 1 FROM go_daily_archive_days p
+			WHERE p.station_id=d.station_id AND p.day=date(d.day,'-1 day')) GROUP BY d.station_id) a
+		WHERE a.station_id=go_daily_archive_rules.station_id AND go_daily_archive_rules.upload=1 AND go_daily_archive_rules.first_day<a.day`)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err == nil && n > 0 {
+		log.Printf("daily archive: the first day of %d uploading rules is now the first day that was really scheduled", n)
+	}
+	if err := setMeta(ctx, tx, key, "1", time.Now()); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

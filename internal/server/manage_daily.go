@@ -316,9 +316,13 @@ func (s *Server) opDayDelete(ctx context.Context, op *manageOp) error {
 			}
 			return retryIn(5 * time.Minute)
 		}
+		// Files that were never on Archive.org do not keep a day whose public
+		// files are gone in its state.
 		if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='deleted',updated_at=? WHERE station_id=? AND day=?
-			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=? AND f.day=? AND f.status NOT IN ('removed','remote_deleted','superseded'))`,
-			s.clock().Format(time.RFC3339Nano), station, day, station, day); err != nil {
+			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=? AND f.day=?
+				AND f.status NOT IN ('removed','remote_deleted','superseded') AND (f.item_id!='' AND NOT (f.status='skipped' AND f.error=?) OR NOT EXISTS (
+				SELECT 1 FROM go_daily_archive_files r WHERE r.station_id=f.station_id AND r.day=f.day AND r.status='remote_deleted')))`,
+			s.clock().Format(time.RFC3339Nano), station, day, station, day, archiveWithdrawnMessage); err != nil {
 			return err
 		}
 		s.requestIndexRebuild()
@@ -427,7 +431,8 @@ func (s *Server) deleteDayRemote(ctx context.Context, op *manageOp, manager Arch
 	}
 	now := s.clock().Format(time.RFC3339Nano)
 	for _, statement := range []string{
-		`UPDATE go_daily_archive_metadata SET status='held',error='The files were deleted on Archive.org',updated_at=? WHERE station_id=? AND day=?`,
+		`UPDATE go_daily_archive_metadata SET status='held',error='The files were deleted on Archive.org',refresh_requested_at='',forced=0,
+			updated_at=? WHERE station_id=? AND day=?`,
 		`UPDATE go_daily_archive_days SET late_until='',updated_at=? WHERE station_id=? AND day=?`,
 	} {
 		if _, err := s.DB.ExecContext(ctx, statement, now, station, day); err != nil {

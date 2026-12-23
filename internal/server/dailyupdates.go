@@ -182,13 +182,33 @@ func (s *Server) desiredMetadata(ctx context.Context, station int64, day string,
 	return m, metadataHash(m), nil
 }
 
+// notTakenDown is the SQL condition that a day d of go_daily_archive_days
+// has no files that were deleted, or are being deleted, on Archive.org.
+const notTakenDown = `NOT EXISTS (SELECT 1 FROM go_daily_archive_files t WHERE t.station_id=d.station_id AND t.day=d.day
+		AND t.status IN ('remote_deleting','remote_deleted'))
+	AND NOT EXISTS (SELECT 1 FROM go_manage_ops o WHERE o.kind='day-delete' AND o.station_id=d.station_id AND o.target=d.day
+		AND o.status IN ('pending','running'))`
+
+// takenDown reports whether a day's files were deleted, or are being
+// deleted, on Archive.org. Nothing may be published for such a day until
+// it is rendered again.
+func (s *Server) takenDown(ctx context.Context, station int64, day string) (bool, error) {
+	var taken bool
+	err := s.DB.QueryRowContext(ctx, `SELECT NOT (`+notTakenDown+`) FROM go_daily_archive_days d WHERE d.station_id=? AND d.day=?`,
+		station, day).Scan(&taken)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	return taken, err
+}
+
 // requestDayRefresh records an explicit refresh of an uploaded day (UI
 // Refresh, Telegram /refresh). It writes nothing when the day has no item.
 func requestDayRefresh(ctx context.Context, exec sqlExecer, station int64, day string, now time.Time) (bool, error) {
 	stamp := copyStamp(now)
 	result, err := exec.ExecContext(ctx, `INSERT INTO go_daily_archive_metadata(station_id,day,item_id,status,forced,refresh_requested_at,updated_at)
-		SELECT station_id,day,item_id,'init',1,?,? FROM go_daily_archive_days WHERE station_id=? AND day=? AND item_id!=''
-		AND status IN ('verified','updating','uploading','hourly')
+		SELECT station_id,day,item_id,'init',1,?,? FROM go_daily_archive_days d WHERE station_id=? AND day=? AND item_id!=''
+		AND status IN ('verified','updating','uploading','hourly') AND `+notTakenDown+`
 		ON CONFLICT(station_id,day) DO UPDATE SET refresh_requested_at=excluded.refresh_requested_at,forced=1,updated_at=excluded.updated_at`,
 		stamp, now.Format(time.RFC3339Nano), station, day)
 	if err != nil {
@@ -211,7 +231,7 @@ func (s *Server) maybeScanDailyUpdates(ctx context.Context) error {
 	now := s.clock()
 	s.archiveState.mu.Lock()
 	due := now.Sub(s.archiveState.lastUpdateScan) >= updateScanEvery
-	if due || requested > 0 {
+	if due {
 		s.archiveState.lastUpdateScan = now
 	}
 	s.archiveState.mu.Unlock()
@@ -231,8 +251,11 @@ const dayWithheld = `EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE ` + da
 
 const dayMainFile = `f.station_id=d.station_id AND f.day=d.day AND (f.kind='audio' OR f.kind='notes' AND f.filename LIKE '%-titles.txt')`
 
-// scanDailyUpdates detects changes of recent uploaded days. With
-// onlyRequested, only days with a refresh request are looked at.
+// scanDailyUpdates detects changes of recent uploaded days and carries out
+// refresh requests. With onlyRequested, only days with such a request are
+// looked at. A request is also carried out for a station that no longer
+// uploads, but only for the title and description: no file is added to the
+// item, and no revision that stays local replaces an uploaded file's record.
 func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error {
 	rules, err := s.dailyRules(ctx, s.DB)
 	if err != nil {
@@ -241,9 +264,6 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 	now := s.clock()
 	oldest := utcMidnight(now).AddDate(0, 0, -s.ArchiveUpdates.Days).Format(dayLayout)
 	for _, rule := range rules {
-		if !rule.Upload {
-			continue
-		}
 		rows, err := s.DB.QueryContext(ctx, `SELECT d.day,d.item_id,d.status,COALESCE(m.refresh_requested_at,''),`+dayWithheld+` FROM go_daily_archive_days d
 			LEFT JOIN go_daily_archive_metadata m ON m.station_id=d.station_id AND m.day=d.day
 			WHERE d.station_id=? AND ((d.item_id!='' AND d.status IN ('verified','updating','uploading','hourly')) OR d.status='empty')
@@ -262,7 +282,7 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 				rows.Close()
 				return err
 			}
-			if !onlyRequested || d.requested != "" {
+			if rule.Upload && !onlyRequested || d.requested != "" {
 				days = append(days, d)
 			}
 		}
@@ -271,6 +291,9 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 		}
 		if len(days) == 0 {
 			continue
+		}
+		if !rule.Upload {
+			rule.LateTranscripts, rule.LateAudio = false, false
 		}
 		var segments []archive.Segment
 		if rule.LateAudio && s.ArchiveUpdates.Days > 0 {
@@ -293,6 +316,11 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 				}
 				continue
 			}
+			if taken, err := s.takenDown(ctx, rule.StationID, d.day); err != nil {
+				return err
+			} else if taken {
+				continue
+			}
 			forced := d.requested != ""
 			if s.ArchiveUpdates.Days > 0 || forced {
 				if rule.LateTranscripts && d.status != "hourly" {
@@ -306,7 +334,7 @@ func (s *Server) scanDailyUpdates(ctx context.Context, onlyRequested bool) error
 					}
 				}
 			}
-			if (rule.UpdateMetadata || forced) && d.status != "hourly" {
+			if rule.Upload && (rule.UpdateMetadata || forced) && d.status != "hourly" {
 				if err := s.reviseDayMetaFiles(ctx, rule, d.day); err != nil {
 					log.Printf("daily archive: metadata files of station %d day %s: %v", rule.StationID, d.day, err)
 				}
@@ -611,6 +639,8 @@ func (s *Server) writeDayFileRevision(ctx context.Context, station int64, day, k
 	rule.StationID, rule.Destinations = station, parseDestinationList(destinations)
 	if !publish {
 		item, rule.Upload, rule.Destinations = "", false, nil
+	} else if !rule.Upload {
+		item = ""
 	}
 	revision := latest + 1
 	local := filename
@@ -632,7 +662,7 @@ func (s *Server) writeDayFileRevision(ctx context.Context, station int64, day, k
 		return false, err
 	}
 	status := "local"
-	if item != "" && rule.Upload && s.Archive != nil {
+	if item != "" && rule.Upload {
 		status = "pending"
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -673,8 +703,11 @@ type transcriptLine struct {
 // dayTranscript merges the completed transcripts overlapping a day; where
 // jobs overlap, the latest one wins.
 func (s *Server) dayTranscript(ctx context.Context, station int64, start, end time.Time) ([]transcriptLine, error) {
+	// The text bounds are a superset, as in coveredByJobs.
 	rows, err := s.DB.QueryContext(ctx, `SELECT id,start_time,end_time FROM go_transcript_jobs WHERE station_id=? AND status='completed'
-		ORDER BY created_at DESC,id DESC LIMIT 200`, station)
+		AND start_time<? AND end_time>?
+		ORDER BY created_at DESC,id DESC`, station, end.Add(time.Second).UTC().Truncate(time.Second).Format(time.RFC3339),
+		start.Add(-time.Second).UTC().Truncate(time.Second).Format(time.RFC3339))
 	if err != nil {
 		return nil, err
 	}
@@ -1022,11 +1055,11 @@ func (s *Server) renderLatePart(ctx context.Context, station int64, day, part st
 	if err := saveProvenRenderedPart(ctx, tx, station, day, part, layout, now, evidence); err != nil {
 		return err
 	}
-	status := "local"
-	if upload && s.Archive != nil && item != "" {
-		status = "pending"
+	status, itemID := "local", ""
+	if upload && item != "" {
+		status, itemID = "pending", item
 	}
-	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: item,
+	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: itemID,
 		Filename: filepath.Base(path), Path: path, SHA256: sum, Size: size, Title: dayTitle(name, day), Status: status, Part: part, NoDerive: true},
 		dailyRule{StationID: station, Upload: upload, Destinations: parseDestinationList(destinations)}, now); err != nil {
 		return err

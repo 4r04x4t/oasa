@@ -219,7 +219,7 @@ async function runSearch() {
           await request("/api/exports/slice", "POST", { station_id: hit.clip.station_id, start_time: hit.clip.start_time,
             end_time: hit.clip.end_time, format: "mp3", title: t("Search: {text}", { text: hit.snippet }).slice(0, 200) });
           notice(t("The clip has been queued for processing."));
-          await loadClips();
+          await loadClips(1);
         } catch (err) { notice(err.message); }
       }));
     }

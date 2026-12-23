@@ -200,6 +200,9 @@ func (s *Server) reviseDayMetaFiles(ctx context.Context, rule dailyRule, day str
 	if !s.ArchiveIndexes {
 		return nil
 	}
+	if taken, err := s.takenDown(ctx, rule.StationID, day); err != nil || taken {
+		return err
+	}
 	var slug, item string
 	var audio, meta int
 	if err := s.DB.QueryRowContext(ctx, `SELECT s.slug,d.item_id,(SELECT count(*) FROM go_daily_archive_files f WHERE f.station_id=d.station_id
