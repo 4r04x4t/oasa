@@ -1206,7 +1206,10 @@ beállásáig várnak, majd a hangbeli pozíciójuk idejét kapják. Ha a kapcso
 előbb megszakad, a becslés `late` jelölésű; bitráta nélkül a kezdeti címek
 érkezési ideje marad meg `late` jelöléssel. A szöveg UTF-8 marad, ha
 érvényes, egyébként Windows-1252, majd Latin-1 szerint olvasódik, így az
-ékezetek sosem válnak „�”-vé; a NUL-kitöltés és a vezérlőkarakterek
+ékezetek sosem válnak „�”-vé. Az egybájtos ID3-szöveg is e szabály szerint
+olvasódik, bármilyen kódolást jelez a címke, a szerver által az utolsó
+karakter közepén levágott UTF-8 cím pedig csak azt az egy karaktert veszíti
+el. A NUL-kitöltés és a vezérlőkarakterek
 eltűnnek, a sortörések szóközzé válnak, és egy cím legfeljebb 1000 bájt. A
 nyers szöveg tárolódik, az előadó és a cím pedig a „ - ” mentén válik szét,
 ha ez egyértelmű. Az ICY `StreamUrl` és az ID3 `WXXX` érték tárolódik, de

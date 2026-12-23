@@ -1137,7 +1137,9 @@ in the connect burst describe audio that was already played: with an
 placed at their audio offsets. If the connection ends before it settles, the
 estimates are marked `late`; without a bitrate, burst titles are marked
 `late` at their observation time. Text is kept as UTF-8 when it is valid and read as
-Windows-1252, then Latin-1, otherwise, so accents are never replaced by "�";
+Windows-1252, then Latin-1, otherwise, so accents are never replaced by "�"; the
+same rule reads single-byte ID3 text whatever encoding the tag claims, and a
+UTF-8 title that the server cut inside its last character loses only that one;
 NUL padding and control characters are removed, line breaks become spaces,
 and a title is at most 1,000 bytes. The raw text is stored, with artist and
 title split on " - " when that is unambiguous. ICY `StreamUrl` and ID3 `WXXX`

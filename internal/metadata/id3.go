@@ -201,12 +201,10 @@ func splitTerminated(encoding byte, data []byte) ([]byte, []byte, bool) {
 func decodeID3(encoding byte, data []byte) (string, bool) {
 	var text string
 	switch encoding {
-	case 0:
-		runes := make([]rune, len(data))
-		for i, c := range data {
-			runes[i] = rune(c)
-		}
-		text = string(runes)
+	case 0, 3:
+		// Tags often claim the wrong one of Latin-1 and UTF-8, so both follow
+		// the rule of the other title sources.
+		text = DecodeBytes(data)
 	case 1, 2:
 		bigEndian := encoding == 2
 		if encoding == 1 {
@@ -232,8 +230,6 @@ func decodeID3(encoding byte, data []byte) (string, bool) {
 			}
 		}
 		text = string(utf16.Decode(units))
-	case 3:
-		text = strings.ToValidUTF8(string(data), "")
 	default:
 		return "", false
 	}
