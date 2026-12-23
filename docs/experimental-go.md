@@ -1765,7 +1765,14 @@ programmes of better sources. `GET /api/epg/programmes?all=1` lists every row.
 `OASA_EPG_REFRESH` (default 6 hours, 15m–168h) or at the source's own
 interval, at most 4 sources a minute, one request at a time. Requests are
 conditional (ETag, Last-Modified) and an unchanged body is skipped by its
-SHA-256 hash; two sources with the same XMLTV address share one download.
+SHA-256 hash, but only within the same day (in the source's time zone): the
+first refresh after midnight, or after `OASA_EPG_DAYS_AHEAD` changed, reads
+the document in full, so a calendar, weekly guide or daily page that never
+changes keeps filling the days ahead. When such a document has no programme
+left for these days, the source shows the error "no programmes were found".
+Two sources with the same XMLTV address share one download. An edit saved
+while a source is being refreshed wins: the running refresh is discarded and
+the source is read again.
 A refresh replaces only announced programmes that have not started yet and
 lie within the new data's time range; past and started programmes are never
 deleted, and an empty or failed result changes nothing (it shows as the

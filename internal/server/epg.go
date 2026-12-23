@@ -67,10 +67,11 @@ type epgSource struct {
 	Priority, RefreshSeconds, Failures, LastCount int
 	ETag, LastModified, ContentSHA256             string
 	LastAttempt, LastSuccess, NextDue, LastError  string
+	UpdatedAt                                     string
 }
 
 const epgSourceSelect = `SELECT s.id,s.station_id,st.name,s.kind,s.label,s.url,s.config,s.user_agent,s.enabled,s.declared,s.priority,
-	s.refresh_seconds,s.failures,s.last_count,s.etag,s.last_modified,s.content_sha256,s.last_attempt,s.last_success,s.next_due,s.last_error
+	s.refresh_seconds,s.failures,s.last_count,s.etag,s.last_modified,s.content_sha256,s.last_attempt,s.last_success,s.next_due,s.last_error,s.updated_at
 	FROM go_epg_sources s JOIN stations st ON st.id=s.station_id `
 
 func loadEPGSources(ctx context.Context, q rowQuerier, where string, args ...any) ([]epgSource, error) {
@@ -85,7 +86,7 @@ func loadEPGSources(ctx context.Context, q rowQuerier, where string, args ...any
 		var config string
 		if err := rows.Scan(&src.ID, &src.StationID, &src.Station, &src.Kind, &src.Label, &src.URL, &config, &src.UserAgent,
 			&src.Enabled, &src.Declared, &src.Priority, &src.RefreshSeconds, &src.Failures, &src.LastCount, &src.ETag,
-			&src.LastModified, &src.ContentSHA256, &src.LastAttempt, &src.LastSuccess, &src.NextDue, &src.LastError); err != nil {
+			&src.LastModified, &src.ContentSHA256, &src.LastAttempt, &src.LastSuccess, &src.NextDue, &src.LastError, &src.UpdatedAt); err != nil {
 			return nil, err
 		}
 		src.Config = json.RawMessage(config)
@@ -219,25 +220,34 @@ func (s *Server) refreshDue(ctx context.Context, limit int) error {
 	})
 }
 
-// storeRefresh stores a refresh's programmes in one transaction.
+// storeRefresh stores a refresh's programmes in one transaction. When the
+// source was edited or deleted since src was loaded, nothing is stored, and
+// recordRefresh changes nothing either: the source stays due as the edit left
+// it.
 func (s *Server) storeRefresh(ctx context.Context, src epgSource, list []epg.Programme, now time.Time) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var unedited bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM go_epg_sources WHERE id=? AND updated_at=?)`,
+		src.ID, src.UpdatedAt).Scan(&unedited); err != nil || !unedited {
+		return err
+	}
 	if _, err := storeProgrammes(ctx, tx, src, list, now, false, time.Time{}); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// recordRefresh saves the outcome and schedules the next refresh.
+// recordRefresh saves the outcome and schedules the next refresh, unless the
+// source was edited since src was loaded.
 func (s *Server) recordRefresh(ctx context.Context, src epgSource, result refreshResult, cause error, now time.Time) error {
 	if cause != nil {
 		src.Failures++
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_epg_sources SET failures=?,last_error=?,last_attempt=?,next_due=? WHERE id=?`,
-			src.Failures, shortEPGError(cause), epgStamp(now), epgStamp(scheduleNext(src, false, now, s.epgDefaultRefresh())), src.ID)
+		_, err := s.DB.ExecContext(ctx, `UPDATE go_epg_sources SET failures=?,last_error=?,last_attempt=?,next_due=? WHERE id=? AND updated_at=?`,
+			src.Failures, shortEPGError(cause), epgStamp(now), epgStamp(scheduleNext(src, false, now, s.epgDefaultRefresh())), src.ID, src.UpdatedAt)
 		return err
 	}
 	src.Failures = 0
@@ -258,8 +268,8 @@ func (s *Server) recordRefresh(ctx context.Context, src epgSource, result refres
 		}
 	}
 	_, err := s.DB.ExecContext(ctx, `UPDATE go_epg_sources SET failures=0,last_error='',last_attempt=?,last_success=?,last_count=?,
-		etag=?,last_modified=?,content_sha256=?,next_due=? WHERE id=?`, epgStamp(now), epgStamp(now), count, etag, modified, sha,
-		epgStamp(scheduleNext(src, true, now, s.epgDefaultRefresh())), src.ID)
+		etag=?,last_modified=?,content_sha256=?,next_due=? WHERE id=? AND updated_at=?`, epgStamp(now), epgStamp(now), count, etag, modified, sha,
+		epgStamp(scheduleNext(src, true, now, s.epgDefaultRefresh())), src.ID, src.UpdatedAt)
 	return err
 }
 
@@ -314,6 +324,12 @@ func (s *Server) epgWindow(now time.Time, loc *time.Location) (epg.Window, []tim
 	return epg.Window{From: now.Add(-24 * time.Hour), To: today.AddDate(0, 0, daysAhead+1)}, days
 }
 
+// windowMark ends the stored content hash of a source with the window it was
+// parsed for. An unchanged document is skipped only while that window is
+// still the current one: after midnight, or with more days ahead or another
+// time zone, the same document holds programmes that were never stored.
+func windowMark(window epg.Window) string { return "@" + window.To.Format(time.RFC3339) }
+
 func (s *Server) epgFetcher() (*streamfind.Fetcher, error) {
 	if s.EPG == nil || s.EPG.Fetcher == nil {
 		return nil, errors.New("the programme guide is turned off")
@@ -348,7 +364,8 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 	} else {
 		pages = []page{{src.URL, days[0]}}
 	}
-	conditional := len(pages) == 1 && !test && src.LastSuccess != ""
+	mark := windowMark(window)
+	conditional := len(pages) == 1 && !test && strings.HasSuffix(src.ContentSHA256, mark)
 	hash := sha256.New()
 	var result refreshResult
 	var bodies [][]byte
@@ -376,8 +393,8 @@ func (s *Server) refreshSource(ctx context.Context, src epgSource, cache *epgFet
 		hash.Write([]byte{0})
 		bodies = append(bodies, doc.Body)
 	}
-	result.sha = hex.EncodeToString(hash.Sum(nil))
-	if !test && src.LastSuccess != "" && result.sha == src.ContentSHA256 {
+	result.sha = hex.EncodeToString(hash.Sum(nil)) + mark
+	if !test && result.sha == src.ContentSHA256 {
 		result.unchanged = true
 		return result, nil
 	}
@@ -571,6 +588,7 @@ func (s *Server) refreshXMLTV(ctx context.Context, src epgSource, cache *epgFetc
 		return refreshResult{}, err
 	}
 	var result refreshResult
+	mark := windowMark(window)
 	var file *os.File
 	var err error
 	if cfg.File != "" {
@@ -580,7 +598,7 @@ func (s *Server) refreshXMLTV(ctx context.Context, src epgSource, cache *epgFetc
 		if ferr != nil {
 			return result, ferr
 		}
-		entry := cache.download(ctx, fetcher, src, !test && src.LastSuccess != "")
+		entry := cache.download(ctx, fetcher, src, !test && strings.HasSuffix(src.ContentSHA256, mark))
 		if entry.err != nil {
 			return result, entry.err
 		}
@@ -617,8 +635,8 @@ func (s *Server) refreshXMLTV(ctx context.Context, src epgSource, cache *epgFetc
 	if _, err := io.Copy(hash, file); err != nil {
 		return result, err
 	}
-	result.sha = hex.EncodeToString(hash.Sum(nil))
-	if !test && src.LastSuccess != "" && result.sha == src.ContentSHA256 {
+	result.sha = hex.EncodeToString(hash.Sum(nil)) + mark
+	if !test && result.sha == src.ContentSHA256 {
 		result.unchanged = true
 		return result, nil
 	}

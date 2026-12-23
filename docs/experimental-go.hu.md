@@ -1873,7 +1873,14 @@ fedi egymást. A `GET /api/epg/programmes?all=1` minden sort visszaad.
 szerint (alapból 6 óra, 15m–168h) vagy a forrás saját időközével töltődnek le,
 percenként legfeljebb 4 forrás, egyszerre egy kérés. A kérések feltételesek
 (ETag, Last-Modified), a változatlan tartalmat a SHA-256 hash alapján
-átugorja; két, azonos XMLTV-című forrás egy letöltésen osztozik. A frissítés
+átugorja, de csak ugyanazon a napon (a forrás időzónájában): az éjfél vagy az
+`OASA_EPG_DAYS_AHEAD` módosítása utáni első frissítés a teljes dokumentumot
+beolvassa, így a sosem változó naptár, heti műsorújság vagy napi oldal is
+tovább tölti a következő napokat. Ha egy ilyen dokumentumban ezekre a napokra
+már nincs adás, a forrásnál a „no programmes were found” hiba látszik. Két,
+azonos XMLTV-című forrás egy letöltésen osztozik. A frissítés közben mentett
+módosítás az érvényes: a futó frissítés eredménye elvész, és a forrás újra
+beolvasásra kerül. A frissítés
 csak a még el nem kezdődött, az új adatok időtartományába eső meghirdetett
 adásokat cseréli; a múltbeli és elkezdődött adások sosem törlődnek, az üres
 vagy hibás eredmény pedig semmit sem változtat (a forrás hibájaként látszik).

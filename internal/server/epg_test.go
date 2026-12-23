@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -780,5 +781,120 @@ func TestEPGFetchUsesConfiguredUserAgent(t *testing.T) {
 	}
 	if g.agents["/page.html"] != "Scraper/2.0 (+https://example.org)" || len(storedProgrammes(t, s.DB)) != 1 {
 		t.Fatalf("agent %q", g.agents["/page.html"])
+	}
+}
+
+// A source whose content stays the same (a recurring calendar, a daily
+// schedule page, a weekly guide) must keep filling the guide as days pass.
+func TestEPGUnchangedSourceKeepsFillingTheGuide(t *testing.T) {
+	var week []string
+	for day := 0; day < 8; day++ {
+		start := time.Duration(day)*24*time.Hour + 18*time.Hour
+		week = append(week, xmltvProgramme("Weekly guide show", start, start+time.Hour))
+	}
+	bodies := map[string]string{
+		"/cal.ics": "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261201T180000Z\r\nDTEND:20261201T190000Z\r\n" +
+			"RRULE:FREQ=DAILY\r\nSUMMARY:Calendar show\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+		"/today":     `<li><time>18:00</time><h3>Page show</h3></li><li><time>19:00</time><h3>Music</h3></li>`,
+		"/guide.xml": guideXML(week...),
+	}
+	for name, tag := range map[string]string{"same body": "", "not modified": `"v1"`} {
+		t.Run(name, func(t *testing.T) {
+			s, now := epgServer(t)
+			g := newGuideServer(t)
+			for path, body := range bodies {
+				g.set(path, body, tag)
+			}
+			createSource(t, s, `{"station_id":1,"kind":"ics","url":"`+g.URL+`/cal.ics"}`)
+			createSource(t, s, `{"station_id":1,"kind":"html","url":"`+g.URL+`/today","config":{"item":"<li>(.*?)</li>","start":"<time>(.*?)</time>","title":"<h3>(.*?)</h3>"}}`)
+			createSource(t, s, `{"station_id":1,"kind":"xmltv","url":"`+g.URL+`/guide.xml","config":{"channel":"radiox"}}`)
+			for day := 0; day < 6; day++ {
+				if day > 0 {
+					*now = now.Add(24 * time.Hour)
+				}
+				if err := s.refreshDue(context.Background(), 4); err != nil {
+					t.Fatal(err)
+				}
+				tonight := epochSeconds(utcMidnight(*now).Add(18 * time.Hour))
+				for _, title := range []string{"Calendar show", "Page show", "Weekly guide show"} {
+					if n := count(t, s, `SELECT count(*) FROM go_epg_programmes WHERE title=? AND start_epoch=?`, title, tonight); n != 1 {
+						t.Errorf("%s: %q is missing from tonight's guide", now.Format("2006-01-02"), title)
+					}
+				}
+			}
+			// More days ahead apply to the unchanged source as well.
+			s.EPG.DaysAhead = 4
+			s.DB.Exec(`UPDATE go_epg_sources SET next_due=''`)
+			if err := s.refreshDue(context.Background(), 4); err != nil {
+				t.Fatal(err)
+			}
+			if n := count(t, s, `SELECT count(*) FROM go_epg_programmes WHERE title='Calendar show' AND start_epoch=?`,
+				epochSeconds(utcMidnight(*now).AddDate(0, 0, 4).Add(18*time.Hour))); n != 1 {
+				t.Error("the new last day ahead is not filled")
+			}
+			if n := count(t, s, `SELECT count(*) FROM go_epg_sources WHERE last_error<>'' OR failures<>0`); n != 0 {
+				t.Errorf("%d sources report an error", n)
+			}
+		})
+	}
+}
+
+// An edit saved while the old configuration is still being fetched must win:
+// the running refresh may neither store its programmes nor write back the
+// validators that the edit cleared.
+func TestEPGEditDuringRefreshIsApplied(t *testing.T) {
+	s, now := epgServer(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var requests atomic.Int32
+	guide := `<?xml version="1.0"?><tv><channel id="a"/><channel id="b"/>` +
+		`<programme start="20261210070000 +0000" stop="20261210080000 +0000" channel="a"><title>Channel A show</title></programme>` +
+		`<programme start="20261210090000 +0000" stop="20261210100000 +0000" channel="b"><title>Channel B show</title></programme></tv>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		fmt.Fprint(w, guide)
+	}))
+	defer srv.Close()
+	source := func(channel string) string {
+		return `{"station_id":1,"kind":"xmltv","url":"` + srv.URL + `/guide.xml","config":{"channel":"` + channel + `"}}`
+	}
+	id := createSource(t, s, source("a"))
+	done := make(chan error, 1)
+	go func() { done <- s.refreshDue(context.Background(), 4) }()
+	<-started
+	*now = now.Add(5 * time.Second)
+	code, out := epgCall(t, s, "admin", http.MethodPost, fmt.Sprintf("/api/epg/sources/%d", id), source("b"))
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if code != http.StatusOK {
+		t.Fatalf("update: %d %v", code, out)
+	}
+	// The next worker pass, then the Refresh button and another pass.
+	*now = now.Add(time.Minute)
+	if err := s.refreshDue(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := epgCall(t, s, "admin", http.MethodPost, fmt.Sprintf("/api/epg/sources/%d/refresh", id), "{}"); code != http.StatusAccepted {
+		t.Fatalf("refresh: %d", code)
+	}
+	*now = now.Add(time.Minute)
+	if err := s.refreshDue(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	stored := storedProgrammes(t, s.DB)
+	if _, ok := stored["Channel B show"]; !ok {
+		t.Errorf("the saved channel's programmes are not stored after %d requests: %v", requests.Load(), stored)
+	}
+	if _, ok := stored["Channel A show"]; ok {
+		t.Error("the replaced configuration's programmes were stored after the edit")
 	}
 }
