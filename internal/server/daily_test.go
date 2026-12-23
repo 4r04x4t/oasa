@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -358,5 +359,60 @@ func TestEmptyDayIsNotRendered(t *testing.T) {
 	}
 	if status, _ := dayStatus(t, s, "2026-03-01"); status != "empty" {
 		t.Fatalf("status %s", status)
+	}
+}
+
+// listedDays returns the days of GET /api/daily-archive.
+func listedDays(t *testing.T, s *Server) []map[string]any {
+	t.Helper()
+	w := httptest.NewRecorder()
+	s.dailyArchiveState(w, httptest.NewRequest(http.MethodGet, "/api/daily-archive", nil))
+	var body struct{ Days []map[string]any }
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("%d %s %v", w.Code, w.Body, err)
+	}
+	return body.Days
+}
+
+// Retry and Skip exist only in the list of archived days, and a failed day
+// protects its station's recordings until one of them is used. So the list
+// has to include it however many newer days there are.
+func TestArchivedDaysListIncludesOldFailedDay(t *testing.T) {
+	s := destServer(t).s
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := s.DB.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for station := 2; station <= 8; station++ {
+		exec(`INSERT INTO stations(id,name,slug,stream_url,segment_minutes,created_at) VALUES(?,?,?,'https://x.example/',5,'x')`,
+			station, fmt.Sprint("S", station), fmt.Sprint("s", station))
+	}
+	const failed, hourly = "2026-02-16", "2026-02-15"
+	for back := 0; back < 20; back++ {
+		day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, -back).Format(dayLayout)
+		for station := 1; station <= 8; station++ {
+			status := "verified"
+			if station == 1 && day == failed {
+				status = "failed"
+			} else if station == 1 && day == hourly {
+				status = "hourly"
+			}
+			exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(?,?,?,'x','x')`, station, day, status)
+		}
+	}
+	days := listedDays(t, s)
+	var open []any
+	for i, day := range days {
+		if day["status"] != "verified" {
+			open = append(open, day["day"])
+		}
+		if i > 0 && day["day"].(string) > days[i-1]["day"].(string) {
+			t.Errorf("%v is listed after %v", day["day"], days[i-1]["day"])
+		}
+	}
+	if len(days) != 102 || fmt.Sprint(open) != "["+failed+" "+hourly+"]" {
+		t.Errorf("%d days listed, open days %v", len(days), open)
 	}
 }

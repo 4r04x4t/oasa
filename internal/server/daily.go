@@ -1294,9 +1294,13 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 	if rules == nil {
 		rules = []dailyRule{}
 	}
+	// Days that need an administrator are listed whatever their age: a failed
+	// or unfinished day keeps its station's recordings until it is settled.
 	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,s.name,d.day,d.status,d.error,d.item_id,d.recorded_seconds,
 		d.gap_count,d.gap_seconds,d.update_error,d.overlaps FROM go_daily_archive_days d JOIN stations s ON s.id=d.station_id
-		ORDER BY d.day DESC,s.name LIMIT 100`)
+		WHERE (d.station_id,d.day) IN (SELECT station_id,day FROM go_daily_archive_days ORDER BY day DESC,station_id LIMIT 100)
+		OR (d.station_id,d.day) IN (SELECT station_id,day FROM go_daily_archive_days WHERE status IN ('failed','hourly') ORDER BY day,station_id LIMIT 400)
+		ORDER BY d.day DESC,s.name`)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The daily archive cannot be read")
 		return

@@ -2314,6 +2314,10 @@ uploading is an extra, per-station choice.
   replaced, while a verified private copy is never overwritten: identical
   content keeps it, different content is copied as `<name>.r2<ext>` (r3, …).
   A retry is refused while a copy of the day is uploading or being deleted.
+- **List:** the page and `GET /api/daily-archive` show the newest 100 days of
+  all stations, and `failed` and `hourly` days whatever their age (the 400
+  oldest), because these keep the station's recordings until they are
+  retried, skipped or finished.
 
 #### Keeping uploaded days up to date
 

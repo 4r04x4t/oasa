@@ -2450,6 +2450,10 @@ feltöltés állomásonként választható többlet.
   sosem írunk felül: azonos tartalomnál megmarad, eltérőnél
   `<név>.r2<kiterjesztés>` (r3, …) néven készül másolat. Amíg a nap egy
   másolata feltöltés vagy törlés alatt áll, az újrapróbálás nem lehetséges.
+- **Lista:** az oldal és a `GET /api/daily-archive` az összes állomás
+  legújabb 100 napját mutatja, valamint kortól függetlenül a `failed` és
+  `hourly` napokat (a 400 legrégebbit), mert ezek az újrapróbálásig,
+  kihagyásig vagy befejezésig megtartják az állomás felvételeit.
 
 #### Feltöltött napok naprakészen tartása
 
