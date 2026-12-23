@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 )
@@ -33,5 +34,32 @@ func TestTelegramBackupsReportIsAdminOnly(t *testing.T) {
 	}
 	if help := h.help(); !strings.Contains(help, "\n/backups - backups and offload (admin)\n") {
 		t.Fatalf("help: %q", help)
+	}
+}
+
+// The configuration sent by /config has no saved passwords or keys, but the
+// stream and source addresses and the User-Agents in it can work as access
+// tokens, so the answer must not call the file free of secrets.
+func TestTelegramConfigExportSaysWhatItContains(t *testing.T) {
+	db, err := OpenDatabase(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO stations(name,slug,stream_url,created_at) VALUES('A','a','https://a.example/live?token=STREAM-TOKEN','x')`); err != nil {
+		t.Fatal(err)
+	}
+	for language, want := range map[string]string{"en": "may contain access tokens", "hu": "hozzáférési tokent tartalmazhatnak"} {
+		h := &TelegramCommands{Language: language, Exports: t.TempDir()}
+		u := as(admin, "config", "")
+		u.ChatID = u.UserID
+		reply := handleReply(t, db, h, u, nil)
+		if len(reply.Documents) != 1 || !strings.Contains(reply.Text, want) {
+			t.Fatalf("%s: %+v", language, reply)
+		}
+		raw, err := os.ReadFile(reply.Documents[0].Path)
+		if err != nil || !strings.Contains(string(raw), "STREAM-TOKEN") {
+			t.Fatalf("the document: %v %s", err, raw)
+		}
 	}
 }

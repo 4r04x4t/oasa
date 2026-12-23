@@ -43,12 +43,25 @@ What it does:
    `--no-start`), and waits until it answers on the listen address.
 
 Running it again upgrades: the binary and unit are replaced and the service
-restarted; the data store and configuration are kept unchanged. Uninstalling
+restarted; the data store and configuration are kept unchanged. Options that
+you do not give again keep their installed values: `--prefix`,
+`--config-dir` and `--user` come from the installed unit, the data store and
+listen address from `OASA_STORAGE` and `OASA_LISTEN` in `oasa.env`. The unit
+therefore also follows a data store that you changed in `oasa.env`. Another
+`--data-dir` than the one in `oasa.env` is refused. After `--uninstall` the
+unit is gone, so give `--prefix`, `--config-dir` and `--user` again. Uninstalling
 never deletes recordings, the database or the configuration; it prints their
 paths. Options: `--prefix`, `--data-dir`, `--config-dir`, `--user`,
 `--listen` (loopback only), `--language`, `--env-file FILE`, `--binary`, `--install-deps`,
 `--no-start`, `--dry-run`, `--root DIR` (stage into a directory without user,
 ownership or systemd changes, for packaging and tests) and `-y`.
+
+The unit's `ProtectHome` hides `/home`, `/root` and `/run/user` from the
+service, so the installer refuses a `--data-dir` or `--prefix` there. If the
+large disk is mounted on `/home`, bind-mount a directory of it, for example
+`/home/radio/oasa` to `/srv/oasa`, and install with `--data-dir /srv/oasa`.
+Your own drop-in (`systemctl edit oasa`) with another `ProtectHome` value
+lifts the refusal and survives upgrades.
 
 ### Credentials and first login
 
@@ -250,13 +263,21 @@ Admins find every runtime setting under **Settings → All settings**, grouped,
 with its source: saved here, from the environment, or the default. A value
 saved here overrides the environment (`oasa.env`); "Use default" or "Use
 environment" removes the saved value. Saving checks the whole configuration
-with the same rules as startup; **Apply** then restarts the worker
+with the same rules as startup, including that the configured programs and
+model files exist; **Apply** then restarts the worker
 in-process (recordings pause for a few seconds and resume; you stay logged
 in). The next run starts only after the previous one's recorders and
 background workers have stopped: a plain shutdown gives them 30 seconds, a
 restart waits up to 90 seconds and logs which worker or station is slow, so
-old and new workers never overlap. If saved values ever fail at startup, the worker starts with the
-environment alone and the page shows why.
+old and new workers never overlap. Downloads and players still connected are
+cut off after 3 seconds in both cases. A background worker that ends with an
+error while OASA runs is logged and started again after a pause of 1 second
+up to 1 minute; recording is not interrupted. If saved values ever fail at
+startup, the worker starts with the environment alone, and the page and the
+server log show why. A database that another program keeps locked at startup
+is not such a failure: the worker waits until it is free. A data
+directory that another running OASA uses is different: the second one ends with
+an error.
 
 - Settings marked 🔒 (listen address, secure cookies, program paths,
   deletion, private-network stream finding, external transcription, all
@@ -265,6 +286,9 @@ environment alone and the page shows why.
   write-only: the page shows whether they are set, never their value.
   Saved values, including secrets, are stored in the database in the data
   directory; protect it and its backups accordingly.
+- Clearing the bot token turns the Telegram bot off, also when the token
+  comes from the environment. The other Telegram settings stay stored and
+  are ignored until a token is set again.
 - The "Programme guide" group holds `OASA_EPG` (on by default; nothing is
   fetched until a source is added), `OASA_EPG_REFRESH` (default `6h`,
   `15m`–`168h`), `OASA_EPG_DAYS_AHEAD` (default 2, 0–14) and
@@ -274,6 +298,11 @@ environment alone and the page shows why.
 - `OASA_STORAGE`, the first administrator and `OASA_LOCKED_SETTINGS` come
   from the environment only. `OASA_LOCKED_SETTINGS` (comma-separated keys)
   pins settings to the environment, e.g. in managed deployments.
+- A saved value is one line of at most 4,096 bytes; `OASA_STATIONS` and
+  `OASA_SERVERS` may have 256 KiB, also in an imported configuration.
+- The environment need not be valid on its own: if it is not, but is together
+  with the saved values, the worker starts with both. That configuration is
+  then also what it falls back to when values saved later fail at startup.
 
 ### Telegram: polling, webhook or serverless
 
@@ -414,8 +443,9 @@ A declared station can also declare its programme guide sources (see
 [Programme guide](#programme-guide-epg)), e.g.
 `"epg":[{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu"}}]`.
 Each entry takes `kind`, `label`, `url`, `config`, `priority`, `refresh`
-(e.g. `12h`), `enabled` and `user_agent`, at most 10 per station. Sources
-are matched on kind, address and label; one removed from the list is only
+(e.g. `12h`), `enabled` and `user_agent`, at most 20 per station. Sources
+are matched on kind, address and label (and on `config` when several share
+all three, such as guide files without a label); one removed from the list is only
 disabled, and its programmes are kept. `<OASA_STORAGE>/epg` (XMLTV files) is
 not part of any backup.
 
@@ -498,7 +528,9 @@ key is refused at startup.
 The object is `backups/oasa-YYYYMMDDTHHMMSSZ.sqlite.gz.enc`; next to it
 OASA stores `backups/oasa-….config.json`, the configuration export without
 secrets (see [Configuration export and import](#configuration-export-and-import)),
-readable without the key. After the upload the copy is verified (size and
+readable without the key. It still holds stream and programme source addresses
+and User-Agents, which may contain provider tokens, so keep the bucket
+private. After the upload the copy is verified (size and
 checksum, or reading it back on FTP). An unchanged database is not uploaded
 again (the run is listed as "unchanged, not uploaded"). After each verified
 backup the oldest ones beyond `OASA_BACKUP_KEEP` are deleted together with
@@ -536,11 +568,14 @@ start for inspection. Publication requires hard-link support in the storage
 directory; otherwise restore fails without replacing a file. The destination
 must be configured in the environment (`OASA_S3_*` or `OASA_FTP_*`), and
 `OASA_BACKUP_KEY` must be in the environment too, because saved settings are
-not available before the restore. The backup is decrypted, checked with `PRAGMA integrity_check`
-and moved into place; its own backup row is marked verified, a "restored"
-row is added and a re-index of the offload destination is queued. A
-configuration-only restore is imported into an isolated staging database and
-published without overwriting an existing database.
+not available before the restore. The backup is decrypted and checked with
+`PRAGMA integrity_check` in a staging directory of the data store; its own
+backup row is marked verified, a "restored" row is added and a re-index of
+the offload destination is queued. Only this finished database is moved into
+place, so a restore that is interrupted before then starts again from the
+beginning at the next start. A configuration-only restore is imported into an
+isolated staging database and published without overwriting an existing
+database.
 
 If the destination holds no backup, OASA logs "no backup found" and starts
 with a new database. Any other failure (network, wrong key, damaged file)
@@ -667,9 +702,12 @@ command `/config` (admins, private chat only) and the offline commands
 every station with its options, extra streams (`parent`, `stream_label`),
 daily archive rule (including `rights_confirmed_at`), programme sources,
 retention (`{"days":30,"enabled":true}`) and recording intent. The
-`stations` array can be used as `OASA_STATIONS` as it is. Secrets are left
-out unless they are requested with the current password; such a file is
-marked `"contains_secrets": true` and the interface warns.
+`stations` array can be used as `OASA_STATIONS` as it is. Saved passwords and
+keys are left out unless they are requested with the current password; such a
+file is marked `"contains_secrets": true` and the interface warns. The addresses
+of streams and programme sources and the User-Agents are always included,
+because OASA needs them to record. Some providers put access tokens in them, so
+keep every export private.
 
 The document also carries what `OASA_STATIONS` does not, outside the
 `stations` array so that array stays usable as it is: `observed_servers`
@@ -677,11 +715,39 @@ The document also carries what `OASA_STATIONS` does not, outside the
 `station_options`, keyed by station slug, with `track_stats` (enabled,
 `strip_qualifiers`, `min_seconds`, `ignore`), `transcription` (the automatic
 transcription rule; its daily window is in UTC, `window_start_utc` and
-`window_end_utc`) and `llm` (automatic day summaries, translation targets,
-summary language and whether summaries go into the notes). Only options
+`window_end_utc`), `llm` (automatic day summaries, translation targets,
+summary language and whether summaries go into the notes) and
+`observed_mount` (`server`, `mount` and `title_source`: the link to a mount of
+an observed server; a mount this server has not seen yet is taken as offline
+until a poll finds it). Only options
 that differ from the defaults, or rules that were saved, are exported. The
 station User-Agent, time zone, location, capture mode, title log format,
 title order and title ignore list are part of each station.
+
+A station with the `legacy` profile ("Station form settings") also carries
+its recording mode: `mode` (`bypass` copies the stream unchanged,
+`transcode` re-encodes it) and, with `transcode`, `transcode_codec` (`opus`,
+`mp3` or `aac`) and `bitrate` (`16k` to `512k`). `OASA_STATIONS` accepts the
+same keys together with `"profile":"legacy"`. A document without `mode`,
+such as one exported by an older version, leaves the mode of an existing
+station as it is and creates a new station as an unchanged copy. Older
+versions refuse a document with these keys.
+
+Settings that only work together with a password or key are exported without
+it: the bot name and the Telegram user, chat, admin and alert chat IDs, the S3
+address and bucket, the FTP address and user name, the backup destination, the
+external transcription API address and model, and the Workers AI account. When
+a document without secrets is imported on a server where that password or key
+is not set, these settings are skipped and everything else is imported; so is a
+saved `OASA_STATIONS` that copies days to such an S3 or FTP destination (its
+stations are in the document anyway). The preview lists them with their values,
+so they can be entered on the settings page together with the password or key;
+a restore with `s3:config` names them in the server log.
+
+Programs and files that the importing server does not have (`OASA_FFMPEG`,
+`OASA_FFPROBE`, and `OASA_WHISPER_CLI` with `OASA_WHISPER_MODEL`), as in a
+document from another machine, are skipped and listed in the same way, because
+the next start would refuse them; this server keeps its own.
 
 An import is previewed first (settings, stations, rules, observed servers
 and station options that would change), then applied with the current password. It creates and updates;
@@ -3106,11 +3172,32 @@ The data directory (`OASA_STORAGE`) is moved offline:
    file with fsync, snapshots the database with `VACUUM INTO`, rewrites the
    absolute paths in the new database, checks every file by SHA-256 and that
    no path points to the old directory any more, and runs
-   `PRAGMA integrity_check`. An interrupted copy resumes when run again.
-3. Set `OASA_STORAGE=/new/dir` (for example in `oasa.env`), start the
-   service and check the archive.
-4. Delete the old copy with `oasa delete-old-storage /old/dir`; it asks for
-   the old path to be typed again.
+   `PRAGMA integrity_check`. An interrupted copy resumes when run again and
+   then needs space only for what is still missing.
+3. Set `OASA_STORAGE=/new/dir` (for example in `oasa.env`).
+4. With the systemd service, allow writes to the new directory. The unit
+   permits them only in the data store (`ReadWritePaths`), so without this
+   step the service stops with "read-only file system". Either run
+   `install.sh` again, which takes the directory from `oasa.env`, or run
+   `sudo systemctl edit oasa` and add:
+
+   ```ini
+   [Service]
+   ReadWritePaths=/new/dir
+   ```
+
+   A directory under `/home`, `/root` or `/run/user` does not work with this
+   unit.
+5. Start the service and check the archive.
+6. Stop the service and delete the old copy with
+   `oasa delete-old-storage /old/dir`; it asks for the old path to be typed
+   again. Files that the service has changed or removed in the new directory
+   meanwhile do not matter. The old copy is kept when files were added to it
+   after the move, or when a recording that the new database lists is missing
+   in the new directory but still in the old one. If the service user may not
+   remove the directory itself (as with `/var/lib/oasa`) or it is a mount
+   point, only its contents are deleted. An interrupted deletion continues
+   when run again.
 
 Until it is deleted, the old directory has a `.oasa-moved-to.json` marker and
 the service refuses to start on it, so it never records into the old copy by

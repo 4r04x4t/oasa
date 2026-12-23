@@ -2125,7 +2125,7 @@ func TestRestoreRecoversSegmentsUploadedAfterBackup(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(f.s.Recordings, "radio")); err != nil {
 		t.Fatal(err)
 	}
-	if err := RestoreFixup(ctx, restored, "s3", "backups/oasa-20260302T100700Z.sqlite.gz.enc"); err != nil {
+	if err := RestoreFixup(ctx, restored, restored, "s3", "backups/oasa-20260302T100700Z.sqlite.gz.enc"); err != nil {
 		t.Fatal(err)
 	}
 	db, err := OpenDatabase(ctx, restored)

@@ -98,7 +98,12 @@ func moveStorage(ctx context.Context, cfg config, newDir string, out io.Writer) 
 	if err != nil {
 		return err
 	}
-	need := uint64(float64(bytes)*1.05) + uint64(dbInfo.Size())
+	// What an interrupted run already copied is kept and needs no new space.
+	missing, err := server.StorageBytesToCopy(oldRoot, newRoot)
+	if err != nil {
+		return err
+	}
+	need := uint64(float64(missing)*1.05) + uint64(dbInfo.Size())
 	if free, err := server.FreeSpace(newRoot); err == nil && free < need {
 		return fmt.Errorf("not enough free space in %s: %d bytes needed, %d free", newRoot, need, free)
 	}
@@ -157,10 +162,15 @@ func moveStorage(ctx context.Context, cfg config, newDir string, out io.Writer) 
 	fmt.Fprintf(out, `The data directory was copied and verified.
 Next steps:
   1. Set OASA_STORAGE=%s (for example in oasa.env).
-  2. Start the service and check the archive.
-  3. Delete the old copy with: oasa delete-old-storage %s
+  2. With the systemd service, allow writes to the new directory: run install.sh again,
+     or run "systemctl edit oasa" and add these two lines:
+       [Service]
+       ReadWritePaths=%s
+     The service cannot use a directory under /home, /root or /run/user.
+  3. Start the service and check the archive.
+  4. Stop the service and delete the old copy with: oasa delete-old-storage %s
 The old directory refuses to start until it is deleted.
-`, newRoot, oldRoot)
+`, newRoot, newRoot, oldRoot)
 	return nil
 }
 
@@ -208,28 +218,16 @@ func deleteOldStorage(ctx context.Context, cfg config, oldDir string, in io.Read
 			result = errors.Join(result, server.ReleaseLock(oldLock))
 		}
 	}()
-	// Quick check: every file of the old copy is in the new one.
-	err = filepath.WalkDir(oldRoot, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() {
-			return err
-		}
-		rel, _ := filepath.Rel(oldRoot, path)
-		top := strings.Split(filepath.ToSlash(rel), "/")[0]
-		if strings.HasPrefix(top, "data.db") || strings.HasPrefix(top, ".oasa-") || top == ".backup" {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		copyInfo, err := os.Stat(filepath.Join(newRoot, rel))
-		if err != nil || copyInfo.Size() != info.Size() {
-			return fmt.Errorf("%s is missing or different in %s; the old copy is kept", rel, newRoot)
-		}
-		return nil
-	})
+	if _, err := os.Stat(filepath.Join(newRoot, "data.db")); err != nil {
+		return fmt.Errorf("%s has no OASA database; the old copy is kept", newRoot)
+	}
+	db, err := server.OpenDatabase(ctx, newRoot)
 	if err != nil {
 		return err
+	}
+	defer func() { result = errors.Join(result, db.Close()) }()
+	if err := server.CheckOldStorage(ctx, oldRoot, newRoot, db); err != nil {
+		return fmt.Errorf("the old copy is kept: %w", err)
 	}
 	fmt.Fprintf(out, "Type the full old directory path to delete it permanently: ")
 	line, err := bufio.NewReader(in).ReadString('\n')
@@ -244,18 +242,14 @@ func deleteOldStorage(ctx context.Context, cfg config, oldDir string, in io.Read
 	if err := server.ReleaseLock(oldLock); err != nil {
 		return err
 	}
-	doomed := oldRoot + ".oasa-deleting"
-	if err := os.Rename(oldRoot, doomed); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(doomed); err != nil {
-		return err
-	}
-	db, err := server.OpenDatabase(ctx, newRoot)
+	gone, err := server.DeleteOldStorage(oldRoot)
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, db.Close()) }()
-	fmt.Fprintf(out, "Deleted %s\n", oldRoot)
+	if gone {
+		fmt.Fprintf(out, "Deleted %s\n", oldRoot)
+	} else {
+		fmt.Fprintf(out, "Deleted everything in %s; the empty directory itself could not be removed\n", oldRoot)
+	}
 	return server.WriteCLIAudit(ctx, db, "storage.delete_old", oldRoot, map[string]any{"deleted": oldRoot})
 }

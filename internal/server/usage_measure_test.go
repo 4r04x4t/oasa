@@ -26,7 +26,7 @@ func TestReindexedSegmentsDoNotCountAsLocalStorage(t *testing.T) {
 		addOffloadSegment(t, s, f.now.Add(time.Duration(-120+5*i)*time.Minute), bytes.Repeat([]byte{byte('a' + i)}, 100000), false)
 	}
 	passOffload(t, s)
-	if err := RestoreFixup(ctx, restored, "s3", "backups/oasa-20260302T100000Z.sqlite.gz.enc"); err != nil {
+	if err := RestoreFixup(ctx, restored, restored, "s3", "backups/oasa-20260302T100000Z.sqlite.gz.enc"); err != nil {
 		t.Fatal(err)
 	}
 	db, err := OpenDatabase(ctx, restored)

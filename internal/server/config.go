@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -9,14 +10,19 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
+	"os/exec"
 	"reflect"
 	"sort"
 	"strings"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/destination"
 	"onlineaudiostreamarchiver/internal/observer"
+	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/settings"
+	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
 // ConfigVersion is the version of the configuration document.
@@ -57,7 +63,8 @@ func ExportConfig(ctx context.Context, db rowQuerier, includeSecrets bool, now t
 	}
 	rows, err := db.QueryContext(ctx, `SELECT s.id,s.slug,s.name,s.stream_url,COALESCE(s.description,''),COALESCE(s.segment_minutes,5),
 		COALESCE(s.retention_days,30),p.station_id IS NOT NULL,COALESCE(sp.profile,'legacy'),COALESCE(i.desired,s.auto_start,1),
-		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(l.label,''),COALESCE(parent.slug,'')
+		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(l.label,''),COALESCE(parent.slug,''),
+		COALESCE(s.mode,''),COALESCE(s.transcode_codec,''),COALESCE(s.bitrate,'')
 		FROM stations s LEFT JOIN go_retention_policies p ON p.station_id=s.id LEFT JOIN station_profiles sp ON sp.station_id=s.id
 		LEFT JOIN go_station_intents i ON i.station_id=s.id LEFT JOIN go_station_options o ON o.station_id=s.id
 		LEFT JOIN go_station_streams l ON l.station_id=s.id LEFT JOIN stations parent ON parent.id=l.parent_id
@@ -75,7 +82,8 @@ func ExportConfig(ctx context.Context, db rowQuerier, includeSecrets bool, now t
 		var days int
 		var enabled, record bool
 		if err := rows.Scan(&r.id, &r.spec.Slug, &r.spec.Name, &r.spec.URL, &r.spec.Description, &r.spec.SegmentMinutes, &days, &enabled,
-			&r.spec.Profile, &record, &r.spec.UserAgent, &r.spec.TimeZone, &r.spec.StreamLabel, &r.spec.Parent); err != nil {
+			&r.spec.Profile, &record, &r.spec.UserAgent, &r.spec.TimeZone, &r.spec.StreamLabel, &r.spec.Parent,
+			&r.spec.Mode, &r.spec.TranscodeCodec, &r.spec.Bitrate); err != nil {
 			rows.Close()
 			return doc, err
 		}
@@ -83,6 +91,14 @@ func ExportConfig(ctx context.Context, db rowQuerier, includeSecrets bool, now t
 			r.spec.Retention = &RetentionSpec{Days: days, Enabled: enabled}
 		}
 		r.spec.Record = &record
+		// Only the station form settings use the mode, and only a mode that
+		// the recorder accepts can be imported again.
+		if _, _, err := recorder.LegacyEncoding(r.spec.Mode, r.spec.TranscodeCodec, r.spec.Bitrate, "mp3"); err != nil || r.spec.Profile != "legacy" {
+			r.spec.Mode = ""
+		}
+		if r.spec.Mode != "transcode" {
+			r.spec.TranscodeCodec, r.spec.Bitrate = "", ""
+		}
 		list = append(list, r)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -181,6 +197,9 @@ type ConfigChange struct {
 	From   string   `json:"from,omitempty"`
 	To     string   `json:"to,omitempty"`
 	Fields []string `json:"fields,omitempty"`
+	// Reason is "file" for a setting that is skipped because this machine
+	// does not have a program or file; otherwise a secret is missing.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ConfigDiff lists what an import changes. Nothing is ever deleted.
@@ -213,15 +232,17 @@ func ParseConfig(raw []byte) (ConfigDocument, error) {
 		if !ok || d.Bootstrap {
 			return doc, fmt.Errorf("unknown setting %s", key)
 		}
-		if _, valid := settings.Clean(doc.Settings[key]); !valid {
-			return doc, fmt.Errorf("invalid value for %s", key)
+		if _, valid := settings.CleanFor(key, doc.Settings[key]); !valid {
+			return doc, fmt.Errorf("%s: the value is too long or contains line breaks", key)
 		}
 	}
 	stations, err := json.Marshal(doc.Stations)
 	if err != nil {
 		return doc, err
 	}
-	specs, err := ParseStationSpecs(string(stations))
+	// A station can hold more programme sources than the interface lets an
+	// admin add, as sources removed from OASA_STATIONS are only disabled.
+	specs, err := parseStationSpecs(string(stations), math.MaxInt)
 	if err != nil {
 		return doc, err
 	}
@@ -259,10 +280,98 @@ func specFields(a, b StationSpec) []string {
 	return fields
 }
 
+// secretGroups are settings that are refused while a secret they belong to
+// is missing. A document without secrets has only this half of each group.
+var secretGroups = []struct{ secrets, keys []string }{
+	{[]string{"OASA_TELEGRAM_TOKEN"}, []string{"OASA_TELEGRAM_BOT_NAME", "OASA_TELEGRAM_USERS", "OASA_TELEGRAM_CHATS",
+		"OASA_TELEGRAM_ADMINS", "OASA_TELEGRAM_ALERT_CHATS"}},
+	{[]string{"OASA_S3_ACCESS_KEY", "OASA_S3_SECRET_KEY"}, []string{"OASA_S3_ENDPOINT", "OASA_S3_BUCKET"}},
+	{[]string{"OASA_FTP_PASSWORD"}, []string{"OASA_FTP_URL", "OASA_FTP_USER"}},
+	{[]string{"OASA_BACKUP_KEY"}, []string{"OASA_BACKUP_DESTINATION"}},
+	{[]string{"OASA_TRANSCRIBE_API_KEY"}, []string{"OASA_TRANSCRIBE_API_URL", "OASA_TRANSCRIBE_API_MODEL"}},
+	{[]string{"OASA_WORKERS_AI_TOKEN"}, []string{"OASA_WORKERS_AI_ACCOUNT"}},
+}
+
+// settingsWithoutSecret returns the settings of a document without secrets
+// that this server cannot use, because a secret they need is neither in the
+// document nor set here. The import skips them instead of refusing the whole
+// document, its stations included.
+func settingsWithoutSecret(doc ConfigDocument, saved map[string]string, env func(string) string) map[string]bool {
+	skip := map[string]bool{}
+	if doc.ContainsSecrets {
+		return skip
+	}
+	get := settings.Lookup(saved, env)
+	missing := func(secrets ...string) bool {
+		for _, key := range secrets {
+			if doc.Settings[key] == "" && get(key) == "" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, group := range secretGroups {
+		if !missing(group.secrets...) {
+			continue
+		}
+		if _, off := saved["OASA_TELEGRAM_TOKEN"]; off && group.secrets[0] == "OASA_TELEGRAM_TOKEN" && !settings.Locked(env, "OASA_TELEGRAM_TOKEN") {
+			continue // a bot turned off by clearing its token keeps its other settings
+		}
+		for _, key := range group.keys {
+			skip[key] = doc.Settings[key] != ""
+		}
+	}
+	if doc.Settings["OASA_TELEGRAM_MODE"] == "webhook" && !missing("OASA_TELEGRAM_TOKEN") && missing("OASA_TELEGRAM_SECRET") {
+		skip["OASA_TELEGRAM_MODE"] = true
+	}
+	// Stations declared with a private copy need its destination. They are
+	// also in the stations of the document.
+	if specs, err := ParseStationSpecs(doc.Settings["OASA_STATIONS"]); err == nil {
+		used := StationDestinations(specs)
+		skip["OASA_STATIONS"] = used[destination.NameS3] && missing("OASA_S3_ACCESS_KEY", "OASA_S3_SECRET_KEY") ||
+			used[destination.NameFTP] && missing("OASA_FTP_PASSWORD")
+	}
+	return skip
+}
+
+// settingsWithoutFile returns the programs and files of a document that this
+// machine does not have, as in a document made on another machine. Startup
+// refuses them, so the import skips them instead of refusing the whole
+// document, its stations included.
+func settingsWithoutFile(doc ConfigDocument, saved map[string]string, env func(string) string) map[string]bool {
+	skip, current := map[string]bool{}, settings.Lookup(saved, env)
+	for _, key := range []string{"OASA_FFMPEG", "OASA_FFPROBE"} {
+		if path := strings.TrimSpace(doc.Settings[key]); path != "" {
+			_, err := exec.LookPath(path)
+			skip[key] = err != nil
+		}
+	}
+	// whisper.cpp needs its program and its model together.
+	program, model := strings.TrimSpace(doc.Settings["OASA_WHISPER_CLI"]), strings.TrimSpace(doc.Settings["OASA_WHISPER_MODEL"])
+	if program != "" || model != "" {
+		_, err := transcribe.NewWhisperCPP(cmp.Or(program, current("OASA_WHISPER_CLI")), cmp.Or(model, current("OASA_WHISPER_MODEL")), 0)
+		skip["OASA_WHISPER_CLI"], skip["OASA_WHISPER_MODEL"] = err != nil, err != nil
+	}
+	return skip
+}
+
+// savedSettings counts the settings that an import saves.
+func (d ConfigDiff) savedSettings() int {
+	n := 0
+	for _, change := range d.Settings {
+		if change.Action != "skip" {
+			n++
+		}
+	}
+	return n
+}
+
 // ImportConfig compares doc with db and, unless dryRun, applies it:
 // settings are validated like the settings page (validate gets the complete
 // effective configuration), stations are created or updated and rules
-// changed. Nothing is deleted.
+// changed. Nothing is deleted. Settings that need a secret which a document
+// without secrets lacks, and programs and files that this machine does not
+// have, are only listed, with the action "skip".
 func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bool, env func(string) string,
 	validate func(get func(string) string) error, now time.Time) (ConfigDiff, error) {
 	diff := ConfigDiff{Settings: []ConfigChange{}, Stations: []ConfigChange{}, Rules: []ConfigChange{},
@@ -275,13 +384,21 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 	for k, v := range saved {
 		next[k] = v
 	}
-	changed := map[string]string{}
+	changed, skip, noFile := map[string]string{}, settingsWithoutSecret(doc, saved, env), settingsWithoutFile(doc, saved, env)
 	for _, key := range configKeys(doc.Settings) {
-		value, _ := settings.Clean(doc.Settings[key])
+		value, _ := settings.CleanFor(key, doc.Settings[key])
 		if settings.Locked(env, key) {
 			return diff, fmt.Errorf("%s is locked to the environment and cannot be imported", key)
 		}
 		if old, ok := saved[key]; ok && old == value {
+			continue
+		}
+		if skip[key] {
+			diff.Settings = append(diff.Settings, ConfigChange{Kind: "setting", Key: key, Action: "skip", To: value})
+			continue
+		}
+		if noFile[key] {
+			diff.Settings = append(diff.Settings, ConfigChange{Kind: "setting", Key: key, Action: "skip", Reason: "file", To: value})
 			continue
 		}
 		d, _ := settings.Find(key)
@@ -296,7 +413,7 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 		next[key], changed[key] = value, value
 	}
 	if len(changed) > 0 && validate != nil {
-		if err := validate(settings.Lookup(next, env)); err != nil {
+		if err := validate(settings.Effective(next, env)); err != nil {
 			return diff, err
 		}
 	}
@@ -316,6 +433,10 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 				diff.Rules = append(diff.Rules, ConfigChange{Kind: "rule", Key: spec.Slug, Action: "create"})
 			}
 			continue
+		}
+		if spec.Mode == "" {
+			// An older document does not carry the mode; it is kept.
+			old.Mode, old.TranscodeCodec, old.Bitrate = "", "", ""
 		}
 		if fields := specFields(old, spec); len(fields) > 0 {
 			diff.Stations = append(diff.Stations, ConfigChange{Kind: "station", Key: spec.Slug, Action: "update", Fields: fields})
@@ -446,12 +567,13 @@ func (s *Server) importConfig(w http.ResponseWriter, r *http.Request, user User)
 		return
 	}
 	if diff.Applied {
-		if len(diff.Settings) > 0 {
+		s.importedLinks(r.Context(), diff)
+		if diff.savedSettings() > 0 {
 			s.settingsChanged.Store(true)
 		}
 		log.Printf("configuration imported by user %d: %d settings, %d stations, %d rules, %d servers, %d options", user.ID,
-			len(diff.Settings), len(diff.Stations), len(diff.Rules), len(diff.Servers), len(diff.Options))
+			diff.savedSettings(), len(diff.Stations), len(diff.Rules), len(diff.Servers), len(diff.Options))
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"diff": diff, "restart_required": diff.Applied && len(diff.Settings) > 0,
+	jsonResponse(w, http.StatusOK, map[string]any{"diff": diff, "restart_required": diff.Applied && diff.savedSettings() > 0,
 		"contains_secrets": doc.ContainsSecrets})
 }

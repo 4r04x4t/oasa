@@ -47,13 +47,29 @@ Mit csinál:
    megvárja, hogy válaszoljon a figyelési címen.
 
 Újrafuttatva frissít: a programot és az egységet lecseréli és újraindítja a
-szolgáltatást; az adattár és a beállítások változatlanok maradnak. Az
+szolgáltatást; az adattár és a beállítások változatlanok maradnak. A meg nem
+ismételt kapcsolók a telepített értéket tartják meg: a `--prefix`, a
+`--config-dir` és a `--user` értéke a telepített egységből, az adattár és a
+figyelési cím az `oasa.env` `OASA_STORAGE` és `OASA_LISTEN` sorából jön. Az
+egység így az `oasa.env` fájlban megváltoztatott adattárat is követi. Az
+`oasa.env` fájlban lévőtől eltérő `--data-dir` értéket a telepítő
+visszautasítja. Az `--uninstall` után az egység már nincs meg, ezért a
+`--prefix`, a `--config-dir` és a `--user` kapcsolót adja meg újra. Az
 eltávolítás a felvételeket, az adatbázist és a beállításokat sosem törli,
 csak kiírja az útvonalukat. Kapcsolók: `--prefix`, `--data-dir`,
 `--config-dir`, `--user`, `--listen` (csak loopback), `--language`, `--env-file FÁJL`, `--binary`,
 `--install-deps`, `--no-start`, `--dry-run`, `--root KÖNYVTÁR` (telepítés egy
 könyvtárba felhasználó, tulajdonos és systemd változtatása nélkül, csomagoláshoz
 és tesztekhez) és `-y`.
+
+Az egység `ProtectHome` beállítása elrejti a szolgáltatás elől a `/home`, a
+`/root` és a `/run/user` könyvtárat, ezért a telepítő az ott lévő
+`--data-dir` és `--prefix` értéket visszautasítja. Ha a nagy lemez a `/home`
+alatt van, csatolja egy könyvtárát bind mounttal máshová, például a
+`/home/radio/oasa` könyvtárat a `/srv/oasa` alá, és telepítsen a
+`--data-dir /srv/oasa` kapcsolóval. Egy saját, más `ProtectHome` értéket adó
+kiegészítő fájl (`systemctl edit oasa`) feloldja a tiltást, és a frissítések
+után is megmarad.
 
 ### Hitelesítő adatok és első belépés
 
@@ -267,15 +283,22 @@ alatt találnak, csoportosítva, a forrásukkal együtt: itt mentve,
 környezetből vagy alapértelmezés. Az itt mentett érték felülírja a környezetet
 (`oasa.env`); az „Alapértelmezés” vagy „Környezeti érték” törli a mentett
 értéket. Mentéskor a teljes beállítást ugyanazokkal a szabályokkal
-ellenőrizzük, mint induláskor; az **Alkalmazás** ezután folyamaton belül
+ellenőrizzük, mint induláskor, azt is, hogy a megadott programok és
+modellfájlok léteznek-e; az **Alkalmazás** ezután folyamaton belül
 újraindítja a workert (a felvételek néhány másodpercre megállnak, majd
 folytatódnak; a bejelentkezés megmarad). A következő futás csak akkor indul,
 amikor az előző rögzítői és háttérmunkásai leálltak: a sima leállítás 30
 másodpercet ad nekik, az újraindítás legfeljebb 90 másodpercet vár, és
 naplózza, melyik munkás vagy állomás lassú, így a régi és az új munkások
-sosem futnak egyszerre. Ha a mentett értékekkel az indulás
-valaha sikertelen, a worker csak a környezettel indul, és az oldal megmutatja
-az okát.
+sosem futnak egyszerre. A még tartó letöltések és lejátszások kapcsolata
+mindkét esetben 3 másodperc után megszakad. Ha egy háttérmunkás az OASA
+futása közben hibával leáll, a hiba a naplóba kerül, és a munkás 1 másodperc
+és 1 perc közötti szünet után újraindul; a felvétel nem szakad meg. Ha a
+mentett értékekkel az indulás valaha sikertelen, a worker csak a
+környezettel indul, és az oldal, valamint a szervernapló megmutatja az okát.
+Ha induláskor egy másik program zárolva tartja az adatbázist, az nem ilyen
+hiba: a worker megvárja, amíg felszabadul. Ha viszont az adatkönyvtárat
+egy másik futó OASA használja, a második példány hibával leáll.
 
 - A 🔒 jelű beállításokhoz (figyelési cím, biztonságos sütik,
   programútvonalak, törlés, privát hálózati stream-keresés, külső átírás,
@@ -285,6 +308,9 @@ az okát.
   írhatók: az oldal csak azt mutatja, be vannak-e állítva. A mentett értékek,
   a titkokat is beleértve, az adatkönyvtár adatbázisában vannak; ennek
   megfelelően védje azt és a mentéseit.
+- A bot token törlése kikapcsolja a Telegram-botot, akkor is, ha a token a
+  környezetből származik. A többi Telegram-beállítás megmarad, de új token
+  megadásáig nincs érvényben.
 - A „Műsorújság” csoportban van az `OASA_EPG` (alapból be; amíg nincs forrás,
   semmi sem töltődik le), az `OASA_EPG_REFRESH` (alapból `6h`, `15m`–`168h`),
   az `OASA_EPG_DAYS_AHEAD` (alapból 2, 0–14) és az `OASA_EPG_ALLOW_PRIVATE`
@@ -295,6 +321,11 @@ az okát.
   a környezetből jön. Az `OASA_LOCKED_SETTINGS` (vesszővel elválasztott
   kulcsok) a környezethez köti a megadott beállításokat, pl. felügyelt
   telepítésekben.
+- Egy mentett érték egyetlen, legfeljebb 4096 bájtos sor; az `OASA_STATIONS`
+  és az `OASA_SERVERS` 256 KiB lehet, importált beállításokban is.
+- A környezetnek önmagában nem kell érvényesnek lennie: ha nem az, de a
+  mentett értékekkel együtt igen, a worker a kettővel együtt indul. Később
+  mentett, induláskor hibás értékek esetén is erre a beállításra tér vissza.
 
 ### Telegram: polling, webhook vagy serverless
 
@@ -444,8 +475,9 @@ A megadott állomás a műsorújság-forrásait is megadhatja (lásd
 [Műsorújság](#műsorújság-epg)), pl.
 `"epg":[{"kind":"xmltv","url":"https://guide.example/guide.xml.gz","config":{"channel":"radiox.hu"}}]`.
 Minden elem a `kind`, `label`, `url`, `config`, `priority`, `refresh` (pl.
-`12h`), `enabled` és `user_agent` mezőt fogadja, állomásonként legfeljebb 10.
-A forrásokat típus, cím és felirat alapján párosítja; a listából kivett forrás
+`12h`), `enabled` és `user_agent` mezőt fogadja, állomásonként legfeljebb 20.
+A forrásokat típus, cím és felirat (ha több forrásnál mindhárom azonos, például
+felirat nélküli műsorfájloknál, a `config`) alapján párosítja; a listából kivett forrás
 csak kikapcsolódik, az adásai megmaradnak. Az `<OASA_STORAGE>/epg` mappa
 (XMLTV-fájlok) egyik mentésnek sem része.
 
@@ -534,7 +566,9 @@ OASA nem indul el.
 Az objektum neve `backups/oasa-ÉÉÉÉHHNNTÓÓPPMMZ.sqlite.gz.enc`; mellé kerül
 a `backups/oasa-….config.json`, a titkos adatok nélküli beállításexport
 (lásd [Beállítások exportja és importja](#beállítások-exportja-és-importja)),
-amely kulcs nélkül is olvasható. Feltöltés után a példányt ellenőrzi (méret
+amely kulcs nélkül is olvasható. A streamek és műsorforrások címe, valamint a
+User-Agentek ebben is benne vannak, és szolgáltatói tokent tartalmazhatnak,
+ezért a tároló maradjon privát. Feltöltés után a példányt ellenőrzi (méret
 és ellenőrzőösszeg, FTP-n visszaolvasás). Változatlan adatbázist nem tölt
 fel újra (a futás „változatlan, nincs feltöltve” jelzést kap). Minden
 ellenőrzött mentés után az `OASA_BACKUP_KEEP` feletti legrégebbieket a
@@ -575,13 +609,14 @@ vizsgálatig leáll. A közzétételhez a tárolón hard link támogatás szüks
 ennek hiányában a visszaállítás fájlcsere nélkül meghiúsul. A célhelyet a
 környezetben kell beállítani (`OASA_S3_*` vagy `OASA_FTP_*`), és az
 `OASA_BACKUP_KEY`-nek is a környezetben kell lennie, mert a mentett
-beállítások a visszaállítás előtt nem érhetők el. A mentést visszafejti,
-`PRAGMA integrity_check`-kel
-ellenőrzi és a helyére teszi; a saját mentési sorát ellenőrzöttnek jelöli,
-felvesz egy „visszaállítva” sort, és sorba állítja a távoli tároló
-újraindexelését. A csak beállításokat visszaállító import elkülönített
-ideiglenes adatbázisba kerül, majd meglévő adatbázis felülírása nélkül
-jelenik meg.
+beállítások a visszaállítás előtt nem érhetők el. A mentést az adattár egy
+ideiglenes könyvtárában visszafejti és `PRAGMA integrity_check`-kel
+ellenőrzi; a saját mentési sorát ellenőrzöttnek jelöli, felvesz egy
+„visszaállítva” sort, és sorba állítja a távoli tároló újraindexelését. Csak
+ezt a kész adatbázist teszi a helyére, így az előtte megszakadt visszaállítás
+a következő induláskor elölről kezdődik. A csak beállításokat visszaállító
+import elkülönített ideiglenes adatbázisba kerül, majd meglévő adatbázis
+felülírása nélkül jelenik meg.
 
 Ha a célhelyen nincs mentés, a naplóba írja, hogy nem talált mentést, és új
 adatbázissal indul. Minden más hibát (hálózat, rossz kulcs, sérült fájl)
@@ -715,9 +750,12 @@ beállításokkal és minden állomással: beállításai, további adásfolyama
 (`parent`, `stream_label`), napi archiválási szabálya
 (`rights_confirmed_at`-tel), műsorforrásai, megőrzése
 (`{"days":30,"enabled":true}`) és felvételi szándéka. A `stations` tömb
-változtatás nélkül használható `OASA_STATIONS`-ként. A titkos adatok csak a
-jelenlegi jelszóval kérve kerülnek bele; az ilyen fájl jelölése
-`"contains_secrets": true`, és a felület figyelmeztet.
+változtatás nélkül használható `OASA_STATIONS`-ként. A mentett jelszavak és
+kulcsok csak a jelenlegi jelszóval kérve kerülnek bele; az ilyen fájl jelölése
+`"contains_secrets": true`, és a felület figyelmeztet. A streamek és a
+műsorforrások címe, valamint a User-Agentek mindig benne vannak, mert a
+felvételhez szükségesek. Egyes szolgáltatók hozzáférési tokent
+tesznek beléjük, ezért minden exportot kezeljen bizalmasan.
 
 A dokumentum azt is tartalmazza, amit az `OASA_STATIONS` nem, a `stations`
 tömbön kívül, hogy az változatlanul használható maradjon: `observed_servers`
@@ -725,12 +763,42 @@ tömbön kívül, hogy az változatlanul használható maradjon: `observed_serve
 `station_options` állomás-azonosító (slug) szerint, ezekkel: `track_stats`
 (bekapcsolás, `strip_qualifiers`, `min_seconds`, `ignore`), `transcription`
 (az automatikus átiratkészítés szabálya; a napi időablak UTC-ben,
-`window_start_utc` és `window_end_utc`) és `llm` (automatikus napi
+`window_start_utc` és `window_end_utc`), `llm` (automatikus napi
 összefoglaló, fordítási célnyelvek, az összefoglaló nyelve, és hogy az
-összefoglaló bekerül-e a jegyzetbe). Csak az alapértéktől eltérő
+összefoglaló bekerül-e a jegyzetbe) és `observed_mount` (`server`, `mount` és
+`title_source`: a kapcsolat egy figyelt szerver csatolási pontjával; az itt még
+nem látott csatolási pont offline, amíg egy lekérdezés meg nem találja). Csak az
+alapértéktől eltérő
 beállítások, illetve a mentett szabályok kerülnek bele. Az állomás
 User-Agentje, időzónája, helye, rögzítési módja, címfájl-formátuma,
 címsorrendje és cím-kizárólistája az állomás része.
+
+A `legacy` profilú („Állomásűrlap beállításai”) állomás a felvételi módját
+is tartalmazza: `mode` (`bypass` változatlanul másolja, `transcode` átkódolja
+az adást), `transcode` esetén pedig `transcode_codec` (`opus`, `mp3` vagy
+`aac`) és `bitrate` (`16k`–`512k`). Az `OASA_STATIONS` ugyanezeket a kulcsokat
+fogadja el a `"profile":"legacy"` mellett. A `mode` nélküli, például régebbi
+verzióval exportált dokumentum a meglévő állomás módját nem változtatja meg,
+az új állomást pedig változatlan másolással hozza létre. A régebbi verziók az
+ilyen kulcsokat tartalmazó dokumentumot elutasítják.
+
+A csak jelszóval vagy kulccsal együtt működő beállítások anélkül kerülnek az
+exportba: a bot neve, a Telegram felhasználó-, chat-, admin- és
+riasztási azonosítói, az S3 címe és tárolója, az FTP címe és
+felhasználóneve, a biztonsági mentés célhelye, a külső átirat-API címe és
+modellje, valamint a Workers AI fiókazonosítója. Ha a titkos adatok nélküli
+dokumentumot olyan kiszolgálón importálja, ahol a hozzájuk tartozó jelszó vagy
+kulcs nincs megadva, ezek kimaradnak, minden más bekerül; kimarad az olyan
+mentett `OASA_STATIONS` is, amely ilyen S3- vagy FTP-célhelyre másol napokat (az
+állomásai úgyis benne vannak a dokumentumban). Az előnézet az értékükkel együtt
+felsorolja őket, így a jelszóval vagy kulccsal együtt megadhatók a beállítások
+oldalon; az `s3:config` visszaállítás a kiszolgálónaplóban nevezi meg őket.
+
+Ugyanígy kimaradnak és megjelennek a listában azok a programok és fájlok,
+amelyek az importáló kiszolgálón nem léteznek (`OASA_FFMPEG`, `OASA_FFPROBE`,
+valamint az `OASA_WHISPER_CLI` az `OASA_WHISPER_MODEL` beállítással együtt),
+például ha a dokumentum egy másik gépen készült, mert a következő indulás
+elutasítaná őket; a kiszolgáló a sajátjait tartja meg.
 
 Az importálás előbb előnézetet mutat (a változó beállítások, állomások,
 szabályok, figyelt szerverek és állomásbeállítások), majd a jelenlegi jelszóval alkalmazható. Létrehoz és frissít;
@@ -3286,11 +3354,32 @@ Az adatkönyvtár (`OASA_STORAGE`) offline helyezhető át:
    pillanatképet készít, átírja az abszolút útvonalakat az új adatbázisban,
    minden fájlt SHA-256-tal ellenőriz, megnézi, hogy egyetlen útvonal sem mutat
    már a régi könyvtárra, és lefuttatja a
-   `PRAGMA integrity_check`-et. Megszakadt másolás újrafuttatva folytatódik.
-3. Állítsa be: `OASA_STORAGE=/uj/konyvtar` (például az `oasa.env`-ben),
-   indítsa el a szolgáltatást, és ellenőrizze az archívumot.
-4. Törölje a régi példányt: `oasa delete-old-storage /regi/konyvtar`; a régi
-   útvonalat újra be kell gépelni.
+   `PRAGMA integrity_check`-et. Megszakadt másolás újrafuttatva folytatódik,
+   és ekkor már csak a hiányzó fájloknak kell hely.
+3. Állítsa be: `OASA_STORAGE=/uj/konyvtar` (például az `oasa.env`-ben).
+4. A systemd szolgáltatásnál engedélyezze az írást az új könyvtárba. Az
+   egység csak az adattárba enged írni (`ReadWritePaths`), ezért e lépés
+   nélkül a szolgáltatás „read-only file system” hibával leáll. Futtassa újra
+   az `install.sh` telepítőt, amely az `oasa.env` fájlból veszi a könyvtárat,
+   vagy a `sudo systemctl edit oasa` paranccsal adja hozzá:
+
+   ```ini
+   [Service]
+   ReadWritePaths=/uj/konyvtar
+   ```
+
+   A `/home`, a `/root` és a `/run/user` alatti könyvtár ezzel az egységgel
+   nem használható.
+5. Indítsa el a szolgáltatást, és ellenőrizze az archívumot.
+6. Állítsa le a szolgáltatást, és törölje a régi példányt:
+   `oasa delete-old-storage /regi/konyvtar`; a régi útvonalat újra be kell
+   gépelni. Nem számít, ha a szolgáltatás közben az új könyvtárban fájlokat
+   módosított vagy törölt. A régi példány megmarad, ha az áthelyezés után
+   fájl került bele, vagy ha egy, az új adatbázisban szereplő felvétel az új
+   könyvtárból hiányzik, de a régiben még megvan. Ha a szolgáltatás
+   felhasználója magát a könyvtárat nem törölheti (mint a `/var/lib/oasa`
+   esetén), vagy az csatolási pont, csak a tartalma törlődik. A megszakadt
+   törlés újrafuttatva folytatódik.
 
 Törlésig a régi könyvtárban `.oasa-moved-to.json` jelölő van, és a
 szolgáltatás nem indul el rajta, így tévedésből sem rögzít a régi

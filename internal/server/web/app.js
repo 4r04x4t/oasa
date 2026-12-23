@@ -122,7 +122,8 @@ async function request(path, method = "GET", body) {
   if (!response.ok) {
     // A mistyped current password is a 401 too, but the session goes on.
     if (response.status === 401 && data.detail !== "Wrong current password") showLogin();
-    throw new Error(data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status }));
+    const detail = data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status });
+    throw new Error(data.setting ? `${data.setting}: ${detail}` : detail);
   }
   return data;
 }
@@ -2576,7 +2577,11 @@ function showConfigDiff(diff) {
   const list = $("config-diff");
   list.replaceChildren();
   const add = (text) => { const item = document.createElement("li"); item.textContent = text; list.appendChild(item); };
-  for (const change of diff.settings) add(t("Setting {key}: {from} → {to}", { key: change.key, from: change.from || "–", to: change.to || "•••" }));
+  for (const change of diff.settings) {
+    if (change.reason === "file") add(t("Setting {key} is not imported, because a program or file it needs does not exist on this server: {value}", { key: change.key, value: change.to }));
+    else if (change.action === "skip") add(t("Setting {key} is not imported, because a password or key it needs is not set on this server: {value}", { key: change.key, value: change.to }));
+    else add(t("Setting {key}: {from} → {to}", { key: change.key, from: change.from || "–", to: change.to || "•••" }));
+  }
   for (const change of diff.stations) {
     if (change.action === "create") add(t("New station: {slug}", { slug: change.key }));
     else add(t("Station {slug} changes: {fields}", { slug: change.key, fields: (change.fields || []).join(", ") }));

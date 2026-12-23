@@ -60,3 +60,28 @@ func TestLockedSettings(t *testing.T) {
 		t.Fatal("lock list")
 	}
 }
+
+// A token cleared on the settings page turns the bot off; the other bot
+// settings are then ignored, also a locked one. They stay visible in Lookup.
+func TestClearedTokenIgnoresTheOtherBotSettings(t *testing.T) {
+	values := map[string]string{"OASA_TELEGRAM_TOKEN": "1:a", "OASA_TELEGRAM_USERS": "1", "OASA_TELEGRAM_WORKER_SECRET": "w",
+		"OASA_LANGUAGE": "hu", "OASA_LOCKED_SETTINGS": "OASA_TELEGRAM_WORKER_SECRET"}
+	env := func(key string) string { return values[key] }
+	cleared := map[string]string{"OASA_TELEGRAM_TOKEN": "", "OASA_TELEGRAM_CHATS": "2"}
+	get := Effective(cleared, env)
+	for _, key := range []string{"OASA_TELEGRAM_TOKEN", "OASA_TELEGRAM_USERS", "OASA_TELEGRAM_CHATS", "OASA_TELEGRAM_WORKER_SECRET"} {
+		if value := get(key); value != "" {
+			t.Errorf("%s is %q with a cleared token", key, value)
+		}
+	}
+	if get("OASA_LANGUAGE") != "hu" || Lookup(cleared, env)("OASA_TELEGRAM_CHATS") != "2" {
+		t.Error("other settings changed")
+	}
+	if get := Effective(map[string]string{"OASA_TELEGRAM_CHATS": "2"}, env); get("OASA_TELEGRAM_CHATS") != "2" || get("OASA_TELEGRAM_USERS") != "1" {
+		t.Error("bot settings ignored although the token is set")
+	}
+	values["OASA_LOCKED_SETTINGS"] = "OASA_TELEGRAM_TOKEN"
+	if get := Effective(cleared, env); get("OASA_TELEGRAM_TOKEN") != "1:a" || get("OASA_TELEGRAM_USERS") != "1" {
+		t.Error("a locked token was turned off")
+	}
+}

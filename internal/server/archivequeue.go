@@ -279,9 +279,7 @@ func (s *Server) archiveJobAction(w http.ResponseWriter, r *http.Request) {
 }
 
 // RunArchiveUploads must run once on the durable worker, independently of
-// capture. Interrupted uploads are uncertain and are never blindly
-// replayed; interrupted metadata writes are idempotent and go back to
-// pending.
+// capture.
 func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	if s.Archive == nil {
 		return errors.New("Archive.org is not configured")
@@ -309,14 +307,29 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 func (s *Server) resetInterruptedArchiveWork(ctx context.Context) error {
 	now := s.clock()
 	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
+		if err := s.execRetry(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
 			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`,
 			copyStamp(now), now.Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`)
-	return err
+	return s.execRetry(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`)
+}
+
+// ResetUnservedJobs handles the interrupted transcripts and Archive.org
+// uploads when no transcription engine or no Archive.org key is configured
+// any more, so that no worker does it. A job left 'running' or 'uploading'
+// could not be deleted, and renaming or deleting its station would wait for
+// it. main calls it at startup.
+func (s *Server) ResetUnservedJobs(ctx context.Context) error {
+	var transcripts, uploads error
+	if len(s.Transcribers) == 0 {
+		transcripts = s.resetInterruptedTranscripts(ctx)
+	}
+	if s.Archive == nil {
+		uploads = s.resetInterruptedArchiveWork(ctx)
+	}
+	return errors.Join(transcripts, uploads)
 }
 
 // processArchiveUpload uploads at most one file, or, when nothing could be

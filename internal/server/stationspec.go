@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/useragent"
@@ -19,11 +20,17 @@ import (
 // recreated on every deployment: the stations and their archiving come back
 // from the environment at each start.
 type StationSpec struct {
-	Slug           string `json:"slug"`
-	Name           string `json:"name"`
-	URL            string `json:"url"`
-	Description    string `json:"description,omitempty"`
-	Profile        string `json:"profile,omitempty"`
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	URL         string `json:"url"`
+	Description string `json:"description,omitempty"`
+	Profile     string `json:"profile,omitempty"`
+	// Mode ("bypass" or "transcode"), TranscodeCodec and Bitrate are the
+	// recording settings of the station form, used with profile "legacy"
+	// only. Omitted leaves them as they are.
+	Mode           string `json:"mode,omitempty"`
+	TranscodeCodec string `json:"transcode_codec,omitempty"`
+	Bitrate        string `json:"bitrate,omitempty"`
 	SegmentMinutes int    `json:"segment_minutes,omitempty"`
 	// UserAgent is declarative like the other fields: omitted or "" resets
 	// the station to the default User-Agents at every start.
@@ -150,6 +157,12 @@ func (spec StationSpec) titleOptions() titleOptions {
 
 // ParseStationSpecs validates OASA_STATIONS.
 func ParseStationSpecs(value string) ([]StationSpec, error) {
+	return parseStationSpecs(value, epgMaxSources)
+}
+
+// parseStationSpecs validates stations with at most sources programme sources
+// each.
+func parseStationSpecs(value string, sources int) ([]StationSpec, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, nil
@@ -170,8 +183,10 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 		switch {
 		case !stationSlug.MatchString(spec.Slug) || seen[spec.Slug]:
 			return nil, fmt.Errorf("%s: slug must be unique letters, digits, - or _", where)
-		case spec.Name == "" || len(spec.Name) > 200:
+		case spec.Name == "":
 			return nil, fmt.Errorf("%s: name is required", where)
+		case utf8.RuneCountInString(spec.Name) > 200:
+			return nil, fmt.Errorf("%s: name is longer than 200 characters", where)
 		case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || len(spec.URL) > 2048:
 			return nil, fmt.Errorf("%s: url must be an http or https stream address without credentials", where)
 		}
@@ -211,9 +226,15 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 		}
 		parents[spec.Slug] = spec.Parent
 		if spec.Profile == "legacy" {
-			// The legacy settings of an existing station are kept.
+			// Without mode, the legacy settings of an existing station are kept.
 		} else if _, _, err := recorder.Profile(spec.Profile).Encoding("mp3"); err != nil {
 			return nil, fmt.Errorf("%s: unknown profile %q", where, spec.Profile)
+		}
+		if spec.Mode != "" || spec.TranscodeCodec != "" || spec.Bitrate != "" {
+			_, _, err := recorder.LegacyEncoding(spec.Mode, spec.TranscodeCodec, spec.Bitrate, "mp3")
+			if err != nil || spec.Profile != "legacy" || spec.Mode == "bypass" && spec.TranscodeCodec+spec.Bitrate != "" {
+				return nil, fmt.Errorf("%s: mode needs profile legacy and must be bypass, or transcode with transcode_codec opus, mp3 or aac and bitrate 16k to 512k", where)
+			}
 		}
 		if spec.SegmentMinutes == 0 {
 			spec.SegmentMinutes = 5
@@ -253,8 +274,8 @@ func ParseStationSpecs(value string) ([]StationSpec, error) {
 				return nil, fmt.Errorf("%s: delete_recordings needs upload or destinations, so recordings are deleted only after a copy is verified", where)
 			}
 		}
-		if len(spec.EPG) > 10 {
-			return nil, fmt.Errorf("%s: at most 10 epg sources", where)
+		if len(spec.EPG) > sources {
+			return nil, fmt.Errorf("%s: at most %d epg sources", where, sources)
 		}
 		for j, e := range spec.EPG {
 			src, err := e.source()
@@ -292,13 +313,14 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		return err
 	}
 	defer tx.Rollback()
+	record := spec.Record == nil || *spec.Record
 	var id int64
 	err = tx.QueryRowContext(ctx, `SELECT id FROM stations WHERE slug=?`, spec.Slug).Scan(&id)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		result, err := tx.ExecContext(ctx, `INSERT INTO stations(name,slug,stream_url,description,mode,transcode_codec,bitrate,
-			segment_minutes,auto_start,retention_days,is_recording,created_at) VALUES(?,?,?,?,'bypass','opus','96k',?,1,30,0,?)`,
-			spec.Name, spec.Slug, spec.URL, spec.Description, spec.SegmentMinutes, now.Format(time.RFC3339Nano))
+			segment_minutes,auto_start,retention_days,is_recording,created_at) VALUES(?,?,?,?,'bypass','opus','96k',?,?,30,0,?)`,
+			spec.Name, spec.Slug, spec.URL, spec.Description, spec.SegmentMinutes, record, now.Format(time.RFC3339Nano))
 		if err != nil {
 			return err
 		}
@@ -310,6 +332,12 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 	default:
 		if _, err := tx.ExecContext(ctx, `UPDATE stations SET name=?,stream_url=?,description=?,segment_minutes=? WHERE id=?`,
 			spec.Name, spec.URL, spec.Description, spec.SegmentMinutes, id); err != nil {
+			return err
+		}
+	}
+	if spec.Mode != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE stations SET mode=?,transcode_codec=COALESCE(NULLIF(?,''),transcode_codec),
+			bitrate=COALESCE(NULLIF(?,''),bitrate) WHERE id=?`, spec.Mode, spec.TranscodeCodec, spec.Bitrate, id); err != nil {
 			return err
 		}
 	}
@@ -334,7 +362,7 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 	if err := setTitleOptions(ctx, tx, id, spec.titleOptions(), now); err != nil {
 		return err
 	}
-	if spec.Record == nil || *spec.Record {
+	if record {
 		if err := recordIntent(ctx, tx, id, true); err != nil {
 			return err
 		}
@@ -342,6 +370,9 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 		if err := recordIntent(ctx, tx, id, false); err != nil {
 			return err
 		}
+	} else if _, err := tx.ExecContext(ctx, `UPDATE stations SET auto_start=0 WHERE id=?`, id); err != nil {
+		// A start or stop requested in the interface still counts.
+		return err
 	}
 	if spec.Retention != nil {
 		if _, err := tx.ExecContext(ctx, `UPDATE stations SET retention_days=? WHERE id=?`, spec.Retention.Days, id); err != nil {
@@ -394,19 +425,36 @@ func syncStation(ctx context.Context, db *sql.DB, spec StationSpec, now time.Tim
 
 // syncEPGSources creates or updates the declared programme sources of a
 // station, matched on kind, address and label, and disables declared
-// sources that are no longer listed. Nothing is deleted.
+// sources that are no longer listed. Nothing is deleted. Sources that share
+// all three, such as guide files without a label, are told apart by their
+// configuration.
 func syncEPGSources(ctx context.Context, tx *sql.Tx, station int64, specs []EPGSpec, now time.Time, declared bool) error {
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	keep := map[int64]bool{}
+	sources := make([]epgSource, 0, len(specs))
 	for _, e := range specs {
 		src, err := e.source()
+		if err != nil {
+			return err
+		}
+		sources = append(sources, src)
+	}
+	for _, src := range sources {
+		others := []string{} // configurations of the other sources it could be mistaken for
+		for _, o := range sources {
+			if o.Kind == src.Kind && o.URL == src.URL && o.Label == src.Label && string(o.Config) != string(src.Config) {
+				others = append(others, string(o.Config))
+			}
+		}
+		exclude, err := json.Marshal(others)
 		if err != nil {
 			return err
 		}
 		var id int64
 		var config, ua string
 		err = tx.QueryRowContext(ctx, `SELECT id,config,user_agent FROM go_epg_sources WHERE station_id=? AND kind=? AND url=? AND label=?
-			ORDER BY declared DESC,id LIMIT 1`, station, src.Kind, src.URL, src.Label).Scan(&id, &config, &ua)
+			AND config NOT IN (SELECT value FROM json_each(?)) ORDER BY config=? DESC,declared DESC,id LIMIT 1`,
+			station, src.Kind, src.URL, src.Label, string(exclude), string(src.Config)).Scan(&id, &config, &ua)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			result, err := tx.ExecContext(ctx, `INSERT INTO go_epg_sources(station_id,kind,label,url,config,user_agent,enabled,priority,

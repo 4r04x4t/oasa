@@ -37,9 +37,12 @@ Cloudflare Workers, free storage) see [../FREE-HOSTING.md](../FREE-HOSTING.md).
    ```
 
    Station fields: `slug`, `name`, `url`, optional `description`,
-   `profile` (default `copy`), `segment_minutes` (default 5), `record`
-   (default true), `user_agent` (optional custom User-Agent for the stream
-   server, at most 256 printable ASCII characters; empty means the defaults;
+   `profile` (default `copy`; with `legacy` also `mode`, `transcode_codec`
+   and `bitrate`), `segment_minutes` (default 5), `record`
+   (default true; `false` does not start the station, but a start or stop
+   requested in the interface counts), `user_agent` (optional custom
+   User-Agent for the stream server, at most 256 printable ASCII
+   characters; empty means the defaults;
    replaced at every start like the other fields), `timezone` (IANA name
    such as `Europe/Budapest`, default `UTC`; display only, daily archive days
    stay UTC; omitted resets it to UTC at every start), `location`
@@ -105,7 +108,11 @@ private. Details:
   ranges for Cloud Run and App Platform have not been checked, so none are
   preset; see
   [Hybrid frontend](../../docs/experimental-go.md#hybrid-frontend-and-telegram).
-- Telegram webhooks through the frontend work when `OASA_TELEGRAM_SECRET` is
-  set and the mode is `webhook`; register them in Settings → Telegram.
+- Telegram webhooks through the frontend work for a bot configured in the
+  environment or in Settings → Telegram, in `webhook` mode; register them in
+  Settings → Telegram. A container that starts with `OASA_TELEGRAM_TOKEN`,
+  `OASA_TELEGRAM_SECRET` and webhook mode in its environment keeps checking
+  that secret: after changing the webhook secret in Settings, change the
+  variable too, otherwise Telegram gets 403.
 - Not tested on the real platforms during development: the image was built
   and run locally with Docker.

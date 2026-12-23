@@ -29,6 +29,7 @@ import (
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	oasalimits "onlineaudiostreamarchiver/internal/limits"
+	"onlineaudiostreamarchiver/internal/llm"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
 	oasasettings "onlineaudiostreamarchiver/internal/settings"
@@ -430,6 +431,52 @@ func checkTelegram(c config) error {
 	return nil
 }
 
+// checkStartup makes the checks of run that settingsFrom leaves out: the
+// programs and files must exist on this machine, and the clients must accept
+// their settings. The settings page and its import use it, because a value
+// that the next run refuses would make that run ignore every saved setting.
+// The import first leaves out the paths that this machine does not have. It is
+// not part of settingsFrom, so that such a value never stops a restore.
+func checkStartup(c config) error {
+	for _, tool := range []struct{ key, path string }{{"OASA_FFMPEG", c.ffmpeg}, {"OASA_FFPROBE", c.ffprobe}} {
+		if _, err := exec.LookPath(tool.path); err != nil {
+			return fmt.Errorf("%s: the program cannot be found or run", tool.key)
+		}
+	}
+	if c.whisperCLI != "" {
+		if _, err := transcribe.NewWhisperCPP(c.whisperCLI, c.whisperModel, c.whisperThreads); err != nil {
+			return errors.New("OASA_WHISPER_CLI must be a program and OASA_WHISPER_MODEL a model file that exist on this machine")
+		}
+	}
+	if c.transcribeURL != "" {
+		if _, err := transcribe.NewOpenAICompatible(c.transcribeURL, c.transcribeKey, c.transcribeModel); err != nil {
+			return errors.New("OASA_TRANSCRIBE_API_URL must be an HTTPS address without credentials or query, OASA_TRANSCRIBE_API_KEY " +
+				"8 to 512 characters without spaces and OASA_TRANSCRIBE_API_MODEL at most 128 characters")
+		}
+	}
+	if t := c.transcription; t.workersAccount != "" {
+		if _, err := llm.NewWorkersAI(t.workersAccount, t.workersToken, c.llm.workersModel, c.llm.translateModel, nil); err != nil {
+			return errors.New("OASA_LLM_MODEL_WORKERS_AI and OASA_LLM_TRANSLATE_MODEL_WORKERS_AI must be Workers AI model names, which start with @")
+		}
+	}
+	if c.archiveAccess != "" {
+		if _, err := internetarchive.New(c.archiveAccess, c.archiveSecret); err != nil {
+			return errors.New("OASA_ARCHIVE_ACCESS_KEY must not contain a colon")
+		}
+	}
+	if c.backendSecret != "" {
+		if _, err := server.BackendHandler(http.NotFoundHandler(), c.backendSecret); err != nil {
+			return errors.New("OASA_BACKEND_SECRET must have 32 to 256 letters, digits, - or _")
+		}
+	}
+	if c.telegramToken != "" && c.telegramMode == "webhook" && c.telegramWorkerSecret != "" {
+		if _, err := telegram.WorkerHandler(&telegram.Inbox{}, c.telegramWorkerSecret); err != nil {
+			return errors.New("OASA_TELEGRAM_WORKER_SECRET must have 32 to 256 characters without spaces")
+		}
+	}
+	return nil
+}
+
 // checkStationDestinations refuses OASA_STATIONS rules that copy to an
 // unconfigured destination, or that delete files after an FTP copy that is
 // only checked by size.
@@ -595,8 +642,31 @@ func envBool(get func(string) string, key string, fallback bool) (bool, error) {
 	return result, nil
 }
 
+// startupSettings returns the environment configuration. If that is not
+// valid on its own but is together with the settings saved in the web
+// interface, it returns the effective configuration.
+func startupSettings() (config, error) {
+	cfg, envErr := settings()
+	if envErr == nil || cfg.storage == "" {
+		return cfg, envErr
+	}
+	if _, err := os.Stat(filepath.Join(cfg.storage, "data.db")); err != nil {
+		return cfg, envErr
+	}
+	saved, err := readSettings(context.Background(), cfg.storage)
+	if err != nil || len(saved) == 0 {
+		return cfg, envErr
+	}
+	effective, err := settingsFrom(oasasettings.Effective(saved, os.Getenv))
+	if err != nil {
+		return cfg, envErr
+	}
+	log.Printf("the environment alone is not a valid configuration (%v); starting with the saved settings", envErr)
+	return effective, nil
+}
+
 func main() {
-	cfg, err := settings()
+	cfg, err := startupSettings()
 	if err == nil && len(os.Args) > 1 && os.Args[1] == "config" {
 		err = configCommand(context.Background(), cfg, os.Args[2:], os.Stdout)
 	} else if err == nil && len(os.Args) > 1 && os.Args[1] == "repair-flac" {
@@ -631,6 +701,23 @@ func main() {
 	}
 }
 
+// readSettings reads the settings saved in the web interface. It waits while
+// another writer keeps the database locked: that says nothing about the
+// settings, and the environment alone would turn off what they configure.
+func readSettings(ctx context.Context, storage string) (map[string]string, error) {
+	for {
+		saved, err := server.ReadSettings(ctx, storage)
+		if !server.DatabaseBusy(err) || ctx.Err() != nil {
+			return saved, err
+		}
+		log.Printf("reading the saved settings: %v; trying again", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 // serve runs the worker with the effective settings (saved in the web
 // interface, then the environment, then defaults) and starts it again when
 // the settings page applies changes. If the saved settings are invalid or
@@ -640,27 +727,31 @@ func serve(ctx context.Context, envCfg config) error {
 		return err
 	}
 	var previous *server.Server
-	useSaved := true
+	var startupError error // of the saved settings; nil: use them
 	for {
 		cfg, loadError := envCfg, ""
-		if useSaved {
-			saved, err := server.ReadSettings(ctx, envCfg.storage)
+		if startupError == nil {
+			saved, err := readSettings(ctx, envCfg.storage)
 			switch {
 			case err != nil:
 				loadError = "The saved settings cannot be read; the environment settings are used: " + err.Error()
 			case len(saved) > 0:
-				if c, err := settingsFrom(oasasettings.Lookup(saved, os.Getenv)); err != nil {
+				if c, err := settingsFrom(oasasettings.Effective(saved, os.Getenv)); err != nil {
 					loadError = "The saved settings are invalid; the environment settings are used: " + err.Error()
 				} else {
 					cfg = c
 				}
 			}
 		} else {
-			loadError = "The saved settings failed at startup; the environment settings are used. Check the server log."
+			loadError = "The saved settings failed at startup; the environment settings are used. The reason given: " + startupError.Error()
+		}
+		if loadError != "" {
+			log.Print(loadError)
 		}
 		listener, err := net.Listen("tcp", cfg.listen)
 		if err != nil && cfg.listen != envCfg.listen {
 			loadError = "The saved listen address cannot be used (" + err.Error() + "); the environment settings are used"
+			log.Print(loadError)
 			cfg = envCfg
 			listener, err = net.Listen("tcp", cfg.listen)
 		}
@@ -682,10 +773,19 @@ func serve(ctx context.Context, envCfg config) error {
 				log.Printf("stopping for the settings change: %v", err)
 			}
 			log.Printf("applying the saved settings")
-			useSaved = true
-		case err != nil && useSaved && loadError == "" && time.Since(started) < time.Minute:
-			log.Printf("startup with the saved settings failed: %v; starting with the environment settings", err)
-			useSaved = false
+			startupError = nil
+		case errors.Is(err, server.ErrStorageInUse):
+			return err // with other settings the storage is in use as well
+		case server.DatabaseBusy(err):
+			// The settings are not at fault: start again with the same ones.
+			log.Printf("starting: %v; trying again", err)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(time.Second):
+			}
+		case err != nil && startupError == nil && loadError == "" && time.Since(started) < time.Minute:
+			startupError = err
 		default:
 			return err
 		}
@@ -786,8 +886,11 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			if (strings.TrimSpace(get("OASA_WORKERS_AI_ACCOUNT")) == "") != (get("OASA_WORKERS_AI_TOKEN") == "") {
 				return errors.New("OASA_WORKERS_AI_ACCOUNT and OASA_WORKERS_AI_TOKEN must be configured together")
 			}
-			_, err := settingsFrom(get)
-			return err
+			c, err := settingsFrom(get)
+			if err != nil {
+				return err
+			}
+			return checkStartup(c)
 		}}
 	if hooks.previous != nil {
 		app.AdoptSessions(*hooks.previous)
@@ -963,7 +1066,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	mux := http.NewServeMux()
 	mux.Handle("/", appHandler)
 	if inbox != nil && !inbox.Polling {
-		mux.Handle("/telegram/webhook", inbox)
+		mux.Handle("/telegram/webhook", server.ConfirmBackend(inbox, cfg.backendSecret))
 		if cfg.telegramWorkerSecret != "" {
 			worker, err := telegram.WorkerHandler(inbox, cfg.telegramWorkerSecret)
 			if err != nil {
@@ -1020,6 +1123,9 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			}
 		}
 	}
+	if err := app.ResetUnservedJobs(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("interrupted jobs: %v", err)
+	}
 	// The error channel is sized from the list of workers, so a worker
 	// added later can never block shutdown.
 	workersToRun := []worker{
@@ -1072,19 +1178,13 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	pending := make(map[string]bool, len(workersToRun))
 	for _, w := range workersToRun {
 		pending[w.name] = true
-		go func() { exits <- workerExit{name: w.name, err: w.run()} }()
+		go func() { exits <- workerExit{name: w.name, err: keepRunning(workerCtx, w)} }()
 	}
 	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(listener) }()
 	select {
 	case <-ctx.Done():
-	case exit := <-exits:
-		delete(pending, exit.name)
-		result = exit.err
-		if result == nil {
-			result = fmt.Errorf("background queue %s stopped unexpectedly", exit.name)
-		}
 	case result = <-serveErrors:
 		if errors.Is(result, http.ErrServerClosed) {
 			result = nil
@@ -1094,7 +1194,16 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer shutdownCancel()
 	stopErr := manager.StopAll(shutdownCtx)
-	result = errors.Join(result, httpServer.Shutdown(shutdownCtx), stopErr)
+	// Unfinished downloads and stalled players must not use up the time of
+	// the workers and of the shutdown backup.
+	httpCtx, httpCancel := context.WithTimeout(shutdownCtx, httpGrace)
+	httpErr := httpServer.Shutdown(httpCtx)
+	httpCancel()
+	if errors.Is(httpErr, context.DeadlineExceeded) {
+		log.Printf("closing the HTTP connections still open after %s", httpGrace)
+		httpErr = httpServer.Close()
+	}
+	result = errors.Join(result, httpErr, stopErr)
 	slow, workerErr := awaitWorkers(shutdownCtx, exits, pending)
 	result = errors.Join(result, workerErr)
 	if (len(slow) > 0 || stopErr != nil) && hooks.restarting != nil && hooks.restarting() {
@@ -1192,6 +1301,7 @@ func restoreIfNeeded(ctx context.Context, cfg config) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	server.CleanRestoreStages(cfg.storage)
 	missing, err := backup.DatabaseMissing(cfg.storage)
 	if err != nil {
 		return fmt.Errorf("restore refused: %w", err)
@@ -1227,11 +1337,8 @@ func restoreIfNeeded(ctx context.Context, cfg config) (result error) {
 			}
 		} else {
 			var restored string
-			restored, err = backup.Restore(ctx, store, key, cfg.storage, os.Getenv("OASA_BACKUP_KEY"))
+			restored, err = server.RestoreDatabase(ctx, store, dest, key, cfg.storage, os.Getenv("OASA_BACKUP_KEY"))
 			if err == nil {
-				if err := server.RestoreFixup(ctx, cfg.storage, dest, restored); err != nil {
-					return fmt.Errorf("restore: %w", err)
-				}
 				log.Printf("restore: database restored from %s:%s", dest, restored)
 				return nil
 			}

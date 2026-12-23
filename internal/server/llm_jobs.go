@@ -248,7 +248,7 @@ type llmJob struct {
 // Each job takes the slot of the "llm" pool (one job at a time), so the
 // capacity view shows it as busy and the pending jobs as queued.
 func (s *Server) RunLLM(ctx context.Context) error {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='pending',updated_at=? WHERE status='running'`,
+	if err := s.execRetry(ctx, `UPDATE go_llm_jobs SET status='pending',updated_at=? WHERE status='running'`,
 		s.clock().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}

@@ -358,7 +358,7 @@ func (s *Server) saveUsageCaps(w http.ResponseWriter, r *http.Request, user User
 		return
 	}
 	if s.Settings != nil && s.Settings.Validate != nil && len(request.Settings) > 0 {
-		if err := s.Settings.Validate(after); err != nil {
+		if err := s.Settings.Validate(settings.Effective(next, env)); err != nil {
 			failure(w, http.StatusBadRequest, err.Error())
 			return
 		}

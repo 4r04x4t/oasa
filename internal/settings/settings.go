@@ -289,6 +289,27 @@ func Lookup(saved map[string]string, env func(string) string) func(string) strin
 	}
 }
 
+// botSettings are the settings that startup refuses without a bot token.
+var botSettings = map[string]bool{"OASA_TELEGRAM_SECRET": true, "OASA_TELEGRAM_WORKER_SECRET": true, "OASA_TELEGRAM_BOT_NAME": true,
+	"OASA_TELEGRAM_USERS": true, "OASA_TELEGRAM_CHATS": true, "OASA_TELEGRAM_ADMINS": true, "OASA_TELEGRAM_ALERT_CHATS": true}
+
+// Effective is Lookup for checking and running a configuration. A bot token
+// that was cleared on the settings page turns the bot off: its other
+// settings, which stay saved or come from the environment, are ignored.
+// Without a token anywhere they are still refused, as a forgotten token.
+func Effective(saved map[string]string, env func(string) string) func(string) string {
+	get := Lookup(saved, env)
+	if token, ok := saved["OASA_TELEGRAM_TOKEN"]; !ok || token != "" || Locked(env, "OASA_TELEGRAM_TOKEN") {
+		return get
+	}
+	return func(key string) string {
+		if botSettings[key] {
+			return ""
+		}
+		return get(key)
+	}
+}
+
 // Source tells where the effective value of key comes from.
 func Source(saved map[string]string, env func(string) string, key string) string {
 	if _, ok := saved[key]; ok && !Locked(env, key) {
@@ -301,9 +322,20 @@ func Source(saved map[string]string, env func(string) string, key string) string
 }
 
 // Clean normalizes a submitted value: surrounding space is removed, and line
-// breaks are refused by returning false.
-func Clean(value string) (string, bool) {
-	if strings.ContainsAny(value, "\r\n\x00") || len(value) > 4096 {
+// breaks and more than 4096 bytes are refused by returning false.
+func Clean(value string) (string, bool) { return clean(value, 4096) }
+
+// CleanFor is Clean for the value of key. The JSON lists of stations and
+// servers may have 256 KiB.
+func CleanFor(key, value string) (string, bool) {
+	if key == "OASA_STATIONS" || key == "OASA_SERVERS" {
+		return clean(value, 256*1024)
+	}
+	return Clean(value)
+}
+
+func clean(value string, limit int) (string, bool) {
+	if strings.ContainsAny(value, "\r\n\x00") || len(value) > limit {
 		return "", false
 	}
 	return strings.TrimSpace(value), true

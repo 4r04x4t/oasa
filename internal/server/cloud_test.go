@@ -48,6 +48,28 @@ func TestParseStationSpecs(t *testing.T) {
 	}
 }
 
+// The recording mode belongs to the station form settings (profile legacy).
+func TestStationSpecRecordingMode(t *testing.T) {
+	parse := func(fields string) error {
+		_, err := ParseStationSpecs(`[{"slug":"a","name":"A","url":"https://a.example/",` + fields + `}]`)
+		return err
+	}
+	for _, good := range []string{`"profile":"legacy"`, `"profile":"legacy","mode":"bypass"`,
+		`"profile":"legacy","mode":"transcode","transcode_codec":"aac","bitrate":"128k"`} {
+		if err := parse(good); err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
+	}
+	for _, bad := range []string{`"mode":"bypass"`, `"profile":"efficient","mode":"transcode","transcode_codec":"mp3","bitrate":"64k"`,
+		`"profile":"legacy","mode":"transcode"`, `"profile":"legacy","mode":"transcode","transcode_codec":"flac","bitrate":"64k"`,
+		`"profile":"legacy","mode":"transcode","transcode_codec":"mp3","bitrate":"9k"`, `"profile":"legacy","mode":"copy"`,
+		`"profile":"legacy","bitrate":"64k"`, `"profile":"legacy","mode":"bypass","bitrate":"64k"`} {
+		if err := parse(bad); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}
+
 func TestSyncStations(t *testing.T) {
 	db, err := OpenDatabase(context.Background(), t.TempDir())
 	if err != nil {
@@ -123,6 +145,68 @@ func TestSyncStations(t *testing.T) {
 		JOIN go_daily_archive_rules r ON r.station_id=s.id WHERE s.slug='vapor'`).Scan(&profile, &first, &url); err != nil ||
 		profile != "efficient" || first != "2026-05-01" || url != "https://ice2.example/mp3" {
 		t.Fatalf("other fields changed: %s %s %s %v", profile, first, url, err)
+	}
+}
+
+// TestDeclaredRecordFalseStationDoesNotAutoStart: a station declared with
+// "record": false in OASA_STATIONS is not among the stations that OASA starts
+// at startup, neither in a new database nor at a later start, while a start
+// or stop requested in the interface is kept.
+func TestDeclaredRecordFalseStationDoesNotAutoStart(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenDatabase(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	specs, err := ParseStationSpecs(`[{"slug":"on","name":"On","url":"https://on.example/"},
+		{"slug":"talk","name":"Talk","url":"https://talk.example/","record":false}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	sync := func() {
+		t.Helper()
+		if err := SyncStations(ctx, db, specs, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The condition serve() uses to choose the stations to start.
+	starts := func(slug string) bool {
+		t.Helper()
+		var desired bool
+		if err := db.QueryRow(`SELECT COALESCE(i.desired,s.auto_start)=1 FROM stations s
+			LEFT JOIN go_station_intents i ON i.station_id=s.id WHERE s.slug=?`, slug).Scan(&desired); err != nil {
+			t.Fatal(err)
+		}
+		return desired
+	}
+	sync()
+	if !starts("on") {
+		t.Error("a declared station without record does not start")
+	}
+	if starts("talk") {
+		t.Error(`new database: the "record": false station is started at startup`)
+	}
+	// An earlier version stored the station as started automatically.
+	if _, err := db.Exec(`UPDATE stations SET auto_start=1 WHERE slug='talk'`); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if starts("talk") {
+		t.Error(`database of an earlier version: the "record": false station is started at startup`)
+	}
+	// Start pressed in the interface stays in force.
+	var id int64
+	if err := db.QueryRow(`SELECT id FROM stations WHERE slug='talk'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordIntent(ctx, db, id, true); err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if !starts("talk") {
+		t.Error("the start requested in the interface was undone")
 	}
 }
 
