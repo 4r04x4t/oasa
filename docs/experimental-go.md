@@ -2947,11 +2947,32 @@ The data directory (`OASA_STORAGE`) is moved offline:
    needs free space for all files plus 5% and the database. It copies every
    file with fsync, snapshots the database with `VACUUM INTO`, rewrites the
    absolute paths in the new database, checks every file by SHA-256 and runs
-   `PRAGMA integrity_check`. An interrupted copy resumes when run again.
-3. Set `OASA_STORAGE=/new/dir` (for example in `oasa.env`), start the
-   service and check the archive.
-4. Delete the old copy with `oasa delete-old-storage /old/dir`; it asks for
-   the old path to be typed again.
+   `PRAGMA integrity_check`. An interrupted copy resumes when run again and
+   then needs space only for what is still missing.
+3. Set `OASA_STORAGE=/new/dir` (for example in `oasa.env`).
+4. With the systemd service, allow writes to the new directory. The unit
+   permits them only in the data store (`ReadWritePaths`), so without this
+   step the service stops with "read-only file system". Either run
+   `install.sh` again, which takes the directory from `oasa.env`, or run
+   `sudo systemctl edit oasa` and add:
+
+   ```ini
+   [Service]
+   ReadWritePaths=/new/dir
+   ```
+
+   A directory under `/home`, `/root` or `/run/user` does not work with this
+   unit.
+5. Start the service and check the archive.
+6. Stop the service and delete the old copy with
+   `oasa delete-old-storage /old/dir`; it asks for the old path to be typed
+   again. Files that the service has changed or removed in the new directory
+   meanwhile do not matter. The old copy is kept when files were added to it
+   after the move, or when a recording that the new database lists is missing
+   in the new directory but still in the old one. If the service user may not
+   remove the directory itself (as with `/var/lib/oasa`) or it is a mount
+   point, only its contents are deleted. An interrupted deletion continues
+   when run again.
 
 Until it is deleted, the old directory has a `.oasa-moved-to.json` marker and
 the service refuses to start on it, so it never records into the old copy by

@@ -3120,11 +3120,32 @@ Az adatkönyvtár (`OASA_STORAGE`) offline helyezhető át:
    kell hely. Minden fájlt fsync-kel másol, az adatbázisról `VACUUM INTO`
    pillanatképet készít, átírja az abszolút útvonalakat az új adatbázisban,
    minden fájlt SHA-256-tal ellenőriz, és lefuttatja a
-   `PRAGMA integrity_check`-et. Megszakadt másolás újrafuttatva folytatódik.
-3. Állítsa be: `OASA_STORAGE=/uj/konyvtar` (például az `oasa.env`-ben),
-   indítsa el a szolgáltatást, és ellenőrizze az archívumot.
-4. Törölje a régi példányt: `oasa delete-old-storage /regi/konyvtar`; a régi
-   útvonalat újra be kell gépelni.
+   `PRAGMA integrity_check`-et. Megszakadt másolás újrafuttatva folytatódik,
+   és ekkor már csak a hiányzó fájloknak kell hely.
+3. Állítsa be: `OASA_STORAGE=/uj/konyvtar` (például az `oasa.env`-ben).
+4. A systemd szolgáltatásnál engedélyezze az írást az új könyvtárba. Az
+   egység csak az adattárba enged írni (`ReadWritePaths`), ezért e lépés
+   nélkül a szolgáltatás „read-only file system” hibával leáll. Futtassa újra
+   az `install.sh` telepítőt, amely az `oasa.env` fájlból veszi a könyvtárat,
+   vagy a `sudo systemctl edit oasa` paranccsal adja hozzá:
+
+   ```ini
+   [Service]
+   ReadWritePaths=/uj/konyvtar
+   ```
+
+   A `/home`, a `/root` és a `/run/user` alatti könyvtár ezzel az egységgel
+   nem használható.
+5. Indítsa el a szolgáltatást, és ellenőrizze az archívumot.
+6. Állítsa le a szolgáltatást, és törölje a régi példányt:
+   `oasa delete-old-storage /regi/konyvtar`; a régi útvonalat újra be kell
+   gépelni. Nem számít, ha a szolgáltatás közben az új könyvtárban fájlokat
+   módosított vagy törölt. A régi példány megmarad, ha az áthelyezés után
+   fájl került bele, vagy ha egy, az új adatbázisban szereplő felvétel az új
+   könyvtárból hiányzik, de a régiben még megvan. Ha a szolgáltatás
+   felhasználója magát a könyvtárat nem törölheti (mint a `/var/lib/oasa`
+   esetén), vagy az csatolási pont, csak a tartalma törlődik. A megszakadt
+   törlés újrafuttatva folytatódik.
 
 Törlésig a régi könyvtárban `.oasa-moved-to.json` jelölő van, és a
 szolgáltatás nem indul el rajta, így tévedésből sem rögzít a régi

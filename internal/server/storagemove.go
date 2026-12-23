@@ -107,6 +107,26 @@ func StorageSize(root string) (int, int64, error) {
 	return files, bytes, err
 }
 
+// isStorageCopy reports whether dst already is the copy of a file with this
+// size and modification time, so that a resumed copy keeps it.
+func isStorageCopy(dst string, info fs.FileInfo) bool {
+	existing, err := os.Lstat(dst)
+	return err == nil && existing.Mode().IsRegular() && existing.Size() == info.Size() && existing.ModTime().Equal(info.ModTime())
+}
+
+// StorageBytesToCopy returns the size of the files that CopyStorageTree
+// still has to write; an interrupted copy left the others in newRoot.
+func StorageBytesToCopy(oldRoot, newRoot string) (int64, error) {
+	bytes := int64(0)
+	err := walkStorage(oldRoot, func(rel string, info fs.FileInfo) error {
+		if info.Mode().IsRegular() && !isStorageCopy(filepath.Join(newRoot, rel), info) {
+			bytes += info.Size()
+		}
+		return nil
+	})
+	return bytes, err
+}
+
 // CopyStorageTree copies the data directory except the database. A file
 // that already exists with the same size and modification time is kept,
 // so an interrupted copy resumes.
@@ -122,8 +142,7 @@ func CopyStorageTree(ctx context.Context, oldRoot, newRoot string, progress func
 			dirs = append(dirs, rel)
 			return os.MkdirAll(dst, 0700)
 		}
-		if existing, err := os.Lstat(dst); err == nil && existing.Mode().IsRegular() && existing.Size() == info.Size() &&
-			existing.ModTime().Equal(info.ModTime()) {
+		if isStorageCopy(dst, info) {
 			report.Files++
 			report.Bytes += info.Size()
 			return nil
@@ -281,7 +300,14 @@ func VerifyStorageCopy(ctx context.Context, oldRoot, newRoot string, db *sql.DB,
 	if check != "ok" {
 		return fmt.Errorf("database integrity check: %s", check)
 	}
-	prefixes := rootPrefixes(newRoot)
+	return checkIndexedRecordings(ctx, newRoot, db, nil)
+}
+
+// checkIndexedRecordings checks that every completed segment of the database
+// that lies under root exists with its indexed size. ignore, when given,
+// decides about a file that does not, by its path relative to root.
+func checkIndexedRecordings(ctx context.Context, root string, db *sql.DB, ignore func(rel string, size int64) bool) error {
+	prefixes := rootPrefixes(root)
 	target := prefixes[len(prefixes)-1]
 	rows, err := db.QueryContext(ctx, `SELECT g.filepath,COALESCE(g.size_bytes,0) FROM segments g
 		LEFT JOIN go_segment_offloads o ON o.segment_id=g.id
@@ -300,12 +326,13 @@ func VerifyStorageCopy(ctx context.Context, oldRoot, newRoot string, db *sql.DB,
 			continue
 		}
 		info, err := os.Stat(path)
+		if err == nil && (size <= 0 || info.Size() == size) || ignore != nil && ignore(strings.TrimPrefix(path, target), size) {
+			continue
+		}
 		if err != nil {
-			return fmt.Errorf("recording %s is missing in the copy", filepath.Base(path))
+			return fmt.Errorf("recording %s is missing in %s", filepath.Base(path), root)
 		}
-		if size > 0 && info.Size() != size {
-			return fmt.Errorf("recording %s has another size in the copy", filepath.Base(path))
-		}
+		return fmt.Errorf("recording %s has another size in %s", filepath.Base(path), root)
 	}
 	return rows.Err()
 }
@@ -371,6 +398,57 @@ func MovedTo(storage string) (string, bool, error) {
 func MovedFrom(storage string) (string, bool, error) {
 	marker, ok, err := ReadMoveMarker(filepath.Join(storage, movedFromMarker))
 	return marker.From, ok, err
+}
+
+// CheckOldStorage returns why the old copy of a finished move must be kept.
+// The service may have changed and removed files in newRoot since the move,
+// so the two trees are not compared: the old copy was verified by the move
+// and must only have nothing added since, and a recording that the database
+// of newRoot (db) lists must not be left in the old copy alone.
+func CheckOldStorage(ctx context.Context, oldRoot, newRoot string, db *sql.DB) error {
+	marker, ok, err := ReadMoveMarker(filepath.Join(oldRoot, movedToMarker))
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%s has no move marker", oldRoot)
+	}
+	files, bytes, err := StorageSize(oldRoot)
+	if err != nil {
+		return err
+	}
+	// An interrupted deletion leaves fewer files.
+	if files > marker.Files || bytes > marker.Bytes {
+		return fmt.Errorf("%s has %d files (%d bytes), but %d (%d bytes) were moved", oldRoot, files, bytes, marker.Files, marker.Bytes)
+	}
+	return checkIndexedRecordings(ctx, newRoot, db, func(rel string, size int64) bool {
+		info, err := os.Lstat(filepath.Join(oldRoot, rel))
+		return err != nil || !info.Mode().IsRegular() || size > 0 && info.Size() != size
+	})
+}
+
+// DeleteOldStorage deletes the contents of a moved data directory. The move
+// marker goes last, so the service never starts on a half-deleted copy and
+// an interrupted deletion can be repeated. It reports whether the directory
+// itself is gone too: it stays when its parent is not writable or when it is
+// a mount point.
+func DeleteOldStorage(oldRoot string) (bool, error) {
+	entries, err := os.ReadDir(oldRoot)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.Name() == movedToMarker {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(oldRoot, entry.Name())); err != nil {
+			return false, err
+		}
+	}
+	if err := os.Remove(filepath.Join(oldRoot, movedToMarker)); err != nil {
+		return false, err
+	}
+	return os.Remove(oldRoot) == nil, nil
 }
 
 // FreeSpace is the free space of the file system holding path.
