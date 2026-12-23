@@ -459,15 +459,27 @@ func (s *Server) scanCandidates(ctx context.Context, q rowQuerier, stationID int
 	return nil
 }
 
-// withinRoot is a lexical check used before removing a recorded path.
+// withinRoot is a lexical check used before removing a recorded path. It
+// accepts root as configured and with its symbolic links resolved.
 func withinRoot(root, path string) bool {
-	root, err := filepath.EvalSymlinks(root)
+	_, ok := rootOf(root, path)
+	return ok
+}
+
+// rootOf returns the form of root, as configured or with its symbolic links
+// resolved, that path lies below. Stored paths may use either.
+func rootOf(root, path string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return false
+		return "", false
 	}
-	rel, err := filepath.Rel(root, filepath.Clean(path))
-	return err == nil && rel != "." && rel != ".." && !filepath.IsAbs(rel) &&
-		!strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	path = filepath.Clean(path)
+	for _, prefix := range append(rootPrefixes(root), rootPrefixes(resolved)...) {
+		if strings.HasPrefix(path, prefix) {
+			return filepath.Clean(prefix), true
+		}
+	}
+	return "", false
 }
 
 type tombstone struct {

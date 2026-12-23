@@ -1448,10 +1448,11 @@ func (s *Server) download(ctx context.Context, id int64, h hydrateRow) error {
 		return fmt.Errorf("%w: the destination %s is not configured", errHydrate, h.dest)
 	}
 	path := filepath.Clean(h.stored)
-	if !filepath.IsAbs(path) || !withinRoot(s.Recordings, path) {
+	recordings, ok := rootOf(s.Recordings, path)
+	if !filepath.IsAbs(path) || !ok {
 		return fmt.Errorf("%w: the segment path is outside the recordings directory", errHydrate)
 	}
-	root, parent, dirFile, dir, base, err := hydrationDirectory(s.Recordings, path)
+	root, parent, dirFile, dir, base, err := hydrationDirectory(recordings, path)
 	if err != nil {
 		return fmt.Errorf("%w: opening the local destination: %v", errHydrate, err)
 	}

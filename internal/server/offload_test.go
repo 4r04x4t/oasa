@@ -1544,6 +1544,99 @@ func TestOffloadHydrationRejectsSymlinkParentOutsideRecordings(t *testing.T) {
 	}
 }
 
+// With OASA_STORAGE reached through a symbolic link, the indexer stores
+// resolved paths while Server.Recordings keeps the configured path. Both
+// forms can be downloaded again.
+func TestOffloadHydratesUnderSymlinkedStorage(t *testing.T) {
+	symlinked := func(t *testing.T) (*destFixture, string) {
+		f := offloadServer(t, "s3")
+		real, err := filepath.EvalSymlinks(f.s.Recordings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.s.Recordings = real
+		link := filepath.Join(t.TempDir(), "storage")
+		if err := os.Symlink(filepath.Dir(real), link); err != nil {
+			t.Fatal(err)
+		}
+		return f, filepath.Join(link, "recordings")
+	}
+	t.Run("recorded segment", func(t *testing.T) {
+		f, configured := symlinked(t)
+		f.s.Offload.DeleteLocal = true
+		data := []byte("audio data")
+		id, path := addOffloadSegment(t, f.s, time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC), data, false)
+		f.s.Recordings = configured
+		stored, err := archive.SafePath(configured, filepath.Join(configured, "radio", "run-1", filepath.Base(path)))
+		if err != nil || stored != path {
+			t.Fatalf("the indexer stores %q, the fixture %q: %v", stored, path, err)
+		}
+		passOffload(t, f.s)
+		if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != "removed" {
+			t.Fatalf("the local copy was not removed: %s", local)
+		}
+		code, body := rawGet(t, f.s, fmt.Sprintf("/api/timeshift/segment/%d", id), "")
+		if code != http.StatusOK || body != string(data) {
+			t.Fatalf("play: %d %q", code, body)
+		}
+	})
+	t.Run("re-indexed segment", func(t *testing.T) {
+		f, configured := symlinked(t)
+		f.s.Recordings = configured
+		data := []byte("remote audio")
+		sum := sha256.Sum256(data)
+		start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+		key := offloadKey("radio", start, 5*time.Minute, false, hex.EncodeToString(sum[:]), ".mp3")
+		f.s3.Put("oasa/"+key, data, "")
+		if n, err := f.s.ReindexOffloaded(context.Background(), utcMidnight(start)); err != nil || n != 1 {
+			t.Fatalf("reindex: %d %v", n, err)
+		}
+		var id int64
+		var path string
+		if err := f.s.DB.QueryRow(`SELECT g.id,g.filepath FROM go_segment_offloads o JOIN segments g ON g.id=o.segment_id
+			WHERE o.object_key=?`, key).Scan(&id, &path); err != nil {
+			t.Fatal(err)
+		}
+		code, body := rawGet(t, f.s, fmt.Sprintf("/api/timeshift/segment/%d", id), "")
+		if code != http.StatusOK || body != string(data) || !exists(path) {
+			t.Fatalf("play: %d %q", code, body)
+		}
+		// The downloaded copy is removed again after an hour.
+		*f.now = f.now.Add(2 * time.Hour)
+		passOffload(t, f.s)
+		if _, local, _, _ := offloadRowState(t, f.s.DB, id); local != "removed" || exists(path) {
+			t.Fatalf("the downloaded copy was not evicted: %s", local)
+		}
+	})
+}
+
+func TestWithinRootAcceptsBothFormsOfASymlinkedRoot(t *testing.T) {
+	real := filepath.Join(t.TempDir(), "real")
+	if err := os.Mkdir(real, 0700); err != nil {
+		t.Fatal(err)
+	}
+	real, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		filepath.Join(real, "a", "b.mp3"): true, filepath.Join(link, "a", "b.mp3"): true,
+		link + "/a/../../b.mp3": false, link + "-other/b.mp3": false, real + "-other/b.mp3": false,
+		real: false, link: false, "a/b.mp3": false, "/etc/passwd": false,
+	} {
+		if got := withinRoot(link, path); got != want {
+			t.Errorf("withinRoot(%q)=%t, want %t", path, got, want)
+		}
+	}
+	if withinRoot(filepath.Join(link, "missing"), filepath.Join(link, "missing", "b.mp3")) {
+		t.Error("a missing root contains a path")
+	}
+}
+
 func TestOffloadHydrationCreatesMissingDirectories(t *testing.T) {
 	for _, rootFile := range []bool{false, true} {
 		t.Run(fmt.Sprintf("root=%t", rootFile), func(t *testing.T) {
