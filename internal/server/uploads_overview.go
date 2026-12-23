@@ -614,9 +614,7 @@ func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action
 		}
 		// The day is checked again; a skipped file means its recordings are
 		// never deleted automatically.
-		_, err = db.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='uploading',error='',updated_at=?
-			WHERE station_id=? AND day=? AND status='failed'`, stamp, station, day)
-		return "skipped", err
+		return "skipped", reopenDay(ctx, db, id, now)
 	case "index":
 		if action == "retry" {
 			return changed("pending", `UPDATE go_archive_index_files SET status='pending',attempts=0,next_attempt_at='',next_check_at='',

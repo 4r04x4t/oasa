@@ -1988,9 +1988,15 @@ func (s *Server) resolveDayFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The file cannot be changed")
+		return
+	}
+	defer tx.Rollback()
 	var station int64
 	var day, filename, status string
-	if err := s.DB.QueryRowContext(ctx, `SELECT station_id,day,filename,status FROM go_daily_archive_files WHERE id=?`, id).
+	if err := tx.QueryRowContext(ctx, `SELECT station_id,day,filename,status FROM go_daily_archive_files WHERE id=?`, id).
 		Scan(&station, &day, &filename, &status); err != nil {
 		failure(w, http.StatusNotFound, "File not found")
 		return
@@ -1999,14 +2005,25 @@ func (s *Server) resolveDayFile(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusConflict, "The file cannot be changed in its current state")
 		return
 	}
-	stamp := s.clock().Format(time.RFC3339Nano)
-	if request.Action == "skip" {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_files SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=?`,
-			stamp, id); err != nil {
+	now := s.clock()
+	stamp := now.Format(time.RFC3339Nano)
+	settled := func(err error, response map[string]string) {
+		if err == nil {
+			err = reopenDay(ctx, tx, id, now)
+		}
+		if err == nil {
+			err = tx.Commit()
+		}
+		if err != nil {
 			failure(w, http.StatusInternalServerError, "The file cannot be changed")
 			return
 		}
-		jsonResponse(w, http.StatusAccepted, map[string]string{"status": "skipped"})
+		jsonResponse(w, http.StatusAccepted, response)
+	}
+	if request.Action == "skip" {
+		_, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_files SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=?`,
+			stamp, id)
+		settled(err, map[string]string{"status": "skipped"})
 		return
 	}
 	ext := filepath.Ext(filename)
@@ -2014,17 +2031,30 @@ func (s *Server) resolveDayFile(w http.ResponseWriter, r *http.Request) {
 	for n := 2; n < 100; n++ {
 		name := fmt.Sprintf("%s.r%d%s", base, n, ext)
 		var used int
-		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE station_id=? AND day=? AND filename=?`,
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE station_id=? AND day=? AND filename=?`,
 			station, day, name).Scan(&used); err != nil || used > 0 {
 			continue
 		}
-		if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_files SET filename=?,status='pending',attempts=0,next_attempt_at='',error='',
-			updated_at=? WHERE id=? AND status='conflict'`, name, stamp, id); err != nil {
-			failure(w, http.StatusInternalServerError, "The file cannot be changed")
-			return
-		}
-		jsonResponse(w, http.StatusAccepted, map[string]string{"status": "pending", "filename": name})
+		_, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_files SET filename=?,status='pending',attempts=0,next_attempt_at='',error='',
+			updated_at=? WHERE id=? AND status='conflict'`, name, stamp, id)
+		settled(err, map[string]string{"status": "pending", "filename": name})
 		return
 	}
 	failure(w, http.StatusConflict, "The file cannot be changed in its current state")
+}
+
+// reopenDay lets completeDays judge a day again after one of its files was
+// settled by hand: a failed hour or late part of the file goes back to
+// rendered, a failed day to uploading and a verified one, where a later
+// addition had failed, to updating.
+func reopenDay(ctx context.Context, exec sqlExecer, fileID string, now time.Time) error {
+	stamp := now.Format(time.RFC3339Nano)
+	if _, err := exec.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='rendered',error='',updated_at=? WHERE status='failed'
+		AND (station_id,day,part) IN (SELECT station_id,day,part FROM go_daily_archive_files WHERE id=? AND kind='audio')`, stamp, fileID); err != nil {
+		return err
+	}
+	_, err := exec.ExecContext(ctx, `UPDATE go_daily_archive_days SET status=CASE status WHEN 'verified' THEN 'updating' ELSE 'uploading' END,
+		error='',updated_at=? WHERE status IN ('failed','verified')
+		AND (station_id,day) IN (SELECT station_id,day FROM go_daily_archive_files WHERE id=?)`, stamp, fileID)
+	return err
 }

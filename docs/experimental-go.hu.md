@@ -2588,7 +2588,9 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   elemet. Az azonos nevű és MD5-ű fájlt feltöltés nélkül igazoltnak veszi; az
   azonos nevű, eltérő tartalmú fájlt sosem írja felül, hanem `conflict`
   állapotba teszi (egy admin `<név>.r2<kit>` néven feltöltheti vagy
-  kihagyhatja); a nem az OASA által ehhez az állomáshoz létrehozott, már
+  kihagyhatja; a nap ezután ugyanúgy lezárul, mint a többi, de kihagyott
+  fájllal sem a napi fájljai, sem a felvételei nem törlődnek automatikusan); a
+  nem az OASA által ehhez az állomáshoz létrehozott, már
   létező elembe nem ír. Minden feltöltés viszi az `oasa-source` (a stream URL
   SHA-256-ja hitelesítő adatok, lekérdezés és töredék nélkül), `oasa-station`,
   `oasa-start`, `oasa-end`, `oasa-coverage` és `oasa-audio-md5` mezőket. Egy

@@ -2446,7 +2446,9 @@ files, clips, segments, revisions and later additions:
 - **No duplicates:** before an item's first upload OASA reads it. A file
   with the same name and MD5 is adopted as verified without uploading; the
   same name with different content is never overwritten but marked
-  `conflict` (an admin can upload it as `<name>.r2<ext>` or skip it); an
+  `conflict` (an admin can upload it as `<name>.r2<ext>` or skip it; the
+  day is then completed like any other, but with a skipped file neither its
+  day files nor its recordings are deleted automatically); an
   existing item not created by OASA for this station is not written to.
   Every upload carries `oasa-source` (SHA-256 of the stream URL without
   credentials, query or fragment), `oasa-station`, `oasa-start`, `oasa-end`,
