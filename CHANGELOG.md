@@ -35,6 +35,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Providing only one of `OASA_WORKERS_AI_ACCOUNT` or `OASA_WORKERS_AI_TOKEN`
   at startup logs a warning and disables Workers AI instead of exiting in a
   restart loop, while `/api/settings` validation still rejects incomplete pairs.
+- Summary bullet points no longer lose a year, time or count at their start.
+- Asking again for a day's translation after more of the day was transcribed now
+  makes a new one, and the published translation file includes transcripts
+  finished later.
+- The published translation of a day no longer contains lines from a transcript
+  that a newer transcript has replaced.
+- With a language model configured, users who are not administrators see the
+  daily archive and uploads sections again instead of a permanent
+  "Administrator rights required" notice.
+- With continuous transcription, new transcripts are translated right away
+  instead of about a day and a half late.
+- Automatic transcription in speech mode no longer stops for good at a damaged
+  or missing recording, and it downloads recordings that exist only at the
+  offload destination.
+- Speech detection for automatic transcription tries unreadable audio for an
+  hour (a day when it cannot be downloaded) even when the audio is already old,
+  and the station's form then says for a day which audio was left out.
+- When transcription cannot keep up, all stations with automatic transcription
+  share the queue instead of only the first one being served.
+- Transcript parts that Workers AI never processed (refused token, no
+  connection, unreadable audio) no longer use up the daily Neuron budget.
+- Automatic transcripts no longer fail when Workers AI or the paid
+  transcription API cannot be reached, or when Workers AI refuses the token or
+  model: they use the next engine in the order, or wait with the reason and try
+  again later.
+- When Cloudflare reports the free daily allocation as used up, OASA waits until
+  00:00 UTC or uses the next engine instead of sending the audio again every 10
+  minutes.
+- A transcript that is still running, waiting or failed no longer hides the
+  finished older transcript of the time it has not reached.
+- A binary built without FTS5 now works on a database from the Docker image or
+  `install.sh`: search falls back to FTS4 and backups succeed.
 
 ### Known limitations
 
