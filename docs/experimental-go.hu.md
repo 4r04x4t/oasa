@@ -3054,9 +3054,10 @@ Az Állomás → Törlés megmutatja, mi törlődik (felvételek, részletek, na
 átiratok, műsorváltozások, közzétett szegmensek, másolatok), és a jelszó
 mellett az állomás azonosítójának újbóli beírását kéri. Kiegészítő
 streamekkel rendelkező állomás csak azokkal együtt törölhető
-(jelölőnégyzet). Az `OASA_STATIONS`-ban megadott és a befejezetlen
-feltöltésű állomások nem törölhetők. A feladat leállítja az állomást,
-megvárja, amíg semmi sem használja a fájljait, törli a részleteit, a
+(jelölőnégyzet); az azokkal együtt törlődő adatokat is felsorolja. Az
+`OASA_STATIONS`-ban megadott és a befejezetlen feltöltésű állomások nem
+törölhetők. A feladat megvárja, amíg semmi sem használja az állomás fájljait,
+leállítja a rögzítését, törli a részleteit, a
 műveleti naplóba írja Archive.org- és privátmásolat-előzményeit, törli az
 indexsorait, átnevezi, majd eltávolítja a mappáit, végül törli az állomás
 sorát mindennel együtt, ami hozzá tartozik. Az Archive.org-on és a privát

@@ -1906,6 +1906,7 @@ var hungarian = map[string]string{
 	"Deleted after daily archiving": "Törölve a napi archiválás után",
 	"Deleted by retention":          "Törölve a megőrzési szabály szerint",
 	"Delete {name} with {segments} recordings ({size}), {clips} clips, {days} daily archive days and {metadata} track history rows? This cannot be undone.": "Törli ezt: {name}, {segments} felvétellel ({size}), {clips} részlettel, {days} napi archívum nappal és {metadata} műsorváltozás-sorral? Ez nem vonható vissza.",
+	"{name} with {segments} recordings ({size}), {clips} clips, {days} daily archive days and {metadata} track history rows":                                "{name}, {segments} felvétellel ({size}), {clips} részlettel, {days} napi archívum nappal és {metadata} műsorváltozás-sorral",
 	"Delete or move this range…": "Időszak törlése vagy áthelyezése…",
 	"Delete recordings":          "Felvételek törlése",
 	"Deleting cannot be undone. Deletions and moves need your current password; segments still needed by clips, transcripts, the daily archive or Archive.org uploads are kept.": "A törlés nem vonható vissza. A törléshez és áthelyezéshez a jelenlegi jelszó kell; a részletekhez, átiratokhoz, a napi archívumhoz vagy Archive.org-feltöltésekhez még szükséges szegmensek megmaradnak.",

@@ -3,7 +3,10 @@ package server
 import (
 	"context"
 	"net/http"
+	"os/exec"
+	"strings"
 	"testing"
+	"time"
 )
 
 // A station deletion that is cancelled, or that fails while nothing was
@@ -95,5 +98,80 @@ func TestStationRecordsOnAfterADeletionThatChangedNothing(t *testing.T) {
 				t.Error("the station was not deleted")
 			}
 		})
+	}
+}
+
+// extraStreamFixture gives station 1 one recording and its extra stream
+// (station 2) two recordings and a track title.
+func extraStreamFixture(t *testing.T, s *Server) {
+	t.Helper()
+	base := manageNow.Add(-2 * time.Hour)
+	addManagedSegment(t, s, 1, "radio", "run-1", "a.mp3", base)
+	addManagedSegment(t, s, 2, "other", "run-1", "a.mp3", base)
+	addManagedSegment(t, s, 2, "other", "run-1", "b.mp3", base.Add(5*time.Minute))
+	if _, err := s.DB.Exec(`INSERT INTO go_station_streams(station_id,parent_id,label) VALUES(2,1,'AAC');
+		INSERT INTO metadata_logs(station_id,raw_text,timestamp,timestamp_epoch,created_at) VALUES(2,'t','x',1,'x')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Extra streams are deleted together with their station, so the preview and
+// the audit log of the deletion must say how much goes with them.
+func TestStationDeletePreviewCountsTheExtraStreams(t *testing.T) {
+	s := manageServer(t)
+	extraStreamFixture(t, s)
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/manage/preview", `{"kind":"station-delete","station_id":1}`)
+	if code != http.StatusOK || out["segments"] != float64(1) {
+		t.Fatalf("preview: %d %v", code, out)
+	}
+	streams := out["extra_streams"].([]any)
+	if len(streams) != 1 {
+		t.Fatalf("extra streams: %v", streams)
+	}
+	stream := streams[0].(map[string]any)
+	for key, want := range map[string]any{"id": float64(2), "name": "Other", "segments": float64(2), "segment_bytes": float64(2000),
+		"clips": float64(0), "daily_days": float64(0), "metadata_rows": float64(1), "remote_copies": float64(0)} {
+		if stream[key] != want {
+			t.Errorf("extra stream: %s is %v, want %v", key, stream[key], want)
+		}
+	}
+	if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/stations/1/delete",
+		`{"password":"`+adminPassword+`","confirm_slug":"radio","include_streams":true}`); code != http.StatusAccepted {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	if n := count(t, s, `SELECT count(*) FROM go_audit_log WHERE action='station.delete' AND object_id='2' AND outcome='requested'
+		AND json_extract(details,'$.segments')=2 AND json_extract(details,'$.segment_bytes')=2000`); n != 1 {
+		t.Error("the audit log does not say what the deletion of the extra stream removes")
+	}
+}
+
+// The confirmation tells the recordings of each extra stream, and that copies
+// are kept when only an extra stream has any.
+func TestStationDeleteDialogCountsTheExtraStreams(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	const script = `
+const source = require("node:fs").readFileSync("web/app.js", "utf8");
+const body = source.match(/async function deleteStation\(station\) \{[\s\S]*?\n\}\n/)[0];
+let shown;
+const preview = { name: "Radio", slug: "radio", segments: 1, segment_bytes: 1000, clips: 0, daily_days: 0, metadata_rows: 0,
+  published_segments: 0, remote_copies: 0, offloaded_segments: 0, extra_streams: [
+    { id: 2, name: "Beta", segments: 2, segment_bytes: 2000, clips: 3, daily_days: 4, metadata_rows: 5, published_segments: 0, remote_copies: 6, offloaded_segments: 0 }] };
+const t = (text, values) => text.replace(/\{(\w+)\}/g, (all, key) => values && key in values ? values[key] : all);
+const run = new Function("request", "t", "formatBytes", "confirmDestructive", body + "return deleteStation;")(
+  async () => preview, t, (n) => n + " bytes", async (options) => { shown = options.message; return null; });
+run({ id: 1 }).then(() => console.log(shown));
+`
+	out, err := exec.Command(node, "-e", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"Beta with 2 recordings (2000 bytes), 3 clips, 4 daily archive days and 5 track history rows",
+		"Copies on Archive.org and in private storage are kept."} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("the dialog does not say %q:\n%s", want, out)
+		}
 	}
 }

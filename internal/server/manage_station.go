@@ -409,13 +409,9 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 	return nil
 }
 
-// stationDeletePreview counts what deleting a station removes.
-func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string]any, error) {
-	var name, slug string
-	if err := s.DB.QueryRowContext(ctx, `SELECT name,slug FROM stations WHERE id=?`, id).Scan(&name, &slug); err != nil {
-		return nil, err
-	}
-	var segments, clips, days, dayFiles, transcripts, metadataRows, published, inFlight, copies, offloaded int64
+// stationDeleteCounts counts what is stored for one station.
+func (s *Server) stationDeleteCounts(ctx context.Context, id int64) (map[string]any, error) {
+	var segments, clips, days, dayFiles, transcripts, metadataRows, published, copies, offloaded int64
 	var segmentBytes, clipBytes, dailyBytes int64
 	err := s.DB.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM segments WHERE station_id=?1),
@@ -434,7 +430,19 @@ func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string
 	if err != nil {
 		return nil, err
 	}
-	inFlight, err = s.archiveJobsInFlight(ctx, id)
+	return map[string]any{"segments": segments, "segment_bytes": segmentBytes, "clips": clips, "clip_bytes": clipBytes,
+		"daily_days": days, "daily_files": dayFiles, "daily_bytes": dailyBytes, "transcripts": transcripts,
+		"metadata_rows": metadataRows, "published_segments": published, "remote_copies": copies, "offloaded_segments": offloaded}, nil
+}
+
+// stationDeletePreview counts what deleting a station removes; its extra
+// streams are deleted with it and have their own counts.
+func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string]any, error) {
+	var name, slug string
+	if err := s.DB.QueryRowContext(ctx, `SELECT name,slug FROM stations WHERE id=?`, id).Scan(&name, &slug); err != nil {
+		return nil, err
+	}
+	inFlight, err := s.archiveJobsInFlight(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -442,7 +450,8 @@ func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string
 	if err != nil {
 		return nil, err
 	}
-	streams := []map[string]any{}
+	var ids []int64
+	var names []string
 	for rows.Next() {
 		var streamID int64
 		var streamName string
@@ -450,16 +459,29 @@ func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string
 			rows.Close()
 			return nil, err
 		}
-		streams = append(streams, map[string]any{"id": streamID, "name": streamName})
+		ids, names = append(ids, streamID), append(names, streamName)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	_ = dayFiles
-	return map[string]any{"kind": "station-delete", "station_id": id, "name": name, "slug": slug, "segments": segments, "segment_bytes": segmentBytes,
-		"clips": clips, "clip_bytes": clipBytes, "daily_days": days, "daily_files": dayFiles, "daily_bytes": dailyBytes, "transcripts": transcripts,
-		"metadata_rows": metadataRows, "published_segments": published, "archive_jobs_in_flight": inFlight, "remote_copies": copies,
-		"offloaded_segments": offloaded, "extra_streams": streams, "declared": s.DeclaredSlugs[slug]}, nil
+	streams := []map[string]any{}
+	for i, stream := range ids {
+		counts, err := s.stationDeleteCounts(ctx, stream)
+		if err != nil {
+			return nil, err
+		}
+		counts["id"], counts["name"] = stream, names[i]
+		streams = append(streams, counts)
+	}
+	preview, err := s.stationDeleteCounts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range map[string]any{"kind": "station-delete", "station_id": id, "name": name, "slug": slug,
+		"archive_jobs_in_flight": inFlight, "extra_streams": streams, "declared": s.DeclaredSlugs[slug]} {
+		preview[key] = value
+	}
+	return preview, nil
 }
 
 // archiveJobsInFlight counts unfinished uploads of a station's clips,
@@ -551,6 +573,16 @@ func (s *Server) deleteStation(w http.ResponseWriter, r *http.Request, id int64,
 		failure(w, http.StatusInternalServerError, "The station cannot be deleted")
 		return
 	}
+	counts := map[int64]map[string]any{id: preview}
+	for _, stream := range preview["extra_streams"].([]map[string]any) {
+		counts[stream["id"].(int64)] = stream
+	}
+	// removed is what the audit log says about the deletion of one station.
+	removed := func(station int64, slug string) map[string]any {
+		c := counts[station]
+		return map[string]any{"slug": slug, "segments": c["segments"], "segment_bytes": c["segment_bytes"], "clips": c["clips"],
+			"daily_days": c["daily_days"]}
+	}
 	kind, actor := actorOf(user)
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -565,8 +597,10 @@ func (s *Server) deleteStation(w http.ResponseWriter, r *http.Request, id int64,
 			var childSlug string
 			_ = tx.QueryRowContext(ctx, `SELECT slug FROM stations WHERE id=?`, stream).Scan(&childSlug)
 			params, _ := json.Marshal(stationDeleteParams{Slug: childSlug})
+			details := removed(stream, childSlug)
+			details["parent_station_id"] = id
 			err = s.queueOp(ctx, tx, manageOp{ID: childID, Kind: "station-delete", StationID: stream, Target: childSlug, Params: params,
-				ActorKind: kind, Actor: actor}, map[string]any{"slug": childSlug, "parent_station_id": id})
+				ActorKind: kind, Actor: actor}, details)
 		}
 		if err != nil {
 			log.Printf("station delete: %v", err)
@@ -578,9 +612,10 @@ func (s *Server) deleteStation(w http.ResponseWriter, r *http.Request, id int64,
 	opID, err := newOpID()
 	if err == nil {
 		params, _ := json.Marshal(stationDeleteParams{Slug: slug, Children: children})
+		details := removed(id, slug)
+		details["extra_streams"] = len(streams)
 		err = s.queueOp(ctx, tx, manageOp{ID: opID, Kind: "station-delete", StationID: id, Target: slug, Params: params, ActorKind: kind, Actor: actor},
-			map[string]any{"slug": slug, "segments": preview["segments"], "segment_bytes": preview["segment_bytes"], "clips": preview["clips"],
-				"daily_days": preview["daily_days"], "extra_streams": len(streams)})
+			details)
 	}
 	if err == nil {
 		err = tx.Commit()

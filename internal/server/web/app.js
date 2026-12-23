@@ -3298,10 +3298,13 @@ async function deleteStation(station) {
   let message = t("Delete {name} with {segments} recordings ({size}), {clips} clips, {days} daily archive days and {metadata} track history rows? This cannot be undone.",
     { name: preview.name, segments: preview.segments, size: formatBytes(preview.segment_bytes), clips: preview.clips, days: preview.daily_days,
       metadata: preview.metadata_rows });
-  if (preview.published_segments || preview.remote_copies || preview.offloaded_segments) {
+  if ([preview, ...streams].some((s) => s.published_segments || s.remote_copies || s.offloaded_segments)) {
     message += " " + t("Copies on Archive.org and in private storage are kept.");
   }
-  if (streams.length) message += " " + t("Extra streams: {list}.", { list: streams.map((s) => s.name).join(", ") });
+  if (streams.length) message += " " + t("Extra streams: {list}.", { list: streams.map((s) =>
+    t("{name} with {segments} recordings ({size}), {clips} clips, {days} daily archive days and {metadata} track history rows",
+      { name: s.name, segments: s.segments, size: formatBytes(s.segment_bytes), clips: s.clips, days: s.daily_days, metadata: s.metadata_rows })
+  ).join("; ") });
   const answer = await confirmDestructive({ message, typed: preview.slug, typedLabel: t("Type the station identifier to confirm"),
     extra: streams.length ? t("Also delete its extra streams") : "", password: "always", okLabel: t("Delete") });
   if (!answer) return;

@@ -2886,13 +2886,14 @@ make a backup first if in doubt.
 Station → Delete shows what will be removed (recordings, clips, days,
 transcripts, track history, published segments, copies) and needs the
 password plus the station identifier typed again. A station with extra
-streams can be deleted only together with them (checkbox). Stations
-declared in `OASA_STATIONS` and stations with unfinished uploads are
-refused. The job stops the station, waits until nothing uses its files,
-deletes its clips, records its Archive.org and private copy history in the
-audit log, deletes its index rows, renames and then removes its folders, and
-finally deletes the station row with everything that belongs to it. Copies
-on Archive.org and in private storage are not deleted.
+streams can be deleted only together with them (checkbox); what goes with each
+of them is listed too. Stations declared in `OASA_STATIONS` and stations with
+unfinished uploads are refused. The job waits until nothing uses the
+station's files, stops its recording, deletes its clips, records its
+Archive.org and private copy history in the audit log, deletes its index
+rows, renames and then removes its folders, and finally deletes the station
+row with everything that belongs to it. Copies on Archive.org and in private
+storage are not deleted.
 
 ### Moving recordings to another station
 
