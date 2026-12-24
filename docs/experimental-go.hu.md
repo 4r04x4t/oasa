@@ -34,7 +34,7 @@ Mit csinál:
 4. A programot atomi cserével a `/usr/local/bin/oasa` helyre telepíti.
 5. Az `/etc/oasa/oasa.env` fájlt (0640, `root:oasa`) **csak akkor hozza
    létre, ha még nincs**, az adattárral, a figyelési címmel, az FFmpeg
-   útvonalakkal, a nyelvvel (`--language en|hu`) és
+   útvonalakkal, a nyelvvel (`--language KÓD`) és
    `OASA_SECURE_COOKIES=false` értékkel. Új, üres adattárhoz 16 karakteres
    adminisztrátor-azonosítót és 24 karakteres jelszót generál, beírja a
    fájlba és egyszer megmutatja. Meglévő adatbázisnál (például
@@ -270,9 +270,26 @@ hivatkozására.
 ### Nyelv
 
 A webes felület, a Telegram-bot és az üzemeltetői riasztások alapértelmezett
-nyelve az angol. Az `OASA_LANGUAGE=hu` beállítás mindháromnál a magyart teszi
-alapértelmezetté. A webes felület fejlécében minden felhasználó maga is
-válthat nyelvet; a választást csak az adott böngésző jegyzi meg. Az API
+nyelve az angol. Az `OASA_LANGUAGE` beállítás mindháromnál más nyelvet tehet
+alapértelmezetté:
+
+| Kód | Nyelv | Kód | Nyelv |
+|---|---|---|---|
+| `en` | angol | `it` | olasz |
+| `hu` | magyar | `pl` | lengyel |
+| `cs` | cseh | `ro` | román |
+| `de` | német | `sk` | szlovák |
+| `es` | spanyol | `ru` | orosz |
+| `fr` | francia | `uk` | ukrán |
+
+A webes felület fejlécében minden felhasználó maga is válthat nyelvet; a
+választást csak az adott böngésző jegyzi meg. Az útmutatók angolul és magyarul
+olvashatók. Az angol és a magyar kivételével a szövegek gépi fordítások,
+amelyeket anyanyelvi beszélő még nem ellenőrzött; a javításokat az
+`internal/i18n/KÓD.json` fájlokba várjuk. Minden ilyen fájlban ugyanazok a
+szövegek vannak; egy új nyelvhez a saját fájlja, egy sor a `Languages` listában
+(`internal/i18n/i18n.go`), egy elem az oldal nyelvlistájában és a kódja az
+`install.sh` fájlban szükséges; a tesztek megmondják, mi hiányzik. Az API
 hibaüzenetei mindig angolok (a webes felület fordítja le őket
 megjelenítéskor), és a szervernapló is angol marad. A korábban mentett
 adatok megtartják eredeti nyelvüket: például egy korábbi verzió által

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Ten more languages for the web interface, the Telegram bot and the alerts:
+  Czech, French, German, Italian, Polish, Romanian, Russian, Slovak, Spanish and
+  Ukrainian (`OASA_LANGUAGE`, `install.sh --language`, or the list on the page).
 - Own sound settings for every source of a station: besides the format and a
   typed bit rate, the bit rate type, mono or stereo, the sample rate and the
   encoder's effort, for Opus, MP3, AAC and FLAC. The panel says how much space
@@ -72,6 +75,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Administrator rights required" notice.
 - With continuous transcription, new transcripts are translated right away
   instead of about a day and a half late.
+- Telegram's limits are counted in characters, not bytes, so answers with
+  Cyrillic or accented letters are no longer shortened or refused too early.
+- The Hungarian question before a day is deleted from Telegram names the station
+  and the day again instead of showing `%!d(string=…)`.
 - Automatic transcription in speech mode no longer stops for good at a damaged
   or missing recording, and it downloads recordings that exist only at the
   offload destination.

@@ -13,6 +13,8 @@
     --main: light-dark(#0c5f70, #1f7486); --warn: light-dark(#fff3d6, #3a2e12); --warn-line: light-dark(#b26b00, #e0a040); --ok: light-dark(#17653a, #8fd6a0);
     --focus: light-dark(#b35c00, #ffc266); --link: light-dark(#0b5a86, #a5cbff); --border: light-dark(#cfdadd, #2f4449); }
 }
+/* The bundled font has no Cyrillic letters: one font for the whole page, not two in one line. */
+:root:lang(ru), :root:lang(uk) { font-family: system-ui, sans-serif; }
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
@@ -236,7 +238,8 @@ dialog.drawer { scroll-padding: 8rem 0 7rem; margin: 0 0 0 auto; height: 100vh; 
   #side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: .6rem 1rem; overflow: visible; }
   #side h1 { padding: 0; }
   #menu { position: fixed; inset: auto 0 0; z-index: 7; flex-direction: row; gap: 0; padding: .25rem; background: var(--side); }
-  #menu button { flex: 1 1 0; flex-direction: column; justify-content: center; gap: .1rem; min-height: 3.5rem; padding: 0; font-size: .82rem; }
+  /* As wide as its word: "Impostazioni" needs more room than "Cerca". */
+  #menu button { flex: 1 1 auto; width: auto; min-width: 3rem; flex-direction: column; justify-content: center; gap: .1rem; min-height: 3.5rem; padding: 0; font-size: .78rem; }
   #account { display: flex; align-items: center; gap: .5rem; padding: 0; border: 0; }
   #account p, #account label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #account button { width: auto; margin: 0; }

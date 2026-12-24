@@ -517,6 +517,83 @@ const checks = {
     check("errors", errors, []);
   },
 
+  // everyLanguage opens every page, settings group and tab of the station
+  // panel in every language, on a computer and a phone. Nothing may be wider
+  // than its place, and no text that has a translation may stay in English.
+  // English itself is measured first: it shows what is the same in any
+  // language.
+  async everyLanguage({ page }) {
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(() => { const code = sessionStorage.getItem("test-language"); if (code) localStorage.setItem("oasa-language", code); });
+    const problems = (code) => page.evaluate(async (lang) => {
+      const found = [];
+      const seen = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden" && !el.closest(".visually-hidden");
+      const name = (el) => `${el.tagName.toLowerCase()}${el.id ? "#" + el.id : ""} "${el.textContent.trim().replace(/\s+/g, " ").slice(0, 60)}"`;
+      const scrolls = (el) => { for (let p = el; p && p !== document.body; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX)) return true; return false; };
+      const root = document.documentElement;
+      if (root.scrollWidth > root.clientWidth) found.push(`wide: the page is ${root.scrollWidth - root.clientWidth}px wider than the screen`);
+      const top = document.querySelector("dialog[open]") || document.body;
+      for (const el of top.querySelectorAll("button, summary, label, th, h2, h3, legend, .chips, #menu span")) {
+        if (!seen(el)) continue;
+        const box = el.getBoundingClientRect();
+        if (!scrolls(el) && (box.right > root.clientWidth + 1 || box.left < -1)) found.push(`outside: ${name(el)}`);
+        else if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && getComputedStyle(el).display !== "inline") found.push(`cut: ${name(el)}`);
+      }
+      for (const span of document.querySelectorAll("#menu span")) {
+        if (seen(span) && span.getBoundingClientRect().width > span.parentElement.getBoundingClientRect().width) found.push(`menu: ${name(span)}`);
+      }
+      // On a phone the list of languages and Log out share the first row with the name.
+      if (seen($("logout")) && $("logout").getBoundingClientRect().top > document.querySelector("#side h1").getBoundingClientRect().bottom) found.push(`second row: ${name($("logout"))}`);
+      if (lang !== "en") {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const text = node.nodeValue.trim();
+          // Settings with fixed values list the values, and languages their own names.
+          if (node.parentElement.tagName === "OPTION" && (node.parentElement.value === text || node.parentElement.closest("#setting-OASA_LANGUAGE"))) continue;
+          if (text && dictionary[text] !== undefined && dictionary[text] !== text && !Object.values(dictionary).includes(text) && !node.parentElement.closest("[translate=no], script, style")) found.push(`English: "${text.slice(0, 60)}"`);
+        }
+      }
+      return found;
+    }, code);
+    const codes = await page.locator("#language option").evaluateAll((options) => options.map((option) => option.value));
+    const same = new Set();
+    for (const code of codes) {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.evaluate((lang) => { showPage("stations"); sessionStorage.setItem("test-language", lang); }, code);
+      await page.reload();
+      await page.locator("#station-rows tr").first().waitFor();
+      check(`${code}: language of the page`, await page.evaluate(() => document.documentElement.lang), code);
+      const list = [];
+      const look = async (place) => { for (const problem of await problems(code)) list.push(`${place}: ${problem}`); };
+      for (const [size, width, height] of [["computer", 1280, 720], ["phone", 360, 740]]) {
+        await page.setViewportSize({ width, height });
+        for (const name of ["stations", "listen", "uploads", "search"]) { await view(page, name); await sleep(60); await look(`${size}, ${name}`); }
+        await page.evaluate(() => showPage("setup"));
+        for (const tab of await page.locator("#setup-tabs button").evaluateAll((buttons) => buttons.map((button) => button.dataset.tab))) {
+          await page.evaluate((id) => showPage("setup", id), tab);
+          await sleep(60);
+          await look(`${size}, settings ${tab}`);
+        }
+        await view(page, "stations");
+        await page.locator("#station-rows details.menu > summary").first().click();
+        await look(`${size}, station menu`);
+        await page.locator("#station-rows details.menu[open] button").first().click();
+        await page.locator("#station-dialog").waitFor({ state: "visible" });
+        for (const tab of await page.locator("#source-tabs button").all()) { await tab.click(); await sleep(60); await look(`${size}, station panel`); }
+        if (process.env.OASA_BROWSER_SHOTS) await page.screenshot({ path: `${process.env.OASA_BROWSER_SHOTS}/${code}-${size}-panel.png` });
+        await page.keyboard.press("Escape");
+        await page.locator("#station-dialog").waitFor({ state: "hidden" });
+        if (process.env.OASA_BROWSER_SHOTS) for (const name of ["stations", "listen", "uploads"]) { await view(page, name); await sleep(80); await page.screenshot({ path: `${process.env.OASA_BROWSER_SHOTS}/${code}-${size}-${name}.png` }); }
+      }
+      // The position without the text is compared with English.
+      const kind = (problem) => problem.replace(/ ".*$/, "");
+      if (code === "en") for (const problem of list) same.add(kind(problem));
+      check(`${code}: problems`, [...new Set(list.filter((problem) => !same.has(kind(problem))))], []);
+    }
+    check("errors", errors, []);
+  },
+
   async stationForm({ page, get }) {
     for (const name of ["Long", "Jingles"]) {
       const row = page.locator("#station-rows tr", { hasText: name });

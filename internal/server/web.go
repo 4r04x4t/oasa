@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,26 +58,16 @@ func serveWeb(w http.ResponseWriter, r *http.Request, language string) bool {
 		// Browsers ask for /favicon.ico before login; it is public like
 		// the page, so there is no 401 in the console.
 		path, contentType = "web/favicon.svg", "image/svg+xml"
-	case "/assets/i18n/" + i18n.Hungarian + ".json":
-		content, err := json.Marshal(i18n.Dictionary(i18n.Hungarian))
-		if err != nil {
-			http.Error(w, "translations unavailable", http.StatusInternalServerError)
-			return true
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		http.ServeContent(w, r, "hu.json", time.Time{}, bytes.NewReader(content))
-		return true
 	default:
-		return false
+		return serveDictionary(w, r)
 	}
 	content, err := webFiles.ReadFile(path)
 	if err != nil {
 		http.Error(w, "application assets unavailable", http.StatusInternalServerError)
 		return true
 	}
-	if path == "web/index.html" && language == i18n.Hungarian {
-		content = bytes.Replace(content, []byte(`<html lang="en">`), []byte(`<html lang="hu">`), 1)
+	if path == "web/index.html" && slices.Contains(i18n.Codes(), language) {
+		content = bytes.Replace(content, []byte(`<html lang="en">`), []byte(`<html lang="`+language+`">`), 1)
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")
@@ -85,5 +76,28 @@ func serveWeb(w http.ResponseWriter, r *http.Request, language string) bool {
 	}
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 	http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(content))
+	return true
+}
+
+// serveDictionary serves /assets/i18n/<lang>.json for every language but
+// English, whose texts are the keys.
+func serveDictionary(w http.ResponseWriter, r *http.Request) bool {
+	language, found := strings.CutPrefix(r.URL.Path, "/assets/i18n/")
+	language, isJSON := strings.CutSuffix(language, ".json")
+	if !found || !isJSON {
+		return false
+	}
+	dictionary := i18n.Dictionary(language)
+	if dictionary == nil {
+		return false
+	}
+	content, err := json.Marshal(dictionary)
+	if err != nil {
+		http.Error(w, "translations unavailable", http.StatusInternalServerError)
+		return true
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, language+".json", time.Time{}, bytes.NewReader(content))
 	return true
 }

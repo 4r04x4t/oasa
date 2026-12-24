@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/i18n"
@@ -514,12 +513,7 @@ func formatMB(bytes int64) string {
 	return fmt.Sprintf("%.1f MB", float64(bytes)/1e6)
 }
 
-// limitCaption keeps a document caption within Telegram's 1024 bytes.
+// limitCaption keeps a document caption within Telegram's 1024 characters.
 func limitCaption(text string) string {
-	text = strings.ToValidUTF8(text, "�")
-	for len(text) > 1024 {
-		_, size := utf8.DecodeLastRuneInString(text)
-		text = text[:len(text)-size]
-	}
-	return text
+	return telegram.Cut(strings.ToValidUTF8(text, "�"), 1024)
 }

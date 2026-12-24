@@ -510,3 +510,15 @@ func TestBrowserPagesWorkForOtherUsers(t *testing.T) {
 	}
 	runUICheck(t, app, "viewerPages")
 }
+
+// Every page has room for its texts in every language, on a computer and on
+// a phone, and shows no English text that has a translation.
+func TestBrowserEveryLanguageFitsItsPlace(t *testing.T) {
+	app, db := uiCheckServer(t)
+	app.Archive = &fakeArchive{}
+	uiCheckRecorder(t, app)
+	uiCheckExec(t, db, `INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,rights_confirmed_at,upload_clips,updated_at)
+		SELECT id,id=2,1,slug||'-radio','auto','2026-01-05','2026-01-01',1,'2026-01-01' FROM stations`)
+	uiCheckProgramme(t, db, [2]string{"2026-03-01T10:00:00Z", "2026-03-01T13:00:00Z"})
+	runUICheck(t, app, "everyLanguage")
+}

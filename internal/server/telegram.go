@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/limits"
@@ -427,7 +426,7 @@ func telegramText(lang, heading string, lines []string) string {
 	text := strings.ToValidUTF8(heading, "�")
 	for _, line := range lines {
 		line = strings.ToValidUTF8(line, "�")
-		if len(text)+len(line)+1 > 3900 {
+		if telegram.Length(text)+telegram.Length(line)+1 > 3900 {
 			break
 		}
 		text += "\n" + line
@@ -435,13 +434,7 @@ func telegramText(lang, heading string, lines []string) string {
 	if len(lines) == 0 {
 		text += "\n" + i18n.T(lang, "No data to show.")
 	}
-	if len(text) > 4000 {
-		text = text[:4000]
-		for !utf8.ValidString(text) {
-			text = text[:len(text)-1]
-		}
-	}
-	return text
+	return telegram.Cut(text, 4000)
 }
 
 // formatPlayLength shows how long a title played, as M:SS or H:MM:SS.

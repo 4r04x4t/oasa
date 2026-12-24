@@ -111,7 +111,7 @@ func (h *TelegramCommands) queueLLMReply(ctx context.Context, tx *sql.Tx, u tele
 // as its beginning plus a TXT document (under the downloads policy).
 func (h *TelegramCommands) longReply(ctx context.Context, tx *sql.Tx, u telegram.AcceptedUpdate, heading, text, fileName string) (telegram.Reply, error) {
 	full := heading + "\n" + strings.TrimSpace(text)
-	if len(full) <= 3900 {
+	if telegram.Length(full) <= 3900 {
 		return telegram.Reply{Text: full}, nil
 	}
 	parts := splitMessage(full, 3000)

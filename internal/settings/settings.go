@@ -7,6 +7,8 @@ package settings
 
 import (
 	"strings"
+
+	"onlineaudiostreamarchiver/internal/i18n"
 )
 
 // Kind is how a value is edited and validated in the interface.
@@ -46,7 +48,7 @@ var Definitions = []Definition{
 		Help: "Comma-separated settings that always come from the environment and cannot be changed here (the cloud image locks its own wiring)."},
 	{Key: "OASA_LISTEN", Group: "General", Label: "Listen address", Kind: Text, Default: "127.0.0.1:8000", Sensitive: true,
 		Help: "Loopback address and port of the web interface. After applying, the interface moves to the new address."},
-	{Key: "OASA_LANGUAGE", Group: "General", Label: "Default language", Kind: Choice, Default: "en", Choices: []string{"en", "hu"},
+	{Key: "OASA_LANGUAGE", Group: "General", Label: "Default language", Kind: Choice, Default: i18n.English, Choices: i18n.Codes(),
 		Help: "Language of the bot, alerts and the default of the web interface."},
 	{Key: "OASA_AUTOSTART", Group: "General", Label: "Start old stations at startup", Kind: Bool, Default: "true",
 		Help: "Starts stations marked for automatic start that have no saved start or stop request."},

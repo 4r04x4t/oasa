@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -47,6 +48,15 @@ func TestWebInterfaceIsFullyTranslated(t *testing.T) {
 	}
 	var texts []string
 	body := string(page)
+	// The language list has every language with its own name.
+	list := regexp.MustCompile(`(?s)<select id="language".*?</select>`).FindString(body)
+	var want strings.Builder
+	for _, language := range i18n.Languages {
+		fmt.Fprintf(&want, `<option value="%[1]s" lang="%[1]s">%[2]s</option>`, language.Code, language.Name)
+	}
+	if list != `<select id="language" translate="no">`+want.String()+`</select>` {
+		t.Errorf("language list: %s", list)
+	}
 	body = regexp.MustCompile(`(?s)<select id="language".*?</select>|<code>.*?</code>`).ReplaceAllString(body, "<x>")
 	for _, match := range htmlText.FindAllStringSubmatch(body, -1) {
 		texts = append(texts, match[1])
@@ -63,8 +73,8 @@ func TestWebInterfaceIsFullyTranslated(t *testing.T) {
 	checked := 0
 	for _, text := range texts {
 		text = strings.TrimSpace(text)
-		if text == "" || !regexp.MustCompile(`[A-Za-z]{2}`).MatchString(text) || text == "OASA" || text == "Language / Nyelv" ||
-			regexp.MustCompile(`^(MP3|Opus|AAC|AAC 128k|Stream URL|Archive\.org|HLS|mono)$`).MatchString(text) {
+		if text == "" || !regexp.MustCompile(`[A-Za-z]{2}`).MatchString(text) || text == "OASA" ||
+			regexp.MustCompile(`^(MP3|Opus|AAC|AAC 128k|Archive\.org|HLS|mono)$`).MatchString(text) {
 			continue
 		}
 		checked++
@@ -87,17 +97,22 @@ func TestLanguageDefaultAndDictionaryAreServed(t *testing.T) {
 	if body := get("/").Body.String(); !strings.Contains(body, `<html lang="en">`) {
 		t.Fatal("English is not the default")
 	}
-	s.Language = i18n.Hungarian
-	if body := get("/").Body.String(); !strings.Contains(body, `<html lang="hu">`) {
-		t.Fatal("configured Hungarian default not applied")
+	for _, language := range i18n.Languages[1:] {
+		s.Language = language.Code
+		if body := get("/").Body.String(); !strings.Contains(body, `<html lang="`+language.Code+`">`) {
+			t.Errorf("configured default %s not applied", language.Code)
+		}
+		w := get("/assets/i18n/" + language.Code + ".json")
+		var dictionary map[string]string
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &dictionary) != nil ||
+			dictionary["Save station"] != i18n.T(language.Code, "Save station") || dictionary["Save station"] == "" {
+			t.Errorf("%s dictionary: %d %.200s", language.Code, w.Code, w.Body)
+		}
 	}
-	w := get("/assets/i18n/hu.json")
-	var dictionary map[string]string
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &dictionary) != nil || dictionary["Save station"] != "Állomás mentése" {
-		t.Fatalf("dictionary: %d %.200s", w.Code, w.Body)
-	}
-	if get("/assets/i18n/de.json").Code != http.StatusUnauthorized {
-		t.Fatal("unknown language file should fall through to the authenticated API")
+	for _, name := range []string{"xx.json", "en.json", "de", "../de.json"} {
+		if code := get("/assets/i18n/" + name).Code; code != http.StatusUnauthorized {
+			t.Errorf("%s: %d; it should fall through to the authenticated API", name, code)
+		}
 	}
 }
 
@@ -150,9 +165,8 @@ func webTranslate(dictionary map[string]string, text string) string {
 }
 
 // The recorder's encoding decisions are shown in the station list and the
-// capacity panel; in Hungarian none of their English wording may remain.
+// capacity panel; in no other language may their English wording remain.
 func TestRecorderDecisionsAreTranslated(t *testing.T) {
-	hungarian := i18n.Dictionary(i18n.Hungarian)
 	sources := []recorder.SourceInfo{
 		{Codec: "mp3", BitRate: 128000, Channels: 2, SampleRate: 44100},
 		{Codec: "mp3", BitRate: 32000, Channels: 1, SampleRate: 22050},
@@ -178,14 +192,18 @@ func TestRecorderDecisionsAreTranslated(t *testing.T) {
 	if !decisions["flac (lossless re-encode of flac for continuous timestamps), level 8"] {
 		t.Fatalf("FLAC re-encode decision missing: %v", decisions)
 	}
-	english := regexp.MustCompile(`re-encode|lossless|cannot|copied|capped|compacted|source|level|legacy`)
-	for decision := range decisions {
-		got := webTranslate(hungarian, decision)
-		if english.MatchString(got) {
-			t.Errorf("%q is shown in Hungarian as %q", decision, got)
+	english := regexp.MustCompile(`\b(re-encode|lossless|cannot|copied|capped|compacted|source|level|legacy)\b`)
+	for _, language := range i18n.Languages[1:] {
+		dictionary := i18n.Dictionary(language.Code)
+		for decision := range decisions {
+			got := webTranslate(dictionary, decision)
+			// The French word for a source is the same.
+			if english.MatchString(got) && !(language.Code == "fr" && english.FindString(strings.ReplaceAll(got, "source", "")) == "") {
+				t.Errorf("%q is shown in %s as %q", decision, language.Code, got)
+			}
 		}
 	}
-	if got := webTranslate(hungarian, "opus 48k (efficient re-encode of mp3 128k), level 10"); got != "opus 48k (mp3 128k hatékony újrakódolása), 10. szint" {
+	if got := webTranslate(i18n.Dictionary(i18n.Hungarian), "opus 48k (efficient re-encode of mp3 128k), level 10"); got != "opus 48k (mp3 128k hatékony újrakódolása), 10. szint" {
 		t.Errorf("template translation: %q", got)
 	}
 }

@@ -438,12 +438,12 @@ func TestTelegramDownloadTextsAreTranslated(t *testing.T) {
 			t.Errorf("no Hungarian translation for the help line %q", line)
 		}
 	}
-	// The whole help must fit one Telegram message in both languages.
-	for _, language := range []string{"en", "hu"} {
+	// The whole help must fit one Telegram message in every language.
+	for _, language := range i18n.Codes() {
 		for _, policy := range []string{"off", "admins", "users"} {
 			help := (&TelegramCommands{Language: language, Downloads: policy}).help()
-			if len(help) > 3900 {
-				t.Errorf("%s help is %d bytes", language, len(help))
+			if n := telegram.Length(help); n > 3900 {
+				t.Errorf("%s help is %d characters", language, n)
 			}
 		}
 	}

@@ -16,8 +16,9 @@ Más operációs rendszeren vagy architektúrán a működés nincs igazolva.
 
 ## Fő funkciók
 
-- Angol felület, bot és riasztások alapértelmezésben; magyarul az
-  `OASA_LANGUAGE=hu` beállítással vagy böngészőnként a fejlécben. Részletek:
+- Felület, bot és riasztások 12 nyelven: angol (ez az alapértelmezés), magyar,
+  cseh, francia, lengyel, német, olasz, orosz, román, spanyol, szlovák és ukrán,
+  az `OASA_LANGUAGE` beállítással vagy böngészőnként a fejlécben. Részletek:
   [nyelv](docs/experimental-go.hu.md#nyelv).
 - Hitelesített állomáskezelés, indítás/leállítás; automatikus formátumválasztás
   forrásvizsgálattal (változatlan másolat, ha lehet), helytakarékos mód,

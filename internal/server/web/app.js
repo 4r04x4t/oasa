@@ -30,8 +30,11 @@ const warnedZones = new Set();
 const language = (() => {
   let saved = null;
   try { saved = localStorage.getItem("oasa-language"); } catch { /* storage unavailable */ }
-  return saved === "en" || saved === "hu" ? saved : document.documentElement.lang === "hu" ? "hu" : "en";
+  const known = (code) => [...$("language").options].some((option) => option.value === code);
+  return known(saved) ? saved : known(document.documentElement.lang) ? document.documentElement.lang : "en";
 })();
+// Numbers and dates follow the language; English shows them the British way.
+const locale = language === "en" ? "en-GB" : language;
 let dictionary = {};
 let templates = [];
 
@@ -70,6 +73,11 @@ function translatePage() {
       if (dictionary[text] !== undefined) element.setAttribute(attribute, dictionary[text]);
     }
   }
+}
+
+// languageName is a language's own name, as the language list shows it.
+function languageName(code) {
+  return [...$("language").options].find((option) => option.value === code)?.textContent;
 }
 
 async function loadLanguage() {
@@ -401,7 +409,7 @@ function describeSource(source) {
   const parts = [codecName(source.codec, source.profile)];
   if (source.bit_rate) parts.push(`${Math.round(source.bit_rate / 1000)} kbit/s`);
   if (source.channels) parts.push(source.channels === 1 ? t("mono") : t("{n} channels", { n: source.channels }));
-  if (source.sample_rate) parts.push(`${(source.sample_rate / 1000).toLocaleString(language === "hu" ? "hu-HU" : "en-GB")} kHz`);
+  if (source.sample_rate) parts.push(`${(source.sample_rate / 1000).toLocaleString(locale)} kHz`);
   const decision = decisionText(source.decision);
   return `${parts.join(", ")} → ${decision}`;
 }
@@ -425,7 +433,7 @@ function formatFileSize(bytes) {
 }
 
 function formatKHz(rate) {
-  return `${(rate / 1000).toLocaleString(language === "hu" ? "hu-HU" : "en-GB")} kHz`;
+  return `${(rate / 1000).toLocaleString(locale)} kHz`;
 }
 
 function formatDay(value) {
@@ -2063,7 +2071,7 @@ function settingInput(item) {
     for (const choice of item.choices) {
       const option = document.createElement("option");
       option.value = choice;
-      option.textContent = choice || t("off");
+      option.textContent = (item.key === "OASA_LANGUAGE" && languageName(choice)) || choice || t("off");
       input.appendChild(option);
     }
     input.value = item.value || item.default;

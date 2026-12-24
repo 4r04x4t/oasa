@@ -63,7 +63,7 @@ func validFileName(name string) bool {
 }
 
 func (d Document) validate(limit int64) error {
-	if !filepath.IsAbs(d.Path) || !validFileName(d.Name) || len(d.Caption) > 1024 || !utf8.ValidString(d.Caption) ||
+	if !filepath.IsAbs(d.Path) || !validFileName(d.Name) || Length(d.Caption) > maxCaptionLength || !utf8.ValidString(d.Caption) ||
 		d.Size < 1 || d.Size > limit || d.SHA256 != "" && !sha256Pattern.MatchString(d.SHA256) {
 		return errors.New("invalid Telegram document")
 	}
@@ -71,7 +71,7 @@ func (d Document) validate(limit int64) error {
 }
 
 func (r Reply) validate(limit int64) error {
-	if r.Text == "" || len(r.Text) > 4096 || len(r.Documents) > 3 {
+	if r.Text == "" || Length(r.Text) > maxTextLength || len(r.Documents) > 3 {
 		return errors.New("invalid Telegram reply")
 	}
 	if len(r.Buttons) != 0 {
@@ -88,7 +88,7 @@ func (r Reply) validate(limit int64) error {
 }
 
 // validateButtons checks an inline keyboard: 1 to 10 rows of 1 to 4 buttons,
-// labels of 1 to 128 bytes, and callback data the inbox accepts.
+// labels of 1 to 128 characters, and callback data the inbox accepts.
 func validateButtons(buttons [][]InlineButton) error {
 	if len(buttons) == 0 || len(buttons) > 10 {
 		return errors.New("invalid Telegram buttons")
@@ -98,7 +98,7 @@ func validateButtons(buttons [][]InlineButton) error {
 			return errors.New("invalid Telegram buttons")
 		}
 		for _, button := range row {
-			if button.Text == "" || len(button.Text) > 128 {
+			if button.Text == "" || Length(button.Text) > 128 {
 				return errors.New("invalid Telegram button label")
 			}
 			if _, _, ok := parseCallback(button.Data); !ok {

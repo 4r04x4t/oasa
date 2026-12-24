@@ -183,7 +183,7 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, err
 	}
 	if c.language, err = i18n.Parse(get("OASA_LANGUAGE")); err != nil {
-		return c, errors.New("OASA_LANGUAGE must be en or hu")
+		return c, errors.New("OASA_LANGUAGE must be one of: " + strings.Join(i18n.Codes(), ", "))
 	}
 	c.encoderEffort = strings.ToLower(strings.TrimSpace(get("OASA_ENCODER_EFFORT")))
 	if c.encoderEffort == "" {

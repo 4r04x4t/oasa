@@ -13,7 +13,9 @@ let llmSummary = { station: "", language: "" };
 
 function languageLabel(code) {
   const names = { en: t("English"), hu: t("Hungarian"), de: t("German") };
-  return names[code] ? `${names[code]} (${code})` : code;
+  let name = names[code];
+  if (!name) try { name = new Intl.DisplayNames([locale], { type: "language", fallback: "none" }).of(code); } catch { /* the code alone */ }
+  return name ? `${name} (${code})` : code;
 }
 
 // providerLabel names a language model provider and says where text goes.

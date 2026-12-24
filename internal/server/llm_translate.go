@@ -8,10 +8,10 @@ import (
 	"log"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/llm"
+	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
@@ -211,16 +211,13 @@ func (s *Server) translateText(text string) string {
 // splitMessage cuts text into Telegram-sized messages at line ends.
 func splitMessage(text string, limit int) []string {
 	var parts []string
-	for len(text) > limit {
-		cut := strings.LastIndex(text[:limit], "\n")
-		if cut < limit/2 {
-			cut = limit
-			for cut > 0 && !utf8.RuneStart(text[cut]) {
-				cut--
-			}
+	for telegram.Length(text) > limit {
+		part := telegram.Cut(text, limit)
+		if cut := strings.LastIndex(part, "\n"); cut > len(part)/2 {
+			part = part[:cut]
 		}
-		parts = append(parts, strings.TrimSpace(text[:cut]))
-		text = text[cut:]
+		parts = append(parts, strings.TrimSpace(part))
+		text = text[len(part):]
 	}
 	if strings.TrimSpace(text) != "" {
 		parts = append(parts, strings.TrimSpace(text))

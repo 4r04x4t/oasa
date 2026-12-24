@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/server"
 )
 
@@ -192,9 +193,9 @@ func TestLanguageSetting(t *testing.T) {
 	if c, err := settings(); err != nil || c.language != "hu" {
 		t.Fatalf("Hungarian: %q %v", c.language, err)
 	}
-	t.Setenv("OASA_LANGUAGE", "de")
-	if _, err := settings(); err == nil {
-		t.Fatal("unsupported language accepted")
+	t.Setenv("OASA_LANGUAGE", "xx")
+	if _, err := settings(); err == nil || err.Error() != "OASA_LANGUAGE must be one of: "+strings.Join(i18n.Codes(), ", ") {
+		t.Fatalf("unsupported language: %v", err)
 	}
 }
 

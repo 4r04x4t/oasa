@@ -375,7 +375,7 @@ function goodRate(v) {
 }
 
 function sizeText(kbit) {
-  const number = (value, digits) => value.toLocaleString(language === "hu" ? "hu-HU" : "en-GB", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  const number = (value, digits) => value.toLocaleString(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
   return t("About {hour} MB an hour, {day} GB a day.", { hour: number(kbit * 0.45, 0), day: number(kbit * 0.0108, 1) });
 }
 

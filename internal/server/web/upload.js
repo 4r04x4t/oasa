@@ -16,7 +16,7 @@ function nextUpload(data) {
 }
 
 function uploadTimeText(iso) {
-  return new Date(iso).toLocaleString(language === "hu" ? "hu-HU" : "en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleString(locale, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 }
 
 // uploadState sums the overview up: {kind: "busy", "waiting", "problem" or

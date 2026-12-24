@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -149,7 +150,19 @@ var disclaimers = map[string]string{
 	"en": "Machine-generated summary (%s); it may contain errors.",
 	"hu": "Gépi összefoglaló (%s); hibákat tartalmazhat.",
 	"de": "Maschinell erstellte Zusammenfassung (%s); sie kann Fehler enthalten.",
+	"cs": "Strojově vytvořené shrnutí (%s); může obsahovat chyby.",
+	"es": "Resumen generado automáticamente (%s); puede contener errores.",
+	"fr": "Résumé généré automatiquement (%s) ; il peut contenir des erreurs.",
+	"it": "Riassunto generato automaticamente (%s); può contenere errori.",
+	"pl": "Podsumowanie wygenerowane automatycznie (%s); może zawierać błędy.",
+	"ro": "Rezumat generat automat (%s); poate conține erori.",
+	"sk": "Strojovo vytvorené zhrnutie (%s); môže obsahovať chyby.",
+	"ru": "Автоматически созданное краткое содержание (%s); возможны ошибки.",
+	"uk": "Автоматично створений короткий зміст (%s); можливі помилки.",
 }
+
+var topicsLabels = map[string]string{"hu": "Témák", "de": "Themen", "cs": "Témata", "es": "Temas", "fr": "Thèmes",
+	"it": "Temi", "pl": "Tematy", "ro": "Subiecte", "sk": "Témy", "ru": "Темы", "uk": "Теми"}
 
 // Disclaimer says in the summary's language that it is machine-generated.
 func Disclaimer(language, source string) string {
@@ -171,11 +184,7 @@ func (s Summary) Markdown(language, source string) string {
 		}
 	}
 	if len(s.Topics) > 0 {
-		label := map[string]string{"hu": "Témák", "de": "Themen"}[language]
-		if label == "" {
-			label = "Topics"
-		}
-		b.WriteString("\n" + label + ": " + strings.Join(s.Topics, ", ") + "\n")
+		b.WriteString("\n" + cmp.Or(topicsLabels[language], "Topics") + ": " + strings.Join(s.Topics, ", ") + "\n")
 	}
 	b.WriteString("\n_" + Disclaimer(language, source) + "_\n")
 	return b.String()
@@ -434,6 +443,15 @@ var answerDisclaimers = map[string]string{
 	"en": "Machine-generated answer (%s) from the archive only; it may contain errors.",
 	"hu": "Gépi válasz (%s), kizárólag az archívum alapján; hibákat tartalmazhat.",
 	"de": "Maschinell erstellte Antwort (%s), nur aus dem Archiv; sie kann Fehler enthalten.",
+	"cs": "Strojově vytvořená odpověď (%s), pouze z archivu; může obsahovat chyby.",
+	"es": "Respuesta generada automáticamente (%s), solo a partir del archivo; puede contener errores.",
+	"fr": "Réponse générée automatiquement (%s), à partir des archives uniquement ; elle peut contenir des erreurs.",
+	"it": "Risposta generata automaticamente (%s), solo dall’archivio; può contenere errori.",
+	"pl": "Odpowiedź wygenerowana automatycznie (%s), wyłącznie na podstawie archiwum; może zawierać błędy.",
+	"ro": "Răspuns generat automat (%s), doar din arhivă; poate conține erori.",
+	"sk": "Strojovo vytvorená odpoveď (%s), iba z archívu; môže obsahovať chyby.",
+	"ru": "Автоматически созданный ответ (%s), только по архиву; возможны ошибки.",
+	"uk": "Автоматично створена відповідь (%s), лише за архівом; можливі помилки.",
 }
 
 // AnswerDisclaimer says that an answer is machine-generated.

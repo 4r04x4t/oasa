@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/i18n"
 )
 
 var script = filepath.Join("..", "..", "install.sh")
@@ -159,7 +161,7 @@ func TestRejectedOptionsAndDryRun(t *testing.T) {
 		{"--listen", "0.0.0.0:8000"},
 		{"--listen", "192.168.1.10:8000"},
 		{"--data-dir", "relative/path"},
-		{"--language", "de"},
+		{"--language", "xx"}, {"--language", "en hu"}, {"--language", ""},
 		{"--user", "Bad User"},
 		{"--frobnicate"},
 	} {
@@ -445,5 +447,24 @@ func TestPathsHiddenByProtectHomeAreRefused(t *testing.T) {
 	}
 	if out, err := runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v1"), "--data-dir", "/home/radio/oasa", "-y"); err != nil {
 		t.Errorf("a drop-in allows /home, but it was refused: %v\n%s", err, out)
+	}
+}
+
+// The installer offers the languages of the program: its list is the same,
+// and a new configuration gets the chosen one.
+func TestInstallerKnowsEveryLanguage(t *testing.T) {
+	content, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `LANGUAGES="` + strings.Join(i18n.Codes(), " ") + `"`; !strings.Contains(string(content), "\n"+want+"\n") {
+		t.Errorf("install.sh does not have the line %s", want)
+	}
+	root := t.TempDir()
+	if out, err := runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v1"), "--language", "sk", "-y"); err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	if got := readEnv(t, filepath.Join(root, "etc", "oasa", "oasa.env"))["OASA_LANGUAGE"]; got != "sk" {
+		t.Errorf("OASA_LANGUAGE=%q", got)
 	}
 }

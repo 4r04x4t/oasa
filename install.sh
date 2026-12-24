@@ -14,6 +14,8 @@ SERVICE_USER=""
 LISTEN=""
 UNIT_DATA_DIR=""
 LANGUAGE=en
+# The languages of internal/i18n; a test compares the two lists.
+LANGUAGES="en hu cs de es fr it pl ro sk ru uk"
 ENV_FILE_SRC=""
 ROOT=""
 BINARY=""
@@ -36,7 +38,8 @@ Options:
   --config-dir DIR    configuration directory (default /etc/oasa)
   --user NAME         system user the service runs as (default oasa)
   --listen ADDR       loopback address and port (default 127.0.0.1:8000)
-  --language en|hu    default interface language for a new configuration (default en)
+  --language CODE     default interface language for a new configuration: en, hu,
+                      cs, de, es, fr, it, pl, ro, sk, ru or uk (default en)
   --env-file FILE     install FILE as oasa.env when no configuration exists yet
   --binary FILE       install this prebuilt oasa binary instead of building
   --install-deps      install missing FFmpeg/build packages with apt, dnf or pacman
@@ -162,7 +165,7 @@ if [[ $ACTION != uninstall ]]; then
 	done
 	[[ $SERVICE_USER =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "invalid user name: $SERVICE_USER"
 fi
-[[ $LANGUAGE == en || $LANGUAGE == hu ]] || die "--language must be en or hu"
+[[ " $LANGUAGES " == *" $LANGUAGE "* && $LANGUAGE != *" "* && -n $LANGUAGE ]] || die "--language must be one of: $LANGUAGES"
 # The archiver itself refuses non-loopback addresses; check early.
 LISTEN_RE='^(127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|localhost|\[::1\]):[0-9]{1,5}$'
 [[ $LISTEN =~ $LISTEN_RE ]] ||

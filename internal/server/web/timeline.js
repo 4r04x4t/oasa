@@ -229,7 +229,7 @@
     const svg = el("tl-svg");
     const overview = el("tl-overview");
     const tip = el("tl-tip");
-    const locale = options.language === "hu" ? "hu-HU" : "en-GB";
+    const locale = !options.language || options.language === "en" ? "en-GB" : options.language;
     const noop = () => {};
     const onPlay = options.onPlay || noop;
     const onSelect = options.onSelect || noop;

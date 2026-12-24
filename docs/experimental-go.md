@@ -31,7 +31,7 @@ What it does:
 4. Installs the binary to `/usr/local/bin/oasa`, replacing it atomically.
 5. Creates `/etc/oasa/oasa.env` (0640, `root:oasa`) **only if it does not
    exist**, with the data store, the listen address, the FFmpeg paths, the
-   language (`--language en|hu`) and `OASA_SECURE_COOKIES=false`. For a new,
+   language (`--language CODE`) and `OASA_SECURE_COOKIES=false`. For a new,
    empty data store it generates a 16-character administrator identifier and
    a 24-character password, writes them to the file and shows them once.
    With an existing database (for example a migrated one) no administrator
@@ -253,9 +253,25 @@ point `TMPDIR` at a short symlink to the checkout's `.tmp` directory.
 ### Language
 
 English is the default language of the web interface, the Telegram bot and
-operator alerts. `OASA_LANGUAGE=hu` makes Hungarian the default for all
-three. In the web interface each user can also switch language in the header;
-the choice is stored in that browser only. API error messages are always
+operator alerts. `OASA_LANGUAGE` chooses another default for all three:
+
+| Code | Language | Code | Language |
+|---|---|---|---|
+| `en` | English | `it` | Italian |
+| `hu` | Hungarian | `pl` | Polish |
+| `cs` | Czech | `ro` | Romanian |
+| `de` | German | `sk` | Slovak |
+| `es` | Spanish | `ru` | Russian |
+| `fr` | French | `uk` | Ukrainian |
+
+In the web interface each user can also switch language in the header; the
+choice is stored in that browser only. The guides are in English and Hungarian.
+Except for English and Hungarian, the texts are machine translations that no
+native speaker has checked yet; corrections are welcome in
+`internal/i18n/CODE.json`. Every file there has the same texts, and a new
+language needs its file, a line in `Languages` (`internal/i18n/i18n.go`), an
+entry in the page's language list and its code in `install.sh`; the tests say
+what is missing. API error messages are always
 English (the web interface translates them for display), and server logs stay
 English. Old records keep the language they were written in: for example, an
 error message stored by an earlier version stays Hungarian.
