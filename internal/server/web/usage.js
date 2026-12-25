@@ -244,6 +244,8 @@ $("usage-form").addEventListener("submit", async (event) => {
     delete $("usage-form").dataset.unsaved;
     notice(t("The caps are saved and apply now."));
     await loadUsage();
+    // The list of all settings shows the caps, too.
+    await loadSettings();
   } catch (err) {
     notice(err.message);
   }

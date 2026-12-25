@@ -15,10 +15,12 @@ let healthData = null;
 let dailyConfigured = false;
 let dailyIndexes = false;
 let destinationList = [];
-// Times are shown and typed in the station's time zone, or in UTC; the
-// choice is remembered per browser.
+// Times are shown and typed in the station's time zone ("station"), in UTC
+// ("utc") or in the zone of this device ("browser"); the choice is remembered
+// per browser.
+const timeModes = ["station", "utc", "browser"];
 let timeMode = "station";
-try { if (localStorage.getItem("oasa-time-mode") === "utc") timeMode = "utc"; } catch { /* storage unavailable */ }
+try { if (timeModes.includes(localStorage.getItem("oasa-time-mode"))) timeMode = localStorage.getItem("oasa-time-mode"); } catch { /* storage unavailable */ }
 let lastTimeline = null;
 let clipOptions = null;
 let inputZone = "UTC";
@@ -104,6 +106,8 @@ function notice(text) {
   const inDialog = document.querySelector("dialog[open] .dialog-message");
   const box = inDialog || $("notice");
   if (box.textContent !== text) box.textContent = text;
+  // What stays at the top of the page keeps clear of the message.
+  document.documentElement.style.setProperty("--notice", `${$("notice").offsetHeight && $("notice").offsetHeight + 12}px`);
 }
 
 // A message belongs to the last action. Pressing a button starts a new one
@@ -123,6 +127,7 @@ function showLogin() {
   $("audio").pause();
   playback = null;
   playGeneration++;
+  forgetSettings();
 }
 
 async function request(path, method = "GET", body) {
@@ -138,7 +143,7 @@ async function request(path, method = "GET", body) {
     // A mistyped current password is a 401 too, but the session goes on.
     if (response.status === 401 && data.detail !== "Wrong current password") showLogin();
     const detail = data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status });
-    throw new Error(data.setting && !detail.includes(data.setting) ? `${data.setting}: ${detail}` : detail);
+    throw Object.assign(new Error(data.setting && !detail.includes(data.setting) ? `${data.setting}: ${detail}` : detail), { status: response.status, data });
   }
   return data;
 }
@@ -213,8 +218,12 @@ function zoneOf(stationId) {
 }
 
 // displayZone is the zone times are shown and typed in: UTC in UTC mode or
-// when the browser does not know the station's zone.
+// when the browser does not know the station's zone or its own.
 function displayZone(stationZone) {
+  if (timeMode === "browser") {
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return OasaTime.supported(zone) ? zone : "UTC";
+  }
   if (timeMode === "utc" || !stationZone || stationZone === "UTC") return "UTC";
   if (OasaTime.supported(stationZone)) return stationZone;
   if (!warnedZones.has(stationZone)) {
@@ -738,6 +747,40 @@ function showTrack(result) {
   if ($("playing-track").textContent !== text) $("playing-track").textContent = text;
   showProgramme(result);
 }
+
+// The speed and the volume of the player are remembered per browser. Every
+// playback loads a new source, which starts with the default speed.
+const playerSpeeds = [0.75, 1, 1.25, 1.5, 2];
+{
+  const audio = $("audio");
+  const read = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+  const write = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ } };
+  const speeds = $("player-speed");
+  for (const speed of playerSpeeds) speeds.add(new Option(`${speed.toLocaleString(locale)}×`, speed));
+  const saved = read("oasa-player-speed");
+  audio.defaultPlaybackRate = audio.playbackRate = playerSpeeds.includes(saved) ? saved : 1;
+  speeds.value = audio.playbackRate;
+  speeds.addEventListener("change", () => { audio.playbackRate = Number(speeds.value); });
+  // The player's own menu changes the speed, too, and offers more of them.
+  audio.addEventListener("ratechange", () => {
+    speeds.value = audio.playbackRate;
+    if (!playerSpeeds.includes(audio.playbackRate) || audio.playbackRate === audio.defaultPlaybackRate) return;
+    audio.defaultPlaybackRate = audio.playbackRate;
+    write("oasa-player-speed", audio.playbackRate);
+  });
+  const sound = read("oasa-player-volume");
+  if (sound && sound.volume >= 0 && sound.volume <= 1) {
+    audio.volume = sound.volume;
+    audio.muted = sound.muted === true;
+  }
+  audio.addEventListener("volumechange", () => write("oasa-player-volume", { volume: audio.volume, muted: audio.muted }));
+}
+
+$("theme").value = theme;
+$("theme").addEventListener("change", () => {
+  setTheme($("theme").value);
+  try { localStorage.setItem("oasa-theme", theme); } catch { /* storage unavailable */ }
+});
 
 async function updatePlayingTrack() {
   if (!playback || !Number.isFinite($("audio").currentTime)) return;
@@ -2043,6 +2086,7 @@ $("finder-input").addEventListener("keydown", (event) => {
 function showSettingsFor(user) {
   const admin = user && user.role === "admin";
   $("settings-section").hidden = !admin;
+  $("settings-find").hidden = !admin;
   $("epg-details").hidden = !admin;
   $("backup-details").hidden = !admin;
   $("manage-section").hidden = !admin;
@@ -2053,137 +2097,354 @@ function showSettingsFor(user) {
   if (admin) loadSettings().catch(() => {});
 }
 
+// settingsData is the last answer of the server, settingItems what the rows
+// were drawn from.
 let settingsData = null;
+let settingItems = new Map();
+let settingsSaving = false;
+let settingsApplying = false;
+let settingsRun = 0; // the newest request for the settings
+let settingsLogin = 0; // changes when they are forgotten
 
-function settingSourceText(item) {
-  if (item.bootstrap || item.locked) return t("environment only");
-  return { web: t("saved here"), environment: t("from environment"), default: t("default") }[item.source] || item.source;
+// forgetSettings empties the settings, what was typed into them and the
+// passwords from the page: the next user of the tab must not find them.
+function forgetSettings() {
+  settingsRun++;
+  settingsLogin++;
+  settingsData = null;
+  settingItems = new Map();
+  settingTexts.clear();
+  stopFinding();
+  settingsSaving = settingsApplying = false;
+  $("settings-groups").replaceChildren();
+  $("settings-load-error").hidden = true;
+  $("settings-load-error").textContent = "";
+  for (const input of document.querySelectorAll("#app input[type=password], dialog input[type=password]")) input.value = "";
+  $("usage-form").reset();
+  delete $("usage-form").dataset.unsaved;
+  configDocument = null;
+  $("config-file").value = "";
+  $("config-diff").replaceChildren();
+  $("config-secret-warning").hidden = true;
+  $("config-apply").disabled = true;
+  drawSettingChanges();
 }
 
-function settingInput(item) {
-  const id = `setting-${item.key}`;
-  let input;
-  if (item.kind === "bool") {
-    input = document.createElement("select");
-    for (const [value, label] of [["true", t("on")], ["false", t("off")]]) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = label;
-      input.appendChild(option);
-    }
-    input.value = item.value === "true" ? "true" : "false";
-  } else if (item.kind === "choice") {
-    input = document.createElement("select");
-    for (const choice of item.choices) {
-      const option = document.createElement("option");
-      option.value = choice;
-      option.textContent = (item.key === "OASA_LANGUAGE" && languageName(choice)) || choice || t("off");
-      input.appendChild(option);
-    }
-    input.value = item.value || item.default;
-  } else {
-    input = document.createElement("input");
-    input.autocomplete = "off";
-    if (item.kind === "secret") {
-      input.type = "password";
-      input.autocomplete = "new-password";
-      input.placeholder = item.is_set ? t("set; type to replace") : t("not set");
-      input.value = "";
-    } else {
-      input.value = item.value || "";
-      if (item.default) input.placeholder = item.default;
-    }
+// drawSettingBadges says where the value of a row comes from, unless it is the
+// default, and whether it waits for Apply.
+function drawSettingBadges(row) {
+  const item = settingItems.get(row.dataset.setting);
+  const origin = item.bootstrap || item.locked ? "fixed" : !row.dataset.reset ? item.source : item.environment_set ? "environment" : "default";
+  const source = row.querySelector(".source");
+  source.textContent = { fixed: t("environment only"), web: t("saved here"), environment: t("from environment"), default: t("default") }[origin];
+  source.hidden = origin === "default";
+  row.querySelector(".waiting").hidden = !item.pending;
+}
+
+// selects reports whether the value of a setting is several of its choices.
+function selects(item) { return Boolean(item.choices) && (item.kind === "order" || item.kind === "list"); }
+
+// capsField is the field of the form "Change the caps" for a setting. That
+// form is the only editor of its settings: it applies them without a restart.
+function capsField(key) { return $("usage-form").querySelector(`[data-usage-key="${key}"]`); }
+
+// settingText is a value of a setting in the words of the interface.
+function settingText(item, value) {
+  if (item.kind === "bool") return value === "true" ? t("on") : t("off");
+  if (item.kind === "choice") {
+    const option = Array.from(capsField(item.key)?.options || []).find((other) => other.value === value);
+    return option ? option.textContent : (item.key === "OASA_LANGUAGE" && languageName(value)) || value || t("off");
   }
-  input.id = id;
-  input.dataset.key = item.key;
-  input.dataset.initial = input.value;
-  if (item.bootstrap || item.locked) input.disabled = true;
-  return input;
+  return (selects(item) ? value.split(",").join(", ") : value) || t("empty");
 }
+
+// settingHint is the line at a field: what is allowed, and the default.
+function settingHint(item) {
+  if (item.kind === "secret") return "";
+  const { min, max } = item;
+  const parts = [];
+  // The largest size only keeps numbers in range; it says nothing to a person.
+  if (max && (item.kind !== "size" || sizeBytes(max) < 2 ** 60)) parts.push(`${min} – ${max}`);
+  else if (min && min !== "0") parts.push(`≥ ${min}`);
+  if (item.default || item.value) parts.push(`${t("default")}: ${settingText(item, item.default)}`);
+  return parts.join(" · ");
+}
+
+function settingField(item) {
+  const field = document.createElement(item.kind === "choice" ? "select" : item.multiline ? "textarea" : selects(item) ? "div" : "input");
+  field.id = `setting-${item.key}`;
+  field.dataset.key = item.key;
+  if (item.kind === "bool") {
+    field.type = "checkbox";
+  } else if (item.kind === "choice") {
+    for (const choice of item.choices) field.add(new Option(settingText(item, choice), choice));
+  } else if (selects(item)) {
+    field.className = "choices";
+    field.setAttribute("role", "group");
+    field.setAttribute("aria-labelledby", `setting-${item.key}-label`);
+    for (const choice of item.choices) {
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      const name = document.createElement("span");
+      box.type = "checkbox";
+      box.dataset.choice = choice;
+      name.translate = false;
+      label.append(box, name);
+      field.appendChild(label);
+    }
+    field.addEventListener("input", (event) => {
+      const chosen = field.dataset.chosen.split(",").filter((choice) => choice && choice !== event.target.dataset.choice);
+      if (event.target.checked) chosen.push(event.target.dataset.choice);
+      setFieldValue(field, chosen.join(","));
+    });
+  } else {
+    field.autocomplete = "off";
+    field.autocapitalize = "none";
+    field.spellcheck = false;
+    if (item.multiline) field.rows = 8;
+    if (["number", "duration", "size"].includes(item.kind)) field.className = "short";
+    // The number keypads of phones have no minus sign.
+    if (item.kind === "number" && !String(item.min || "").startsWith("-")) field.inputMode = item.step ? "decimal" : "numeric";
+    if (item.kind === "secret") {
+      field.type = "password";
+      field.placeholder = item.is_set ? t("set; type to replace") : t("not set");
+      for (const name of ["data-1p-ignore", "data-lpignore", "data-bwignore"]) field.setAttribute(name, "true");
+    } else field.placeholder = item.default || item.example || "";
+  }
+  return field;
+}
+
+// fieldValue and setFieldValue are the only readers and writers of the
+// fields of the settings; a value is written as it is saved.
+function fieldValue(field) {
+  const item = settingItems.get(field.dataset.key);
+  if (item.kind === "bool") return String(field.checked);
+  if (item.kind === "choice" || item.kind === "secret") return field.value;
+  // Only the search in directories can be switched off with an empty choice.
+  if (selects(item)) return field.dataset.chosen || (item.key === "OASA_STREAM_DIRECTORIES" ? "none" : "");
+  const text = field.value.trim();
+  if (item.multiline) {
+    try { return JSON.stringify(JSON.parse(text)); } catch { return text; }
+  }
+  return item.kind === "number" && item.step ? text.replace(",", ".") : text;
+}
+
+function setFieldValue(field, value) {
+  const item = settingItems.get(field.dataset.key);
+  if (item.kind === "bool") {
+    field.checked = value === "true";
+    field.parentElement.querySelector(".state").textContent = field.checked ? t("on") : t("off");
+  } else if (selects(item)) {
+    const chosen = value.split(",").map((choice) => choice.trim()).filter((choice) => item.choices.includes(choice));
+    if (item.kind === "list") chosen.sort((a, b) => item.choices.indexOf(a) - item.choices.indexOf(b));
+    field.dataset.chosen = chosen.join(",");
+    for (const box of field.querySelectorAll("input")) {
+      const place = chosen.indexOf(box.dataset.choice);
+      box.checked = place >= 0;
+      box.nextElementSibling.textContent = item.kind === "order" && place >= 0 ? `${place + 1}. ${box.dataset.choice}` : box.dataset.choice;
+    }
+  } else if (item.multiline) {
+    try { field.value = JSON.stringify(JSON.parse(value), null, 2); } catch { field.value = value; }
+  } else field.value = value;
+}
+
+const durationUnits = { ns: 1e-9, us: 1e-6, "µs": 1e-6, "μs": 1e-6, ms: 1e-3, s: 1, m: 60, h: 3600 };
+
+// durationSeconds and sizeBytes read what the server reads, or return NaN.
+function durationSeconds(text) {
+  const match = /^([+-]?)((?:(?:\d+\.?\d*|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+|0)$/.exec(text);
+  if (!match) return NaN;
+  let seconds = 0;
+  for (const [, number, unit] of match[2].matchAll(/([\d.]+)([a-zµμ]+)/g)) seconds += Number(number) * durationUnits[unit];
+  return match[1] === "-" ? -seconds : seconds;
+}
+
+function sizeBytes(text) {
+  const match = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)\s*(TiB|GiB|MiB|KiB|TB|GB|MB|KB|B)?$/.exec(text);
+  return match ? Number(match[1]) * { TiB: 2 ** 40, GiB: 2 ** 30, MiB: 2 ** 20, KiB: 2 ** 10, TB: 1e12, GB: 1e9, MB: 1e6, KB: 1e3, B: 1 }[match[2] || "B"] : NaN;
+}
+
+// settingProblem tells why the server will refuse a value, or returns "".
+// It looks only at what the definition says; the server checks the rest.
+function settingProblem(item, value) {
+  const { key, min, max } = item;
+  const outside = (number, read) => Number.isNaN(number) || (min && number < read(min)) || (max && number > read(max));
+  if (selects(item)) return value || !item.default ? "" : `${key} must be one of: ${item.choices.join(", ")}`;
+  if (value === "") return "";
+  if (item.multiline) {
+    let problem = "[…]";
+    try { if (Array.isArray(JSON.parse(value))) return ""; } catch (err) { problem = err.message; }
+    return `${key} must be a JSON array of ${key === "OASA_STATIONS" ? "stations" : "servers"}: ${problem}`;
+  }
+  if (item.kind === "number") {
+    const form = item.step ? /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/ : /^[+-]?\d+$/;
+    if (outside(form.test(value) ? Number(value) : NaN, Number)) return `${key} must be a ${item.step ? "number" : "whole number"} from ${min} to ${max}`;
+  }
+  if (item.kind === "duration" && outside(durationSeconds(value), durationSeconds)) {
+    return `${key} must be a duration between ${min} and ${max}, e.g. ${item.default || item.example}`;
+  }
+  if (item.kind === "size") {
+    const bytes = sizeBytes(value);
+    if (item.default) return outside(bytes, sizeBytes) ? `${key} must be a size of at least ${min}, e.g. ${item.default}` : "";
+    if (Number.isNaN(bytes) || bytes < 0 || (max && bytes > sizeBytes(max))) return `${key} must be a size such as 9GB, or empty`;
+    if (Math.trunc(bytes) !== 0 && min && bytes < sizeBytes(min)) return `${key} must be at least ${min}`;
+  }
+  return "";
+}
+
+// settingRow draws one setting: its name with the key and the badges, the
+// field with its hint and buttons, and the help.
+function settingRow(item) {
+  const id = `setting-${item.key}`;
+  const caps = capsField(item.key);
+  const fixed = item.bootstrap || item.locked;
+  const add = (parent, tag, className, text = "") => {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    el.textContent = text;
+    parent.appendChild(el);
+    return el;
+  };
+  const row = document.createElement("div");
+  row.className = "setting";
+  row.dataset.setting = item.key;
+  if (item.sensitive) row.dataset.sensitive = "1";
+  const name = add(row, "div", "setting-name");
+  const label = add(name, caps || selects(item) ? "div" : "label", "label", (item.sensitive ? "🔒 " : "") + t(item.label));
+  label.id = `${id}-label`;
+  if (label.tagName === "LABEL") label.htmlFor = id;
+  const facts = add(name, "p", "setting-facts");
+  const link = add(facts, "a", "setting-key");
+  link.href = `#setup-${item.key}`;
+  add(link, "code", "", item.key);
+  add(facts, "span", "badge source");
+  add(facts, "span", "badge waiting", t("waiting for Apply"));
+  drawSettingBadges(row);
+  const control = add(row, "div", "setting-control");
+  let field;
+  if (caps) {
+    field = add(control, "p", "setting-value", item.value || item.kind === "choice" ? settingText(item, item.value || "") : "–");
+    field.id = id;
+    field.tabIndex = -1;
+    const form = add(control, "a", "", t("Change the caps"));
+    form.href = "#setup-storage";
+    form.setAttribute("aria-label", `${t("Change the caps")}: ${t(item.label)}`);
+    form.addEventListener("click", (event) => { event.preventDefault(); openCaps(item.key); });
+  } else {
+    field = settingField(item);
+    if (item.kind === "bool") {
+      // The word is a part of the switch: a tap on it counts, too.
+      const place = add(control, "label", "switch");
+      place.appendChild(field);
+      add(place, "span", "state").setAttribute("aria-hidden", "true");
+    } else if (item.kind === "secret") add(control, "div", "with-button").appendChild(field);
+    else control.appendChild(field);
+    setFieldValue(field, item.kind === "secret" ? "" : item.kind === "choice" ? item.value || item.default : item.value || "");
+    field.dataset.initial = fieldValue(field);
+    if (item.multiline) row.classList.add("tall");
+  }
+  const hint = settingHint(item);
+  if (hint) add(control, "span", "setting-hint", hint).id = `${id}-hint`;
+  if (fixed && !caps) {
+    for (const input of selects(item) ? field.querySelectorAll("input") : [field]) input.disabled = true;
+  } else if (!caps) {
+    row.dataset.editable = "1";
+    if (item.kind === "secret") {
+      // Only what was typed now can be shown; a saved secret never gets here.
+      const show = button(t("Show"), () => {
+        field.type = field.type === "password" ? "text" : "password";
+        show.setAttribute("aria-pressed", String(field.type === "text"));
+      });
+      show.className = "show";
+      show.setAttribute("aria-pressed", "false");
+      show.setAttribute("aria-label", `${t("Show")}: ${t(item.label)}`);
+      field.after(show);
+      if (item.is_set) {
+        const clear = add(control, "label", "setting-clear");
+        const box = add(clear, "input");
+        box.type = "checkbox";
+        box.dataset.clear = item.key;
+        box.setAttribute("aria-label", `${t("clear")}: ${t(item.label)}`);
+        clear.append(t("clear"));
+      }
+    }
+    const text = item.environment_set ? t("Use environment") : t("Use default");
+    const reset = button(text, () => useFallback(row));
+    reset.classList.add("use-fallback");
+    reset.setAttribute("aria-label", `${text}: ${t(item.label)}`);
+    control.appendChild(reset);
+  }
+  if (item.help) add(row, "small", "", t(item.help)).id = `${id}-help`;
+  const described = [hint && `${id}-hint`, item.help && `${id}-help`].filter(Boolean);
+  if (described.length) field.setAttribute("aria-describedby", described.join(" "));
+  return row;
+}
+
+// foldable tells whether a setting may wait under "More options": it is for
+// tuning, and nobody has changed it.
+function foldable(item) { return Boolean(item.advanced) && item.source === "default" && !item.pending; }
 
 // renderSettings draws the settings. While one of them is in use only a save
-// draws them again; the focus then stays on the same setting. sent has the
-// inputs of that save with the values it sent: what was typed since then is
-// not saved yet and stays.
+// draws them again; the focus then stays on the same setting. What is typed
+// and not saved stays, too. sent has the rows of a save as they were sent:
+// those that are still the same are saved now.
 function renderSettings(data, sent) {
   settingsData = data;
   const loadError = $("settings-load-error");
   loadError.hidden = !data.load_error;
   loadError.textContent = data.load_error ? t(data.load_error) : "";
-  $("settings-pending").hidden = !data.restart_pending;
-  $("settings-apply").disabled = !data.can_apply;
   const groups = $("settings-groups");
   const active = groups.contains(document.activeElement) ? document.activeElement : null;
-  if (active && !sent) return;
-  const setting = active && active.closest(".setting");
-  const inUse = setting && setting.querySelector("[data-key]").id;
-  const typed = !sent ? [] : Array.from(groups.querySelectorAll("[data-key]"))
-    .filter((input) => input.value !== (sent.has(input) ? sent.get(input) : input.dataset.initial))
-    .map((input) => [input.id, input.value]);
-  groups.replaceChildren();
-  let fieldset = null;
-  let current = "";
+  if (active && !sent) { drawSettingChanges(); return; }
+  const inUse = active && active.closest(".setting")?.dataset.setting;
+  const typed = settingRows().map(rowState).filter((state) => (sent ? !sameState(state, sent.get(state.key)) : state.edited));
+  settingItems = new Map(data.settings.map((item) => [item.key, item]));
+  settingTexts.clear();
+  const drawn = new Map();
   for (const item of data.settings) {
-    if (item.group !== current) {
-      current = item.group;
+    let fieldset = drawn.get(item.group);
+    if (!fieldset) {
       fieldset = document.createElement("fieldset");
       fieldset.className = "settings-group";
       fieldset.dataset.group = item.group;
       const legend = document.createElement("legend");
-      legend.textContent = t(item.group);
+      // A search shows the groups of all pages together.
+      const page = setupTabs.find((tab) => tab.id === tabOfGroup(item.group));
+      if (page.label !== item.group) {
+        const place = document.createElement("span");
+        place.className = "place";
+        place.textContent = `${t(page.label)} › `;
+        place.hidden = true;
+        legend.appendChild(place);
+      }
+      legend.append(t(item.group));
       fieldset.appendChild(legend);
-      if (item.group === "Telegram") {
+      const panelName = { Telegram: "telegram-panel", "Storage destinations": "destinations-panel" }[item.group];
+      if (panelName) {
         const panel = document.createElement("div");
-        panel.id = "telegram-panel";
+        panel.id = panelName;
         fieldset.appendChild(panel);
       }
-      if (item.group === "Storage destinations") {
-        const panel = document.createElement("div");
-        panel.id = "destinations-panel";
-        fieldset.appendChild(panel);
-      }
-      groups.appendChild(fieldset);
+      drawn.set(item.group, fieldset);
     }
-    const row = document.createElement("div");
-    row.className = "setting";
-    if (item.sensitive) row.dataset.sensitive = "1";
-    const label = document.createElement("label");
-    label.htmlFor = `setting-${item.key}`;
-    label.textContent = (item.sensitive ? "🔒 " : "") + t(item.label);
-    const code = document.createElement("code");
-    code.textContent = item.key;
-    label.append(document.createElement("br"), code);
-    const input = settingInput(item);
-    const side = document.createElement("div");
-    const source = document.createElement("span");
-    source.className = "source";
-    source.textContent = settingSourceText(item);
-    side.appendChild(source);
-    if (item.kind === "secret" && item.is_set && !item.bootstrap && !item.locked) {
-      const clear = document.createElement("label");
-      const box = document.createElement("input");
-      box.type = "checkbox";
-      box.dataset.clear = item.key;
-      clear.append(box, " " + t("clear"));
-      side.appendChild(clear);
-    }
-    if (item.source === "web" && !item.bootstrap && !item.locked) {
-      side.appendChild(button(item.environment_set ? t("Use environment") : t("Use default"), () => saveSettings({ reset: [item.key] })));
-    }
-    row.append(label, input, side);
-    if (item.help) {
-      const help = document.createElement("small");
-      help.textContent = t(item.help);
-      row.appendChild(help);
-    }
-    fieldset.appendChild(row);
+    fieldset.appendChild(settingRow(item));
   }
+  for (const fieldset of drawn.values()) {
+    const rows = Array.from(fieldset.querySelectorAll(".setting")).filter((row) => foldable(settingItems.get(row.dataset.setting)));
+    if (!rows.length) continue;
+    const more = button(`${t("More options")} (${rows.length})`, () => toggleMore(fieldset.dataset.group));
+    more.className = "more";
+    for (const row of rows) row.dataset.more = "1";
+    fieldset.append(more, ...rows);
+  }
+  groups.replaceChildren(...drawn.values());
   loadTelegramPanel().catch(() => {});
   loadDestinationsPanel().catch(() => {});
-  for (const [id, value] of typed) if ($(id)) $(id).value = value;
-  showSettingGroups();
+  for (const state of typed) restoreRow(state);
   drawSettingChanges();
-  if (inUse && $(inUse)) $(inUse).focus({ preventScroll: true });
+  drawParts();
+  if (inUse) focusSetting(inUse);
+  if (wantedSetting) showPage("setup", settingItems.has(wantedSetting) ? wantedSetting : currentTab);
 }
 
 async function loadDestinationsPanel() {
@@ -2222,49 +2483,79 @@ async function loadDestinationsPanel() {
   panel.appendChild(result);
 }
 
+// loadSettings asks for the settings again. An answer that is older than
+// another request or the logout is dropped; a save draws them itself.
 async function loadSettings() {
-  renderSettings(await request("/api/settings"));
+  if (settingsSaving) return;
+  const run = ++settingsRun;
+  const data = await request("/api/settings");
+  if (run === settingsRun) renderSettings(data);
 }
 
-async function saveSettings(extra) {
-  const values = {};
-  const sent = new Map();
-  for (const input of $("settings-groups").querySelectorAll("[data-key]")) {
-    if (input.disabled) continue;
-    sent.set(input, input.value);
-    if (input.value !== input.dataset.initial) values[input.dataset.key] = input.value;
+// saveSettings sends everything that was changed. Refused values are shown
+// at their settings; nothing is sent while the page knows of a wrong one.
+async function saveSettings() {
+  if (settingsSaving || settingsApplying) return;
+  const changes = settingChanges();
+  if (!changes.length) throw new Error(t("Nothing was changed."));
+  const wrong = changes.filter((change) => !change.reset)
+    .map((change) => ({ setting: change.key, detail: settingProblem(settingItems.get(change.key), change.value) })).filter((problem) => problem.detail);
+  if (wrong.length) { showSettingErrors(wrong); return; }
+  const sent = new Map(settingRows().map((row) => [row.dataset.setting, rowState(row)]));
+  const body = { values: {}, reset: [], password: $("settings-password").value };
+  for (const change of changes) if (change.reset) body.reset.push(change.key); else body.values[change.key] = change.value;
+  const login = settingsLogin;
+  settingsRun++;
+  settingsSaving = true;
+  drawSettingChanges();
+  try {
+    const answer = await request("/api/settings", "POST", body);
+    const data = await request("/api/settings");
+    if (login !== settingsLogin) return;
+    $("settings-password").value = "";
+    passwordWanted = false;
+    settingsSaving = false;
+    renderSettings(data, sent);
+    notice(answer.restart_required ? t("Settings saved. Apply them to take effect.") : t("Settings saved."));
+  } catch (err) {
+    if (login !== settingsLogin) return;
+    const refused = err.data?.errors || (err.data?.setting ? [err.data] : []);
+    if (refused.length) { showSettingErrors(refused); return; }
+    if (err.status === 403 || err.data?.detail === "Wrong current password") askSettingsPassword();
+    throw err;
+  } finally {
+    if (login === settingsLogin) { settingsSaving = false; drawSettingChanges(); }
   }
-  for (const box of $("settings-groups").querySelectorAll("[data-clear]")) {
-    if (box.checked) values[box.dataset.clear] = "";
-  }
-  const body = { values, reset: (extra && extra.reset) || [], password: $("settings-password").value };
-  for (const key of body.reset) delete values[key];
-  if (!Object.keys(values).length && !body.reset.length) throw new Error(t("Nothing was changed."));
-  needSettingsPassword([...Object.keys(values), ...body.reset]);
-  await request("/api/settings", "POST", body);
-  $("settings-password").value = "";
-  passwordWanted = false;
-  notice(t("Settings saved. Apply them to take effect."));
-  renderSettings(await request("/api/settings"), sent);
 }
 
 async function applySettings() {
+  if (settingsApplying || settingsSaving) return;
   if (!confirm(t("Applying restarts the worker: recordings pause for a few seconds and resume by themselves. Continue?"))) return;
   const listen = settingsData && settingsData.settings.find((item) => item.key === "OASA_LISTEN");
-  const before = (await request("/api/settings")).started_at;
-  await request("/api/settings/apply", "POST", {});
-  notice(t("Applying the settings…"));
-  // A restart may take 90 seconds. The old worker answers until it has stopped
-  // its recorders; the new one has another start time.
-  for (let i = 0; i < 100; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    try {
-      if ((await request("/api/settings")).started_at === before) continue;
-      location.reload();
-      return;
-    } catch { /* still restarting, or the address changed */ }
+  settingsApplying = true;
+  drawSettingChanges();
+  try {
+    const before = (await request("/api/settings")).started_at;
+    await request("/api/settings/apply", "POST", {});
+    // A restart may take 90 seconds. The old worker answers until it has stopped
+    // its recorders; the new one has another start time.
+    for (let i = 0; i < 100; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (!settingsApplying) return; // logged out meanwhile
+      try {
+        const data = await request("/api/settings");
+        if (data.started_at === before) continue;
+        settingsApplying = false;
+        // A reload would lose what was typed while the worker restarted.
+        if (settingChanges().length) { renderSettings(data); return; }
+        location.reload();
+        return;
+      } catch { /* still restarting, or the address changed */ }
+    }
+    notice(t("The worker did not answer here. If you changed the listen address, open it: {address}", { address: listen ? listen.value : "" }));
+  } finally {
+    if (settingsApplying) { settingsApplying = false; drawSettingChanges(); }
   }
-  notice(t("The worker did not answer here. If you changed the listen address, open it: {address}", { address: listen ? listen.value : "" }));
 }
 
 async function loadTelegramPanel() {
@@ -2274,7 +2565,7 @@ async function loadTelegramPanel() {
   panel.replaceChildren();
   const status = document.createElement("p");
   if (!data.configured) {
-    status.textContent = t("The bot is off: set a bot token, allowed users and chats, then save and apply.");
+    status.textContent = t("The bot is off: set a bot token, allowed users and chats, and either a webhook secret or polling as the way updates arrive, then save and apply.");
     panel.appendChild(status);
     return;
   }
@@ -2508,6 +2799,7 @@ $("config-apply").addEventListener("click", async () => {
     showConfigDiff(data.diff);
     notice(data.restart_required ? t("Configuration imported. Apply the settings to take effect.") : t("Configuration imported."));
     loadSettings().catch(() => {});
+    loadUsage().catch(() => {});
     loadStations().catch(() => {});
   } catch (err) { notice(err.message); }
 });
@@ -3032,7 +3324,7 @@ showEPGKindFields($("epg-kind").value);
 
 $("time-mode").value = timeMode;
 $("time-mode").addEventListener("change", () => {
-  timeMode = $("time-mode").value === "utc" ? "utc" : "station";
+  timeMode = $("time-mode").value;
   try { localStorage.setItem("oasa-time-mode", timeMode); } catch { /* storage unavailable */ }
   syncInputZone();
   renderTimeline(lastTimeline);
@@ -3402,7 +3694,10 @@ Promise.all([loadLanguage(), pageReady]).then(() => { initTimeline(); return req
   openPages();
   return refresh().then(applyStationLink);
 }).catch((err) => { if (err.message !== t("Login required")) notice(err.message); });
-setInterval(refresh, 10000);
+// A tab nobody sees does not poll; it catches up when it is shown again.
+// While the worker restarts, nobody answers.
+setInterval(() => { if (document.visibilityState === "visible" && !settingsApplying) refresh(); }, 10000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
 
 // Channels of a multi-channel directory (onlinestream.live): the channel
 // number and label, the directory's own format, sample rate and listeners,
