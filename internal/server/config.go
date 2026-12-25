@@ -208,8 +208,9 @@ type ConfigChange struct {
 	From   string   `json:"from,omitempty"`
 	To     string   `json:"to,omitempty"`
 	Fields []string `json:"fields,omitempty"`
-	// Reason is "file" for a setting that is skipped because this machine
-	// does not have a program or file; otherwise a secret is missing.
+	// Reason tells why a setting is skipped: "locked" to the environment of
+	// this server, "file" for a program or file that this machine does not
+	// have, otherwise a secret is missing.
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -303,6 +304,22 @@ var secretGroups = []struct{ secrets, keys []string }{
 	{[]string{"OASA_WORKERS_AI_TOKEN"}, []string{"OASA_WORKERS_AI_ACCOUNT"}},
 }
 
+// withoutLocked returns doc without the settings that this server takes from
+// the environment only. A document whose secret is left out counts as one
+// without secrets, so that the settings that need the secret are left out too.
+func withoutLocked(doc ConfigDocument, env func(string) string) ConfigDocument {
+	doc.Settings = maps.Clone(doc.Settings)
+	for key := range doc.Settings {
+		if settings.Locked(env, key) {
+			delete(doc.Settings, key)
+			if d, _ := settings.Find(key); d.Kind == settings.Secret {
+				doc.ContainsSecrets = false
+			}
+		}
+	}
+	return doc
+}
+
 // settingsWithoutSecret returns the settings of a document without secrets
 // that this server cannot use, because a secret they need is neither in the
 // document nor set here. The import skips them instead of refusing the whole
@@ -380,9 +397,10 @@ func (d ConfigDiff) savedSettings() int {
 // ImportConfig compares doc with db and, unless dryRun, applies it:
 // settings are validated like the settings page (validate gets the complete
 // effective configuration), stations are created or updated and rules
-// changed. Nothing is deleted. Settings that need a secret which a document
-// without secrets lacks, and programs and files that this machine does not
-// have, are only listed, with the action "skip".
+// changed. Nothing is deleted. Settings that this server takes from the
+// environment only, settings that need a secret which a document without
+// secrets lacks, and programs and files that this machine does not have, are
+// only listed, with the action "skip".
 func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bool, env func(string) string,
 	validate func(get func(string) string) error, now time.Time) (ConfigDiff, error) {
 	diff := ConfigDiff{Settings: []ConfigChange{}, Stations: []ConfigChange{}, Rules: []ConfigChange{},
@@ -404,11 +422,17 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 		return diff, err
 	}
 	next := maps.Clone(saved)
-	changed, skip, noFile := map[string]string{}, settingsWithoutSecret(doc, saved, env), settingsWithoutFile(doc, saved, env)
+	usable := withoutLocked(doc, env)
+	changed, skip, noFile := map[string]string{}, settingsWithoutSecret(usable, saved, env), settingsWithoutFile(usable, saved, env)
 	for _, key := range configKeys(doc.Settings) {
 		value, _ := settings.CleanFor(key, doc.Settings[key])
+		d, _ := settings.Find(key)
 		if settings.Locked(env, key) {
-			return diff, fmt.Errorf("%s is locked to the environment and cannot be imported", key)
+			if d.Kind == settings.Secret {
+				value = ""
+			}
+			diff.Settings = append(diff.Settings, ConfigChange{Kind: "setting", Key: key, Action: "skip", Reason: "locked", To: value})
+			continue
 		}
 		if old, ok := saved[key]; ok && old == value {
 			continue
@@ -421,7 +445,6 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 			diff.Settings = append(diff.Settings, ConfigChange{Kind: "setting", Key: key, Action: "skip", Reason: "file", To: value})
 			continue
 		}
-		d, _ := settings.Find(key)
 		change := ConfigChange{Kind: "setting", Key: key, Action: "set", From: saved[key], To: value}
 		if _, ok := saved[key]; !ok {
 			change.From = ""

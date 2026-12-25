@@ -252,6 +252,16 @@ func TestBrowserApplyWaitsForTheRestartedWorker(t *testing.T) {
 	}
 }
 
+// The preview of an import must say which settings are left out because this
+// server takes them from the environment, without showing a secret.
+func TestBrowserImportNamesLockedSettings(t *testing.T) {
+	app, _ := uiCheckServer(t)
+	app.Settings = &SettingsHooks{Validate: func(func(string) string) error { return nil }, Env: func(key string) string {
+		return map[string]string{"OASA_LOCKED_SETTINGS": "OASA_LISTEN,OASA_BACKEND_SECRET"}[key]
+	}}
+	runUICheck(t, app, "importNamesLockedSettings")
+}
+
 // uiCheckProgramme stores a programme of Alpha from 10:00 to 10:30 on
 // 2026-03-01 and the given recordings.
 func uiCheckProgramme(t *testing.T, db *sql.DB, segments ...[2]string) {

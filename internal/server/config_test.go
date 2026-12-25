@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -363,5 +365,73 @@ func TestConfigImportListsSettingsWithoutTheirSecret(t *testing.T) {
 	code, out = f.call(t, "admin", http.MethodPost, "/api/config/import", body)
 	if code != http.StatusOK || out["restart_required"] != true || saved() != "1001" {
 		t.Fatalf("bot turned off: %d %v, saved %q", code, out, saved())
+	}
+}
+
+// lockedImport is a document of a plain server that holds settings which the
+// cloud image locks, and the environment of that image.
+func lockedImport() (string, func(string) string) {
+	env := map[string]string{"OASA_SECURE_COOKIES": "true", "OASA_LISTEN": "127.0.0.1:8000",
+		"OASA_LOCKED_SETTINGS": "OASA_LISTEN,OASA_SECURE_COOKIES,OASA_BACKEND_SECRET,OASA_TELEGRAM_TOKEN"}
+	return `{"oasa_config":1,"contains_secrets":true,"settings":{"OASA_LISTEN":"127.0.0.1:9000","OASA_SECURE_COOKIES":"true",
+		"OASA_BACKEND_SECRET":"backend-secret-that-must-stay-hidden","OASA_TELEGRAM_TOKEN":"123:token-that-must-stay-hidden",
+		"OASA_TELEGRAM_USERS":"1001","OASA_MAX_RECORDERS":"3"},
+		"stations":[{"slug":"a","name":"A","url":"https://a.example/","record":false}]}`, func(key string) string { return env[key] }
+}
+
+// Settings that this server takes from the environment only are left out and
+// named, also a stored value from before they were locked. The rest is
+// imported; settings that need a locked secret which is not set here are not.
+func TestConfigImportNamesLockedSettings(t *testing.T) {
+	document, env := lockedImport()
+	f := destServer(t)
+	f.s.Settings = &SettingsHooks{Env: env, Validate: func(get func(string) string) error {
+		if get("OASA_TELEGRAM_USERS") != "" && get("OASA_TELEGRAM_TOKEN") == "" {
+			return errors.New("Telegram configuration requires a bot token")
+		}
+		return nil
+	}}
+	if _, err := f.s.DB.Exec(`INSERT INTO go_settings(key,value,updated_at) VALUES('OASA_SECURE_COOKIES','true','x')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []string{"true", "false"} {
+		code, out := f.call(t, "admin", http.MethodPost, "/api/config/import", `{"document":`+document+`,"dry_run":`+dryRun+`,"password":"`+adminPassword+`"}`)
+		raw, _ := json.Marshal(out)
+		if code != http.StatusOK || strings.Contains(string(raw), "hidden") {
+			t.Fatalf("dry run %s: %d %s", dryRun, code, raw)
+		}
+		for _, want := range []string{
+			`{"action":"skip","key":"OASA_LISTEN","kind":"setting","reason":"locked","to":"127.0.0.1:9000"}`,
+			`{"action":"skip","key":"OASA_SECURE_COOKIES","kind":"setting","reason":"locked","to":"true"}`,
+			`{"action":"skip","key":"OASA_BACKEND_SECRET","kind":"setting","reason":"locked"}`,
+			`{"action":"skip","key":"OASA_TELEGRAM_TOKEN","kind":"setting","reason":"locked"}`,
+			`{"action":"skip","key":"OASA_TELEGRAM_USERS","kind":"setting","to":"1001"}`,
+			`{"action":"set","key":"OASA_MAX_RECORDERS","kind":"setting","to":"3"}`} {
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("dry run %s: %s is not in %s", dryRun, want, raw)
+			}
+		}
+	}
+	saved, err := storedSettings(context.Background(), f.s.DB)
+	if want := map[string]string{"OASA_SECURE_COOKIES": "true", "OASA_MAX_RECORDERS": "3"}; err != nil || !reflect.DeepEqual(saved, want) {
+		t.Errorf("saved %v %v, want %v", saved, err, want)
+	}
+	var stations int
+	if err := f.s.DB.QueryRow(`SELECT count(*) FROM stations WHERE slug='a'`).Scan(&stations); err != nil || stations != 1 {
+		t.Errorf("the station is not imported: %d %v", stations, err)
+	}
+}
+
+// A container that restores the configuration of a plain server must start:
+// a refused document made it exit and restart for ever.
+func TestConfigOnlyRestoreLeavesOutLockedSettings(t *testing.T) {
+	document, env := lockedImport()
+	storage := filepath.Join(t.TempDir(), "data")
+	if err := RestoreConfigOnly(context.Background(), storage, []byte(document), env, nil); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := ReadSettings(context.Background(), storage)
+	if want := map[string]string{"OASA_MAX_RECORDERS": "3"}; err != nil || !reflect.DeepEqual(saved, want) {
+		t.Errorf("saved %v %v, want %v", saved, err, want)
 	}
 }

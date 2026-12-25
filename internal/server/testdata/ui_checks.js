@@ -626,6 +626,18 @@ const checks = {
     check("the running worker has changes waiting", (await get("/api/settings")).restart_pending, false);
   },
 
+  async importNamesLockedSettings({ page }) {
+    await view(page, "setup", "config", "config-details");
+    const settings = { OASA_LISTEN: "127.0.0.1:9000", OASA_BACKEND_SECRET: "backend-secret-0123456789-0123456789" };
+    await page.locator("#config-file").setInputFiles({ name: "config.json", mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ oasa_config: 1, contains_secrets: true, settings, stations: [] })) });
+    await page.locator("#config-preview").click();
+    await page.locator("#config-diff li").first().waitFor();
+    check("the preview", await page.locator("#config-diff li").allTextContents(), [
+      "Setting OASA_BACKEND_SECRET is not imported, because it is locked to the environment on this server: •••",
+      "Setting OASA_LISTEN is not imported, because it is locked to the environment on this server: 127.0.0.1:9000"]);
+  },
+
   async partlyRecordedProgramme({ page }) {
     await clipProgramme(page);
     check("End is filled in", await page.locator("#clip-end").inputValue() !== "", true);

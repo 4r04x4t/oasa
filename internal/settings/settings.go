@@ -259,7 +259,7 @@ var Definitions = []Definition{
 	{Key: "OASA_TELEGRAM_DAILY_FILES_MB", Group: "Telegram", Label: "Telegram file uploads per 24 hours (MB)", Kind: Number, Min: "0", Max: "1000000", Advanced: true, Default: "1000",
 		Help: "0 to 1000000; 0 means no limit. When used up, links are sent instead. Files sent before are re-sent without uploading and do not count."},
 	{Key: "OASA_TELEGRAM_ALERT_CHATS", Group: "Telegram", Label: "Alert chat IDs", Kind: List, Example: "-1001234567890",
-		Help: "Chats that receive recording and storage alerts; must also be allowed chats."},
+		Help: "Chats that receive the alerts about recording and title collection, free disk space, backups, offload, and data and storage caps; must also be allowed chats."},
 	{Key: "OASA_STATIONS", Group: "Cloud", Label: "Stations declared in the environment", Kind: Text, Multiline: true, Advanced: true, Example: `[{"slug":"my-radio","name":"My Radio","url":"https://radio.example.org/live.mp3"}]`, Sensitive: true,
 		Help: "JSON list of stations created or updated at every start, with their daily Archive.org archiving; for containers without lasting storage. See the operator guide."},
 	{Key: "OASA_BACKEND_SECRET", Group: "Hybrid frontend", Label: "Frontend-to-worker secret", Kind: Secret, Advanced: true, Sensitive: true,
