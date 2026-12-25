@@ -1000,6 +1000,94 @@ const checks = {
     check("the help on a computer", await help.evaluate((el) => el.scrollHeight > el.clientHeight + 1), false);
   },
 
+  // What this browser remembers: colours, the zone of the times, and the
+  // speed and volume of the player.
+  async preferences({ page }) {
+    const stored = (key) => page.evaluate((name) => localStorage.getItem(name), key);
+    const colours = () => page.evaluate(() => [getComputedStyle(document.documentElement).colorScheme, getComputedStyle(document.body).backgroundColor]);
+    const [light, dark] = [["light", "rgb(255, 255, 255)"], ["dark", "rgb(15, 26, 28)"]];
+    check("colours of the device", await colours(), ["light dark", light[1]]);
+    await page.emulateMedia({ colorScheme: "dark" });
+    check("colours of a dark device", await colours(), ["light dark", dark[1]]);
+    await page.locator("#theme").selectOption("light");
+    check("light on a dark device", [await colours(), await stored("oasa-theme")], [light, "light"]);
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.locator("#theme").selectOption("dark");
+    check("dark on a light device", await colours(), dark);
+    // The other scripts are not needed for the colours of the first picture.
+    await page.route("**/assets/app.js", (route) => route.abort());
+    await page.reload();
+    check("dark before the page works", await colours(), dark);
+    await page.unroute("**/assets/app.js");
+    await page.reload();
+    await page.locator("#app").waitFor({ state: "visible" });
+    check("the choice after a reload", await page.locator("#theme").inputValue(), "dark");
+    await page.setViewportSize({ width: 360, height: 740 });
+    check("the choice on a phone", await page.locator("#theme").evaluate((el) => { const box = el.getBoundingClientRect(); return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === el; }), true);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.evaluate(() => localStorage.setItem("oasa-theme", "no such colours"));
+    await page.reload();
+    check("an unknown value", [await page.locator("#theme").inputValue(), (await colours())[0]], ["auto", "light dark"]);
+
+    // A device in India: UTC+05:30.
+    const context = await page.context().browser().newContext({ viewport: { width: 1280, height: 720 }, timezoneId: "Asia/Kolkata", storageState: await page.context().storageState() });
+    const abroad = await context.newPage();
+    const sound = Buffer.alloc(44 + 8000 * 60, 128); // a minute of silence
+    sound.write("RIFF", 0); sound.writeUInt32LE(sound.length - 8, 4); sound.write("WAVEfmt ", 8); sound.writeUInt32LE(16, 16); sound.writeUInt16LE(1, 20); sound.writeUInt16LE(1, 22);
+    sound.writeUInt32LE(8000, 24); sound.writeUInt32LE(8000, 28); sound.writeUInt16LE(1, 32); sound.writeUInt16LE(8, 34); sound.write("data", 36); sound.writeUInt32LE(sound.length - 44, 40);
+    await abroad.route("**/api/timeshift/resolve?*", async (route) => { const response = await route.fetch(); return route.fulfill({ response, json: { ...(await response.json()), stream_url: "/test/sound.wav", offset_seconds: 0 } }); });
+    await abroad.route("**/test/sound.wav", (route) => route.fulfill({ contentType: "audio/wav", body: sound }));
+    await abroad.goto(`${url}/#listen`);
+    await abroad.locator("#app").waitFor({ state: "visible" });
+    await loadDay(abroad, "2026-03-01");
+    await abroad.locator("#play-details").evaluate((details) => { details.open = true; });
+    const times = () => abroad.evaluate(() => [$("play-time").value.slice(0, 16), $("segment-rows").textContent.includes("15:30:00"), document.querySelector(".zone-hint").textContent]);
+    await abroad.locator("#play-time").fill("2026-03-01T10:00:00");
+    check("times of the station", await times(), ["2026-03-01T10:00", false, "UTC"]);
+    await abroad.locator("#time-mode").selectOption({ label: "This device's time zone" });
+    const india = await abroad.evaluate(() => new Intl.DateTimeFormat().resolvedOptions().timeZone);
+    check("times of this device", await times(), ["2026-03-01T15:30", true, `${india} (UTC+05:30)`]);
+    const asked = abroad.waitForRequest("**/api/timeshift/resolve?*");
+    await abroad.locator("#play").click();
+    check("the moment that is played", new URL((await asked).url()).searchParams.get("target_time"), "2026-03-01T10:00:00.000Z");
+    await abroad.waitForFunction(() => $("audio").readyState > 0);
+    await abroad.waitForFunction(() => $("player-time").textContent !== "");
+    check("the player's clock", (await abroad.locator("#player-time").textContent()).endsWith("UTC+05:30"), true);
+
+    // The speed stays when the next recording is loaded, and after a reload.
+    const speed = () => abroad.evaluate(() => [$("audio").playbackRate, $("player-speed").value, localStorage.getItem("oasa-player-speed")]);
+    check("speeds", [await abroad.locator("#player-speed option").allTextContents(), await speed()], [["0.75×", "1×", "1.25×", "1.5×", "2×"], [1, "1", null]]);
+    await abroad.getByRole("combobox", { name: "Speed", exact: true }).selectOption("1.5");
+    await sleep(200);
+    check("after choosing a speed", await speed(), [1.5, "1.5", "1.5"]);
+    await abroad.evaluate(() => { $("audio").volume = 0.25; $("audio").muted = true; });
+    const again = async () => {
+      const loaded = abroad.evaluate(() => new Promise((resolve) => { $("audio").addEventListener("loadedmetadata", () => resolve(), { once: true }); }));
+      await abroad.locator("#play").click();
+      await loaded;
+      await sleep(200);
+    };
+    await again();
+    check("speed of the next recording", await speed(), [1.5, "1.5", "1.5"]);
+    await abroad.evaluate(() => { $("audio").playbackRate = 0.5; });
+    await sleep(200);
+    check("a speed of the browser's own menu", await speed(), [0.5, "", "1.5"]);
+    await abroad.reload();
+    await abroad.locator("#app").waitFor({ state: "visible" });
+    await loadDay(abroad, "2026-03-01");
+    await abroad.locator("#play-details").evaluate((details) => { details.open = true; });
+    await abroad.locator("#play-time").fill("2026-03-01T15:30:00");
+    await again();
+    check("after a reload: [speed, volume, muted, zone]", [await speed(), await abroad.evaluate(() => [$("audio").volume, $("audio").muted, $("time-mode").value])], [[1.5, "1.5", "1.5"], [0.25, true, "browser"]]);
+    for (const wrong of ["{\"volume\":7}", "null", "loud"]) {
+      await abroad.evaluate((value) => { localStorage.setItem("oasa-player-volume", value); localStorage.setItem("oasa-player-speed", "100"); localStorage.setItem("oasa-time-mode", "mars"); }, wrong);
+      await abroad.reload();
+      await abroad.locator("#app").waitFor({ state: "visible" });
+      check(`values that mean nothing (${wrong})`, await abroad.evaluate(() => [$("audio").volume, $("audio").muted, $("audio").defaultPlaybackRate, $("time-mode").value]), [1, false, 1, "station"]);
+    }
+    await context.close();
+  },
+
   // The panel names everything the bot needs in the mode it starts with.
   async telegramHint({ page }) {
     await openSettings(page, "telegram");

@@ -6,6 +6,8 @@
 :root { color-scheme: light dark; font-family: "Hyperlegible", system-ui, sans-serif; line-height: 1.45;
   --bg: #fff; --ink: #10242a; --soft: #4b6067; --line: #cfdadd; --field: #6d8188; --side: #0c4350; --side-ink: #e6f3f5; --side-pick: #156779;
   --tape: #1c7f92; --empty: #e3eaec; --tint: #edf5f6; --rec: #c8102e; --main: #0c5f70; --warn: #fff3d6; --warn-line: #b26b00; --ok: #17653a; --focus: #b35c00; --link: #0b5a86; --border: #cfdadd; }
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
 @supports (color: light-dark(#000, #fff)) {
   :root { --bg: light-dark(#fff, #0f1a1c); --ink: light-dark(#10242a, #e8f1f2); --soft: light-dark(#4b6067, #a9bfc4); --line: light-dark(#cfdadd, #2f4449);
     --field: light-dark(#6d8188, #7f969c); --side: light-dark(#0c4350, #0a2a31); --side-pick: light-dark(#156779, #15505d);
@@ -67,6 +69,8 @@ svg.i { width: 1.3rem; height: 1.3rem; flex: none; fill: none; stroke: currentCo
 #account label { font-weight: 400; }
 #account select { background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .5); }
 #account option { color: #10242a; background: #fff; }
+#account select + label { margin-top: .5rem; }
+#account .theme svg { display: none; }
 #account button { background: none; border-color: rgba(255, 255, 255, .5); width: 100%; margin: .5rem 0 0; }
 #side .upload-status { margin: auto 0 0; padding: .75rem; min-height: 0; text-align: left; background: rgba(255, 255, 255, .1); border-radius: .6rem; display: grid; gap: .3rem; font-size: .95rem; }
 #side .upload-status:hover { background: rgba(255, 255, 255, .18); }
@@ -176,6 +180,8 @@ details.menu[open] > div { position: absolute; right: 0; top: 3rem; z-index: 6; 
 .player-text { flex: 0 1 22rem; }
 .player-text p { margin: 0; color: var(--soft); font-size: .95rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .player audio { flex: 1; height: 2.75rem; }
+.player-speed { display: flex; align-items: center; gap: .5rem; font-weight: 400; }
+.player-speed select { width: auto; }
 
 /* Uploads. */
 .upload-now { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.5rem; padding: 1.1rem 1.25rem; border-radius: .8rem; background: var(--tint); margin-bottom: 1.75rem; }
@@ -279,15 +285,23 @@ dialog.drawer { scroll-padding: 8rem 0 7rem; margin: 0 0 0 auto; height: 100vh; 
   #menu { position: fixed; inset: auto 0 0; z-index: 7; flex-direction: row; gap: 0; padding: .25rem; background: var(--side); }
   /* As wide as its word: "Impostazioni" needs more room than "Cerca". */
   #menu button { flex: 1 1 auto; width: auto; min-width: 3rem; flex-direction: column; justify-content: center; gap: .1rem; min-height: 3.5rem; padding: 0; font-size: .78rem; }
-  #account { display: flex; align-items: center; gap: .5rem; padding: 0; border: 0; }
+  /* It keeps its place beside the name; the list of languages gives way. */
+  #account { flex: 1 1 14.5rem; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: .5rem; padding: 0; border: 0; }
   #account p, #account label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  #account button { width: auto; margin: 0; }
-  #account select { width: auto; }
+  #account button { flex: none; width: auto; margin: 0; padding-inline: .6rem; }
+  #account select { width: auto; min-width: 4.5rem; padding-inline: .5rem .25rem; }
+  /* Only the icon has room; it opens the list. */
+  #account .theme { flex: none; position: relative; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; margin: 0; border: 1px solid rgba(255, 255, 255, .5); border-radius: .5rem; }
+  #account .theme svg { display: block; }
+  #account .theme select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+  #account .theme:has(:focus-visible) { outline: 3px solid #ffc266; outline-offset: 2px; }
   #side .upload-status.idle span { display: none; }
   #side .upload-status { order: 5; padding: .45rem .75rem; flex: 1 1 100%; margin: 0; }
   main { padding-top: 1rem; padding-bottom: 11rem; }
   .player { left: 0; bottom: 4rem; padding-block: .4rem; flex-wrap: wrap; gap: .2rem 1rem; }
-  .player-text, .player audio { flex: 1 1 100%; }
+  .player-text { flex: 1 1 100%; }
+  .player audio { flex: 1 1 11rem; }
+  .player-speed span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .setup { display: block; }
   .setup-nav { display: contents; }
   .setup-tabs button { display: none; }

@@ -15,10 +15,12 @@ let healthData = null;
 let dailyConfigured = false;
 let dailyIndexes = false;
 let destinationList = [];
-// Times are shown and typed in the station's time zone, or in UTC; the
-// choice is remembered per browser.
+// Times are shown and typed in the station's time zone ("station"), in UTC
+// ("utc") or in the zone of this device ("browser"); the choice is remembered
+// per browser.
+const timeModes = ["station", "utc", "browser"];
 let timeMode = "station";
-try { if (localStorage.getItem("oasa-time-mode") === "utc") timeMode = "utc"; } catch { /* storage unavailable */ }
+try { if (timeModes.includes(localStorage.getItem("oasa-time-mode"))) timeMode = localStorage.getItem("oasa-time-mode"); } catch { /* storage unavailable */ }
 let lastTimeline = null;
 let clipOptions = null;
 let inputZone = "UTC";
@@ -218,6 +220,10 @@ function zoneOf(stationId) {
 // displayZone is the zone times are shown and typed in: UTC in UTC mode or
 // when the browser does not know the station's zone or its own.
 function displayZone(stationZone) {
+  if (timeMode === "browser") {
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return OasaTime.supported(zone) ? zone : "UTC";
+  }
   if (timeMode === "utc" || !stationZone || stationZone === "UTC") return "UTC";
   if (OasaTime.supported(stationZone)) return stationZone;
   if (!warnedZones.has(stationZone)) {
@@ -737,6 +743,40 @@ function showTrack(result) {
   if ($("playing-track").textContent !== text) $("playing-track").textContent = text;
   showProgramme(result);
 }
+
+// The speed and the volume of the player are remembered per browser. Every
+// playback loads a new source, which starts with the default speed.
+const playerSpeeds = [0.75, 1, 1.25, 1.5, 2];
+{
+  const audio = $("audio");
+  const read = (key) => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+  const write = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ } };
+  const speeds = $("player-speed");
+  for (const speed of playerSpeeds) speeds.add(new Option(`${speed.toLocaleString(locale)}×`, speed));
+  const saved = read("oasa-player-speed");
+  audio.defaultPlaybackRate = audio.playbackRate = playerSpeeds.includes(saved) ? saved : 1;
+  speeds.value = audio.playbackRate;
+  speeds.addEventListener("change", () => { audio.playbackRate = Number(speeds.value); });
+  // The player's own menu changes the speed, too, and offers more of them.
+  audio.addEventListener("ratechange", () => {
+    speeds.value = audio.playbackRate;
+    if (!playerSpeeds.includes(audio.playbackRate) || audio.playbackRate === audio.defaultPlaybackRate) return;
+    audio.defaultPlaybackRate = audio.playbackRate;
+    write("oasa-player-speed", audio.playbackRate);
+  });
+  const sound = read("oasa-player-volume");
+  if (sound && sound.volume >= 0 && sound.volume <= 1) {
+    audio.volume = sound.volume;
+    audio.muted = sound.muted === true;
+  }
+  audio.addEventListener("volumechange", () => write("oasa-player-volume", { volume: audio.volume, muted: audio.muted }));
+}
+
+$("theme").value = theme;
+$("theme").addEventListener("change", () => {
+  setTheme($("theme").value);
+  try { localStorage.setItem("oasa-theme", theme); } catch { /* storage unavailable */ }
+});
 
 async function updatePlayingTrack() {
   if (!playback || !Number.isFinite($("audio").currentTime)) return;
@@ -3277,7 +3317,7 @@ showEPGKindFields($("epg-kind").value);
 
 $("time-mode").value = timeMode;
 $("time-mode").addEventListener("change", () => {
-  timeMode = $("time-mode").value === "utc" ? "utc" : "station";
+  timeMode = $("time-mode").value;
   try { localStorage.setItem("oasa-time-mode", timeMode); } catch { /* storage unavailable */ }
   syncInputZone();
   renderTimeline(lastTimeline);

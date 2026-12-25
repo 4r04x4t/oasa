@@ -273,6 +273,12 @@ func TestBrowserSettingGroupsAreEasyToMoveIn(t *testing.T) {
 	runUICheck(t, uiCheckSettings(t, nil), "settingsNavigation")
 }
 
+func TestBrowserRemembersItsPreferences(t *testing.T) {
+	app, db := uiCheckServer(t)
+	uiCheckProgramme(t, db, [2]string{"2026-03-01T10:00:00Z", "2026-03-01T13:00:00Z"})
+	runUICheck(t, app, "preferences")
+}
+
 // A bot token, users and chats alone are refused: webhook mode, the default,
 // also needs a secret.
 func TestBrowserTelegramPanelNamesTheWebhookSecret(t *testing.T) {
