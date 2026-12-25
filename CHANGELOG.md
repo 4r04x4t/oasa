@@ -44,6 +44,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A recording no longer ends with "media clock diverged" when the machine or
+  the network pauses for a few seconds and the audio arrives late: it now has 10
+  seconds to catch up. Audio that was really lost still ends the run and never
+  gets a wrong time.
 - Deleting a station reports the real database error (for example a full disk)
   when its clips cannot be removed, instead of "The clip is not marked for
   deletion".
