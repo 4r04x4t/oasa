@@ -564,8 +564,8 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		w.OnEvent("starting", nil)
 	}
 	// index indexes the closed segments. The final pass of a run retries
-	// failed segments regardless of their backoff and keeps trying for
-	// about 15 s while the database is locked, so the last segment of a
+	// failed segments regardless of their backoff and, while the database is
+	// locked, tries again until retryBudget is over, so the last segment of a
 	// stopped station is not left for the next start. While recording,
 	// indexing never waits for a slot of OASA_INDEX_WORKERS, so the loop
 	// keeps reacting to Stop, Apply and stalls; busy segments are indexed at
