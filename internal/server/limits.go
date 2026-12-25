@@ -244,8 +244,11 @@ func (s *Server) renderPending(ctx context.Context) error {
 			if err != nil {
 				return
 			}
-			rendered, err := s.renderNextDay(ctx)
-			release()
+			// Deferred: a panic is recovered above and must not keep the slot.
+			rendered, err := func() (bool, error) {
+				defer release()
+				return s.renderNextDay(ctx)
+			}()
 			if err != nil {
 				errs[i] = err
 				return

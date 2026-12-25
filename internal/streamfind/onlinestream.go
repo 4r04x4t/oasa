@@ -228,6 +228,7 @@ func (f *Finder) resolveOnlinestream(ctx context.Context, base *url.URL, channel
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer logPanic()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			stream, transient := f.readOnlinestreamPlaylist(ctx, base, channel.playlist, ua)

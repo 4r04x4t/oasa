@@ -57,3 +57,29 @@ func TestPanickingHLSReaderIsStartedAgain(t *testing.T) {
 		t.Fatalf("readers left: %d", len(s.epgTrackers))
 	}
 }
+
+type panickingRecorders struct{ stateRecorder }
+
+func (panickingRecorders) Snapshot(int64) (string, string, string) { panic("broken recorder") }
+
+// A render that panics must give its slot back: with the default of one
+// render worker, no day would be rendered until a restart.
+func TestPanickingRenderReleasesItsSlot(t *testing.T) {
+	s, _ := livenessServer(t)
+	s.Limits = limits.New(limits.Defaults())
+	s.Recorders = panickingRecorders{}
+	if _, err := s.DB.Exec(`INSERT INTO stations(id,name,slug,stream_url,segment_minutes,created_at)
+		VALUES(1,'One','one','https://invalid.example/stream',1,'2026-01-01')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.renderPending(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	release, err := s.Limits.Pool(limits.PoolRenders).Acquire(ctx)
+	if err != nil {
+		t.Fatalf("the render slot is still taken: %v", err)
+	}
+	release()
+}

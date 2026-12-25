@@ -414,6 +414,7 @@ func (f *Finder) verifyAll(ctx context.Context, list []found, title, ua string) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer logPanic()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			results[i] = f.verify(ctx, item, true, ua)
@@ -482,6 +483,7 @@ func (f *Finder) upgradeHTTPS(ctx context.Context, list []Candidate, ua string) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer logPanic()
 			u, err := url.Parse(c.URL)
 			if err != nil {
 				return
@@ -759,6 +761,7 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer logPanic()
 			found, err := search(ctx, searched)
 			mu.Lock()
 			defer mu.Unlock()
@@ -947,8 +950,12 @@ func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer logPanic()
 			for i := range next {
-				out[i] = f.verifyHit(ctx, hits[i], len(hits)-i, ua)
+				func() {
+					defer logPanic()
+					out[i] = f.verifyHit(ctx, hits[i], len(hits)-i, ua)
+				}()
 			}
 		}()
 	}
