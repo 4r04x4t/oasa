@@ -473,6 +473,25 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	var written writtenAudio
 	indexed := newIndexState()
 	var clock runClock
+	// run.json costs a file and a directory fsync and FFmpeg reports twice a
+	// second, so it is saved at most once a checkpointEvery; salvage allows
+	// salvageSlack beyond the saved time. The first anchor and a moved one are
+	// saved at once, and the latest report when the run ends.
+	var saved time.Time
+	unsaved := false
+	save := func(next runAnchor, first bool) error {
+		if err := saveCheckpoint(dir, next, first); err != nil {
+			return fmt.Errorf("save run anchor: %w", err)
+		}
+		saved, unsaved = time.Now(), false
+		return nil
+	}
+	flush := func() error {
+		if !unsaved {
+			return nil
+		}
+		return save(clock.anchor, false)
+	}
 	saveResult := func(result anchorResult) error {
 		if result.err != nil {
 			return result.err
@@ -482,8 +501,12 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		if err != nil || !changed {
 			return err
 		}
-		if err := saveCheckpoint(dir, next, first); err != nil {
-			return fmt.Errorf("save run anchor: %w", err)
+		if first || !next.UTC.Equal(clock.anchor.UTC) || time.Since(saved) >= checkpointEvery {
+			if err := save(next, first); err != nil {
+				return err
+			}
+		} else {
+			unsaved = true
 		}
 		clock.commit(next)
 		if first && w.OnEvent != nil {
@@ -511,6 +534,12 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	index := func(final bool) {
 		if !clock.ready {
 			return
+		}
+		if final {
+			// The manifest is read up to the saved time.
+			if err := flush(); err != nil {
+				w.logf("station %d %v", station.ID, err)
+			}
 		}
 		indexed.force = final
 		before := len(indexed.done)
@@ -585,6 +614,10 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			}
 			return fmt.Errorf("ffmpeg exited: %w", err)
 		case <-ticker.C:
+			// Reports that stand still (between two HLS fragments) do not save.
+			if time.Since(saved) >= checkpointEvery {
+				cause = flush()
+			}
 			// Segments are indexed only with a settled anchor; at the end
 			// of the run the best anchor so far is used.
 			if clock.settled {

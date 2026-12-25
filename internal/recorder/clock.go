@@ -35,7 +35,10 @@ import (
 // or audio lost without catch-up) still drifts by more than the tolerance
 // and is detected; only the detection threshold depends on the source.
 const (
-	progressPeriod     = 500 * time.Millisecond
+	progressPeriod = 500 * time.Millisecond
+	// checkpointEvery is how often at most a run's progress is written to
+	// run.json; salvageSlack must stay larger than it and a report together.
+	checkpointEvery    = time.Second
 	baseClockTolerance = 1500 * time.Millisecond
 	maxClockTolerance  = 30 * time.Second
 	granularityWindow  = 16
