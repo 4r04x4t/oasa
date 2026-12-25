@@ -59,7 +59,7 @@ svg.i { width: 1.3rem; height: 1.3rem; flex: none; fill: none; stroke: currentCo
 #side button, #side select { color: inherit; border-color: transparent; }
 #side :focus-visible { outline-color: #ffc266; }
 #menu { display: flex; flex-direction: column; gap: .2rem; }
-#menu button { display: flex; align-items: center; gap: .75rem; width: 100%; min-height: 3rem; margin: 0; padding: 0 .75rem; background: none; text-align: left; }
+#menu button { display: flex; align-items: center; gap: .6rem; width: 100%; min-height: 3rem; margin: 0; padding: 0 .6rem; background: none; text-align: left; }
 #menu button:hover { background: rgba(255, 255, 255, .1); }
 #menu button[aria-current=page] { background: var(--side-pick); font-weight: 600; }
 #menu button.changed { position: relative; }
