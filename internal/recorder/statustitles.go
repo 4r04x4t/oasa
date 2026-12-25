@@ -54,7 +54,9 @@ func (run *runningStation) finished() bool {
 
 // runStatusTitles runs a status-sourced metadata-only station until ctx
 // ends. current is the mount's title known at the start ("" when none).
-func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningStation, textLog *metadata.TextLog, current string) {
+// recovered waits for the recovery of the station's older runs.
+func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningStation, textLog *metadata.TextLog, current string,
+	recovered func()) {
 	titles := run.titles
 	m.beginStatus(ctx, id, run, time.Now().UTC())
 	if current == "" {
@@ -103,7 +105,8 @@ func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningSta
 	titles.coverage = 0
 	m.mu.Unlock()
 	run.metaWG.Wait()
-	titles.observer.Flush(context.Background())
+	titles.observer.Drain(context.Background())
+	recovered()
 	if coverage > 0 {
 		if err := metadata.ExtendCoverage(context.Background(), m.DB, coverage, time.Now().UTC()); err != nil {
 			metadata.LogLimited(id, "coverage", err)
@@ -255,7 +258,15 @@ func (m *Manager) startFallback(id int64, run *runningStation) {
 // here, so the caller stores the title itself. A running station whose
 // titles come from its own stream connection ignores it (true): the stream
 // titles are more precise.
-func (m *Manager) ObserveStatusTitle(ctx context.Context, id int64, title string, at time.Time) (bool, error) {
+func (m *Manager) ObserveStatusTitle(ctx context.Context, id int64, title string, at time.Time) (handled bool, err error) {
+	// The title is untrusted text of another server; a panic over it costs the
+	// title, not the process.
+	defer func() {
+		if p := recover(); p != nil {
+			metadata.LogPanic(id, "status title", p)
+			handled, err = true, nil
+		}
+	}()
 	m.mu.Lock()
 	run := m.runs[id]
 	if run == nil || run.finished() {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -594,14 +595,23 @@ func (o *Observer) insert(ctx context.Context, row pendingRow, before *change) e
 // Checkpoint retries queued rows and fsyncs the text log when 10 seconds
 // have passed. Trackers call it regularly.
 func (o *Observer) Checkpoint(ctx context.Context) {
-	o.mu.Lock()
-	o.retryLocked(ctx)
-	o.applyCoverageLocked(ctx)
-	o.mu.Unlock()
+	o.retry(ctx, false)
 	if o.Log != nil {
 		if err := o.Log.Sync(false); err != nil {
 			LogLimited(o.Station, "title log", err)
 		}
+	}
+}
+
+// retry writes what the database did not take yet. The deferred unlock keeps
+// a recovered panic from leaving the Observer locked.
+func (o *Observer) retry(ctx context.Context, last bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.retryLocked(ctx)
+	o.applyCoverageLocked(ctx)
+	if last {
+		o.flushHeldLocked()
 	}
 }
 
@@ -615,14 +625,31 @@ func (o *Observer) Pending() int {
 // Flush retries queued rows once more and fsyncs the text log; for stop and
 // shutdown.
 func (o *Observer) Flush(ctx context.Context) {
-	o.mu.Lock()
-	o.retryLocked(ctx)
-	o.applyCoverageLocked(ctx)
-	o.flushHeldLocked()
-	o.mu.Unlock()
+	o.retry(ctx, true)
 	if o.Log != nil {
 		if err := o.Log.Sync(true); err != nil {
 			LogLimited(o.Station, "title log", err)
+		}
+	}
+}
+
+// drainFor is how long Drain goes on while the database takes no writes.
+const drainFor = 15 * time.Second
+
+// Drain is Flush for the end of a title connection or station: while the
+// database takes no writes (locked during a disk stall) it tries again for
+// about 15 s, so queued titles are not dropped with the Observer.
+func (o *Observer) Drain(ctx context.Context) {
+	deadline := time.Now().Add(drainFor)
+	for delay := 250 * time.Millisecond; ; delay = min(2*delay, 2*time.Second) {
+		o.Flush(ctx)
+		if o.Pending() == 0 || time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
 		}
 	}
 }
@@ -631,6 +658,13 @@ var limited = struct {
 	sync.Mutex
 	last map[string]time.Time
 }{last: map[string]time.Time{}}
+
+// LogPanic logs a recovered panic of a station with its stack, at most once a
+// minute per station and topic.
+func LogPanic(station int64, topic string, value any) {
+	logLimited(fmt.Sprintf("%d panic %s", station, topic),
+		fmt.Sprintf("station %d %s: recovered from a panic: %v\n%s", station, topic, value, debug.Stack()))
+}
 
 // LogLimited logs a metadata problem of a station at most once a minute per
 // station and topic. Errors passed here must not contain addresses.

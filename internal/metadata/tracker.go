@@ -154,6 +154,30 @@ func (t *Tracker) source(kind string) {
 	}
 }
 
+// errPanicked is a read that ended in a panic.
+var errPanicked = errors.New("title reader panicked")
+
+// shownError is what the interface is told of a failed read: after a panic
+// nothing, as the log has the details.
+func shownError(err error) error {
+	if errors.Is(err, errPanicked) {
+		return nil
+	}
+	return err
+}
+
+// readGuarded is readOnce; a panic (a parser meeting data it does not expect)
+// fails this connection only, not the process and its recordings.
+func (t *Tracker) readGuarded(ctx context.Context) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			LogPanic(t.Station, "title reader", p)
+			err = errPanicked
+		}
+	}()
+	return t.readOnce(ctx)
+}
+
 // Run retries metadata failures independently of the recording worker.
 // Disconnects and errors are logged at most once a minute.
 func (t *Tracker) Run(ctx context.Context) {
@@ -161,7 +185,7 @@ func (t *Tracker) Run(ctx context.Context) {
 	defer t.status("stopped", nil, nil)
 	defer func() {
 		if t.Observer != nil {
-			t.Observer.Flush(context.Background())
+			t.Observer.Drain(context.Background())
 		}
 	}()
 	backoff := time.Second
@@ -169,12 +193,12 @@ func (t *Tracker) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		t.status("connecting", nil, nil)
 		started := time.Now()
-		err := t.readOnce(ctx)
+		err := t.readGuarded(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			t.status("unavailable", nil, err)
+			t.status("unavailable", nil, shownError(err))
 			LogLimited(t.Station, "disconnected", err)
 		}
 		if time.Since(started) > time.Minute {

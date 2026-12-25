@@ -54,6 +54,13 @@ type runningStation struct {
 	metaWG         sync.WaitGroup
 	proc           processSample
 	rules          metadata.Rules
+	// observer is an audio station's title store. Every title connection of
+	// the run uses it, so titles the database did not take yet stay queued
+	// when a capture ends.
+	observer *metadata.Observer
+	// recovering is set while the older runs are gone through for the first
+	// time; the capture runs beside it.
+	recovering bool
 	// bytes counts the stream bytes of a metadata-only station.
 	bytes   *atomic.Int64
 	started time.Time
@@ -269,7 +276,7 @@ func (m *Manager) Start(id int64) error {
 	}
 	runCtx, cancel := context.WithCancel(m.Context)
 	run := &runningStation{cancel: cancel, done: make(chan struct{}), status: Status{State: "recovering"}, rules: rules,
-		metaBytes: &atomic.Int64{}}
+		recovering: true, metaBytes: &atomic.Int64{}}
 	if m.TitlesOff {
 		run.status.MetadataState = "off"
 	}
@@ -287,6 +294,9 @@ func (m *Manager) Start(id int64) error {
 	worker.OnProgress = func(bytes int64) {
 		now := time.Now()
 		m.mu.Lock()
+		// Deferred: a panic recovered by the worker must not leave the manager
+		// locked.
+		defer m.mu.Unlock()
 		if m.runs[id] == run {
 			if run.proc.outFirstT.IsZero() || bytes < run.proc.outLast {
 				run.proc.outFirst, run.proc.outFirstT = bytes, now
@@ -295,7 +305,6 @@ func (m *Manager) Start(id int64) error {
 			run.proc.record(bytes, now)
 			m.countProgress(id, run, bytes, now)
 		}
-		m.mu.Unlock()
 	}
 	worker.OnSource = func(info SourceInfo, decision string) {
 		m.mu.Lock()
@@ -342,14 +351,7 @@ func (m *Manager) Start(id int64) error {
 		}
 	}
 	go func() {
-		if recoveryErr := worker.Recover(runCtx, station); recoveryErr != nil {
-			m.mu.Lock()
-			if runCtx.Err() == nil { // a recovery cut short by a stop is no problem
-				run.status.RecoveryError = "Incomplete recordings need review; details in the server log"
-			}
-			m.mu.Unlock()
-			log.Printf("station %d recovery: %v", id, recoveryErr)
-		}
+		recovered := m.recoverBeside(runCtx, id, run, worker, station)
 		err := worker.Run(runCtx, station)
 		m.mu.Lock()
 		if run.metaCancel != nil {
@@ -359,6 +361,14 @@ func (m *Manager) Start(id int64) error {
 		}
 		m.mu.Unlock()
 		run.metaWG.Wait()
+		// Titles an earlier connection could not store are tried once more.
+		m.mu.Lock()
+		observer := run.observer
+		m.mu.Unlock()
+		if observer != nil && observer.Pending() > 0 {
+			observer.Drain(context.Background())
+		}
+		recovered()
 		m.mu.Lock()
 		run.status.MetadataState = "stopped"
 		run.status.CurrentTrack = nil
@@ -379,11 +389,47 @@ func (m *Manager) Start(id int64) error {
 	return nil
 }
 
+// recoverBeside recovers the station's older runs while it captures, and
+// retries the ones that fail. It lists them before it returns, so it must be
+// called before a capture creates its run directory. wait ends the retries and
+// returns once nothing works on those runs any more; ctx cuts the first pass.
+func (m *Manager) recoverBeside(ctx context.Context, id int64, run *runningStation, worker *Worker, station Station) (wait func()) {
+	root, dirs, listErr := worker.runDirs(station)
+	if len(dirs) > 0 {
+		m.mu.Lock()
+		run.recovering = true
+		m.mu.Unlock()
+	}
+	report := func(recoveryErr error) {
+		m.mu.Lock()
+		run.recovering = false
+		switch {
+		case recoveryErr == nil:
+			run.status.RecoveryError = ""
+		case ctx.Err() == nil: // a recovery cut short by a stop is no problem
+			run.status.RecoveryError = "Incomplete recordings need review; details in the server log"
+		}
+		m.mu.Unlock()
+		if recoveryErr != nil {
+			log.Printf("station %d recovery: %v", id, recoveryErr)
+		}
+	}
+	retries, stopRetries := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.recoverListed(ctx, retries, station, root, dirs, listErr, report)
+	}()
+	return func() {
+		stopRetries()
+		<-done
+	}
+}
+
 func (m *Manager) startMetadata(parent context.Context, id int64, source, userAgent string, run *runningStation) {
 	tracker, err := metadata.NewTracker(m.DB, id, source)
 	if err == nil {
 		tracker.UserAgent = userAgent
-		tracker.Observer.Rules = run.rules
 		tracker.AllowPrivate = m.AllowPrivate
 		// An audio station's separate title connection stops reading a
 		// stream that carries no title tags for a while.
@@ -404,6 +450,11 @@ func (m *Manager) startMetadata(parent context.Context, id int64, source, userAg
 		cancel()
 		return
 	}
+	if run.observer == nil {
+		run.observer = tracker.Observer
+		run.observer.Rules = run.rules
+	}
+	tracker.Observer = run.observer
 	run.metaGeneration++
 	generation := run.metaGeneration
 	run.metaCancel = cancel
@@ -509,6 +560,8 @@ func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat str
 	if _, err := m.DB.ExecContext(m.Context, "UPDATE stations SET is_recording=0 WHERE id=?", id); err != nil {
 		log.Printf("station %d status update: %v", id, err)
 	}
+	// The station may have recorded audio before.
+	worker := &Worker{DB: m.DB, Root: m.Root, FFmpeg: m.FFmpeg, FFprobe: m.FFprobe, OnIndexed: m.OnIndexed}
 	if source == TitleSourceStatus {
 		run.titles = &statusTitles{ctx: runCtx, observer: observer, newTracker: newTracker}
 		run.status.MetadataState, run.status.MetadataSource = "connected", metadata.SourceStatus
@@ -516,7 +569,10 @@ func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat str
 			m.foldRun(id, previous)
 		}
 		m.runs[id] = run
-		go m.runStatusTitles(runCtx, id, run, textLog, current)
+		go func() {
+			recovered := m.recoverBeside(runCtx, id, run, worker, station)
+			m.runStatusTitles(runCtx, id, run, textLog, current, recovered)
+		}()
 		return nil
 	}
 	tracker, err := newTracker()
@@ -543,7 +599,9 @@ func (m *Manager) startTitlesOnly(id int64, station Station, name, logFormat str
 		run.status.MetadataSource = source
 	}
 	go func() {
+		recovered := m.recoverBeside(runCtx, id, run, worker, station)
 		tracker.Run(runCtx)
+		recovered()
 		if err := textLog.Close(); err != nil {
 			log.Printf("station %d title log: %v", id, err)
 		}
@@ -627,7 +685,14 @@ func (m *Manager) Status(id int64) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if run := m.runs[id]; run != nil {
-		return run.status
+		status := run.status
+		// A capture may run beside the first recovery pass, but the station
+		// still says "recovering": the server's daily jobs wait for that, so a
+		// day is not rendered before recovery has indexed its recordings.
+		if run.recovering {
+			status.State = "recovering"
+		}
+		return status
 	}
 	return Status{State: "stopped", MetadataState: "stopped"}
 }

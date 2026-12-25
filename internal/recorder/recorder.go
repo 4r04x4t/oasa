@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -236,38 +237,16 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 	}
 	backoff := time.Second
 	for ctx.Err() == nil {
-		if w.OnEvent != nil {
-			w.OnEvent("connecting", nil)
-		}
 		started := time.Now()
-		info := SourceInfo{Codec: station.SourceCodec}
-		var runErr error
-		if info.Codec == "" && station.probeUseful() {
-			info, runErr = w.probeSource(ctx, station.URL, station.UserAgent)
-			if runErr != nil && !station.probeRequired() {
-				w.logf("station %d source probe failed; using the profile without a bit-rate cap", station.ID)
-				info, runErr = SourceInfo{}, nil
-			}
-		}
-		if runErr == nil {
-			var plan Plan
-			effort := DefaultEffort()
-			if w.Effort != nil {
-				effort = w.Effort()
-			}
-			plan, runErr = station.plan(info, effort)
-			if runErr == nil {
-				if w.OnSource != nil {
-					w.OnSource(info, plan.Decision)
-				}
-				runErr = w.capture(ctx, root, station, binary, plan.Args, plan.Ext)
-			}
-		}
-		if err := runErr; err != nil {
+		if err := w.attempt(ctx, root, station, binary); err != nil {
 			if ctx.Err() == nil {
 				w.logf("station %d capture failed: %v", station.ID, err)
 				if w.OnEvent != nil {
-					w.OnEvent("backoff", err)
+					cause := err
+					if errors.Is(err, errPanicked) {
+						cause = nil // no new text for the interface; the log has it
+					}
+					w.OnEvent("backoff", cause)
 				}
 			} else if !errors.Is(err, ctx.Err()) {
 				w.logf("station %d finalization failed: %v", station.ID, err)
@@ -293,6 +272,52 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 		}
 	}
 	return nil
+}
+
+// errPanicked is work that ended in a panic.
+var errPanicked = errors.New("recovered from a panic")
+
+// panicked logs a recovered panic with its stack.
+func (w *Worker) panicked(stationID int64, what string, value any) error {
+	w.logf("station %d %s: panic: %v\n%s", stationID, what, value, debug.Stack())
+	return errPanicked
+}
+
+// attempt probes the source and records it until the capture ends. A panic
+// fails only this attempt: the station connects again and the process, with
+// the other stations' recordings, goes on.
+func (w *Worker) attempt(ctx context.Context, root string, station Station, binary string) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = w.panicked(station.ID, "recorder", p)
+		}
+	}()
+	if w.OnEvent != nil {
+		w.OnEvent("connecting", nil)
+	}
+	info := SourceInfo{Codec: station.SourceCodec}
+	if info.Codec == "" && station.probeUseful() {
+		info, err = w.probeSource(ctx, station.URL, station.UserAgent)
+		if err != nil && !station.probeRequired() {
+			w.logf("station %d source probe failed; using the profile without a bit-rate cap", station.ID)
+			info, err = SourceInfo{}, nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	effort := DefaultEffort()
+	if w.Effort != nil {
+		effort = w.Effort()
+	}
+	plan, err := station.plan(info, effort)
+	if err != nil {
+		return err
+	}
+	if w.OnSource != nil {
+		w.OnSource(info, plan.Decision)
+	}
+	return w.capture(ctx, root, station, binary, plan.Args, plan.Ext)
 }
 
 func (w *Worker) probeSource(ctx context.Context, source, userAgent string) (SourceInfo, error) {
@@ -414,14 +439,8 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err == nil && w.OnProcess != nil {
-		w.OnProcess(cmd.Process.Pid)
-		defer w.OnProcess(0)
-	} else if err != nil {
+	if err := cmd.Start(); err != nil {
 		return err
-	}
-	if w.OnEvent != nil {
-		w.OnEvent("starting", nil)
 	}
 	type anchorResult struct {
 		at     time.Time
@@ -461,9 +480,12 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		}
 	}()
 	done := make(chan error, 1)
+	exited := make(chan struct{})
 	go func() {
 		<-progressDone
-		done <- cmd.Wait()
+		err := cmd.Wait()
+		close(exited)
+		done <- err
 	}()
 	stall := w.stallAfter()
 	ticker := time.NewTicker(time.Second)
@@ -473,6 +495,25 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	var written writtenAudio
 	indexed := newIndexState()
 	var clock runClock
+	// run.json costs a file and a directory fsync and FFmpeg reports twice a
+	// second, so it is saved at most once a checkpointEvery; salvage allows
+	// salvageSlack beyond the saved time. The first anchor and a moved one are
+	// saved at once, and the latest report when the run ends.
+	var saved time.Time
+	unsaved := false
+	save := func(next runAnchor, first bool) error {
+		if err := saveCheckpoint(dir, next, first); err != nil {
+			return fmt.Errorf("save run anchor: %w", err)
+		}
+		saved, unsaved = time.Now(), false
+		return nil
+	}
+	flush := func() error {
+		if !unsaved {
+			return nil
+		}
+		return save(clock.anchor, false)
+	}
 	saveResult := func(result anchorResult) error {
 		if result.err != nil {
 			return result.err
@@ -482,8 +523,12 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		if err != nil || !changed {
 			return err
 		}
-		if err := saveCheckpoint(dir, next, first); err != nil {
-			return fmt.Errorf("save run anchor: %w", err)
+		if first || !next.UTC.Equal(clock.anchor.UTC) || time.Since(saved) >= checkpointEvery {
+			if err := save(next, first); err != nil {
+				return err
+			}
+		} else {
+			unsaved = true
 		}
 		clock.commit(next)
 		if first && w.OnEvent != nil {
@@ -501,6 +546,23 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			w.logf("station %d removing an empty run directory: %v", station.ID, err)
 		}
 	}()
+	// A panic must not leave FFmpeg recording beside its successor, and the
+	// run is indexed like one whose final pass failed.
+	defer func() {
+		if p := recover(); p != nil {
+			_ = cmd.Process.Kill() // fails when it has already exited
+			<-exited
+			incomplete = true
+			panic(p) // logged by attempt
+		}
+	}()
+	if w.OnProcess != nil {
+		w.OnProcess(cmd.Process.Pid)
+		defer w.OnProcess(0)
+	}
+	if w.OnEvent != nil {
+		w.OnEvent("starting", nil)
+	}
 	// index indexes the closed segments. The final pass of a run retries
 	// failed segments regardless of their backoff and keeps trying for
 	// about 15 s while the database is locked, so the last segment of a
@@ -511,6 +573,12 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	index := func(final bool) {
 		if !clock.ready {
 			return
+		}
+		if final {
+			// The manifest is read up to the saved time.
+			if err := flush(); err != nil {
+				w.logf("station %d %v", station.ID, err)
+			}
 		}
 		indexed.force = final
 		before := len(indexed.done)
@@ -585,6 +653,10 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			}
 			return fmt.Errorf("ffmpeg exited: %w", err)
 		case <-ticker.C:
+			// Reports that stand still (between two HLS fragments) do not save.
+			if time.Since(saved) >= checkpointEvery {
+				cause = flush()
+			}
 			// Segments are indexed only with a settled anchor; at the end
 			// of the run the best anchor so far is used.
 			if clock.settled {
@@ -630,9 +702,15 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 // long database lock, a broken ffprobe, a full disk) while the station goes on
 // recording. It waits 5 s before the first attempt and up to 10 minutes
 // between later ones, until one succeeds or the station is stopped; Recover
-// tries again at the next start. slot allows one attempt at a time.
-func (w *Worker) retryEndedRun(ctx context.Context, slot chan struct{}, root string, stationID int64, dir string) {
-	attempt := func() error {
+// tries again at the next start. slot allows one attempt at a time. It reports
+// whether the run was indexed.
+func (w *Worker) retryEndedRun(ctx context.Context, slot chan struct{}, root string, stationID int64, dir string) (indexed bool) {
+	attempt := func() (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = w.panicked(stationID, "indexing an ended run", p)
+			}
+		}()
 		select {
 		case slot <- struct{}{}:
 			defer func() { <-slot }()
@@ -648,19 +726,19 @@ func (w *Worker) retryEndedRun(ctx context.Context, slot chan struct{}, root str
 	for delay := 5 * time.Second; ; delay = min(2*delay, 10*time.Minute) {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(delay):
 		}
 		err := attempt()
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		if w.OnIndexed != nil {
 			w.OnIndexed(stationID)
 		}
 		if err == nil {
 			w.logf("station %d indexed the ended run %s", stationID, filepath.Base(dir))
-			return
+			return true
 		}
 		if err.Error() != logged {
 			logged = err.Error()
