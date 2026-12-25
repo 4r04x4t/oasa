@@ -381,12 +381,12 @@ var hungarian = map[string]string{
 	"Telegram clip":                         "Telegram részlet",
 	"Test message sent to the alert chats.": "A tesztüzenet elment a riasztási chatekbe.",
 	"The Telegram bot is not configured":    "A Telegram bot nincs beállítva",
-	"The action cannot be performed; details are in the server log":                                  "A művelet nem hajtható végre; részletek a szervernaplóban",
-	"The address points to a local or private network; it is not read, for security":                 "A cím helyi vagy privát hálózatra mutat; biztonsági okból nem olvassuk be",
-	"The archive ends here or has a gap.":                                                            "Az archívum itt véget ér vagy hiány van benne.",
-	"The archive index cannot be read":                                                               "Az archívum indexe nem olvasható",
-	"The audio segment cannot be played.":                                                            "A hangszegmens nem játszható le.",
-	"The bot is off: set a bot token, allowed users and chats, then save and apply.":                 "A bot ki van kapcsolva: adjon meg bot tokent, engedélyezett felhasználókat és chateket, majd mentse és alkalmazza.",
+	"The action cannot be performed; details are in the server log":                  "A művelet nem hajtható végre; részletek a szervernaplóban",
+	"The address points to a local or private network; it is not read, for security": "A cím helyi vagy privát hálózatra mutat; biztonsági okból nem olvassuk be",
+	"The archive ends here or has a gap.":                                            "Az archívum itt véget ér vagy hiány van benne.",
+	"The archive index cannot be read":                                               "Az archívum indexe nem olvasható",
+	"The audio segment cannot be played.":                                            "A hangszegmens nem játszható le.",
+	"The bot is off: set a bot token, allowed users and chats, and either a webhook secret or polling as the way updates arrive, then save and apply.": "A bot ki van kapcsolva: adjon meg bot tokent, engedélyezett felhasználókat és chateket, továbbá webhook titkot, vagy válassza a pollingot a „Frissítések fogadása” beállításnál, majd mentse és alkalmazza.",
 	"The bot uses polling; switch to webhook mode first":                                             "A bot pollingot használ; előbb váltson webhook módra",
 	"The clip has been queued for processing.":                                                       "A részlet bekerült a feldolgozási sorba.",
 	"The clip has been queued: %s\nStatus: /jobs":                                                    "A részlet sorba került: %s\nÁllapot: /jobs",
@@ -2621,6 +2621,7 @@ var hungarian = map[string]string{
 	"Upload a clip or a recorded file by hand": "Részlet vagy rögzített fájl feltöltése kézzel",
 	"Queue, totals and failed uploads":         "Várólista, összesítés és sikertelen feltöltések",
 
-	// The pages, the station panel and the upload status of the interface.
-	"Enter your current password first, then try again.": "Előbb adja meg a jelenlegi jelszavát, majd próbálja újra.",
+	// The settings page.
+	"Settings saved.": "A beállítások mentve.",
+	"Show":            "Megjelenítés",
 }

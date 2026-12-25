@@ -310,7 +310,7 @@ $("observer-details").addEventListener("toggle", () => {
 });
 
 setInterval(() => {
-  if ($("observer-details").open && !$("app").hidden) loadObserver().catch(() => {});
+  if ($("observer-details").open && !$("app").hidden && document.visibilityState === "visible") loadObserver().catch(() => {});
 }, 30000);
 
 // ---- Stream finder: "Show all mounts on this server" ----

@@ -60,6 +60,8 @@ svg.i { width: 1.3rem; height: 1.3rem; flex: none; fill: none; stroke: currentCo
 #menu button { display: flex; align-items: center; gap: .75rem; width: 100%; min-height: 3rem; margin: 0; padding: 0 .75rem; background: none; text-align: left; }
 #menu button:hover { background: rgba(255, 255, 255, .1); }
 #menu button[aria-current=page] { background: var(--side-pick); font-weight: 600; }
+#menu button.changed { position: relative; }
+#menu button.changed::after { content: "•"; content: "•" / ""; position: absolute; top: 0; right: .6rem; color: #ffc266; font-size: 1.5rem; line-height: 1.3; }
 #account { padding: .75rem .25rem 0; border-top: 1px solid rgba(255, 255, 255, .25); font-size: .95rem; }
 #account p { margin: 0 0 .5rem; overflow-wrap: anywhere; }
 #account label { font-weight: 400; }
@@ -194,6 +196,15 @@ fieldset.settings-group { display: block; border-top: 0; padding: 0; margin: 0 0
 fieldset.settings-group > legend { font-size: 1.25rem; padding-bottom: .4rem; }
 .setting { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(12rem, 1.2fr) minmax(7rem, auto); gap: .3rem 1rem; align-items: start; padding: .8rem 0; border-bottom: 1px solid var(--line); }
 .setting.changed { box-shadow: -.75rem 0 0 -.45rem var(--warn-line); }
+.setting input.short:not([type=checkbox]) { width: 9rem; }
+.setting textarea { font-family: ui-monospace, monospace; font-size: .9rem; }
+.setting [aria-invalid=true] { border-color: var(--rec); }
+.setting-error { grid-column: 1 / -1; margin: 0; color: var(--rec); font-weight: 600; overflow-wrap: anywhere; }
+.use-fallback { display: block; }
+.setting-value { margin: 0; overflow-wrap: anywhere; }
+.switch { display: flex; align-items: center; min-height: 2.75rem; }
+.choices { display: flex; flex-wrap: wrap; gap: .2rem 1.25rem; }
+.choices label { display: flex; align-items: center; min-height: 2.75rem; font-weight: 400; }
 .setting code { font-weight: 400; font-size: .8rem; color: var(--soft); overflow-wrap: anywhere; }
 .setting small { grid-column: 1 / -1; }
 .setting .source { font-size: .92rem; color: var(--soft); }
@@ -225,7 +236,7 @@ dialog.drawer { scroll-padding: 8rem 0 7rem; margin: 0 0 0 auto; height: 100vh; 
 .tabs { display: flex; gap: .2rem; overflow-x: auto; }
 .tabs button { display: inline-flex; align-items: center; gap: .4rem; flex: none; margin: 0; border: 0; border-bottom: 3px solid transparent; border-radius: 0; }
 .tabs button[aria-current=true] { border-color: var(--tape); font-weight: 600; }
-.tabs button.changed::after { content: " •"; content: " •" / ""; color: var(--warn-line); font-weight: 700; }
+.tabs button.changed::after, .setup-tabs button.changed::after { content: " •"; content: " •" / ""; color: var(--warn-line); font-weight: 700; }
 .rate { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .75rem; margin-bottom: .4rem; }
 .rate input:not([type=checkbox]):not([type=radio]) { width: 7rem; font-size: 1.25rem; font-weight: 600; }
 .with-button { display: flex; flex-wrap: wrap; gap: .5rem; }
@@ -385,7 +396,6 @@ td meter { width: 8rem; vertical-align: middle; margin-right: .5rem; }
 #segment-rows td, #track-rows td, #programme-rows td { vertical-align: middle; }
 #segment-rows .acts, #track-rows .acts { position: relative; justify-content: flex-end; }
 #tl-help-details, #play-details { border-top: 1px solid var(--line); }
-#settings-pending { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; font-weight: 400; }
 @media (max-width: 58rem) { .savebar:not(.dirty) { padding: .4rem .8rem; } }
 #segment-rows td:last-child, #track-rows td:last-child { width: 1%; }
 #track-rows td:first-child { width: 11rem; }

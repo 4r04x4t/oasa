@@ -39,6 +39,17 @@ async function fromMenu(row, name) {
   await row.locator("details.menu").getByRole("button", { name, exact: true }).click();
 }
 
+// openSettings shows a group of the settings page with its settings drawn;
+// settingOf finds the row of a setting.
+async function openSettings(page, tab) {
+  await page.waitForFunction(() => $("settings-groups").children.length > 0);
+  const loaded = page.waitForResponse("**/api/settings");
+  await view(page, "setup", tab);
+  await loaded;
+  await sleep(300);
+}
+const settingOf = (page) => (key) => page.locator(".setting", { has: page.locator(`#setting-${key}`) });
+
 // loadDay shows a UTC day of the station chosen on the Listen page.
 async function loadDay(page, day) {
   await view(page, "listen");
@@ -149,9 +160,13 @@ const checks = {
     await view(page, "setup", "recording");
     const setting = page.locator(".setting", { has: page.locator("#setting-OASA_MAX_RECORDERS") });
     check("setting before", [await setting.locator("input").inputValue(), await setting.locator(".source").textContent()], ["7", "saved here"]);
+    const onServer = async () => (await get("/api/settings")).settings.find((item) => item.key === "OASA_MAX_RECORDERS");
     await setting.getByRole("button", { name: "Use default" }).click();
     await sleep(1000);
-    const stored = (await get("/api/settings")).settings.find((item) => item.key === "OASA_MAX_RECORDERS");
+    check("setting on the server before saving", (await onServer()).source, "web");
+    await page.locator("#settings-submit").click();
+    await sleep(1000);
+    const stored = await onServer();
     check("setting on the server", stored.source, "default");
     check("setting after Use default", [await setting.locator("input").inputValue(), await setting.locator(".source").textContent()], [stored.value, "default"]);
   },
@@ -234,7 +249,7 @@ const checks = {
       const drawn = page.waitForResponse((response) => response.url().endsWith("/api/settings") && response.request().method() === "GET");
       let done;
       typed = new Promise((resolve) => { done = resolve; });
-      await page.locator("#settings-form button", { hasText: "Save settings" }).click();
+      await page.locator("#settings-submit").click();
       await typing();
       done();
       await drawn;
@@ -261,6 +276,393 @@ const checks = {
     check("setting after Undo", [await address.inputValue(), await page.locator("#settings-changes").textContent()], ["https://typed.example", "Everything is saved."]);
     check("settings on the server after the second save", await stored(), ["9", "https://typed.example"]);
     check("settings shown after the second save", [await recorders.inputValue(), await address.inputValue()], ["9", "https://typed.example"]);
+  },
+
+  // Typed values, ticked "clear" boxes and "Use default" stay when the
+  // settings are drawn again, and nothing is saved before Save.
+  async settingsKept({ page, get }) {
+    const setting = settingOf(page);
+    await openSettings(page, "archiveorg");
+    await setting("OASA_ARCHIVE_COLLECTION").locator("input").fill("my_collection");
+    await view(page, "setup", "telegram");
+    await setting("OASA_TELEGRAM_TOKEN").getByText("clear").click();
+    await view(page, "setup", "recording");
+    const recorders = setting("OASA_MAX_RECORDERS");
+    await recorders.getByRole("button", { name: "Use default" }).click();
+    await setting("OASA_MAX_INPUT_KBPS").locator("input").fill("320");
+    await sleep(500);
+    check("saved by Use default", (await get("/api/settings")).settings.filter((item) => item.source === "web").map((item) => item.key),
+      ["OASA_MAX_RECORDERS", "OASA_TELEGRAM_TOKEN"]);
+    const shown = () => page.evaluate(() => ({
+      collection: $("setting-OASA_ARCHIVE_COLLECTION").value, bandwidth: $("setting-OASA_MAX_INPUT_KBPS").value, recorders: $("setting-OASA_MAX_RECORDERS").value,
+      source: $("setting-OASA_MAX_RECORDERS").closest(".setting").querySelector(".source").textContent,
+      clear: document.querySelector("[data-clear=OASA_TELEGRAM_TOKEN]").checked, changes: $("settings-changes").textContent }));
+    const typed = { collection: "my_collection", bandwidth: "320", recorders: "0", source: "default", clear: true, changes: "4 changes are not saved yet." };
+    check("before leaving", await shown(), typed);
+    for (const [name, tab] of [["setup", "account"], ["stations"], ["setup", "config"]]) {
+      await view(page, name, tab);
+      const loaded = page.waitForResponse("**/api/settings");
+      await view(page, "setup", "recording");
+      await loaded;
+      await sleep(300);
+      check(`after ${tab || name}`, await shown(), typed);
+    }
+    check("groups with a dot", await page.locator("#setup-tabs .changed").evaluateAll((tabs) => tabs.map((tab) => tab.dataset.tab)), ["archiveorg", "telegram", "recording"]);
+    check("dot of the menu", await page.locator("#menu .changed").getAttribute("data-page"), "setup");
+    await page.locator("#settings-undo").click();
+    check("after Undo", await shown(), { collection: "opensource_audio", bandwidth: "0", recorders: "7", source: "saved here", clear: false, changes: "Everything is saved." });
+    check("dots after Undo", await page.locator("#setup-tabs .changed, #menu .changed").count(), 0);
+  },
+
+  // "Use default" after typing removes the saved value and stores no other.
+  async settingsReset({ page, get }) {
+    const setting = settingOf(page);
+    const posts = [];
+    page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/api/settings")) posts.push(request.postDataJSON()); });
+    await openSettings(page, "archiveorg");
+    await setting("OASA_ARCHIVE_COLLECTION").locator("input").fill("my_collection");
+    await view(page, "setup", "recording");
+    await setting("OASA_MAX_RECORDERS").locator("input").fill("5");
+    await setting("OASA_MAX_RECORDERS").getByRole("button", { name: "Use default" }).click();
+    await sleep(500);
+    check("sent by Use default", posts, []);
+    check("the other change", await page.locator("#setting-OASA_ARCHIVE_COLLECTION").inputValue(), "my_collection");
+    await page.locator("#settings-submit").click();
+    await page.locator("#settings-pending").waitFor({ state: "visible" });
+    check("sent by Save", posts, [{ values: { OASA_ARCHIVE_COLLECTION: "my_collection" }, reset: ["OASA_MAX_RECORDERS"], password: "" }]);
+    const stored = (await get("/api/settings")).settings.find((item) => item.key === "OASA_MAX_RECORDERS");
+    check("on the server", [stored.source, stored.value], ["default", "0"]);
+    // Typing takes the reset back.
+    await view(page, "setup", "archiveorg");
+    const collection = setting("OASA_ARCHIVE_COLLECTION");
+    await collection.getByRole("button", { name: "Use default" }).click();
+    await collection.locator("input").fill("other");
+    await page.locator("#settings-submit").click();
+    await sleep(700);
+    check("sent after typing again", posts[1], { values: { OASA_ARCHIVE_COLLECTION: "other" }, reset: [], password: "" });
+  },
+
+  async settingsSecret({ page, get }) {
+    const setting = settingOf(page);
+    const posts = [];
+    page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/api/settings")) posts.push(request.postDataJSON()); });
+    await openSettings(page, "telegram");
+    const row = setting("OASA_TELEGRAM_TOKEN");
+    const field = row.locator("#setting-OASA_TELEGRAM_TOKEN");
+    const clear = row.locator("[data-clear]");
+    check("offers of the password manager", await field.getAttribute("autocomplete"), "off");
+    await clear.check();
+    await field.fill("123456:typed-token");
+    check("clear after typing", await clear.isChecked(), false);
+    await clear.check();
+    check("the field after ticking clear", await field.inputValue(), "");
+    check("Show without a typed value", await row.getByRole("button", { name: "Show" }).count(), 0);
+    await field.fill("123456:new-token");
+    await row.getByRole("button", { name: "Show" }).click();
+    check("shown", [await field.getAttribute("type"), await row.getByRole("button", { name: "Show" }).getAttribute("aria-pressed")], ["text", "true"]);
+    await row.getByRole("button", { name: "Show" }).click();
+    check("hidden again", await field.getAttribute("type"), "password");
+    await page.locator("#settings-password").fill(password);
+    await page.locator("#settings-submit").click();
+    await sleep(1000);
+    check("sent", posts, [{ values: { OASA_TELEGRAM_TOKEN: "123456:new-token" }, reset: [], password }]);
+    check("the field after saving", await field.inputValue(), "");
+    check("still set", (await get("/api/settings")).settings.find((item) => item.key === "OASA_TELEGRAM_TOKEN").is_set, true);
+  },
+
+  // The server may want the password for a setting that has no lock.
+  async settingsPassword({ page, get }) {
+    await openSettings(page, "recording");
+    let sent = 0;
+    await page.route("**/api/settings", (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      sent++;
+      const typed = route.request().postDataJSON().password;
+      if (typed === password) return route.continue();
+      return route.fulfill(typed ? { status: 401, json: { detail: "Wrong current password" } } : { status: 403, json: { detail: "Enter your current password to change protected settings" } });
+    });
+    const field = page.locator("#settings-password");
+    const focus = () => page.evaluate(() => document.activeElement.id);
+    await page.locator("#setting-OASA_MAX_RECORDERS").fill("8");
+    check("password field before saving", await field.isVisible(), false);
+    await page.locator("#settings-submit").click();
+    await sleep(500);
+    check("after the refusal: [field shown, focus, requests]", [await field.isVisible(), await focus(), sent], [true, "settings-password", 1]);
+    await page.keyboard.type("not-the-password");
+    await page.keyboard.press("Enter");
+    await sleep(1000);
+    check("after a wrong password: [field, focus, message, page]", [await field.inputValue(), await focus(), await page.locator("#notice").textContent(), await page.locator("#app").isVisible()],
+      ["", "settings-password", "Wrong current password", true]);
+    await page.keyboard.type(password);
+    await page.keyboard.press("Enter");
+    await sleep(1000);
+    check("saved with Enter", (await get("/api/settings")).settings.find((item) => item.key === "OASA_MAX_RECORDERS").value, "8");
+    check("password field after saving", [await field.isVisible(), await field.inputValue()], [false, ""]);
+  },
+
+  // The form with the caps is the only editor of its settings; the list
+  // shows what the form saved.
+  async settingsCaps({ page }) {
+    const setting = settingOf(page);
+    await openSettings(page, "storage");
+    const row = setting("OASA_STORAGE_CAP");
+    check("fields for the caps in the list", await page.locator(".settings-group[data-group='Data and storage caps']").locator("input, select, textarea").count(), 0);
+    check("the cap", [await row.locator(".setting-value").textContent(), await row.locator(".source").textContent()], ["50GiB", "saved here"]);
+    check("a choice in words", await setting("OASA_STORAGE_CAP_ACTION").locator(".setting-value").textContent(), "Stop: refuse new recordings and clips");
+    await setting("OASA_DATA_CAP_IN").getByRole("link", { name: "Change the caps" }).click();
+    check("focus after the link", await page.evaluate(() => [document.activeElement.id, location.hash]), ["usage-data-in", "#setup-storage"]);
+    await page.locator("#usage-storage-cap").fill("80GiB");
+    await page.locator("#usage-data-in").fill("1TB");
+    await page.locator("#usage-form button", { hasText: "Save the caps" }).click();
+    await sleep(1000);
+    check("the list after saving", [await row.locator(".setting-value").textContent(), await setting("OASA_DATA_CAP_IN").locator(".setting-value").textContent(),
+      await setting("OASA_DATA_CAP_IN").locator(".source").textContent()], ["80GiB", "1TB", "saved here"]);
+    check("the bar waits for nothing", await page.locator("#settings-save").isVisible(), false);
+  },
+
+  // Every group is drawn once and has a place of its own.
+  async settingsGroups({ page, get }) {
+    await page.route("**/api/settings", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      const at = data.settings.findIndex((item) => item.key === "OASA_AUTOSTART");
+      if (at >= 0) data.settings.push(...data.settings.splice(at, 1)); // away from its group
+      return route.fulfill({ response, json: data });
+    });
+    await openSettings(page, "general");
+    const groups = await page.locator(".settings-group legend").allTextContents();
+    check("groups drawn twice", groups.filter((name, i) => groups.indexOf(name) !== i), []);
+    check("the moved setting", await page.locator("#setting-OASA_AUTOSTART").evaluate((field) => field.closest("fieldset").dataset.group), "General");
+    const names = [...new Set((await get("/api/settings")).settings.map((item) => item.group))];
+    check("groups without a place", await page.evaluate((list) => list.filter((name) => !setupTabs.some((tab) => tab.groups.includes(name))), names), []);
+    check("place of the track statistics", await page.evaluate(() => tabOfGroup("Track statistics")), "recording");
+  },
+
+  // After the logout nothing of the administrator is left in the page.
+  async settingsLogout({ page }) {
+    await openSettings(page, "telegram");
+    await page.locator("#setting-OASA_TELEGRAM_TOKEN").fill("123456:typed-token");
+    await page.locator("#settings-password").fill(password);
+    await page.locator("#usage-password").evaluate((input) => { input.value = "typed"; });
+    await page.locator("#logout").click();
+    await page.locator("#login-form").waitFor({ state: "visible" });
+    const left = () => page.evaluate(() => ({ settings: $("settings-groups").children.length, data: settingsData,
+      passwords: Array.from(document.querySelectorAll("input[type=password]")).filter((input) => input.value).map((input) => input.id),
+      asks: !window.dispatchEvent(new Event("beforeunload", { cancelable: true })) }));
+    check("after the logout", await left(), { settings: 0, data: null, passwords: [], asks: false });
+    await page.locator("#identifier").fill("VIEWER-IDENTITY1");
+    await page.locator("#password").fill(password);
+    await page.locator("#login-form button").click();
+    await page.locator("#app").waitFor({ state: "visible" });
+    await sleep(1000);
+    check("for the next user", await left(), { settings: 0, data: null, passwords: [], asks: false });
+    check("dot of the menu for the next user", await page.locator("#menu .changed").count(), 0);
+  },
+
+  // The focus never falls to the document when a control of the bar goes.
+  async settingsFocus({ page }) {
+    const focus = () => page.evaluate(() => [document.activeElement.id, document.activeElement.getClientRects().length > 0]);
+    await openSettings(page, "recording");
+    const field = page.locator("#setting-OASA_MAX_RECORDERS");
+    const recorders = settingOf(page)("OASA_MAX_RECORDERS");
+    await field.fill("8");
+    await page.locator("#settings-undo").focus();
+    await page.keyboard.press("Enter");
+    await sleep(300);
+    check("after Undo", await focus(), ["setting-OASA_MAX_RECORDERS", true]);
+    await field.fill("8");
+    await page.locator("#settings-submit").focus();
+    await page.keyboard.press("Enter");
+    await sleep(1000);
+    check("after Save", await focus(), ["settings-apply", true]);
+    await recorders.getByRole("button", { name: "Use default" }).focus();
+    await page.keyboard.press("Enter");
+    await sleep(300);
+    check("after Use default", await focus(), ["setting-OASA_MAX_RECORDERS", true]);
+  },
+
+  // While the worker restarts the page says so, and Apply cannot be pressed
+  // again; what is typed meanwhile is not lost.
+  async settingsApplying({ page }) {
+    let applied = 0;
+    let restarted = false;
+    await page.route("**/api/settings/apply", (route) => { applied++; return route.fulfill({ status: 202, json: { status: "restarting" } }); });
+    await page.route("**/api/settings", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      return route.fulfill({ response, json: restarted ? { ...data, started_at: "later", restart_pending: false } : data });
+    });
+    await openSettings(page, "recording");
+    await page.locator("#settings-apply").click();
+    await sleep(500);
+    await page.locator("#setup-tabs button", { hasText: "Login" }).click();
+    const state = () => page.evaluate(() => ({ text: $("settings-changes").textContent, shown: $("settings-changes").getClientRects().length > 0,
+      waiting: $("settings-pending").getClientRects().length > 0, apply: $("settings-apply").disabled, save: $("settings-submit").disabled }));
+    const busy = { text: "Applying the settings…", shown: true, waiting: false, apply: true, save: true };
+    check("while applying", await state(), busy);
+    await page.locator("#settings-apply").click({ force: true });
+    await sleep(300);
+    check("requests to apply", applied, 1);
+    await view(page, "setup", "recording");
+    await page.locator("#setting-OASA_MAX_INPUT_KBPS").fill("320");
+    await page.evaluate(() => { window.sameDocument = true; document.activeElement.blur(); });
+    check("while applying, with a change", await state(), busy);
+    restarted = true;
+    await sleep(2500);
+    check("after the restart: [same page, typed, bar]", await page.evaluate(() => [window.sameDocument, $("setting-OASA_MAX_INPUT_KBPS").value, $("settings-changes").textContent, $("settings-apply").hidden]),
+      [true, "320", "1 change is not saved yet.", true]);
+  },
+
+  // The bar shows one state at a time on every group of the settings, and
+  // never covers the field in use.
+  async settingsBar({ page }) {
+    const shown = () => page.evaluate(() => ["settings-save", "settings-changes", "settings-pending", "settings-undo", "settings-submit", "settings-apply"].filter((id) => $(id).getClientRects().length > 0));
+    await openSettings(page, "recording");
+    check("nothing to do", await shown(), []);
+    await page.locator("#setting-OASA_MAX_RECORDERS").fill("8");
+    const unsaved = ["settings-save", "settings-changes", "settings-undo", "settings-submit"];
+    check("unsaved", await shown(), unsaved);
+    for (const tab of ["account", "config", "manage"]) {
+      await view(page, "setup", tab);
+      check(`unsaved, on ${tab}`, await shown(), unsaved);
+    }
+    await page.locator("#settings-submit").click();
+    await sleep(1000);
+    check("waiting, on manage", await shown(), ["settings-save", "settings-pending", "settings-apply"]);
+    await view(page, "setup", "recording");
+    await page.locator("#setting-OASA_MAX_RECORDERS").fill("9");
+    check("waiting and unsaved", await shown(), unsaved);
+    await view(page, "setup", "general");
+    await page.locator("#setting-OASA_PUBLIC_URL").fill("https://typed.example"); // with the password field
+    for (const [width, height] of [[1280, 720], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.locator("#setting-OASA_AUTOSTART").focus();
+      const covered = [];
+      for (let i = 0; i < 25; i++) {
+        await page.keyboard.press("Tab");
+        const name = await page.evaluate(() => {
+          const el = document.activeElement;
+          if (!el.closest("#settings-groups")) return "";
+          return el.getBoundingClientRect().bottom > $("settings-save").getBoundingClientRect().top ? el.id || el.textContent : "";
+        });
+        if (name) covered.push(name);
+      }
+      check(`covered by the bar at ${width}`, covered, []);
+    }
+  },
+
+  // Refused values are shown at their settings, whether the page or the
+  // server refuses them.
+  async settingsErrors({ page }) {
+    const posts = [];
+    page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/api/settings")) posts.push(request.postDataJSON().values); });
+    const marks = () => page.locator("#settings-groups [aria-invalid=true]").evaluateAll((fields) => fields.map((field) => [field.id.slice(8),
+      field.getAttribute("aria-describedby").split(" ").map((id) => $(id)).find((el) => el.className === "setting-error")?.textContent]));
+    const where = () => page.evaluate(() => [currentTab, document.activeElement.id, $("notice").textContent]);
+    await openSettings(page, "guides");
+    await page.locator("#setting-OASA_EPG_REFRESH").fill("1m");
+    await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("99");
+    check("marked when the field is left", await marks(), [["OASA_EPG_REFRESH", "Default refresh interval must be a duration between 15m and 168h, e.g. 6h"]]);
+    await view(page, "setup", "account");
+    await page.locator("#settings-submit").click();
+    await sleep(300);
+    check("sent with a wrong value", posts, []);
+    check("the first wrong field", await where(), ["guides", "setting-OASA_EPG_REFRESH", ""]);
+    const both = [["OASA_EPG_REFRESH", "Default refresh interval must be a duration between 15m and 168h, e.g. 6h"], ["OASA_EPG_DAYS_AHEAD", "Days ahead must be a whole number from 0 to 14"]];
+    check("both are marked", await marks(), both);
+    await view(page, "setup", "account");
+    await view(page, "setup", "guides");
+    await sleep(500);
+    check("marked after leaving the group", await marks(), both);
+    await page.locator("#setting-OASA_EPG_REFRESH").fill("12h");
+    check("marked after an edit", (await marks()).map(([key]) => key), ["OASA_EPG_DAYS_AHEAD"]);
+    await page.locator("#settings-undo").click();
+    check("marked after Undo", await marks(), []);
+    // What only the server knows.
+    await view(page, "setup", "telegram");
+    await page.locator("#setting-OASA_TELEGRAM_USERS").fill("somebody");
+    await page.locator("#setting-OASA_TELEGRAM_ADMINS").fill("x");
+    await view(page, "setup", "recording");
+    await page.locator("#settings-submit").click();
+    await sleep(700);
+    check("refused by the server", await marks(), [["OASA_TELEGRAM_USERS", "Allowed user IDs must list at least one numeric user ID"], ["OASA_TELEGRAM_ADMINS", "Admin user IDs must be numeric user IDs"]]);
+    check("the first refused field", await where(), ["telegram", "setting-OASA_TELEGRAM_USERS", ""]);
+    await page.locator("#settings-undo").click();
+    // The check of the whole configuration names a setting, or it does not.
+    await view(page, "setup", "copies");
+    await page.locator("#setting-OASA_S3_REGION").fill("refused");
+    await page.locator("#settings-submit").click();
+    await sleep(700);
+    check("refused with a setting", await marks(), [["OASA_S3_REGION", "S3 region is refused"]]);
+    check("its field", await where(), ["copies", "setting-OASA_S3_REGION", ""]);
+    await page.locator("#setting-OASA_S3_REGION").fill("alone");
+    await page.locator("#settings-submit").click();
+    await sleep(700);
+    check("refused without a setting", [await marks(), await page.locator("#notice").textContent()], [[], "These settings do not fit together"]);
+  },
+
+  // Every kind of field is read and written in the form that is saved.
+  async settingsFields({ page, get }) {
+    await openSettings(page, "general");
+    let body;
+    page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/api/settings")) body = request.postDataJSON(); });
+    const autostart = page.locator("#setting-OASA_AUTOSTART");
+    const state = settingOf(page)("OASA_AUTOSTART").locator(".state");
+    check("on/off before", [await autostart.isChecked(), await state.textContent()], [true, "on"]);
+    await autostart.uncheck();
+    check("on/off after", await state.textContent(), "off");
+    await page.locator("#settings-undo").click();
+    check("on/off after Undo", [await autostart.isChecked(), await state.textContent()], [true, "on"]);
+    await autostart.uncheck();
+    const stations = page.locator("#setting-OASA_STATIONS");
+    await stations.fill("[\n  {\"slug\": \"one\"}");
+    await stations.blur();
+    check("JSON that is not complete", await stations.getAttribute("aria-invalid"), "true");
+    await stations.fill("[\n  {\"slug\": \"one\"}\n]");
+    await view(page, "setup", "speech");
+    const engines = page.locator("#setting-OASA_TRANSCRIBE_ENGINES");
+    const names = () => engines.locator("label").allTextContents();
+    check("order before", await names(), ["1. whisper-local", "2. workers-ai", "openai-api"]);
+    for (const name of ["whisper-local", "workers-ai"]) await engines.getByText(name).click();
+    check("an empty order is wrong", (await settingOf(page)("OASA_TRANSCRIBE_ENGINES").locator(".setting-error").textContent()), "Automatic engine order must be one of: whisper-local, workers-ai, openai-api");
+    for (const name of ["openai-api", "whisper-local"]) await engines.getByText(name).click();
+    check("order after", await names(), ["2. whisper-local", "workers-ai", "1. openai-api"]);
+    await page.locator("#setting-OASA_SPEECH_MIN_SCORE").fill("0,75");
+    await view(page, "setup", "recording");
+    for (const name of ["radio-browser", "rcast", "onlinestream"]) await page.locator("#setting-OASA_STREAM_DIRECTORIES").getByText(name).click();
+    await page.locator("#settings-password").fill(password);
+    await page.locator("#settings-submit").click();
+    await sleep(1000);
+    check("sent", body.values, { OASA_AUTOSTART: "false", OASA_STREAM_DIRECTORIES: "none", OASA_TRANSCRIBE_ENGINES: "openai-api,whisper-local", OASA_SPEECH_MIN_SCORE: "0.75", OASA_STATIONS: "[{\"slug\":\"one\"}]" });
+    check("message", await page.locator("#notice").textContent(), "Settings saved. Apply them to take effect.");
+    check("everything is saved", await page.locator("#settings-changes").textContent(), "Everything is saved.");
+    check("order drawn again", await names(), ["2. whisper-local", "workers-ai", "1. openai-api"]);
+    check("on the server", (await get("/api/settings")).settings.filter((item) => item.source === "web").length, 5);
+  },
+
+  // The panel names everything the bot needs in the mode it starts with.
+  async telegramHint({ page }) {
+    await openSettings(page, "telegram");
+    const text = await page.locator("#telegram-panel p").textContent();
+    check("the panel names [webhook secret, polling]", ["webhook secret", "polling"].map((word) => text.includes(word)), [true, true]);
+  },
+
+  // A tab in the background does not poll; it is up to date again as soon as
+  // it is shown.
+  async hiddenTab({ page, poll }) {
+    let loads = 0;
+    page.on("request", (request) => { if (request.url().endsWith("/api/stations")) loads++; });
+    await poll();
+    check("polls while visible", loads >= 1, true);
+    await page.evaluate(() => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" }); document.dispatchEvent(new Event("visibilitychange")); });
+    loads = 0;
+    await page.clock.runFor(35000);
+    await sleep(700);
+    check("polls while hidden", loads, 0);
+    await page.waitForFunction(() => !polling);
+    await page.evaluate(() => { delete document.visibilityState; document.dispatchEvent(new Event("visibilitychange")); });
+    await sleep(500);
+    check("loads when it is shown again", loads, 1);
   },
 
   async stationSwitch({ page }) {
@@ -614,7 +1016,7 @@ const checks = {
   async applySettings({ page, get }) {
     await view(page, "setup", "recording");
     await page.locator("#setting-OASA_MAX_RECORDERS").fill("8");
-    await page.locator("#settings-form button", { hasText: "Save settings" }).click();
+    await page.locator("#settings-submit").click();
     await page.locator("#settings-pending").waitFor({ state: "visible" });
     const reloaded = page.waitForEvent("load");
     await page.locator("#settings-apply").click();

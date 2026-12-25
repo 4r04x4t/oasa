@@ -479,13 +479,6 @@
             <form id="settings-form">
               <div id="settings-groups"></div>
               <p id="settings-help" class="muted">Values saved here override the environment (oasa.env); "Use default" removes the saved value. Settings marked 🔒 protect data or hold credentials and need your current password. Secrets are never shown, only whether they are set.</p>
-              <div id="settings-save" class="savebar">
-                <p id="settings-changes" role="status">Everything is saved.</p>
-                <p id="settings-pending" hidden>Saved changes take effect after applying. <button id="settings-apply" type="button" class="main">Apply now</button></p>
-                <div id="settings-password-field" hidden><label for="settings-password">Current password (for 🔒 settings)</label><input id="settings-password" type="password" autocomplete="current-password"></div>
-                <button id="settings-undo" type="button" hidden>Undo</button>
-                <button id="settings-submit" class="main" hidden>Save settings</button>
-              </div>
             </form>
           </details>
         </section>
@@ -747,6 +740,14 @@
         <p>Import creates and updates stations, rules and settings; it never deletes stations, recordings or files.</p>
       </details>
         </section>
+        <div id="settings-save" class="savebar" hidden>
+          <p id="settings-changes" role="status" tabindex="-1">Everything is saved.</p>
+          <p id="settings-pending" hidden>Saved changes take effect after applying.</p>
+          <div id="settings-password-field" hidden><label for="settings-password">Current password (for 🔒 settings)</label><input id="settings-password" form="settings-form" type="password" autocomplete="current-password"></div>
+          <button id="settings-undo" type="button" hidden>Undo</button>
+          <button id="settings-submit" form="settings-form" class="main" hidden>Save settings</button>
+          <button id="settings-apply" type="button" class="main" hidden>Apply now</button>
+        </div>
       </div>
     </div>
   </div>

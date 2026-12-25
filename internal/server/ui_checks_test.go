@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -142,6 +143,107 @@ func TestBrowserTypingDuringASettingsSaveIsKept(t *testing.T) {
 	app, _ := uiCheckServer(t)
 	app.Settings = &SettingsHooks{Env: func(string) string { return "" }, Validate: func(func(string) string) error { return nil }, Restart: func() {}}
 	runUICheck(t, app, "typingDuringASave")
+}
+
+// uiCheckSettings is a server for the checks of the settings page, with the
+// given saved settings. Its Validate refuses one value by name and one
+// without a name.
+func uiCheckSettings(t *testing.T, saved map[string]string) *Server {
+	t.Helper()
+	app, db := uiCheckServer(t)
+	app.Settings = &SettingsHooks{Env: func(string) string { return "" }, Restart: func() {}, Validate: func(get func(string) string) error {
+		switch get("OASA_S3_REGION") {
+		case "refused":
+			return errors.New("OASA_S3_REGION is refused")
+		case "alone":
+			return errors.New("These settings do not fit together")
+		}
+		return nil
+	}}
+	for key, value := range saved {
+		uiCheckExec(t, db, `INSERT INTO go_settings(key,value,updated_at) VALUES(?,?,'2026-01-01')`, key, value)
+	}
+	return app
+}
+
+// What is typed into the settings must survive a visit to another group or
+// page, and "Use default" is a change that only Save sends.
+func TestBrowserUnsavedSettingsSurviveLeavingTheGroup(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, map[string]string{"OASA_MAX_RECORDERS": "7", "OASA_TELEGRAM_TOKEN": "123456:saved"}), "settingsKept")
+}
+
+// "Use default" on an edited field must remove the saved value, not store an
+// empty one, and must leave the edits of other groups alone.
+func TestBrowserUseDefaultSendsOnlyAReset(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, map[string]string{"OASA_MAX_RECORDERS": "7"}), "settingsReset")
+}
+
+// A typed secret and a ticked "clear" box exclude each other, so that no
+// typed secret is dropped.
+func TestBrowserSecretIsTypedOrCleared(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, map[string]string{"OASA_TELEGRAM_TOKEN": "123456:saved"}), "settingsSecret")
+}
+
+// When the server asks for the password, the page must show its field, also
+// for a setting without a lock.
+func TestBrowserSettingsAskForThePasswordTheServerWants(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, nil), "settingsPassword")
+}
+
+// The list of the settings must show what the form with the caps saved, and
+// leave the editing to it.
+func TestBrowserCapsHaveOneEditor(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, map[string]string{"OASA_STORAGE_CAP": "50GiB"}), "settingsCaps")
+}
+
+// A group whose settings are not next to each other must still be drawn once.
+func TestBrowserSettingGroupsAreDrawnOnce(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, nil), "settingsGroups")
+}
+
+// The next user of the tab must not find the administrator's settings,
+// typed secrets or password in the page.
+func TestBrowserLogoutEmptiesTheSettings(t *testing.T) {
+	app := uiCheckSettings(t, map[string]string{"OASA_TELEGRAM_TOKEN": "123456:saved"})
+	if err := AddViewer(t.Context(), app.DB, "VIEWER-IDENTITY1", uiCheckPassword); err != nil {
+		t.Fatal(err)
+	}
+	runUICheck(t, app, "settingsLogout")
+}
+
+// The controls of the save bar disappear when they are used. The keyboard
+// focus must go on to something that is still there.
+func TestBrowserSaveBarKeepsTheKeyboardFocus(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, nil), "settingsFocus")
+}
+
+// Until the restarted worker answers, "Apply now" must not look ready, and
+// the page must say what it waits for.
+func TestBrowserApplyShowsThatItIsRunning(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, map[string]string{"OASA_MAX_RECORDERS": "7"}), "settingsApplying")
+}
+
+func TestBrowserSaveBarShowsOneState(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, nil), "settingsBar")
+}
+
+func TestBrowserRefusedSettingsAreShownAtTheirFields(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, nil), "settingsErrors")
+}
+
+func TestBrowserSettingFieldsSaveTheirValues(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, nil), "settingsFields")
+}
+
+// A bot token, users and chats alone are refused: webhook mode, the default,
+// also needs a secret.
+func TestBrowserTelegramPanelNamesTheWebhookSecret(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, nil), "telegramHint")
+}
+
+func TestBrowserHiddenTabDoesNotPoll(t *testing.T) {
+	app, _ := uiCheckServer(t)
+	runUICheck(t, app, "hiddenTab")
 }
 
 // uiCheckTranscript stores two recorded seconds of Alpha on 2026-01-01 with
