@@ -39,7 +39,9 @@ What it does:
 6. Writes `/etc/systemd/system/oasa.service` from
    [deploy/oasa.service](../deploy/oasa.service) with the chosen paths and
    user (hardened: `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`,
-   write access only to the data store), enables and starts it (not with
+   write access only to the data store, no capabilities, a system-call filter
+   and no access to kernel settings), with the daily backup timer, enables and
+   starts it (not with
    `--no-start`), and waits until it answers on the listen address.
 
 Running it again upgrades: the binary and unit are replaced and the service

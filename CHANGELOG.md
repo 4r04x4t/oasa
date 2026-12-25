@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `/api/health` and the journal.
 - Container images build with a supported Go release (1.27), and CI checks for
   known vulnerabilities and shell-script mistakes.
+- The service runs with a much tighter systemd sandbox.
 - Ten more languages for the web interface, the Telegram bot and the alerts:
   Czech, French, German, Italian, Polish, Romanian, Russian, Slovak, Spanish and
   Ukrainian (`OASA_LANGUAGE`, `install.sh --language`, or the list on the page).

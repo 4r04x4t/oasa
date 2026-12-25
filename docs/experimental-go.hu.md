@@ -43,7 +43,9 @@ Mit csinál:
    útvonalakkal és felhasználóval megírja az
    `/etc/systemd/system/oasa.service` egységet (megerősítve:
    `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, írás csak az
-   adattárba), engedélyezi és elindítja (`--no-start` esetén nem), és
+   adattárba, jogosultságok (capabilities) nélkül, rendszerhívás-szűrővel és a
+   kernel beállításaihoz hozzáférés nélkül), a napi mentés időzítőjével együtt
+   engedélyezi és elindítja (`--no-start` esetén nem), és
    megvárja, hogy válaszoljon a figyelési címen.
 
 Újrafuttatva frissít: a programot és az egységet lecseréli és újraindítja a

@@ -90,7 +90,7 @@ func TestInstallUpgradeAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"ExecStart=/usr/local/bin/oasa", "EnvironmentFile=/etc/oasa/oasa.env", "ReadWritePaths=/var/lib/oasa",
-		"User=oasa", "NoNewPrivileges=true", "ProtectSystem=strict"} {
+		"User=oasa", "NoNewPrivileges=true", "ProtectSystem=strict", "SystemCallFilter=@system-service", "CapabilityBoundingSet=\n"} {
 		if !strings.Contains(string(unitText), want) {
 			t.Errorf("unit lacks %q", want)
 		}
