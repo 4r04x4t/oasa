@@ -456,7 +456,12 @@ func (s *Server) processNextExport(ctx context.Context) error {
 			})
 		}
 	}
-	if ctx.Err() != nil {
+	// A database that another writer held too long is not the clip's fault:
+	// it is made again later, as after a stop.
+	if DatabaseBusy(err) {
+		log.Printf("export %s: %v; it is tried again", id, err)
+	}
+	if ctx.Err() != nil || DatabaseBusy(err) {
 		return s.execFinal(ctx, "UPDATE export_jobs SET status='pending' WHERE id=?", id)
 	}
 	if err != nil {

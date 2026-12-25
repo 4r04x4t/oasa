@@ -381,6 +381,11 @@ func (s *Server) processTranscript(ctx context.Context) error {
 		}
 		err = s.execFinal(ctx, `UPDATE go_transcript_jobs SET status=?,error=?,updated_at=? WHERE id=?`,
 			status, message, now(), job.ID)
+	case DatabaseBusy(runErr):
+		// A job meets a locked database before a chunk is sent (the writes
+		// after it wait), so it goes on later without sending audio twice.
+		log.Printf("transcript %s: %v; it is tried again", job.ID, runErr)
+		err = s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='pending',error='',updated_at=? WHERE id=?`, now(), job.ID)
 	default:
 		log.Printf("transcript %s: %v", job.ID, runErr)
 		message := runErr.Error()

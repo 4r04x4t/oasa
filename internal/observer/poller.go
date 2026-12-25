@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -247,12 +248,21 @@ func (s *Service) due(ctx context.Context, now time.Time) ([]pollTarget, error) 
 }
 
 func (s *Service) poll(ctx context.Context, t pollTarget) {
-	defer func() {
-		s.mu.Lock()
-		delete(s.running, t.id)
-		s.mu.Unlock()
-	}()
 	interval := time.Duration(t.interval) * time.Second
+	defer func() {
+		// A panic would end the process and with it every recording. Here
+		// it ends this poll, and the server is not tried again at once.
+		p := recover()
+		if p != nil {
+			log.Printf("observer: server %d: panic: %v\n%s", t.id, p, debug.Stack())
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.running, t.id)
+		if p != nil {
+			s.next[t.id] = s.now().Add(Backoff(interval, t.failures+1))
+		}
+	}()
 	failures, err := s.PollOnce(ctx, t.id, t.baseURL, t.kind, t.userAgent)
 	if ctx.Err() != nil {
 		return

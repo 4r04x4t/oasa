@@ -157,6 +157,8 @@ type S3 struct {
 	minPart      int64
 	retryBase    time.Duration
 	abortTimeout time.Duration
+	// idle ends a request on which one wait for the network takes this long.
+	idle time.Duration
 	// shared is the OASA_UPLOAD_KBPS limit shared by all uploads.
 	shared UploadLimit
 	// meter counts requests against the usage caps; nil counts nothing.
@@ -188,7 +190,8 @@ func NewS3(c S3Config) (*S3, error) {
 		singleLimit:  128 << 20,
 		minPart:      64 << 20,
 		retryBase:    time.Second,
-		abortTimeout: 30 * time.Second}, nil
+		abortTimeout: 30 * time.Second,
+		idle:         s3IdleTimeout}, nil
 }
 
 // Info describes the bucket without secrets.
@@ -268,8 +271,13 @@ func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response
 			}
 			body = b
 		}
-		req, err := http.NewRequestWithContext(ctx, r.method, c.objectURL(r.key, r.query).String(), body)
+		// A service that stops answering or stops taking data ends the
+		// attempt; the transport has no limit for either.
+		attemptCtx, cancel := context.WithCancelCause(ctx)
+		stall := func() { cancel(errStalled) }
+		req, err := http.NewRequestWithContext(attemptCtx, r.method, c.objectURL(r.key, r.query).String(), body)
 		if err != nil {
+			cancel(nil)
 			return nil, &Error{Permanent: true, Message: "The storage request cannot be built", Err: err}
 		}
 		// Keep the encoded path exactly as signed.
@@ -288,9 +296,25 @@ func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response
 			}
 		}
 		if err := c.signer.Sign(req, r.payload, c.now()); err != nil {
+			cancel(nil)
 			return nil, &Error{Permanent: true, Message: "The storage service rejected the credentials", Err: err}
 		}
+		sending := newIdleTimer(c.idle, stall)
+		if body != nil && r.length > 0 {
+			req.Body = sentBody{req.Body, sending}
+		}
 		resp, err := c.client.Do(req)
+		sending.stop()
+		if err == nil {
+			received := receivedBody{ReadCloser: resp.Body, ctx: attemptCtx, cancel: cancel, idle: newIdleTimer(c.idle, stall)}
+			received.idle.local()
+			resp.Body = received
+		} else {
+			if context.Cause(attemptCtx) == errStalled {
+				err = errStalled
+			}
+			cancel(nil)
+		}
 		if c.meter != nil {
 			var download int64
 			if err == nil && r.method == http.MethodGet && resp.StatusCode < 300 && resp.ContentLength > 0 {

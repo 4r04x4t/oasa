@@ -280,6 +280,24 @@ func (s *Server) queueIndexUpload(ctx context.Context, u indexUpload, now time.T
 		return err
 	}
 	stamp := now.UTC().Format(time.RFC3339Nano)
+	// The files are written and synced before the transaction, so the write
+	// lock is not held for as long as a slow disk needs.
+	type indexFile struct {
+		name, path, sum string
+		size            int64
+	}
+	var files []indexFile
+	for _, name := range sortedKeys(u.bodies) {
+		path := filepath.Join(dir, name)
+		if err := writeSynced(path, u.bodies[name]); err != nil {
+			return err
+		}
+		sum, size, err := fileDigest(path)
+		if err != nil {
+			return err
+		}
+		files = append(files, indexFile{name, path, sum, size})
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -299,28 +317,20 @@ func (s *Server) queueIndexUpload(ctx context.Context, u indexUpload, now time.T
 	if u.item != "" {
 		status = "pending"
 	}
-	for _, name := range sortedKeys(u.bodies) {
-		path := filepath.Join(dir, name)
-		if err := writeSynced(path, u.bodies[name]); err != nil {
-			return err
-		}
-		sum, size, err := fileDigest(path)
-		if err != nil {
-			return err
-		}
+	for _, file := range files {
 		random, err := randomID(18)
 		if err != nil {
 			return err
 		}
 		id := "idx-" + random
 		if _, err := tx.ExecContext(ctx, `INSERT INTO go_archive_index_files(id,station_id,item_id,filename,path,sha256,size_bytes,title,description,
-			status,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, u.station, u.item, name, path, sum, size, u.title,
-			u.description, status, revision, stamp, stamp); err != nil {
+			status,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, u.station, u.item, file.name, file.path, file.sum, file.size,
+			u.title, u.description, status, revision, stamp, stamp); err != nil {
 			return err
 		}
 		for _, dest := range u.destinations {
-			if _, err := queueDestinationCopy(ctx, tx, destinationCopy{Destination: dest, SourceKind: "index", SourceID: id, Path: path,
-				RemoteKey: u.keyPrefix + name, StationID: u.station}, now); err != nil {
+			if _, err := queueDestinationCopy(ctx, tx, destinationCopy{Destination: dest, SourceKind: "index", SourceID: id, Path: file.path,
+				RemoteKey: u.keyPrefix + file.name, StationID: u.station}, now); err != nil {
 				return err
 			}
 		}

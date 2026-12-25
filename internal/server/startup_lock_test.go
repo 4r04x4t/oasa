@@ -14,8 +14,8 @@ import (
 )
 
 // startupLockPool replaces the server's database handle with one whose busy
-// timeout is 100 ms instead of 5 s, so a test need not hold the write lock
-// for longer than 5 s to see a write give up.
+// timeout is 100 ms instead of 15 s, so a test need not hold the write lock
+// that long to see a write give up.
 func startupLockPool(t *testing.T, s *Server) (dsn string) {
 	t.Helper()
 	dsn = "file:" + filepath.Join(filepath.Dir(s.Recordings), "data.db") + "?_foreign_keys=on&_journal_mode=WAL&_txlock=immediate&_busy_timeout="

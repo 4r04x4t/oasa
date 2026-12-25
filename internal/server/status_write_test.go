@@ -163,7 +163,7 @@ func TestStationRenameSurvivesALockedDatabase(t *testing.T) {
 		return db
 	}
 	other := open("5000")
-	// The usual timeout is 5 seconds.
+	// The usual timeout is 15 seconds.
 	s.DB = open("1000")
 	released := make(chan struct{})
 	rec := &lockingRecorder{fakeRecorder{state: "recording"}, func() {

@@ -55,7 +55,7 @@ func ReadSettings(ctx context.Context, storage string) (map[string]string, error
 	}
 	u := url.URL{Scheme: "file", Path: path}
 	// Not mode=ro, which could not recover the database of a killed process.
-	db, err := sql.Open("sqlite3", u.String()+"?mode=rw&_busy_timeout=5000")
+	db, err := sql.Open("sqlite3", u.String()+"?mode=rw&_busy_timeout="+busyTimeout)
 	if err != nil {
 		return nil, err
 	}
