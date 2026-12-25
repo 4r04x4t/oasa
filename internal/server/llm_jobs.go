@@ -445,7 +445,11 @@ func (s *Server) finishLLMJob(ctx context.Context, job llmJob, resultID int64, p
 		err := s.execFinal(ctx, `UPDATE go_llm_jobs SET status='pending',hold_until=?,hold_reason='rate_limited',
 			error='The provider is busy; the work continues later',updated_at=? WHERE id=?`, now.Add(busy.After).UTC().Format(holdLayout), stamp, job.ID)
 		return nil, err
-	case stopped:
+	case stopped, DatabaseBusy(runErr):
+		// A database that another writer held too long is not the job's fault.
+		if !stopped {
+			log.Printf("language model job %s: %v; it is tried again", job.ID, runErr)
+		}
 		err := s.execFinal(ctx, `UPDATE go_llm_jobs SET status='pending',updated_at=? WHERE id=?`, stamp, job.ID)
 		return nil, err
 	}

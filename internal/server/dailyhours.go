@@ -145,8 +145,14 @@ func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 					return false, nil
 				}
 				log.Printf("daily archive: station %d day %s hour %02d: %v", c.station, c.day, hour, err)
-				return true, s.execFinal(ctx, `UPDATE go_daily_archive_parts SET status='failed',error=?,updated_at=?
-					WHERE station_id=? AND day=? AND part=?`, dayFailure(err), s.clock().Format(time.RFC3339Nano), c.station, c.day, name)
+				// After a database that another writer held too long the hour
+				// stays pending for a later pass.
+				status, message, goOn := "failed", dayFailure(err), true
+				if DatabaseBusy(err) {
+					status, message, goOn = "pending", "", false
+				}
+				return goOn, s.execFinal(ctx, `UPDATE go_daily_archive_parts SET status=?,error=?,updated_at=?
+					WHERE station_id=? AND day=? AND part=?`, status, message, s.clock().Format(time.RFC3339Nano), c.station, c.day, name)
 			}
 			return true, nil
 		}

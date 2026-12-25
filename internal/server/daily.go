@@ -365,6 +365,11 @@ func (s *Server) renderNextDay(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		log.Printf("daily archive: station %d day %s: %v", station, day, renderErr)
+		if DatabaseBusy(renderErr) {
+			// Not the day's fault: a later pass renders it. This pass ends, so
+			// that it is not tried again while the database is still held.
+			return false, s.setDayStatus(ctx, station, day, "pending", "")
+		}
 		return true, s.setDayStatus(ctx, station, day, "failed", dayFailure(renderErr))
 	}
 	return true, s.setDayStatus(ctx, station, day, status, "")
