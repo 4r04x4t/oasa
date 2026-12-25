@@ -646,6 +646,44 @@ const checks = {
     check("on the server", (await get("/api/settings")).settings.filter((item) => item.source === "web").length, 5);
   },
 
+  // Every setting of the server has the right field, and the page refuses a
+  // value only where the server does, with the same words. The server lists
+  // for each setting some values with its own answer.
+  async settingsAll({ page, get }) {
+    await openSettings(page, "recording");
+    const items = (await get("/api/settings")).settings;
+    const values = await get("/test/setting-values");
+    const wrong = await page.evaluate(([list, tried]) => list.flatMap((item) => {
+      const out = [];
+      const expect = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) out.push([item.key, what, got, want]); };
+      const row = rowOfSetting(item.key);
+      const hint = $(`setting-${item.key}-hint`)?.textContent || "";
+      if (item.help) expect("help", row.querySelector("small").textContent, item.help);
+      if (item.kind !== "secret" && item.default) expect("default", hint.includes("default: "), true);
+      if (item.max && item.kind !== "size") expect("range", hint.startsWith(`${item.min} – ${item.max}`), true);
+      if (capsField(item.key)) return out;
+      const field = settingFieldOf(row);
+      const several = (item.kind === "order" || item.kind === "list") && Boolean(item.choices);
+      const look = { bool: "checkbox", choice: "select-one", secret: "password", order: "choices" }[item.kind] || (several ? "choices" : item.multiline ? "textarea" : "text");
+      expect("field", field.type || field.className, look);
+      if (several) expect("choices", Array.from(field.querySelectorAll("input[type=checkbox]"), (box) => box.dataset.choice), item.choices);
+      if (item.kind === "choice") expect("choices", Array.from(field.options, (option) => option.value), item.choices);
+      if (item.kind === "secret") return out;
+      for (const { value, detail } of tried[item.key]) {
+        setFieldValue(field, value);
+        const read = fieldValue(field);
+        if (!detail) expect(`${value} read back`, read, item.kind === "bool" || item.multiline ? read : several && !value && item.key === "OASA_STREAM_DIRECTORIES" ? "none" : value);
+        const problem = several || item.kind === "bool" || item.kind === "choice" ? "" : settingProblem(item, value);
+        if (["number", "duration", "size"].includes(item.kind)) expect(`answer to ${value}`, problem, detail);
+        else if (problem) expect(`answer to ${value}`, problem, detail);
+      }
+      undoRow(row);
+      return out;
+    }), [items, values]);
+    check("settings that do not fit", wrong, []);
+    check("changes left over", await page.evaluate(() => settingChanges().map((change) => change.key)), []);
+  },
+
   // A row says what is allowed, the default, and where another value comes from.
   async settingsRows({ page }) {
     const setting = settingOf(page);
@@ -738,21 +776,21 @@ const checks = {
     const more = page.locator(".settings-group[data-group='Programme guide'] .more");
     const shown = () => page.locator(".settings-group[data-group='Programme guide'] .setting").evaluateAll((rows) => rows.filter((row) => row.getClientRects().length > 0).map((row) => row.dataset.setting));
     const state = async () => [await more.textContent(), await more.getAttribute("aria-expanded")];
-    const basic = ["OASA_EPG", "OASA_EPG_REFRESH", "OASA_EPG_ALLOW_PRIVATE"]; // the last one is saved
-    check("folded", [await shown(), await state()], [basic, ["More options (1)", "false"]]);
+    const basic = ["OASA_EPG", "OASA_EPG_REFRESH", "OASA_EPG_CLIP_PADDING", "OASA_EPG_ALLOW_PRIVATE"]; // the last one is saved
+    check("folded", [await shown(), await state()], [basic, ["More options (2)", "false"]]);
     await more.focus();
     await page.keyboard.press("Enter");
-    check("unfolded with the keyboard", [await shown(), await state()], [[...basic, "OASA_EPG_DAYS_AHEAD"], ["More options (1)", "true"]]);
+    check("unfolded with the keyboard", [await shown(), await state()], [[...basic, "OASA_EPG_DAYS_AHEAD", "OASA_EPG_RETRY_MAX"], ["More options (2)", "true"]]);
     check("focus stays", await page.evaluate(() => document.activeElement.className), "more");
     await page.reload();
     await page.waitForFunction(() => $("settings-groups").children.length > 0);
     await sleep(500);
-    check("remembered", await state(), ["More options (1)", "true"]);
+    check("remembered", await state(), ["More options (2)", "true"]);
     await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("3");
     await more.click();
     check("folded with a change", [await shown(), (await state())[1]], [[...basic, "OASA_EPG_DAYS_AHEAD"], "false"]);
     await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("2");
-    check("set back while it is used", (await shown()).length, 4);
+    check("set back while it is used", (await shown()).length, 5);
     await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("3");
     await page.locator("#settings-undo").focus();
     await page.keyboard.press("Enter");
@@ -766,7 +804,8 @@ const checks = {
     await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("5");
     await page.keyboard.press("Enter");
     await sleep(1000);
-    check("a saved one is among the others", [await shown(), await more.count()], [["OASA_EPG", "OASA_EPG_REFRESH", "OASA_EPG_DAYS_AHEAD", "OASA_EPG_ALLOW_PRIVATE"], 0]);
+    check("a saved one is among the others", [await shown(), await state()],
+      [["OASA_EPG", "OASA_EPG_REFRESH", "OASA_EPG_DAYS_AHEAD", "OASA_EPG_CLIP_PADDING", "OASA_EPG_ALLOW_PRIVATE", "OASA_EPG_RETRY_MAX"], ["More options (1)", "true"]]);
     check("focus after saving", await page.evaluate(() => document.activeElement.id), "setting-OASA_EPG_DAYS_AHEAD");
     check("nothing from the environment only is folded", await page.evaluate(() => [...settingItems.values()].filter((item) => item.advanced && item.bootstrap).map((item) => item.key)), []);
   },

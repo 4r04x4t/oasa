@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -249,6 +251,55 @@ func uiCheckSettingSources(t *testing.T) *Server {
 
 func TestBrowserSettingRowsNameRangeDefaultAndOrigin(t *testing.T) {
 	runUICheck(t, uiCheckSettingSources(t), "settingsRows")
+}
+
+// The page draws and checks every setting from its definition. Both must fit
+// the server for each of them, also for one that is added later.
+func TestBrowserEverySettingFitsThePage(t *testing.T) {
+	type answer struct {
+		Value  string `json:"value"`
+		Detail string `json:"detail"`
+	}
+	answers := map[string][]answer{}
+	for _, d := range settings.Definitions {
+		values := []string{"", d.Default, d.Example, d.Min, d.Max}
+		switch d.Kind {
+		case settings.Number:
+			low, _ := strconv.ParseFloat(d.Min, 64)
+			high, _ := strconv.ParseFloat(d.Max, 64)
+			for _, number := range []float64{low - 1, low + 0.5, high - 0.5, high + 1} {
+				values = append(values, strconv.FormatFloat(number, 'f', -1, 64))
+			}
+			values = append(values, "many", "NaN", "Infinity", "0x10", "+"+d.Max)
+		case settings.Duration:
+			low, _ := time.ParseDuration(d.Min)
+			high, _ := time.ParseDuration(d.Max)
+			values = append(values, (low - time.Second).String(), (low + time.Second).String(), (high - time.Second).String(), (high + time.Second).String(), "5", "2 h", "1d", "1.5h")
+		case settings.Size:
+			values = append(values, "0", "1KiB", "1MiB", "63MiB", "50 GiB", "1.5TB", "-1GB", "lots", "1gib", "2097152TiB")
+		case settings.Choice:
+			values = d.Choices
+		case settings.Order, settings.List:
+			if d.Choices != nil {
+				values = append(values, d.Choices[len(d.Choices)-1], strings.Join(d.Choices, ","))
+			}
+		}
+		for _, value := range values {
+			detail := ""
+			if err := settings.Check(d, value); err != nil {
+				detail = err.Error()
+			}
+			answers[d.Key] = append(answers[d.Key], answer{value, detail})
+		}
+	}
+	app := uiCheckSettings(t, nil)
+	runUICheck(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/test/setting-values" {
+			jsonResponse(w, http.StatusOK, answers)
+			return
+		}
+		app.ServeHTTP(w, r)
+	}), "settingsAll")
 }
 
 func TestBrowserAddressOpensASetting(t *testing.T) {

@@ -329,7 +329,8 @@ func (s *Server) uploadFailures(ctx context.Context, q rowQuerier, limit int) ([
 
 // skippableStates adds the waiting states to the states in which an
 // administrator can skip an Archive.org upload when no keys are set. With
-// keys the queue settles a waiting upload itself, a sent one within 24 hours.
+// keys the queue settles a waiting upload itself, a sent one within
+// ArchiveVerifyDeadline.
 func (s *Server) skippableStates(states string) string {
 	if s.Archive == nil {
 		return states + "," + waitingUploadStates
