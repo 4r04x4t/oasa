@@ -237,6 +237,14 @@ func TestBrowserSettingFieldsSaveTheirValues(t *testing.T) {
 	runUICheck(t, uiCheckSettings(t, nil), "settingsFields")
 }
 
+func TestBrowserSettingsDoNotMisreadWhatIsTyped(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, map[string]string{"OASA_TELEGRAM_TOKEN": "123456:saved"}), "settingsReview")
+}
+
+func TestBrowserApplyKeepsTypedForms(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, map[string]string{"OASA_MAX_RECORDERS": "7"}), "applyKeepsForms")
+}
+
 // uiCheckSettingSources is a settings page with values of every origin. The
 // running program does not use the saved OASA_MAX_RECORDERS yet.
 func uiCheckSettingSources(t *testing.T) *Server {

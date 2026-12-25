@@ -218,3 +218,12 @@ func TestSelected(t *testing.T) {
 		t.Error("a built-in admin command was accepted")
 	}
 }
+
+// Who may do what in the bot is changed only with the password.
+func TestTelegramAccessSettingsNeedThePassword(t *testing.T) {
+	for _, key := range []string{"OASA_TELEGRAM_USERS", "OASA_TELEGRAM_CHATS", "OASA_TELEGRAM_ADMINS", "OASA_TELEGRAM_DOWNLOADS", "OASA_TELEGRAM_ADMIN_ONLY"} {
+		if d, found := Find(key); !found || !d.Sensitive {
+			t.Errorf("%s does not need the password", key)
+		}
+	}
+}

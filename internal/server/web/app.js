@@ -77,8 +77,8 @@ function translatePage() {
   }
 }
 
-// languageName is a language's own name, as the language list shows it.
-function languageName(code) {
+// ownLanguageName is a language's own name, as the language list shows it.
+function ownLanguageName(code) {
   return [...$("language").options].find((option) => option.value === code)?.textContent;
 }
 
@@ -2153,7 +2153,7 @@ function settingText(item, value) {
   if (item.kind === "bool") return value === "true" ? t("on") : t("off");
   if (item.kind === "choice") {
     const option = Array.from(capsField(item.key)?.options || []).find((other) => other.value === value);
-    return option ? option.textContent : (item.key === "OASA_LANGUAGE" && languageName(value)) || value || t("off");
+    return option ? option.textContent : (item.key === "OASA_LANGUAGE" && ownLanguageName(value)) || value || t("off");
   }
   return (selects(item) ? value.split(",").join(", ") : value) || t("empty");
 }
@@ -2219,14 +2219,19 @@ function settingField(item) {
 function fieldValue(field) {
   const item = settingItems.get(field.dataset.key);
   if (item.kind === "bool") return String(field.checked);
-  if (item.kind === "choice" || item.kind === "secret") return field.value;
+  if (item.kind === "choice") return field.value;
+  // Spaces alone are not a new secret: the server would read them as "clear".
+  if (item.kind === "secret") return field.value.trim() ? field.value : "";
   // Only the search in directories can be switched off with an empty choice.
   if (selects(item)) return field.dataset.chosen || (item.key === "OASA_STREAM_DIRECTORIES" ? "none" : "");
   const text = field.value.trim();
   if (item.multiline) {
     try { return JSON.stringify(JSON.parse(text)); } catch { return text; }
   }
-  return item.kind === "number" && item.step ? text.replace(",", ".") : text;
+  // A decimal comma is read as a point. "9,500" may mean nine thousand five
+  // hundred: it stays as typed and is refused, not read as 9.5.
+  if (item.kind !== "number" || !item.step || /^[+-]?[1-9]\d*,\d{3}$/.test(text)) return text;
+  return text.replace(",", ".");
 }
 
 function setFieldValue(field, value) {
@@ -2547,7 +2552,7 @@ async function applySettings() {
         if (data.started_at === before) continue;
         settingsApplying = false;
         // A reload would lose what was typed while the worker restarted.
-        if (settingChanges().length) { renderSettings(data); return; }
+        if (unsavedInput()) { renderSettings(data); return; }
         location.reload();
         return;
       } catch { /* still restarting, or the address changed */ }

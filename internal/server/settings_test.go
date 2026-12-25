@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -297,5 +298,80 @@ func TestPasswordGuessesCannotBeMultiplied(t *testing.T) {
 	next.AdoptSessions(s)
 	if code := guess(next); code != http.StatusTooManyRequests {
 		t.Errorf("a guess after the restart: %d", code)
+	}
+}
+
+// A login holds authMu while it takes mu, so handing the sessions to the next
+// run of the program must not hold the two the other way round.
+func TestAdoptSessionsDoesNotDeadlockAgainstALogin(t *testing.T) {
+	previous, next := New(nil, "", "", false), New(nil, "", "", false)
+	previous.authMu.Lock() // the login
+	adopted := make(chan struct{})
+	go func() {
+		defer close(adopted)
+		next.AdoptSessions(previous)
+	}()
+	time.Sleep(100 * time.Millisecond) // it now waits for authMu
+	locked := make(chan struct{})
+	go func() {
+		previous.mu.Lock()
+		previous.mu.Unlock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the login cannot take mu: deadlock")
+	}
+	previous.authMu.Unlock()
+	<-adopted
+}
+
+// A shorter session length counts for the logins that exist when it is applied.
+func TestShorterSessionLengthEndsLongSessions(t *testing.T) {
+	previous, next := New(nil, "", "", false), New(nil, "", "", false)
+	next.SessionLength = time.Hour
+	soon := time.Now().Add(time.Minute)
+	previous.sessions["long"] = session{expires: time.Now().Add(700 * time.Hour)}
+	previous.sessions["short"] = session{expires: soon}
+	next.AdoptSessions(previous)
+	if left := time.Until(next.sessions["long"].expires); left > time.Hour {
+		t.Errorf("a long session still lasts %v", left)
+	}
+	if !next.sessions["short"].expires.Equal(soon) {
+		t.Errorf("a short session was changed to %v", next.sessions["short"].expires)
+	}
+}
+
+// An account that logs in again and again must not take the places of the
+// others: its oldest login ends instead.
+func TestOneAccountHoldsALimitedNumberOfSessions(t *testing.T) {
+	s, _ := settingsServer(t)
+	admin := s.sessions["admin"]
+	for i := range maxSessionsPerUser - 1 {
+		s.sessions[fmt.Sprint("old", i)] = session{user: admin.user, expires: admin.expires.Add(time.Duration(i+1) * time.Minute)}
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"identifier":"settingsadmin001","password":"correct-horse-battery"}`))
+	r.Header.Set("Origin", "http://example.com")
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("login: %d %s", w.Code, w.Body)
+	}
+	mine := 0
+	for _, value := range s.sessions {
+		if value.user.ID == admin.user.ID {
+			mine++
+		}
+	}
+	if mine != maxSessionsPerUser {
+		t.Errorf("sessions of the account: %d, want %d", mine, maxSessionsPerUser)
+	}
+	if _, ok := s.sessions["admin"]; ok {
+		t.Error("the oldest session is still there")
+	}
+	if _, ok := s.sessions["viewer"]; !ok {
+		t.Error("the session of another account was ended")
 	}
 }

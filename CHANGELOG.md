@@ -73,6 +73,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   change.
 - Changing `OASA_LOGIN_RATE` needs the current password, because it also limits
   guesses of that password.
+- One account holds at most 20 logins to the web interface at a time; a new one
+  ends the oldest. Before, one account could fill all 1000 places and lock out
+  everyone else.
 - An imported configuration skips and lists settings that the server locks to
   its environment instead of being refused as a whole.
 - `OASA_LISTEN` refuses port 0, which chose an unknown port at every start.

@@ -97,12 +97,18 @@ func (s *Server) AdoptSessions(previous *Server) {
 		return
 	}
 	previous.mu.Lock()
-	defer previous.mu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	// A shorter session length counts for the logins that already exist.
+	limit := time.Now().Add(orDefault(s.SessionLength, 12*time.Hour))
 	for token, value := range previous.sessions {
+		if value.expires.After(limit) {
+			value.expires = limit
+		}
 		s.sessions[token] = value
 	}
+	s.mu.Unlock()
+	previous.mu.Unlock()
+	// A login holds authMu while it takes mu, so mu must be free again here.
 	previous.authMu.Lock()
 	defer previous.authMu.Unlock()
 	s.authMu.Lock()

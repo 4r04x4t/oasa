@@ -456,7 +456,8 @@ It takes any of `now`, `history`, `archives`, `timeline`, `jobs`, `clips`,
 `days`, `day`, `metalog`, `transcript`, `search`, `programmes`, `top`, `plays`,
 `usage`, `uploads`, `stream`, `servers`, `server`, `mount` and `stations`. It
 also applies to commands that are still waiting for their answer, and other
-users no longer get the buttons that lead to such a command.
+users no longer get the buttons that lead to such a command. Changing it in
+Settings needs your password, like the other access settings.
 
 ### Downloads through the bot
 
@@ -3760,7 +3761,7 @@ decide how long a login and a share link last and which proxies are believed.
 | `OASA_DOWNLOAD_PARALLEL` | `0` | Downloads at once per user (per IP address for shared links); `0` is no limit. |
 | `OASA_TELEGRAM_RATE` | `0` (off) | Bot commands per user per minute. Over the limit the bot answers once ("too many requests, wait N s") and then ignores that user's commands silently until the limit allows them again. Taps on inline buttons (paging through an answer) are not counted. |
 | `OASA_SHARE_RATE` | `0` (off) | Requests to shared and public links per IP address per minute. |
-| `OASA_SESSION_HOURS` | `12` | 1–720 (🔒). How long a login to the web interface lasts; a change applies to new logins. A restart of the program ends every session; Apply does not. |
+| `OASA_SESSION_HOURS` | `12` | 1–720 (🔒). How long a login to the web interface lasts; a shorter time also cuts the existing logins when it is applied, a longer one counts for new logins. A restart of the program ends every session; Apply does not. One account holds at most 20 logins; a new one ends the oldest. |
 | `OASA_SHARE_LINK_HOURS` | `24` | 1–168 (🔒). How long a new share link from the web interface or the bot works. An API request can ask for another time (60 seconds to 7 days). |
 | `OASA_TRUSTED_PROXIES` | empty | Up to 16 IP addresses or CIDR ranges (🔒). The reverse proxies whose `X-Forwarded-For` header names the visitor; see [HTTPS reverse proxy](#https-reverse-proxy-caddy). |
 

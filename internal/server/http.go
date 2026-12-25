@@ -554,10 +554,21 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	length := orDefault(s.SessionLength, 12*time.Hour)
 	expires := time.Now().Add(length)
 	s.mu.Lock()
+	// One account must not fill the table and lock out the others, so a login
+	// too many ends the account's oldest one.
+	mine, oldest := 0, ""
 	for key, existing := range s.sessions {
 		if time.Now().After(existing.expires) {
 			delete(s.sessions, key)
+		} else if existing.user.ID == user.ID {
+			mine++
+			if oldest == "" || existing.expires.Before(s.sessions[oldest].expires) {
+				oldest = key
+			}
 		}
+	}
+	if mine >= maxSessionsPerUser {
+		delete(s.sessions, oldest)
 	}
 	if len(s.sessions) >= 1000 {
 		s.mu.Unlock()

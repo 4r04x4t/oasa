@@ -486,7 +486,8 @@ felül, amelyek mindig csak nekik szólnak, például `search,uploads,stream`; �
 `transcript`, `search`, `programmes`, `top`, `plays`, `usage`, `uploads`,
 `stream`, `servers`, `server`, `mount` és `stations`. A még válaszra váró
 parancsokra is vonatkozik, és a többi felhasználó nem kapja meg az ilyen
-parancshoz vezető gombokat.
+parancshoz vezető gombokat. A Beállítások oldalon a módosításához jelszó kell,
+mint a többi hozzáférési beállításnál.
 
 ### Letöltés a boton keresztül
 
@@ -3967,7 +3968,7 @@ megosztási link időtartamát, valamint a megbízható proxykat adják meg.
 | `OASA_DOWNLOAD_PARALLEL` | `0` | Egyidejű letöltések felhasználónként (megosztott linkeknél IP-címenként); `0`: nincs korlát. |
 | `OASA_TELEGRAM_RATE` | `0` (ki) | Bot-parancsok felhasználónként percenként. A korlát felett a bot egyszer válaszol („túl sok kérés, várjon N másodpercet”), majd a felhasználó parancsait csendben figyelmen kívül hagyja, amíg a korlát ismét engedi. A beágyazott gombok megnyomása (lapozás egy válaszban) nem számít bele. |
 | `OASA_SHARE_RATE` | `0` (ki) | Kérések megosztott és nyilvános linkekre IP-címenként percenként. |
-| `OASA_SESSION_HOURS` | `12` | 1–720 (🔒). Ennyi óráig tart egy bejelentkezés a webes felületen; a módosítás az új bejelentkezésekre érvényes. A program újraindítása minden bejelentkezést megszüntet, az Alkalmazás nem. |
+| `OASA_SESSION_HOURS` | `12` | 1–720 (🔒). Ennyi óráig tart egy bejelentkezés a webes felületen; a rövidebb idő alkalmazáskor a meglévő bejelentkezéseket is megrövidíti, a hosszabb az új bejelentkezésekre érvényes. A program újraindítása minden bejelentkezést megszüntet, az Alkalmazás nem. Egy fiókhoz egyszerre legfeljebb 20 bejelentkezés tartozhat; az újabb a legrégebbit szünteti meg. |
 | `OASA_SHARE_LINK_HOURS` | `24` | 1–168 (🔒). Ennyi óráig működik a webes felületen vagy a bottal készített új megosztási link. Az API-kérés más időt is kérhet (60 másodperctől 7 napig). |
 | `OASA_TRUSTED_PROXIES` | üres | Legfeljebb 16 IP-cím vagy CIDR-tartomány (🔒). Azok a reverse proxyk, amelyek `X-Forwarded-For` fejléce megnevezi a látogatót; lásd [HTTPS reverse proxy](#https-reverse-proxy-caddy). |
 

@@ -311,7 +311,8 @@ dialog.drawer { scroll-padding: 8rem 0 7rem; margin: 0 0 0 auto; height: 100vh; 
   .parts { display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin: .6rem 0 0; border: 0; }
   .parts a { padding: .4rem 0; }
   .setting:not(.open) small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-  .savebar, :root:has(#player:not([hidden])) .savebar { bottom: 4.5rem; }
+  .savebar { bottom: 4.5rem; }
+  :root:has(#player:not([hidden])) .savebar { bottom: calc(4.5rem + var(--player-height, 7rem)); }
   .pickers { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); justify-content: stretch; }
 }
 @media (max-width: 46rem) {

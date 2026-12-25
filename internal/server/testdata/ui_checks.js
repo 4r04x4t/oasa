@@ -836,6 +836,71 @@ const checks = {
     }
   },
 
+  // A thousands comma is not a decimal comma, spaces are not a new secret,
+  // languages are listed by their own names, and on a phone the player does
+  // not cover the save bar.
+  async settingsReview({ page }) {
+    await openSettings(page, "speech");
+    await unfold(page, "Transcription");
+    const budget = page.locator("#setting-OASA_WORKERS_AI_DAILY_NEURONS");
+    const shown = await budget.inputValue();
+    await budget.fill("9,500");
+    await budget.blur();
+    check("9,500 neurons: [sent as, refused]", await page.evaluate(() => [fieldValue($("setting-OASA_WORKERS_AI_DAILY_NEURONS")),
+      Boolean($("setting-OASA_WORKERS_AI_DAILY_NEURONS").closest(".setting").querySelector(".setting-error"))]), ["9,500", true]);
+    await budget.fill(shown);
+    const score = page.locator("#setting-OASA_SPEECH_MIN_SCORE");
+    const shownScore = await score.inputValue();
+    await score.fill("0,125");
+    check("a decimal comma", await page.evaluate(() => fieldValue($("setting-OASA_SPEECH_MIN_SCORE"))), "0.125");
+    await score.fill(shownScore);
+
+    await view(page, "setup", "telegram");
+    await page.locator("#setting-OASA_TELEGRAM_TOKEN").fill("   ");
+    check("changes after typing spaces into a secret", await page.evaluate(() => settingChanges().map((change) => change.key)), []);
+    await page.locator("#setting-OASA_TELEGRAM_TOKEN").fill("");
+
+    const names = await page.evaluate(() => [...$("setting-OASA_LANGUAGE").options].map((option) => option.textContent));
+    check("languages under their own names", ["Magyar", "Deutsch"].filter((name) => !names.includes(name)), []);
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await view(page, "setup", "general");
+    await page.locator("#setting-OASA_PUBLIC_URL").fill("https://typed.example");
+    await page.evaluate(() => {
+      $("player-station").textContent = "Alpha";
+      $("player").hidden = false;
+    });
+    await sleep(500);
+    check("save bar above the player", await page.evaluate(() => {
+      const bar = $("settings-save").getBoundingClientRect();
+      const player = $("player").getBoundingClientRect();
+      return [bar.height > 0, bar.top >= 0, bar.bottom <= player.top + 1];
+    }), [true, true, true]);
+  },
+
+  // The reload after "Apply now" must not throw away what is typed into a
+  // form that is saved on its own.
+  async applyKeepsForms({ page }) {
+    let restarted = false;
+    await page.route("**/api/settings/apply", (route) => route.fulfill({ status: 202, json: { status: "restarting" } }));
+    await page.route("**/api/settings", async (route) => {
+      const response = await route.fetch();
+      const data = await response.json();
+      return route.fulfill({ response, json: restarted ? { ...data, started_at: "later", restart_pending: false } : data });
+    });
+    await openSettings(page, "storage");
+    await settingOf(page)("OASA_DATA_CAP_IN").getByRole("link", { name: "Change the caps" }).click();
+    const cap = page.locator("#usage-storage-cap");
+    await cap.fill("40GiB");
+    check("leaving the page is questioned", await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }))), true);
+    await page.evaluate(() => { window.sameDocument = true; });
+    await page.locator("#settings-apply").click();
+    restarted = true;
+    await sleep(2500);
+    check("after the restart: [same page, typed cap]", await page.evaluate(() => [window.sameDocument === true,
+      $("usage-storage-cap").value]), [true, "40GiB"]);
+  },
+
   // The search and the buttons beside it show settings of all groups, which
   // can be changed and saved right there.
   async settingsSearch({ page, get }) {

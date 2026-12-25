@@ -297,7 +297,7 @@ var Definitions = []Definition{
 	{Key: "OASA_TELEGRAM_ALERTS", Group: "Telegram", Label: "Alert kinds sent to the alert chats", Kind: List,
 		Choices: []string{"recording", "titles", "storage", "backup", "offload", "caps"}, Default: "recording,titles,storage,backup,offload,caps",
 		Help: "Any of recording, titles, storage, backup, offload, caps. A kind left out is only written to the server log."},
-	{Key: "OASA_TELEGRAM_ADMIN_ONLY", Group: "Telegram", Label: "More commands for admins only", Kind: List, Advanced: true, Example: "search,uploads,stream",
+	{Key: "OASA_TELEGRAM_ADMIN_ONLY", Group: "Telegram", Label: "More commands for admins only", Kind: List, Advanced: true, Sensitive: true, Example: "search,uploads,stream",
 		Choices: []string{"now", "history", "archives", "timeline", "jobs", "clips", "days", "day", "metalog", "transcript", "search", "programmes",
 			"top", "plays", "usage", "uploads", "stream", "servers", "server", "mount", "stations"},
 		Help: "Bot commands that only admins may use, besides the built-in ones, e.g. stream,search,uploads. Empty keeps the built-in rules."},

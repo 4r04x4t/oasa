@@ -493,6 +493,12 @@ function keepClearOfBar() {
   document.documentElement.style.scrollPaddingBottom = height ? `${height}px` : "";
 }
 window.addEventListener("resize", keepClearOfBar);
+// On a phone the player lies over the lower edge of the page and is as high as
+// its text needs, so the save bar is placed above the height it has now.
+new ResizeObserver(() => {
+  document.documentElement.style.setProperty("--player-height", `${$("player").offsetHeight}px`);
+  keepClearOfBar();
+}).observe($("player"));
 
 // drawSettingChanges draws what depends on the unsaved changes: the marks of
 // the rows, groups and the menu, and the save bar. The bar shows one state at
@@ -609,7 +615,10 @@ $("settings-undo").addEventListener("click", () => {
   for (const change of settingChanges()) undoRow(change.row);
   drawSettingChanges();
 });
-window.addEventListener("beforeunload", (event) => { if (authenticated && settingChanges().length) event.preventDefault(); });
+// unsavedInput tells whether a reload would lose something: a changed setting,
+// or input in one of the forms that are saved on their own.
+function unsavedInput() { return settingChanges().length > 0 || Boolean(document.querySelector("form[data-unsaved]")); }
+window.addEventListener("beforeunload", (event) => { if (authenticated && unsavedInput()) event.preventDefault(); });
 
 // ---- Day of the Listen page ----
 
