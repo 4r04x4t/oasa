@@ -54,6 +54,10 @@ type runningStation struct {
 	metaWG         sync.WaitGroup
 	proc           processSample
 	rules          metadata.Rules
+	// observer is an audio station's title store. Every title connection of
+	// the run uses it, so titles the database did not take yet stay queued
+	// when a capture ends.
+	observer *metadata.Observer
 	// bytes counts the stream bytes of a metadata-only station.
 	bytes   *atomic.Int64
 	started time.Time
@@ -359,6 +363,13 @@ func (m *Manager) Start(id int64) error {
 		}
 		m.mu.Unlock()
 		run.metaWG.Wait()
+		// Titles an earlier connection could not store are tried once more.
+		m.mu.Lock()
+		observer := run.observer
+		m.mu.Unlock()
+		if observer != nil && observer.Pending() > 0 {
+			observer.Drain(context.Background())
+		}
 		m.mu.Lock()
 		run.status.MetadataState = "stopped"
 		run.status.CurrentTrack = nil
@@ -383,7 +394,6 @@ func (m *Manager) startMetadata(parent context.Context, id int64, source, userAg
 	tracker, err := metadata.NewTracker(m.DB, id, source)
 	if err == nil {
 		tracker.UserAgent = userAgent
-		tracker.Observer.Rules = run.rules
 		tracker.AllowPrivate = m.AllowPrivate
 		// An audio station's separate title connection stops reading a
 		// stream that carries no title tags for a while.
@@ -404,6 +414,11 @@ func (m *Manager) startMetadata(parent context.Context, id int64, source, userAg
 		cancel()
 		return
 	}
+	if run.observer == nil {
+		run.observer = tracker.Observer
+		run.observer.Rules = run.rules
+	}
+	tracker.Observer = run.observer
 	run.metaGeneration++
 	generation := run.metaGeneration
 	run.metaCancel = cancel

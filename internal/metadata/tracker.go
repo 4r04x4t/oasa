@@ -161,7 +161,7 @@ func (t *Tracker) Run(ctx context.Context) {
 	defer t.status("stopped", nil, nil)
 	defer func() {
 		if t.Observer != nil {
-			t.Observer.Flush(context.Background())
+			t.Observer.Drain(context.Background())
 		}
 	}()
 	backoff := time.Second

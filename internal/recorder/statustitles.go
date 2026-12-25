@@ -103,7 +103,7 @@ func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningSta
 	titles.coverage = 0
 	m.mu.Unlock()
 	run.metaWG.Wait()
-	titles.observer.Flush(context.Background())
+	titles.observer.Drain(context.Background())
 	if coverage > 0 {
 		if err := metadata.ExtendCoverage(context.Background(), m.DB, coverage, time.Now().UTC()); err != nil {
 			metadata.LogLimited(id, "coverage", err)
