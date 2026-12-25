@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -120,6 +120,27 @@ type Server struct {
 	DeclaredSlugs map[string]bool
 	// Telegram is set when the bot is configured.
 	Telegram *TelegramControl
+	// SessionLength is how long a login lasts; 0 means 12 hours.
+	SessionLength time.Duration
+	// ShareLinkLength is how long a new share link works when the request does
+	// not say it; 0 means 24 hours.
+	ShareLinkLength time.Duration
+	// TrustedProxies are the proxies in front of this server whose
+	// X-Forwarded-For names the visitor; without them the header is ignored.
+	TrustedProxies []netip.Prefix
+	// AlertGrace is added to two segment lengths before a station that records
+	// nothing is reported; 0 means 2 minutes.
+	AlertGrace time.Duration
+	// StorageWarningHours is how early a disk that fills up is reported; 0
+	// turns that off. New sets the default of 72.
+	StorageWarningHours int
+	// OffloadCacheKeep is how long a downloaded segment is kept, and
+	// OffloadBacklog how long a segment may wait for its upload before offload
+	// counts as behind; 0 means 1 hour for both.
+	OffloadCacheKeep, OffloadBacklog time.Duration
+	// TelegramAlerts are the kinds of alerts sent to the alert chats; nil
+	// means all of them.
+	TelegramAlerts []string
 	// started tells the page after "Apply" whether this is still the old
 	// program.
 	started time.Time
@@ -206,7 +227,7 @@ type Server struct {
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
 	return &Server{DB: db, Recordings: recordings, Exports: exports, FFmpeg: "ffmpeg", FFprobe: "ffprobe", Secure: secureCookies, started: time.Now(),
-		sessions: make(map[string]session), loginFailures: make(map[string]loginFailure)}
+		StorageWarningHours: 72, sessions: make(map[string]session), loginFailures: make(map[string]loginFailure)}
 }
 
 func jsonResponse(w http.ResponseWriter, status int, value any) {
@@ -249,7 +270,16 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 		u.Host == r.Host && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
 }
 
+// orDefault is d, or fallback when d was not set.
+func orDefault(d, fallback time.Duration) time.Duration {
+	if d <= 0 {
+		return fallback
+	}
+	return d
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.believeTrustedProxies(r)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if serveWeb(w, r, s.Language) {
@@ -462,10 +492,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = "unknown"
-	}
+	host := clientIP(r)
 	now := time.Now()
 	for key, value := range s.loginFailures {
 		if !now.Before(value.until) {
@@ -504,7 +531,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(random)
-	expires := time.Now().Add(12 * time.Hour)
+	length := orDefault(s.SessionLength, 12*time.Hour)
+	expires := time.Now().Add(length)
 	s.mu.Lock()
 	for key, existing := range s.sessions {
 		if time.Now().After(existing.expires) {
@@ -519,7 +547,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.sessions[token] = session{user: user, expires: expires}
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, Secure: s.Secure,
-		SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: 12 * 3600})
+		SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: int(length / time.Second)})
 	jsonResponse(w, http.StatusOK, map[string]any{"status": "success", "user": user})
 }
 

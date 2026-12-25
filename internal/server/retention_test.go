@@ -735,7 +735,7 @@ func TestClassifyStorageHysteresis(t *testing.T) {
 		{200, hours(90), "warning", "ok"}, {104, hours(80), "low", "low"},
 	}
 	for _, c := range cases {
-		if got := classifyStorage(c.free, 100, c.left, c.previous); got != c.want {
+		if got := classifyStorage(c.free, 100, c.left, 72, c.previous); got != c.want {
 			t.Errorf("free=%d previous=%q: %s, want %s", c.free, c.previous, got, c.want)
 		}
 	}

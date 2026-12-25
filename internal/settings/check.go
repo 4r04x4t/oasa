@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ var refusals = map[string]string{
 	"OASA_TELEGRAM_CHATS":       "OASA_TELEGRAM_CHATS must list at least one numeric chat ID",
 	"OASA_TELEGRAM_ADMINS":      "OASA_TELEGRAM_ADMINS must be numeric user IDs",
 	"OASA_TELEGRAM_ALERT_CHATS": "OASA_TELEGRAM_ALERT_CHATS must be numeric chat IDs",
+	"OASA_TRUSTED_PROXIES":      "OASA_TRUSTED_PROXIES must list at most 16 IP addresses or CIDR ranges, none of them /0",
 }
 
 // Check tells why value cannot be a value of d, looking at nothing but its
@@ -53,6 +55,10 @@ func Check(d Definition, value string) error {
 				return notAChoice(d)
 			}
 			return nil
+		}
+		if d.Key == "OASA_TRUSTED_PROXIES" {
+			_, err := ParseTrustedProxies(value)
+			return err
 		}
 		return checkIDs(d, value)
 	}
@@ -136,8 +142,64 @@ func checkIDs(d Definition, value string) error {
 	return nil
 }
 
+// maxTrustedProxies bounds OASA_TRUSTED_PROXIES.
+const maxTrustedProxies = 16
+
+// ParseTrustedProxies reads OASA_TRUSTED_PROXIES. A range of all addresses is
+// refused: it would believe the address that any visitor claims to have.
+func ParseTrustedProxies(value string) ([]netip.Prefix, error) {
+	refused := errors.New(refusals["OASA_TRUSTED_PROXIES"])
+	trusted, err := ParsePrefixes(value)
+	if err != nil || len(trusted) > maxTrustedProxies {
+		return nil, refused
+	}
+	for _, prefix := range trusted {
+		if prefix.Bits() == 0 {
+			return nil, refused
+		}
+	}
+	return trusted, nil
+}
+
+// ParsePrefixes reads a comma-separated list of IP addresses and CIDR ranges.
+func ParsePrefixes(value string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, part := range strings.Split(value, ",") {
+		if part = strings.TrimSpace(part); part == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(part)
+		if addr, addrErr := netip.ParseAddr(part); addrErr == nil {
+			prefix, err = addr.Prefix(addr.BitLen())
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an IP address or CIDR range", part)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
+}
+
+// Selected returns the choices that value, or the default when it is empty,
+// selects of the Order or List d.
+func Selected(d Definition, value string) ([]string, error) {
+	if value = strings.TrimSpace(value); value == "" {
+		value = d.Default
+	}
+	if value == "" {
+		return nil, nil
+	}
+	text, ok := selection(d, value)
+	if !ok {
+		return nil, notAChoice(d)
+	}
+	return strings.Split(text, ","), nil
+}
+
 // selection reads the comma-separated Choices of an Order or List, each at
-// most once. The search in directories can be turned off with "none".
+// most once; those of a List come back in the order of Choices, because
+// theirs does not matter. The search in directories can be turned off with
+// "none".
 func selection(d Definition, value string) (string, bool) {
 	value = strings.ToLower(strings.TrimSpace(value))
 	if value == "none" && d.Key == "OASA_STREAM_DIRECTORIES" {
@@ -150,6 +212,9 @@ func selection(d Definition, value string) (string, bool) {
 			return "", false
 		}
 		chosen = append(chosen, field)
+	}
+	if d.Kind == List {
+		slices.SortFunc(chosen, func(a, b string) int { return slices.Index(d.Choices, a) - slices.Index(d.Choices, b) })
 	}
 	return strings.Join(chosen, ","), true
 }

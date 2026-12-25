@@ -315,9 +315,11 @@ func TestBrowserDraggingOverTheTimelineFillsTheClipTimes(t *testing.T) {
 }
 
 // The web page lists the active links, also one made by the bot, and revokes
-// them.
+// them. A new link works for as long as the settings say, which the button
+// tells.
 func TestBrowserListsAndRevokesShareLinks(t *testing.T) {
 	app, db := uiCheckServer(t)
+	app.ShareLinkLength = 3 * time.Hour
 	uiCheckDay(t, db, 60)
 	uiCheckExec(t, db, `INSERT INTO export_jobs(id,station_id,title,start_time,end_time,format,output_path,output_filename,file_size,status,created_at)
 		VALUES('go-clip1',1,'Shared clip','2026-01-02T10:00:00Z','2026-01-02T10:05:00Z','mp3','/nonexistent/go-clip1.mp3','go-clip1.mp3',10,'completed','2026-01-02T11:00:00Z')`)

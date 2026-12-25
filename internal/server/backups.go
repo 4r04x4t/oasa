@@ -467,6 +467,7 @@ func (s *Server) backupStatusState(ctx context.Context) (string, string, time.Ti
 }
 
 func (s *Server) notifyBackups(ctx context.Context, notifier LivenessNotifier) {
+	notifier = s.alerts(alertBackup, notifier)
 	state, message, last, err := s.backupStatusState(ctx)
 	if err != nil {
 		return

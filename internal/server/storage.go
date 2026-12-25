@@ -13,10 +13,6 @@ import (
 	"onlineaudiostreamarchiver/internal/settings"
 )
 
-// storageWarningHours is the projected time left before free space reaches
-// the configured minimum below which the storage state becomes "warning".
-const storageWarningHours = 72
-
 // MinFree is the free-space threshold below which storage is reported "low".
 // The zero value keeps the built-in default: 1 GiB or 5 % of the volume,
 // whichever is larger.
@@ -135,13 +131,15 @@ func (s *Server) recordingRate(ctx context.Context, now time.Time) (float64, err
 }
 
 // classifyStorage applies hysteresis so that a value hovering at a threshold
-// does not alternate between states on every check.
-func classifyStorage(free, minFree uint64, hoursLeft *float64, previous string) string {
+// does not alternate between states on every check. warningHours is the
+// projected time left before free space reaches the minimum below which the
+// state becomes "warning"; 0 means never.
+func classifyStorage(free, minFree uint64, hoursLeft *float64, warningHours int, previous string) string {
 	if free < minFree || previous == "low" && free < minFree+minFree/20 {
 		return "low"
 	}
-	if hoursLeft != nil && (*hoursLeft < storageWarningHours ||
-		(previous == "warning" || previous == "low") && *hoursLeft < storageWarningHours*1.15) {
+	if early := float64(warningHours); hoursLeft != nil && (*hoursLeft < early ||
+		(previous == "warning" || previous == "low") && *hoursLeft < early*1.15) {
 		return "warning"
 	}
 	return "ok"
@@ -149,7 +147,7 @@ func classifyStorage(free, minFree uint64, hoursLeft *float64, previous string) 
 
 // StorageStatus reports free space, the effective minimum and a projection.
 func (s *Server) StorageStatus(ctx context.Context) StorageStatus {
-	status := StorageStatus{State: "unknown", WarningHours: storageWarningHours}
+	status := StorageStatus{State: "unknown", WarningHours: s.StorageWarningHours}
 	statfs := diskSpace
 	if s.statfs != nil {
 		statfs = s.statfs
@@ -180,7 +178,7 @@ func (s *Server) StorageStatus(ctx context.Context) StorageStatus {
 	s.livenessMu.Lock()
 	previous := s.storageState
 	s.livenessMu.Unlock()
-	status.State = classifyStorage(free, status.MinFreeBytes, status.HoursLeft, previous)
+	status.State = classifyStorage(free, status.MinFreeBytes, status.HoursLeft, s.StorageWarningHours, previous)
 	return status
 }
 
@@ -206,6 +204,7 @@ var storageSeverity = map[string]int{"ok": 0, "warning": 1, "low": 2}
 // checkStorage logs and optionally notifies once per storage transition. An
 // unknown state changes nothing, so a transient statfs error does not alert.
 func (s *Server) checkStorage(ctx context.Context, notifier LivenessNotifier) {
+	notifier = s.alerts(alertStorage, notifier)
 	status := s.StorageStatus(ctx)
 	if status.State == "unknown" {
 		return

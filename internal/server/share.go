@@ -57,12 +57,20 @@ func insertShare(ctx context.Context, exec sqlExecer, table, target string, ttl 
 	return id, token, expires, nil
 }
 
-// shareTTL reads a share request's validity: 60 seconds to 7 days.
-func shareTTL(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
+// shareLength is how long a share link works that nobody chose a time for.
+func (s *Server) shareLength() time.Duration { return orDefault(s.ShareLinkLength, 24*time.Hour) }
+
+// shareTTL reads a share request's validity: 60 seconds to 7 days, or 0 or
+// nothing for the time in the settings.
+func (s *Server) shareTTL(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
 	var payload struct {
 		TTLSeconds int `json:"ttl_seconds"`
 	}
-	if err := decodeJSON(w, r, &payload); err != nil || payload.TTLSeconds < 60 || payload.TTLSeconds > 7*24*3600 {
+	err := decodeJSON(w, r, &payload)
+	if err == nil && payload.TTLSeconds == 0 {
+		return s.shareLength(), true
+	}
+	if err != nil || payload.TTLSeconds < 60 || payload.TTLSeconds > 7*24*3600 {
 		failure(w, http.StatusBadRequest, "Validity must be between 60 seconds and 7 days")
 		return 0, false
 	}
@@ -75,7 +83,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid export ID")
 		return
 	}
-	ttl, ok := shareTTL(w, r)
+	ttl, ok := s.shareTTL(w, r)
 	if !ok {
 		return
 	}
@@ -112,7 +120,7 @@ func (s *Server) createDayFileShare(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusNotFound, "File not found")
 		return
 	}
-	ttl, ok := shareTTL(w, r)
+	ttl, ok := s.shareTTL(w, r)
 	if !ok {
 		return
 	}

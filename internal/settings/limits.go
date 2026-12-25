@@ -3,7 +3,8 @@ package settings
 // limitDefinitions are the thread, concurrency and rate settings
 // (threads-and-rate-limits). They are appended to Definitions so the
 // interface shows them as the last groups, "Performance", "Security" and
-// "Network". internal/limits validates the ranges named in the help.
+// "Network". internal/limits validates the ranges named in the help, except
+// those of the logins, share links and proxies, which cmd/oasa reads.
 var limitDefinitions = []Definition{
 	{Key: "OASA_FFMPEG_THREADS", Group: "Performance", Label: "FFmpeg threads for encoding", Kind: Number, Min: "0", Max: "64", Advanced: true, Default: "0",
 		Help: "0 to 64; the -threads value for exports, clips, daily archive renders, FLAC re-encoding, speech audio and recorders that transcode (Opus or FLAC). 0 lets FFmpeg decide. Recorders that copy the stream are not affected."},
@@ -25,6 +26,12 @@ var limitDefinitions = []Definition{
 		Help: "1 to 8 uploads at once to each S3 or FTP destination. Archive.org always uploads one file at a time per account, because its pacing rules ask for it; this setting cannot raise that."},
 	{Key: "OASA_TRANSCRIBE_PARALLEL", Group: "Performance", Label: "Parallel transcription jobs", Kind: Number, Min: "1", Max: "8", Advanced: true, Default: "1",
 		Help: "1 to 8 transcription jobs at once. whisper.cpp threads apply to each job."},
+	{Key: "OASA_SESSION_HOURS", Group: "Security", Label: "Login session length (hours)", Kind: Number, Min: "1", Max: "720", Default: "12", Sensitive: true,
+		Help: "1 to 720. How long a login to the web interface lasts; a restart of the program ends every session."},
+	{Key: "OASA_SHARE_LINK_HOURS", Group: "Security", Label: "Share link validity (hours)", Kind: Number, Min: "1", Max: "168", Default: "24", Sensitive: true,
+		Help: "1 to 168. How long a new share link from the web interface or the bot works; anyone who has the link can download the file until then."},
+	{Key: "OASA_TRUSTED_PROXIES", Group: "Security", Label: "Trusted reverse proxies", Kind: List, Example: "127.0.0.1", Sensitive: true,
+		Help: "Up to 16 IP addresses or CIDR ranges of the reverse proxy in front of OASA, e.g. 127.0.0.1. Only from them X-Forwarded-For is believed, so login and share limits count each visitor. Empty: the connecting address counts."},
 	{Key: "OASA_LOGIN_RATE", Group: "Security", Label: "Failed logins per minute", Kind: Number, Min: "1", Max: "100", Advanced: true, Default: "5", Sensitive: true,
 		Help: "1 to 100 failed logins per IP address and per login identifier (and failed password confirmations per user) within a minute before further attempts are refused until the minute has passed."},
 	{Key: "OASA_API_RATE", Group: "Security", Label: "API requests per minute per session", Kind: Number, Min: "0", Max: "100000", Advanced: true, Default: "600",
@@ -40,7 +47,7 @@ var limitDefinitions = []Definition{
 	{Key: "OASA_TELEGRAM_RATE", Group: "Security", Label: "Telegram commands per user per minute", Kind: Number, Min: "0", Max: "600", Advanced: true, Default: "0",
 		Help: "0 to 600; 0 (the default) turns the limit off. Over the limit the bot answers once with the waiting time and then ignores the user's commands until the limit allows them again. Taps on inline buttons are not counted."},
 	{Key: "OASA_SHARE_RATE", Group: "Security", Label: "Shared link requests per minute per IP address", Kind: Number, Min: "0", Max: "100000", Advanced: true, Default: "0",
-		Help: "0 to 100000 requests to shared and public links per IP address; 0 (the default) turns the limit off. Behind a reverse proxy every visitor shares the proxy's address, so keep it at 0 there; the hybrid frontend counts each visitor's own address when OASA_FRONTEND_TRUSTED_PROXIES names the HTTPS proxy in front of it."},
+		Help: "0 to 100000 requests to shared and public links per IP address; 0 (the default) turns the limit off. Behind a reverse proxy every visitor shares the proxy's address, so keep it at 0 there unless OASA_TRUSTED_PROXIES names the proxy; the hybrid frontend counts each visitor's own address when OASA_FRONTEND_TRUSTED_PROXIES names the HTTPS proxy in front of it."},
 	{Key: "OASA_SCRAPE_RATE", Group: "Network", Label: "Requests per host per minute", Kind: Number, Min: "1", Max: "600", Advanced: true, Default: "30",
 		Help: "1 to 600 requests per minute to one web host, shared by the stream finder, programme guide pages and feeds, the Icecast observer and the directories. Directories with their own documented limits never get more than those."},
 	{Key: "OASA_UPLOAD_KBPS", Group: "Network", Label: "Upload bandwidth per destination (kbit/s)", Kind: Number, Min: "0", Max: "10000000", Advanced: true, Default: "0",

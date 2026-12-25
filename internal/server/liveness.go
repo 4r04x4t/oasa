@@ -4,16 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/i18n"
 )
-
-// livenessGrace is added to two segment lengths before a station that should
-// be recording, but has produced no newly indexed segment, is reported stale.
-const livenessGrace = 2 * time.Minute
 
 // StationLiveness is an observation of recording progress, not proof of
 // audio quality or of continuous capture between finalized segments.
@@ -31,10 +28,10 @@ type StationLiveness struct {
 	LastMetadataAt *time.Time `json:"last_metadata_at,omitempty"`
 }
 
-// metadataLivenessThreshold is how long a titles-only station may go
-// without a verified metadata connection before it is reported stale. The
-// tracker confirms its connection at least every 30 seconds.
-const metadataLivenessThreshold = 2*time.Minute + livenessGrace
+// metadataLivenessBase is how long a titles-only station may go, besides the
+// grace, without a verified metadata connection before it is reported stale.
+// The tracker confirms its connection at least every 30 seconds.
+const metadataLivenessBase = 2 * time.Minute
 
 // LivenessNotifier delivers operator alerts. Implementations must not retry
 // blindly when delivery is uncertain.
@@ -42,14 +39,43 @@ type LivenessNotifier interface {
 	Notify(context.Context, string) error
 }
 
-func livenessThreshold(segmentMinutes int64) time.Duration {
+// The kinds of OASA_TELEGRAM_ALERTS.
+const (
+	alertRecording = "recording"
+	alertTitles    = "titles"
+	alertStorage   = "storage"
+	alertBackup    = "backup"
+	alertOffload   = "offload"
+	alertCaps      = "caps"
+)
+
+// loggedAlerts writes the alerts of its kind to the server log only.
+type loggedAlerts string
+
+func (kind loggedAlerts) Notify(_ context.Context, text string) error {
+	log.Printf("%s alert, not sent to Telegram: %s", string(kind), text)
+	return nil
+}
+
+// alerts returns the receiver of the alerts of a kind: notifier, unless
+// TelegramAlerts leaves the kind out.
+func (s *Server) alerts(kind string, notifier LivenessNotifier) LivenessNotifier {
+	if notifier == nil || s.TelegramAlerts == nil || slices.Contains(s.TelegramAlerts, kind) {
+		return notifier
+	}
+	return loggedAlerts(kind)
+}
+
+// livenessThreshold is how long a station that should be recording may go
+// without a newly indexed segment before it is reported stale.
+func livenessThreshold(segmentMinutes int64, grace time.Duration) time.Duration {
 	if segmentMinutes < 1 {
 		segmentMinutes = 1
 	}
 	if segmentMinutes > 60 {
 		segmentMinutes = 60
 	}
-	return 2*time.Duration(segmentMinutes)*time.Minute + livenessGrace
+	return 2*time.Duration(segmentMinutes)*time.Minute + grace
 }
 
 func (s *Server) clock() time.Time {
@@ -117,6 +143,7 @@ func (s *Server) RecordingLiveness(ctx context.Context) ([]StationLiveness, erro
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
+	grace := orDefault(s.AlertGrace, 2*time.Minute)
 	result := make([]StationLiveness, 0, len(stations))
 	s.livenessMu.Lock()
 	defer s.livenessMu.Unlock()
@@ -132,14 +159,14 @@ func (s *Server) RecordingLiveness(ctx context.Context) ([]StationLiveness, erro
 		if item.minutes.Valid {
 			minutes = item.minutes.Int64
 		}
-		threshold := livenessThreshold(minutes)
+		threshold := livenessThreshold(minutes, grace)
 		status := StationLiveness{ID: item.id, Name: item.name, State: "idle", RecorderState: recorderState,
 			StaleAfterSeconds: int64(threshold / time.Second)}
 		var last time.Time
 		haveLast := false
 		if item.capture == "metadata" {
 			status.Capture = "metadata"
-			threshold = metadataLivenessThreshold
+			threshold = metadataLivenessBase + grace
 			status.StaleAfterSeconds = int64(threshold / time.Second)
 			if item.meta.Valid {
 				last, haveLast = epochTime(item.meta.Float64), true
@@ -272,8 +299,12 @@ func (s *Server) checkLiveness(ctx context.Context, notifier LivenessNotifier, a
 			delete(alerted, station.ID)
 			log.Printf("station %d recording liveness: no longer expected to record", station.ID)
 		}
-		if message != "" && notifier != nil {
-			if err := notifier.Notify(ctx, message); err != nil && ctx.Err() == nil {
+		kind := alertRecording
+		if station.Capture == "metadata" {
+			kind = alertTitles
+		}
+		if receiver := s.alerts(kind, notifier); message != "" && receiver != nil {
+			if err := receiver.Notify(ctx, message); err != nil && ctx.Err() == nil {
 				log.Printf("station %d liveness alert not delivered: %v", station.ID, err)
 			}
 		}

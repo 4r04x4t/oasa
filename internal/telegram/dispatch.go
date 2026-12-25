@@ -443,6 +443,7 @@ func (d *Dispatcher) sendNextReply(ctx context.Context) (bool, error) {
 	} else {
 		buttons = navigationButtons(d.Language, update)
 	}
+	buttons = d.Inbox.usableButtons(buttons, update.UserID)
 	entities := replyEntities(update.Command, reply)
 	if sender, ok := d.Sender.(entityMessenger); ok && len(entities) != 0 && len(buttons) == 0 {
 		err = sender.SendMessageWithEntities(ctx, update.ChatID, reply, entities)

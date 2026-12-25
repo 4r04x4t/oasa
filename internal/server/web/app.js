@@ -915,8 +915,8 @@ async function loadClips(page = clipPage) {
       const link = document.createElement("a");
       link.href = `/api/exports/${encodeURIComponent(job.id)}/download`;
       link.textContent = t("Download");
-      actions.append(link, " ", button(t("Share (24 hours)"), async () => {
-        const share = await request(`/api/exports/${encodeURIComponent(job.id)}/share`, "POST", { ttl_seconds: 86400 });
+      actions.append(link, " ", button(t("Share ({hours} h)", { hours: data.share_link_hours }), async () => {
+        const share = await request(`/api/exports/${encodeURIComponent(job.id)}/share`, "POST", {});
         showShareLink($("share-result"), share);
       }));
       if (isAdmin() && dailyConfigured) {
@@ -1143,9 +1143,9 @@ async function loadDaily() {
         actions.append(line, " ");
       }
       if (currentUser && currentUser.role === "admin") {
-        actions.append(button(t("Share (24 hours)"), async () => {
+        actions.append(button(t("Share ({hours} h)", { hours: data.share_link_hours }), async () => {
           try {
-            const share = await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/share`, "POST", { ttl_seconds: 86400 });
+            const share = await request(`/api/daily-archive/files/${encodeURIComponent(file.id)}/share`, "POST", {});
             showShareLink($("daily-share-result"), share);
           } catch (err) {
             $("daily-share-result").textContent = err.message;

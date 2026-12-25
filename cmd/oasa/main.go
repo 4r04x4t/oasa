@@ -99,6 +99,7 @@ type config struct {
 	telegramAllowSecrets                bool
 	// usage holds the data and storage caps (usage-caps).
 	usage usage.Config
+	tuning
 	// saved are the settings of the web interface that this configuration
 	// was made with, besides the environment; nil: none.
 	saved map[string]string
@@ -311,6 +312,9 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, err
 	}
 	if c.usage, err = usage.Parse(get); err != nil {
+		return c, err
+	}
+	if c.tuning, err = parseTuning(get); err != nil {
 		return c, err
 	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
@@ -924,6 +928,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	manager.Limits = cfg.limits
 	manager.AllowPrivate = cfg.streamFinderPrivate
 	app := server.New(db, recordings, exports, cfg.secureCookies)
+	cfg.tuning.apply(app, manager)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
 	app.Storage = cfg.storage
 	configureBackups(app, cfg)
@@ -1076,7 +1081,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 		inbox = &telegram.Inbox{DB: db, Secret: cfg.telegramSecret, BotName: cfg.telegramBot,
 			AllowedUsers: users, AllowedChats: chats, Admins: admins, Polling: cfg.telegramMode == "polling", Downloads: cfg.telegramDownloads,
-			LLMUsers: cfg.llm.users}
+			LLMUsers: cfg.llm.users, AdminOnly: cfg.telegramAdminOnly}
 		if err := inbox.Init(ctx); err != nil {
 			return err
 		}
@@ -1117,7 +1122,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 				Downloads: cfg.telegramDownloads, Limits: app.Limits, LLM: app.LLM, Destinations: destinationNames,
 				Backups: func() bool { return app.Backups != nil }, Offload: func() bool { return app.Offload != nil },
 				Manage: cfg.telegramManage, ArchiveRemoteDelete: cfg.archiveRemoteDelete,
-				App: app, AllowSecrets: cfg.telegramAllowSecrets}, Sender: client}
+				App: app, AllowSecrets: cfg.telegramAllowSecrets, ShareLinkLength: cfg.shareLinkLength}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {

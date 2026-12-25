@@ -68,6 +68,9 @@ type Inbox struct {
 	// LLMUsers lets every allowed user use /summary, /translate and /ask;
 	// otherwise they are admin-only.
 	LLMUsers bool
+	// AdminOnly are more commands that only admins may use, besides the
+	// built-in ones (OASA_TELEGRAM_ADMIN_ONLY).
+	AdminOnly map[string]bool
 
 	refusalsMu sync.Mutex
 	refusals   map[string]time.Time // when logRefusal last logged each text
@@ -585,6 +588,9 @@ var adminCommands = map[string]bool{"start": true, "stop": true, "clip": true, "
 // unless the downloads policy is "users"; /day is open to every allowed
 // user, because its files are attached only when the policy allows it.
 func (i *Inbox) adminOnly(command string) bool {
+	if i.restricted(command) {
+		return true
+	}
 	if command == "get" {
 		return i.DownloadPolicy() != "users"
 	}
@@ -592,6 +598,36 @@ func (i *Inbox) adminOnly(command string) bool {
 		return !i.LLMUsers
 	}
 	return adminCommands[command] || observerAdminCommand(command)
+}
+
+// restricted reports whether the settings keep command, which is otherwise
+// open to every allowed user, for admins. splay is a button of /search.
+func (i *Inbox) restricted(command string) bool {
+	if command == "splay" {
+		command = "search"
+	}
+	return i.AdminOnly[command]
+}
+
+// usableButtons leaves out the buttons of commands that the settings keep for
+// admins, unless user is one.
+func (i *Inbox) usableButtons(buttons [][]InlineButton, user int64) [][]InlineButton {
+	if len(i.AdminOnly) == 0 || i.Admins[user] {
+		return buttons
+	}
+	var usable [][]InlineButton
+	for _, row := range buttons {
+		var kept []InlineButton
+		for _, button := range row {
+			if command, _, _ := strings.Cut(button.Data, ":"); !i.restricted(command) {
+				kept = append(kept, button)
+			}
+		}
+		if len(kept) > 0 {
+			usable = append(usable, kept)
+		}
+	}
+	return usable
 }
 
 // DownloadPolicy is the effective downloads policy: "off", "admins" or

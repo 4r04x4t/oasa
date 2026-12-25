@@ -236,7 +236,7 @@ try {
     await page.locator("#clip-form").getByLabel(t("Title"), { exact: true }).fill("Test clip");
     await page.getByRole("button", { name: t("Create clip"), exact: true }).click();
     await page.getByText("Test clip", { exact: true }).first().waitFor();
-    await page.getByRole("button", { name: t("Share (24 hours)"), exact: true }).click({ timeout: 15000 });
+    await page.getByRole("button", { name: t("Share ({hours} h)").replace("{hours}", "24"), exact: true }).click({ timeout: 15000 });
     await page.locator("#share-result a").waitFor();
     const shared = await page.locator("#share-result a").getAttribute("href");
     if (!shared.includes("/share/")) throw new Error("Missing share link");

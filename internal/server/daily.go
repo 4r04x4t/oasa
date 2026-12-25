@@ -1575,7 +1575,7 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request, user 
 		"grace_hours": s.dailyGrace().Hours(), "rules": rules, "days": days, "destinations": destinations,
 		"update_days": s.ArchiveUpdates.Days, "metadata_limit": s.ArchiveUpdates.MetadataPerDay, "metadata_writes_24h": writes,
 		"hour_grace_minutes": s.hourGrace().Minutes(), "archive_queue": s.archiveQueueState(ctx), "indexes": s.ArchiveIndexes,
-		"remote_delete_enabled": s.ArchiveRemoteDelete})
+		"remote_delete_enabled": s.ArchiveRemoteDelete, "share_link_hours": int(s.shareLength() / time.Hour)})
 }
 
 func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User) {

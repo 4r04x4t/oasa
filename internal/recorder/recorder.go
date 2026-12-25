@@ -54,10 +54,13 @@ func userAgentArgs(ua string) []string {
 // Worker supervises a single explicitly started station. It does not own db
 // or delete archived files. Run returns only on cancellation or invalid setup.
 type Worker struct {
-	DB         *sql.DB
-	Root       string
-	FFmpeg     string
-	FFprobe    string
+	DB      *sql.DB
+	Root    string
+	FFmpeg  string
+	FFprobe string
+	// StallAfter ends a capture whose files have not grown for this long; 0
+	// means 45 seconds. A source that sends nothing at all is ended earlier,
+	// by FFmpeg's own network timeout.
 	StallAfter time.Duration
 	Logger     *log.Logger
 	OnEvent    func(state string, err error)
@@ -79,6 +82,13 @@ type Worker struct {
 	// unfinished takes the directory of an ended run whose final indexing or
 	// salvage failed; Run retries it.
 	unfinished func(dir string)
+}
+
+func (w *Worker) stallAfter() time.Duration {
+	if w.StallAfter <= 0 {
+		return 45 * time.Second
+	}
+	return w.StallAfter
 }
 
 func (w *Worker) ffmpeg() string {
@@ -455,10 +465,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		<-progressDone
 		done <- cmd.Wait()
 	}()
-	stall := w.StallAfter
-	if stall <= 0 {
-		stall = 45 * time.Second
-	}
+	stall := w.stallAfter()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	lastChange := time.Now()

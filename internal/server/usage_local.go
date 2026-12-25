@@ -539,6 +539,7 @@ func capAlertText(lang string, c capMeter) string {
 // and 100 %, in the log and the Telegram alert chats. A storage meter warns
 // again after it dropped below 80 %.
 func (s *Server) checkCapAlerts(ctx context.Context, meters []capMeter, notifier LivenessNotifier) error {
+	notifier = s.alerts(alertCaps, notifier)
 	seen := map[string]bool{}
 	for _, c := range meters {
 		seen[c.ID] = true

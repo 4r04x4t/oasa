@@ -166,6 +166,11 @@ type Manager struct {
 	// ObserveStatusTitle; anything else reads the stream. It is consulted
 	// at every start and every few seconds while such a station runs.
 	TitleSource func(ctx context.Context, stationID int64) (source, current string, err error)
+	// TitlesOff leaves out the separate title connection of a recorded stream
+	// (OASA_TITLE_TRACKING). Titles-only stations are not affected.
+	TitlesOff bool
+	// StallAfter is Worker.StallAfter of every worker.
+	StallAfter time.Duration
 	// OnIndexed is passed to every worker: it is called after new segments
 	// were indexed.
 	OnIndexed func(stationID int64)
@@ -246,7 +251,7 @@ func (m *Manager) Start(id int64) error {
 	if err := checkCapacity(m.Limits, m.usageLocked(time.Now()), candidateRate/1000, Cores()); err != nil {
 		return err
 	}
-	worker := &Worker{DB: m.DB, Root: m.Root, FFmpeg: m.FFmpeg, FFprobe: m.FFprobe, OnIndexed: m.OnIndexed}
+	worker := &Worker{DB: m.DB, Root: m.Root, FFmpeg: m.FFmpeg, FFprobe: m.FFprobe, OnIndexed: m.OnIndexed, StallAfter: m.StallAfter}
 	if m.Effort != nil {
 		worker.Effort = func() Effort {
 			m.mu.Lock()
@@ -265,6 +270,9 @@ func (m *Manager) Start(id int64) error {
 	runCtx, cancel := context.WithCancel(m.Context)
 	run := &runningStation{cancel: cancel, done: make(chan struct{}), status: Status{State: "recovering"}, rules: rules,
 		metaBytes: &atomic.Int64{}}
+	if m.TitlesOff {
+		run.status.MetadataState = "off"
+	}
 	if previous := m.runs[id]; previous != nil {
 		m.foldRun(id, previous)
 	}
@@ -322,7 +330,7 @@ func (m *Manager) Start(id int64) error {
 			}
 		}
 		m.mu.Unlock()
-		if state == "recording" {
+		if state == "recording" && !m.TitlesOff {
 			m.startMetadata(runCtx, id, station.URL, station.UserAgent, run)
 		}
 		value := 0

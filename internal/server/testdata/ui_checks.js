@@ -673,9 +673,11 @@ const checks = {
     await view(page, "listen");
     const rows = page.locator("#share-rows tr");
     check("links made elsewhere", await rows.locator("td:first-child").allTextContents(), ["Day file: alpha-20260102.mp3"]);
-    await page.locator("#clip-rows").getByRole("button", { name: "Share (24 hours)" }).click();
+    await page.locator("#clip-rows").getByRole("button", { name: "Share (3 h)" }).click();
     await page.locator("#share-result a").waitFor();
     await sleep(500);
+    const clip = (await get("/api/shares")).shares.find((share) => share.kind === "clip");
+    check("hours the clip's link works", (Date.parse(clip.expires_at) - Date.parse(clip.created_at)) / 3600000, 3);
     check("links after sharing a clip", (await rows.locator("td:first-child").allTextContents()).sort(), ["Clip: Shared clip", "Day file: alpha-20260102.mp3"]);
     await rows.filter({ hasText: "Shared clip" }).getByRole("button", { name: "Revoke" }).click();
     await sleep(500);

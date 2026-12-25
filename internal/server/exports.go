@@ -268,7 +268,8 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs, "page": page, "page_size": exportPageSize, "total": total})
+	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs, "page": page, "page_size": exportPageSize, "total": total,
+		"share_link_hours": int(s.shareLength() / time.Hour)})
 }
 
 func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {

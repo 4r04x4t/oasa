@@ -1248,8 +1248,8 @@ func (s *Server) reclaimLocalCopies(ctx context.Context, limit int) error {
 	return nil
 }
 
-// evictHydrated removes downloaded copies older than an hour, then the
-// oldest ones while the cache exceeds its limit.
+// evictHydrated removes downloaded copies older than OffloadCacheKeep, then
+// the oldest ones while the cache exceeds its limit.
 func (s *Server) evictHydrated(ctx context.Context) error {
 	rows, err := s.DB.QueryContext(ctx, `SELECT segment_id,size_bytes,local_changed_at FROM go_segment_offloads
 		WHERE local_state='hydrated' AND status='verified' ORDER BY local_changed_at,segment_id`)
@@ -1277,11 +1277,11 @@ func (s *Server) evictHydrated(ctx context.Context) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
-	limit := s.hydrationLimit()
+	limit, keep := s.hydrationLimit(), orDefault(s.OffloadCacheKeep, time.Hour)
 	now := s.clock()
 	var failures []error
 	for _, c := range list {
-		if !(now.Sub(c.at) > time.Hour || total > limit) || s.pinned(c.id) {
+		if !(now.Sub(c.at) > keep || total > limit) || s.pinned(c.id) {
 			continue
 		}
 		if err := s.removeLocal(ctx, c.id); err != nil {
@@ -2210,7 +2210,7 @@ func (s *Server) offloadStatus(ctx context.Context) (offloadStatusView, error) {
 		v.State = "off"
 	case c.Err != nil || c.Store == nil:
 		v.State = "failing"
-	case v.Failed > 0 || !v.oldestPendingT.IsZero() && s.clock().Sub(v.oldestPendingT) > time.Hour:
+	case v.Failed > 0 || !v.oldestPendingT.IsZero() && s.clock().Sub(v.oldestPendingT) > orDefault(s.OffloadBacklog, time.Hour):
 		v.State = "backlog"
 	default:
 		v.State = "ok"
@@ -2244,6 +2244,7 @@ func (s *Server) cachedOffloadStatus() offloadStatusView {
 }
 
 func (s *Server) notifyOffload(ctx context.Context, notifier LivenessNotifier) {
+	notifier = s.alerts(alertOffload, notifier)
 	if notifier == nil {
 		return
 	}

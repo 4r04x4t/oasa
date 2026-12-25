@@ -19,7 +19,7 @@ import (
 
 // Telegram downloads: /clips and /days list finished clips and archived
 // days; /get and /day send them as documents when they are small enough,
-// or as a verified Archive.org link or a 24-hour share link otherwise. The
+// or as a verified Archive.org link or a share link otherwise. The
 // handler only queues the documents; the dispatcher sends them.
 
 const telegramListPage = 8
@@ -433,7 +433,7 @@ type deliveryState struct {
 // fileDelivery decides how one file reaches the user: as a document when it
 // fits the size limit, the downloads policy, the chat rule and the daily
 // budget; otherwise as the verified Archive.org link; otherwise, for an
-// admin in a private chat, as a 24-hour share link created in tx;
+// admin in a private chat, as a share link created in tx;
 // otherwise with an explanation.
 func (h *TelegramCommands) fileDelivery(ctx context.Context, tx *sql.Tx, u telegram.AcceptedUpdate, f downloadFile,
 	state *deliveryState) (string, *telegram.Document, error) {
@@ -495,11 +495,11 @@ func (h *TelegramCommands) fileDelivery(ctx context.Context, tx *sql.Tx, u teleg
 	case h.PublicURL == "":
 		return reason + "\n" + i18n.T(h.Language, "The public HTTPS address is not configured."), nil, nil
 	}
-	_, token, _, err := insertShare(ctx, tx, f.ShareTable, f.ShareTarget, 24*time.Hour, h.clock())
+	link, err := h.shareLink(ctx, tx, f.ShareTable, f.ShareTarget, h.clock())
 	if err != nil {
 		return "", nil, err
 	}
-	return reason + "\n" + i18n.T(h.Language, "Link valid for 24 hours, usable by anyone who has it:") + "\n" + h.PublicURL + "/share/" + token, nil, nil
+	return reason + "\n" + link, nil, nil
 }
 
 // archiveDownloadURL is the public download address of a file in an

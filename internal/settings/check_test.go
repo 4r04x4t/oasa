@@ -46,6 +46,15 @@ func TestCheck(t *testing.T) {
 		{"OASA_TELEGRAM_USERS", []string{"1, 2"}, map[string]string{
 			"-1": "OASA_TELEGRAM_USERS must list at least one numeric user ID", "me": "", "1,": "", "0": ""}},
 		{"OASA_TELEGRAM_CHATS", []string{"-1001,5"}, map[string]string{"@channel": ""}},
+		{"OASA_TRUSTED_PROXIES", []string{"127.0.0.1", "10.0.0.0/8, ::1,2001:db8::/32", strings.Repeat("10.0.0.1,", 15) + "10.0.0.2"}, map[string]string{
+			"proxy.example": "OASA_TRUSTED_PROXIES must list at most 16 IP addresses or CIDR ranges, none of them /0",
+			"0.0.0.0/0":     "", "127.0.0.1,::/0": "", "10.0.0.0/33": "", "10.0.0.1;10.0.0.2": "", "10.0.0.1:80": "", "10.0.0": "", "*": "",
+			strings.Repeat("10.0.0.1,", 16) + "10.0.0.2": ""}},
+		{"OASA_SESSION_HOURS", []string{"1", "720"}, map[string]string{"0": "OASA_SESSION_HOURS must be a whole number from 1 to 720", "721": "", "-12": "", "1.5": "", "12h": ""}},
+		{"OASA_SHARE_LINK_HOURS", []string{"1", "168"}, map[string]string{"0": "", "169": "OASA_SHARE_LINK_HOURS must be a whole number from 1 to 168"}},
+		{"OASA_TELEGRAM_ALERTS", []string{"caps,recording"}, map[string]string{"none": "", "caps,caps": "", "caps,": "",
+			"email": "OASA_TELEGRAM_ALERTS must be one of: recording, titles, storage, backup, offload, caps"}},
+		{"OASA_TELEGRAM_ADMIN_ONLY", []string{"stream, Search"}, map[string]string{"/stream": "", "help": "", "clip": ""}},
 		{"OASA_PUBLIC_URL", []string{"anything"}, nil},
 	} {
 		d := find(t, c.key)
@@ -147,6 +156,7 @@ func TestShownAndSame(t *testing.T) {
 		{"OASA_AUTOSTART", "", "true"}, {"OASA_AUTOSTART", "0", "false"}, {"OASA_SECURE_COOKIES", "", "false"},
 		{"OASA_TELEGRAM_MODE", " Polling", "polling"}, {"OASA_TELEGRAM_MODE", "pigeon", "pigeon"}, {"OASA_BACKUP_DESTINATION", "", ""},
 		{"OASA_LLM_PROVIDERS", "Local, workers-ai", "local,workers-ai"}, {"OASA_LLM_PROVIDERS", "", "workers-ai,local"},
+		{"OASA_TELEGRAM_ALERTS", "caps, Recording", "recording,caps"}, {"OASA_TELEGRAM_ADMIN_ONLY", "", ""},
 		{"OASA_STREAM_DIRECTORIES", "None", "none"}, {"OASA_MAX_RECORDER_CPU", "", ""}, {"OASA_PUBLIC_URL", "https://A.example", "https://A.example"},
 	} {
 		if got := find(t, c[0]).Shown(c[1]); got != c[2] {
@@ -156,10 +166,36 @@ func TestShownAndSame(t *testing.T) {
 	for _, c := range []struct {
 		key, a, b string
 		same      bool
-	}{{"OASA_AUTOSTART", "", "yes", true}, {"OASA_MAX_RECORDER_CPU", "", "80", true}, {"OASA_MAX_RECORDER_CPU", "0", "80", false},
+	}{{"OASA_TELEGRAM_ALERTS", "", "caps,offload,backup,storage,titles,recording", true}, {"OASA_TELEGRAM_ALERTS", "caps", "backup", false},
+		{"OASA_LLM_PROVIDERS", "local,workers-ai", "workers-ai,local", false}, {"OASA_AUTOSTART", "", "yes", true}, {"OASA_MAX_RECORDER_CPU", "", "80", true}, {"OASA_MAX_RECORDER_CPU", "0", "80", false},
 		{"OASA_LANGUAGE", "HU", "hu", true}, {"OASA_PUBLIC_URL", "https://a", "https://A", false}, {"OASA_TELEGRAM_TOKEN", "", "x", false}} {
 		if got := find(t, c.key).Same(c.a, c.b); got != c.same {
 			t.Errorf("%s: %q and %q: %v", c.key, c.a, c.b, got)
 		}
+	}
+}
+
+// Settings that weaken a protection need the password.
+func TestLoginLinkAndProxySettingsAreSensitive(t *testing.T) {
+	for _, key := range []string{"OASA_SESSION_HOURS", "OASA_SHARE_LINK_HOURS", "OASA_TRUSTED_PROXIES"} {
+		if d := find(t, key); !d.Sensitive || d.Group != "Security" {
+			t.Errorf("%s: sensitive %v, group %s", key, d.Sensitive, d.Group)
+		}
+	}
+}
+
+func TestSelected(t *testing.T) {
+	alerts, commands := find(t, "OASA_TELEGRAM_ALERTS"), find(t, "OASA_TELEGRAM_ADMIN_ONLY")
+	if got, err := Selected(alerts, " "); err != nil || strings.Join(got, ",") != alerts.Default || len(got) != len(alerts.Choices) {
+		t.Errorf("no value: %v %v", got, err)
+	}
+	if got, err := Selected(commands, ""); err != nil || len(got) != 0 {
+		t.Errorf("no commands: %v %v", got, err)
+	}
+	if got, err := Selected(commands, "search,now"); err != nil || strings.Join(got, ",") != "now,search" {
+		t.Errorf("commands: %v %v", got, err)
+	}
+	if _, err := Selected(commands, "now,confirm"); err == nil {
+		t.Error("a built-in admin command was accepted")
 	}
 }
