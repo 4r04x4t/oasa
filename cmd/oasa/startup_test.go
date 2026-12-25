@@ -434,3 +434,57 @@ func TestMainStartsWhenSavedSettingsCompleteTheEnvironment(t *testing.T) {
 	cmd.Process.Signal(os.Interrupt)
 	<-exited
 }
+
+// A second worker on a storage in use, for example a newer version started
+// too early, must end before it changes the database of the running one.
+func TestSecondWorkerDoesNotMigrateTheDatabase(t *testing.T) {
+	storage := t.TempDir()
+	db, err := sql.Open("sqlite3", filepath.Join(storage, "data.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE go_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := server.AcquireLock(storage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.ReleaseLock(lock)
+	t.Setenv("OASA_STORAGE", storage)
+	t.Setenv("OASA_LISTEN", freePort(t))
+	envCfg, err := settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := serve(context.Background(), envCfg); !errors.Is(err, server.ErrStorageInUse) {
+		t.Errorf("the second worker ended with %v", err)
+	}
+	var tables int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table'`).Scan(&tables); err != nil || tables != 1 {
+		t.Errorf("tables: %d %v, want the 1 that was there", tables, err)
+	}
+}
+
+// A data directory whose content was moved away must not get a new, empty
+// database when the worker is started on it.
+func TestMovedStorageGetsNoNewDatabase(t *testing.T) {
+	needMediaTools(t)
+	storage := t.TempDir()
+	if err := os.WriteFile(filepath.Join(storage, ".oasa-moved-to.json"), []byte(`{"to":"/new/place","at":"x"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OASA_STORAGE", storage)
+	t.Setenv("OASA_LISTEN", freePort(t))
+	envCfg, err := settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := serve(context.Background(), envCfg); err == nil || !strings.Contains(err.Error(), "/new/place") {
+		t.Errorf("the worker ended with %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(storage, "data.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a database was created: %v", err)
+	}
+}

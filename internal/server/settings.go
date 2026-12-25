@@ -2,11 +2,14 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -37,13 +40,33 @@ func (h *SettingsHooks) env() func(string) string {
 }
 
 // ReadSettings returns the settings saved in the web interface. It is used
-// at startup, before the server runs.
+// at startup, before the server runs. It neither creates the database nor
+// brings its schema up to date: this program may not be the one that manages
+// the storage.
 func ReadSettings(ctx context.Context, storage string) (map[string]string, error) {
-	db, err := OpenDatabase(ctx, storage)
+	path, err := filepath.Abs(filepath.Join(storage, "data.db"))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return map[string]string{}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: path}
+	// Not mode=ro, which could not recover the database of a killed process.
+	db, err := sql.Open("sqlite3", u.String()+"?mode=rw&_busy_timeout=5000")
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
+	var tables int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='go_settings'`).Scan(&tables); err != nil {
+		return nil, err
+	}
+	if tables == 0 {
+		return map[string]string{}, nil
+	}
 	return storedSettings(ctx, db)
 }
 
@@ -66,7 +89,9 @@ func storedSettings(ctx context.Context, q rowQuerier) (map[string]string, error
 	return saved, rows.Err()
 }
 
-// AdoptSessions keeps users logged in across an in-process restart.
+// AdoptSessions keeps users logged in across an in-process restart, and
+// their failed password attempts counted: every administrator can restart,
+// and that must not allow more guesses.
 func (s *Server) AdoptSessions(previous *Server) {
 	if previous == nil {
 		return
@@ -78,6 +103,11 @@ func (s *Server) AdoptSessions(previous *Server) {
 	for token, value := range previous.sessions {
 		s.sessions[token] = value
 	}
+	previous.authMu.Lock()
+	defer previous.authMu.Unlock()
+	s.authMu.Lock()
+	defer s.authMu.Unlock()
+	maps.Copy(s.loginFailures, previous.loginFailures)
 }
 
 type settingView struct {

@@ -652,9 +652,6 @@ func startupSettings() (config, error) {
 	if envErr == nil || cfg.storage == "" {
 		return cfg, envErr
 	}
-	if _, err := os.Stat(filepath.Join(cfg.storage, "data.db")); err != nil {
-		return cfg, envErr
-	}
 	saved, err := readSettings(context.Background(), cfg.storage)
 	if err != nil || len(saved) == 0 {
 		return cfg, envErr
@@ -675,7 +672,13 @@ func main() {
 	} else if err == nil && len(os.Args) > 1 && os.Args[1] == "repair-flac" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		err = repairFLACCommand(ctx, cfg, os.Args[2:], os.Stdout)
+		// The command runs FFmpeg and ffprobe, so it needs the paths that the
+		// worker uses.
+		effective, problem := withSavedSettings(ctx, cfg)
+		if problem != "" {
+			log.Print(problem)
+		}
+		err = repairFLACCommand(ctx, effective, os.Args[2:], os.Stdout)
 	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "move-storage" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -721,31 +724,45 @@ func readSettings(ctx context.Context, storage string) (map[string]string, error
 	}
 }
 
+// withSavedSettings returns the configuration with the settings saved in the
+// web interface. If they cannot be used, it returns envCfg and the reason.
+func withSavedSettings(ctx context.Context, envCfg config) (config, string) {
+	saved, err := readSettings(ctx, envCfg.storage)
+	if err != nil {
+		return envCfg, "The saved settings cannot be read; the environment settings are used: " + err.Error()
+	}
+	if len(saved) == 0 {
+		return envCfg, ""
+	}
+	cfg, err := settingsFrom(oasasettings.Effective(saved, os.Getenv))
+	if err != nil {
+		return envCfg, "The saved settings are invalid; the environment settings are used: " + err.Error()
+	}
+	cfg.saved = saved
+	return cfg, ""
+}
+
 // serve runs the worker with the effective settings (saved in the web
 // interface, then the environment, then defaults) and starts it again when
 // the settings page applies changes. If the saved settings are invalid or
 // fail at startup, it runs with the environment alone and reports why.
-func serve(ctx context.Context, envCfg config) error {
+func serve(ctx context.Context, envCfg config) (result error) {
 	if err := restoreIfNeeded(ctx, envCfg); err != nil {
 		return err
 	}
+	// Held from before the database is first opened until the last run has
+	// ended, restarts included.
+	lock, err := server.AcquireLock(envCfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
 	var previous *server.Server
 	var startupError error // of the saved settings; nil: use them
 	for {
 		cfg, loadError := envCfg, ""
 		if startupError == nil {
-			saved, err := readSettings(ctx, envCfg.storage)
-			switch {
-			case err != nil:
-				loadError = "The saved settings cannot be read; the environment settings are used: " + err.Error()
-			case len(saved) > 0:
-				if c, err := settingsFrom(oasasettings.Effective(saved, os.Getenv)); err != nil {
-					loadError = "The saved settings are invalid; the environment settings are used: " + err.Error()
-				} else {
-					cfg = c
-					cfg.saved = saved
-				}
-			}
+			cfg, loadError = withSavedSettings(ctx, envCfg)
 		} else {
 			loadError = "The saved settings failed at startup; the environment settings are used. The reason given: " + startupError.Error()
 		}
@@ -765,7 +782,7 @@ func serve(ctx context.Context, envCfg config) error {
 		runCtx, cancel := context.WithCancel(ctx)
 		var restarting atomic.Bool
 		started := time.Now()
-		err = run(runCtx, cfg, listener, runHooks{loadError: loadError, previous: &previous,
+		err = run(runCtx, cfg, listener, runHooks{locked: true, loadError: loadError, previous: &previous,
 			restart: func() { restarting.Store(true); cancel() }, restarting: restarting.Load})
 		cancel()
 		listener.Close()
@@ -778,8 +795,6 @@ func serve(ctx context.Context, envCfg config) error {
 			}
 			log.Printf("applying the saved settings")
 			startupError = nil
-		case errors.Is(err, server.ErrStorageInUse):
-			return err // with other settings the storage is in use as well
 		case server.DatabaseBusy(err):
 			// The settings are not at fault: start again with the same ones.
 			log.Printf("starting: %v; trying again", err)
@@ -813,6 +828,8 @@ func migrateUser(cfg config) (result error) {
 
 // runHooks connect one run to the settings loop in main.
 type runHooks struct {
+	// locked means that the caller holds the storage lock.
+	locked bool
 	// restart applies saved settings by ending this run; main starts the
 	// next one.
 	restart   func()
@@ -872,11 +889,13 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			return fmt.Errorf("media tool %q is unavailable: %w", binary, err)
 		}
 	}
-	lock, err := server.AcquireLock(cfg.storage)
-	if err != nil {
-		return err
+	if !hooks.locked {
+		lock, err := server.AcquireLock(cfg.storage)
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
 	}
-	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
 	if to, moved, err := server.MovedTo(cfg.storage); err != nil {
 		return err
 	} else if moved {

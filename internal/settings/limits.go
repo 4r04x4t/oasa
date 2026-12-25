@@ -25,7 +25,7 @@ var limitDefinitions = []Definition{
 		Help: "1 to 8 uploads at once to each S3 or FTP destination. Archive.org always uploads one file at a time per account, because its pacing rules ask for it; this setting cannot raise that."},
 	{Key: "OASA_TRANSCRIBE_PARALLEL", Group: "Performance", Label: "Parallel transcription jobs", Kind: Number, Min: "1", Max: "8", Advanced: true, Default: "1",
 		Help: "1 to 8 transcription jobs at once. whisper.cpp threads apply to each job."},
-	{Key: "OASA_LOGIN_RATE", Group: "Security", Label: "Failed logins per minute", Kind: Number, Min: "1", Max: "100", Advanced: true, Default: "5",
+	{Key: "OASA_LOGIN_RATE", Group: "Security", Label: "Failed logins per minute", Kind: Number, Min: "1", Max: "100", Advanced: true, Default: "5", Sensitive: true,
 		Help: "1 to 100 failed logins per IP address and per login identifier (and failed password confirmations per user) within a minute before further attempts are refused until the minute has passed."},
 	{Key: "OASA_API_RATE", Group: "Security", Label: "API requests per minute per session", Kind: Number, Min: "0", Max: "100000", Advanced: true, Default: "600",
 		Help: "0 to 100000; 0 turns the limit off. Downloads and playback count toward the download limit instead. Over the limit the answer is HTTP 429 with Retry-After."},

@@ -103,7 +103,8 @@ func TestParseValidatesRanges(t *testing.T) {
 }
 
 // Every setting is in the registry with the same default, as a number, in
-// the agreed group.
+// the agreed group. Only the limit of failed logins, which also protects the
+// password of the sensitive settings, needs that password itself.
 func TestSettingsRegistryMatchesSpecs(t *testing.T) {
 	groups := map[string]string{"OASA_LOGIN_RATE": "Security", "OASA_API_RATE": "Security", "OASA_SCRAPE_RATE": "Network",
 		"OASA_UPLOAD_KBPS": "Network", "OASA_EXPORT_WORKERS": "Performance", "OASA_TELEGRAM_CHAT_RATE": "Network"}
@@ -113,7 +114,7 @@ func TestSettingsRegistryMatchesSpecs(t *testing.T) {
 			t.Errorf("%s is not in the settings registry", s.Key)
 			continue
 		}
-		if d.Default != strconv.Itoa(s.Default) || d.Kind != settings.Number || d.Sensitive {
+		if d.Default != strconv.Itoa(s.Default) || d.Kind != settings.Number || d.Sensitive != (s.Key == "OASA_LOGIN_RATE") {
 			t.Errorf("%s: registry %+v, spec default %d", s.Key, d, s.Default)
 		}
 		if want := groups[s.Key]; want != "" && d.Group != want {

@@ -2,10 +2,14 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -224,5 +228,74 @@ func TestSettingsAcceptLongStationList(t *testing.T) {
 		if _, err := ParseConfig(doc); err == nil || !strings.HasPrefix(err.Error(), key+": the value is too long") {
 			t.Errorf("import of %s: %v", key, err)
 		}
+	}
+}
+
+// ReadSettings runs before the storage lock proves that this program manages
+// the storage, so it must leave the database as it is.
+func TestReadSettingsChangesNothing(t *testing.T) {
+	ctx, storage := context.Background(), t.TempDir()
+	if saved, err := ReadSettings(ctx, storage); err != nil || len(saved) != 0 {
+		t.Fatalf("no database: %v %v", saved, err)
+	}
+	path := filepath.Join(storage, "data.db")
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a database was created: %v", err)
+	}
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tables := func() (n int) {
+		t.Helper()
+		if err := db.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, c := range []struct {
+		statement string
+		want      map[string]string
+	}{
+		{`CREATE TABLE other(x)`, map[string]string{}},
+		{`CREATE TABLE go_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL);
+			INSERT INTO go_settings VALUES('OASA_LANGUAGE','hu','x'),('OASA_UNKNOWN','1','x')`, map[string]string{"OASA_LANGUAGE": "hu"}},
+	} {
+		if _, err := db.Exec(c.statement); err != nil {
+			t.Fatal(err)
+		}
+		before := tables()
+		if saved, err := ReadSettings(ctx, storage); err != nil || !reflect.DeepEqual(saved, c.want) {
+			t.Errorf("read %v %v, want %v", saved, err, c.want)
+		}
+		if after := tables(); after != before {
+			t.Errorf("the schema was changed: %d entries, before %d", after, before)
+		}
+	}
+}
+
+// The password protects sensitive settings from someone who only holds a
+// session. The number of guesses must not grow without the password: neither
+// by a higher limit nor by a restart, which any administrator can start.
+func TestPasswordGuessesCannotBeMultiplied(t *testing.T) {
+	s, _ := settingsServer(t)
+	if code, out := adminCall(t, s, http.MethodPost, "/api/settings", `{"values":{"OASA_LOGIN_RATE":"100"}}`); code != http.StatusForbidden {
+		t.Errorf("the limit is raised without the password: %d %v", code, out)
+	}
+	guess := func(s *Server) int {
+		code, _ := adminCall(t, s, http.MethodPost, "/api/settings", `{"values":{"OASA_SECURE_COOKIES":"true"},"password":"wrong-password"}`)
+		return code
+	}
+	for i := range 5 {
+		if code := guess(s); code != http.StatusForbidden {
+			t.Fatalf("guess %d: %d", i+1, code)
+		}
+	}
+	next := New(s.DB, "", "", false)
+	next.Settings = s.Settings
+	next.AdoptSessions(s)
+	if code := guess(next); code != http.StatusTooManyRequests {
+		t.Errorf("a guess after the restart: %d", code)
 	}
 }
