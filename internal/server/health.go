@@ -24,7 +24,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request, user User) {
 	if liveness, err := s.RecordingLiveness(r.Context()); err == nil {
 		recording, stations = summarizeLiveness(liveness), liveness
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"status": "ready", "storage_status": storage.State,
+	jsonResponse(w, http.StatusOK, map[string]any{"status": "ready", "version": Version(), "storage_status": storage.State,
 		"storage_free_bytes": storage.FreeBytes, "storage_total_bytes": storage.TotalBytes,
 		"storage_min_free_bytes": storage.MinFreeBytes, "storage_recorded_bytes_per_day": storage.BytesPerDay,
 		"storage_hours_left": storage.HoursLeft, "storage_warning_hours": storage.WarningHours,

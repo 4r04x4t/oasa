@@ -180,6 +180,9 @@ type Server struct {
 	// Now overrides the wall clock in tests.
 	Now            func() time.Time
 	mu             sync.Mutex
+	healthzMu      sync.Mutex
+	healthzAt      time.Time
+	healthzOK      bool
 	livenessMu     sync.Mutex
 	watching       map[int64]time.Time
 	storageState   string
@@ -306,6 +309,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if serveWeb(w, r, s.Language) {
+		return
+	}
+	if r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		s.healthz(w)
 		return
 	}
 	if r.URL.Path == "/api/auth/login" && r.Method == http.MethodPost {

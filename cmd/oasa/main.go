@@ -670,6 +670,11 @@ func startupSettings() (config, error) {
 }
 
 func main() {
+	// Needs no settings, so it also answers when they are broken.
+	if len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version") {
+		fmt.Println("oasa", server.Version())
+		return
+	}
 	cfg, err := startupSettings()
 	if err == nil && len(os.Args) > 1 && os.Args[1] == "config" {
 		err = configCommand(context.Background(), cfg, os.Args[2:], os.Stdout)
@@ -683,6 +688,10 @@ func main() {
 			log.Print(problem)
 		}
 		err = repairFLACCommand(ctx, effective, os.Args[2:], os.Stdout)
+	} else if err == nil && len(os.Args) > 1 && os.Args[1] == "backup" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = localBackup(ctx, cfg, os.Args[2:], time.Now(), os.Stdout)
 	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "move-storage" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -693,7 +702,7 @@ func main() {
 		err = userCommand(context.Background(), cfg, os.Args[1], os.Stdout)
 	} else if err == nil && len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "migrate-user" {
-			err = errors.New("usage: oasa [migrate-user | add-user | remove-user | repair-flac [--apply] | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
+			err = errors.New("usage: oasa [version | backup DIR [--keep N] | migrate-user | add-user | remove-user | repair-flac [--apply] | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
 		} else {
 			err = migrateUser(cfg)
 			if err == nil {
@@ -751,6 +760,7 @@ func withSavedSettings(ctx context.Context, envCfg config) (config, string) {
 // the settings page applies changes. If the saved settings are invalid or
 // fail at startup, it runs with the environment alone and reports why.
 func serve(ctx context.Context, envCfg config) (result error) {
+	log.Printf("OASA %s starting", server.Version())
 	if err := restoreIfNeeded(ctx, envCfg); err != nil {
 		return err
 	}
