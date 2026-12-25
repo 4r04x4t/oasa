@@ -55,6 +55,8 @@ type stationUploads struct {
 	// LateTranscripts is true when the day's transcript, subtitles,
 	// summary and translations are added beside the day file.
 	LateTranscripts bool `json:"late_transcripts"`
+	// HourDelay is how many minutes after its end an hour is uploaded.
+	HourDelay float64 `json:"hour_delay_minutes,omitempty"`
 	// Files counts the station's uploaded and waiting files by kind
 	// (stationFileCounts).
 	Files []uploadKindCount `json:"files"`
@@ -115,15 +117,18 @@ func uploadBadge(rule dailyRule) map[string]any {
 
 // nextScheduledUpload is when the station's next period is due: the end
 // of the current UTC day plus the grace delay, or the end of the current
-// hour plus the hourly delay; never before the first day, and never before
-// the queue's next allowed upload.
+// hour plus the station's hourly delay; never before the first day and never
+// before the queue's next allowed upload.
 func (s *Server) nextScheduledUpload(rule dailyRule, now time.Time, queueNext time.Time) time.Time {
 	if !rule.Enabled || !rule.Upload && len(rule.Destinations) == 0 {
 		return time.Time{}
 	}
 	var next time.Time
 	if rule.Upload && rule.Period == "hour" {
-		next = now.Truncate(time.Hour).Add(s.hourGrace())
+		next = now.Truncate(time.Hour).Add(s.hourDelay(rule.SegmentMinutes))
+		for next.After(now.Add(time.Hour)) {
+			next = next.Add(-time.Hour)
+		}
 		for !next.After(now) {
 			next = next.Add(time.Hour)
 		}
@@ -139,7 +144,7 @@ func (s *Server) nextScheduledUpload(rule dailyRule, now time.Time, queueNext ti
 	if first, err := time.Parse(dayLayout, rule.FirstDay); err == nil {
 		grace := s.dailyGrace()
 		if rule.Upload && rule.Period == "hour" {
-			grace = time.Hour + s.hourGrace() - 24*time.Hour
+			grace = time.Hour + s.hourDelay(rule.SegmentMinutes) - 24*time.Hour
 		}
 		if earliest := first.Add(24 * time.Hour).Add(grace); next.Before(earliest) {
 			next = earliest
@@ -218,6 +223,7 @@ func (s *Server) stationUploadList(ctx context.Context, q rowQuerier, queueNext 
 			u.Frequency = "day"
 			if rule.Upload && rule.Period == "hour" {
 				u.Frequency = "hour"
+				u.HourDelay = s.hourDelay(rule.SegmentMinutes).Minutes()
 			}
 			if next := s.nextScheduledUpload(rule, now, queueNext); !next.IsZero() {
 				u.NextUpload = next.UTC().Format(time.RFC3339)
@@ -277,21 +283,31 @@ type uploadFailure struct {
 	Skip      bool   `json:"skip"`
 }
 
+// uploadFailuresQuery reads the failures, and with ?1 also the Archive.org
+// uploads that wait for a worker (after the failures).
 const uploadFailuresQuery = `SELECT kind,id,station_id,target,status,error,updated_at FROM (
 	SELECT 'clip' AS kind,j.id,COALESCE(e.station_id,0) AS station_id,j.item_id||'/'||j.filename AS target,j.status,j.error,j.updated_at
-		FROM go_archive_jobs j LEFT JOIN export_jobs e ON e.id=j.export_id WHERE j.status IN ('failed','conflict')
+		FROM go_archive_jobs j LEFT JOIN export_jobs e ON e.id=j.export_id
+		WHERE j.status IN ('failed','conflict') OR ?1 AND j.status IN (` + waitingUploadStates + `)
 	UNION ALL SELECT 'segment',j.id,COALESCE(g.station_id,0),j.item_id||'/'||j.filename,j.status,j.error,j.updated_at
-		FROM go_archive_segment_jobs j LEFT JOIN segments g ON g.id=j.segment_id WHERE j.status IN ('failed','conflict')
+		FROM go_archive_segment_jobs j LEFT JOIN segments g ON g.id=j.segment_id
+		WHERE j.status IN ('failed','conflict') OR ?1 AND j.status IN (` + waitingUploadStates + `)
 	UNION ALL SELECT 'daily',f.id,f.station_id,f.item_id||'/'||f.filename,f.status,f.error,f.updated_at FROM go_daily_archive_files f
 		WHERE f.status='failed' AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day
-		AND n.filename=f.filename AND n.revision>f.revision)
+		AND n.filename=f.filename AND n.revision>f.revision) OR ?1 AND f.status IN (` + waitingUploadStates + `)
 	UNION ALL SELECT 'index',id,station_id,item_id||'/'||filename,status,error,updated_at FROM go_archive_index_files WHERE status='failed'
 	UNION ALL SELECT 'copy',id,station_id,destination||':'||remote_key,status,error,updated_at FROM go_destination_uploads
 		WHERE status='failed' AND error NOT IN ('Cancelled','Skipped by an administrator')
-	) ORDER BY updated_at DESC LIMIT ?`
+	) ORDER BY status NOT IN ('failed','conflict'),updated_at DESC LIMIT ?2`
 
-func uploadFailures(ctx context.Context, q rowQuerier, limit int) ([]uploadFailure, error) {
-	rows, err := q.QueryContext(ctx, uploadFailuresQuery, limit)
+// waitingUploadStates are the states of an Archive.org upload that only the
+// upload worker changes.
+const waitingUploadStates = `'pending','uploading','staged','uncertain'`
+
+// uploadFailures lists the failed uploads and copies. Without Archive.org keys
+// no worker settles the waiting uploads; they are listed too, to be skipped.
+func (s *Server) uploadFailures(ctx context.Context, q rowQuerier, limit int) ([]uploadFailure, error) {
+	rows, err := q.QueryContext(ctx, uploadFailuresQuery, s.Archive == nil, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -302,10 +318,24 @@ func uploadFailures(ctx context.Context, q rowQuerier, limit int) ([]uploadFailu
 		if err := rows.Scan(&f.Kind, &f.ID, &f.StationID, &f.Target, &f.Status, &f.Error, &f.UpdatedAt); err != nil {
 			return nil, err
 		}
-		f.Retry, f.Skip = true, true
+		f.Retry, f.Skip = f.Status == "failed" || f.Status == "conflict", true
+		if !f.Retry {
+			f.Error = "Waits for Archive.org, which is not configured; skip it if it is not to be uploaded any more"
+		}
 		list = append(list, f)
 	}
 	return list, rows.Err()
+}
+
+// skippableStates adds the waiting states to the states in which an
+// administrator can skip an Archive.org upload when no keys are set. With
+// keys the queue settles a waiting upload itself, a sent one within
+// ArchiveVerifyDeadline.
+func (s *Server) skippableStates(states string) string {
+	if s.Archive == nil {
+		return states + "," + waitingUploadStates
+	}
+	return states
 }
 
 // recentItem is an Archive.org item that got a verified upload.
@@ -443,9 +473,22 @@ func (s *Server) uploadsOverview(ctx context.Context, q rowQuerier, admin bool) 
 			bytes = append(bytes, map[string]any{"destination": name, "today": today[name], "last_30_days": month[name]})
 		}
 	}
-	failures, err := uploadFailures(ctx, q, 50)
+	failures, err := s.uploadFailures(ctx, q, 50)
 	if err != nil {
 		return nil, err
+	}
+	if !admin {
+		// An error message can name hosts and paths, and the target of a private
+		// copy is its remote key.
+		for i := range failures {
+			f := &failures[i]
+			if f.Retry {
+				f.Error = ""
+			}
+			if f.Kind == "copy" {
+				f.Target, _, _ = strings.Cut(f.Target, ":")
+			}
+		}
 	}
 	recent, err := recentArchiveItems(ctx, q, 10)
 	if err != nil {
@@ -460,12 +503,21 @@ func (s *Server) uploadsOverview(ctx context.Context, q rowQuerier, admin bool) 
 		}
 		destinations = append(destinations, entry)
 	}
-	overview := map[string]any{"archive_configured": s.Archive != nil, "paused": paused, "queue": queue,
+	queue["current"] = s.currentArchiveUpload()
+	requested, err := requestedPublications(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	overview := map[string]any{"requested": requested, "archive_configured": s.Archive != nil, "paused": paused, "queue": queue,
 		"stations": stations, "bytes": bytes, "failures": failures, "recent": recent, "destinations": destinations,
 		"grace_hours": s.dailyGrace().Hours(), "hour_grace_minutes": s.hourGrace().Minutes(), "account": nil}
 	if admin {
+		pending, err := s.settingsPending(ctx, q)
+		if err != nil {
+			return nil, err
+		}
 		account := map[string]any{"keys_set": s.Archive != nil, "paused_reason": pausedReason,
-			"restart_pending": s.settingsChanged.Load(), "last_check": nil}
+			"restart_pending": pending, "last_check": nil}
 		s.archiveState.mu.Lock()
 		if !s.archiveState.lastLimitAt.IsZero() {
 			account["last_check"] = map[string]any{"at": s.archiveState.lastLimitAt.UTC().Format(time.RFC3339),
@@ -550,7 +602,8 @@ func findUploadJob(ctx context.Context, q rowQuerier, id string) (string, error)
 
 // uploadJobAction retries or skips one failed upload or copy. Retry never
 // re-uploads what is verified; skip marks the job skipped and never deletes
-// local data. It returns the new status.
+// local data. It returns the new status. When db is a transaction,
+// prepareUploadRetry runs before it begins.
 func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action string) (string, error) {
 	if !safeJobID.MatchString(id) || action != "retry" && action != "skip" {
 		return "", errUploadNotFound
@@ -580,17 +633,17 @@ func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action
 				error='',updated_at=? WHERE id=? AND status IN ('failed','conflict')`, stamp, id)
 		}
 		return changed("skipped", `UPDATE `+table+` SET status='skipped',error='Skipped by an administrator',updated_at=?
-			WHERE id=? AND status IN ('failed','conflict','pending')`, stamp, id)
+			WHERE id=? AND status IN (`+s.skippableStates(`'failed','conflict','pending'`)+`)`, stamp, id)
 	case "daily":
 		var station int64
 		var day, status string
 		if err := db.QueryRowContext(ctx, `SELECT station_id,day,status FROM go_daily_archive_files WHERE id=?`, id).Scan(&station, &day, &status); err != nil {
 			return "", err
 		}
-		if status != "failed" {
-			return "", errUploadState
-		}
 		if action == "retry" {
+			if status != "failed" {
+				return "", errUploadState
+			}
 			var busy int
 			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM go_destination_uploads WHERE source_kind='daily'
 				AND station_id=? AND day=? AND status IN ('uploading','deleting')`, station, day).Scan(&busy); err != nil {
@@ -609,14 +662,12 @@ func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action
 			return "pending", nil
 		}
 		if _, err := changed("skipped", `UPDATE go_daily_archive_files SET status='skipped',error='Skipped by an administrator',updated_at=?
-			WHERE id=? AND status='failed'`, stamp, id); err != nil {
+			WHERE id=? AND status IN (`+s.skippableStates(`'failed'`)+`)`, stamp, id); err != nil {
 			return "", err
 		}
 		// The day is checked again; a skipped file means its recordings are
 		// never deleted automatically.
-		_, err = db.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='uploading',error='',updated_at=?
-			WHERE station_id=? AND day=? AND status='failed'`, stamp, station, day)
-		return "skipped", err
+		return "skipped", reopenDay(ctx, db, id, now)
 	case "index":
 		if action == "retry" {
 			return changed("pending", `UPDATE go_archive_index_files SET status='pending',attempts=0,next_attempt_at='',next_check_at='',
@@ -654,12 +705,34 @@ func (s *Server) uploadJobAction(ctx context.Context, db queryExecer, id, action
 	return "", errUploadNotFound
 }
 
+// prepareUploadRetry does the slow work of retrying upload id before the
+// transaction that calls uploadJobAction (see prepareDayRetry).
+func (s *Server) prepareUploadRetry(ctx context.Context, id string) error {
+	var station int64
+	var day string
+	err := s.DB.QueryRowContext(ctx, `SELECT station_id,day FROM go_daily_archive_files WHERE id=? AND status='failed'`, id).Scan(&station, &day)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.prepareDayRetry(ctx, station, day)
+}
+
 // uploadJobRequest is POST /api/uploads/jobs/{id}/retry|skip.
 func (s *Server) uploadJobRequest(w http.ResponseWriter, r *http.Request, user User) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/uploads/jobs/"), "/")
 	if len(parts) != 2 || !safeJobID.MatchString(parts[0]) || parts[1] != "retry" && parts[1] != "skip" {
 		http.NotFound(w, r)
 		return
+	}
+	if parts[1] == "retry" {
+		if err := s.prepareUploadRetry(r.Context(), parts[0]); err != nil {
+			log.Printf("upload retry: %v", err)
+			failure(w, http.StatusInternalServerError, "The upload queue cannot be changed")
+			return
+		}
 	}
 	tx, err := s.DB.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -728,11 +801,12 @@ func (s *Server) autoUploadClip(ctx context.Context, exportID string) {
 		start.UTC().Format("2006-01-02 15:04:05"), end.UTC().Format("2006-01-02 15:04:05"))
 	stamp := s.clock().Format(time.RFC3339Nano)
 	result, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO go_archive_jobs
-		(id,export_id,item_id,filename,title,description,status,created_at,updated_at)
-		SELECT ?,?,?,?,?,?,'pending',?,? WHERE NOT EXISTS (SELECT 1 FROM go_archive_jobs WHERE export_id=?) AND
+		(id,export_id,item_id,filename,title,description,status,created_at,updated_at,automatic)
+		SELECT ?,?,?,?,?,?,'pending',?,?,1 WHERE NOT EXISTS (SELECT 1 FROM go_archive_jobs WHERE export_id=?) AND
+		NOT EXISTS (SELECT 1 FROM go_export_publish WHERE job_id=?) AND
 		((SELECT count(*) FROM go_archive_jobs WHERE status IN ('pending','uploading','staged','uncertain')) +
 		(SELECT count(*) FROM go_archive_segment_jobs WHERE status IN ('pending','uploading','staged','uncertain'))) < 100`,
-		id, exportID, item, "oasa-"+id+ext, title, description, stamp, stamp, exportID)
+		id, exportID, item, "oasa-"+id+ext, title, description, stamp, stamp, exportID, exportID)
 	if err != nil {
 		log.Printf("clip %s: automatic Archive.org upload not queued: %v", exportID, err)
 		return

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/metadata"
+	"onlineaudiostreamarchiver/internal/recorder"
 )
 
 func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
@@ -33,7 +35,7 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		src.codec,src.profile,src.bit_rate,src.channels,src.sample_rate,src.decision,src.probed_at,rp.station_id IS NOT NULL,COALESCE(l.parent_id,0),COALESCE(l.label,''),
 		COALESCE(o.user_agent,''),COALESCE(o.timezone,''),COALESCE(o.location,''),COALESCE(o.country,''),o.latitude,o.longitude,
 		COALESCE(o.capture,'audio'),COALESCE(o.metadata_log,'timestamps'),COALESCE(o.title_order,'artist-title'),COALESCE(o.title_ignore,'[]'),
-		COALESCE(m.op_id,''),COALESCE(mo.phase,'') FROM stations s
+		COALESCE(m.op_id,''),COALESCE(mo.phase,''),COALESCE(o.rate_mode,''),COALESCE(o.channels,''),COALESCE(o.sample_rate,0),COALESCE(o.effort,'') FROM stations s
 		LEFT JOIN go_station_maintenance m ON m.station_id=s.id LEFT JOIN go_manage_ops mo ON mo.id=m.op_id
 		LEFT JOIN station_profiles p ON p.station_id=s.id LEFT JOIN go_station_intents i ON i.station_id=s.id
 		LEFT JOIN go_station_sources src ON src.station_id=s.id
@@ -57,9 +59,11 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		var latitude, longitude sql.NullFloat64
 		var capture, logFormat, order, ignore string
 		var maintenanceOp, maintenancePhase string
+		var sound recorder.Sound
 		if err := rows.Scan(&id, &name, &slug, &streamURL, &mode, &codec, &bitrate, &segmentMinutes, &autoStart, &description, &retentionDays, &profile, &intentError,
 			&sourceCodec, &sourceProfile, &sourceRate, &sourceChannels, &sourceSampleRate, &decision, &probedAt, &retentionEnabled, &parentID, &streamLabel, &userAgent,
-			&zone, &place, &country, &latitude, &longitude, &capture, &logFormat, &order, &ignore, &maintenanceOp, &maintenancePhase); err != nil {
+			&zone, &place, &country, &latitude, &longitude, &capture, &logFormat, &order, &ignore, &maintenanceOp, &maintenancePhase,
+			&sound.RateMode, &sound.Channels, &sound.SampleRate, &sound.Effort); err != nil {
 			failure(w, http.StatusInternalServerError, "The stations cannot be read")
 			return
 		}
@@ -84,7 +88,7 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		station := map[string]any{"id": id, "name": name, "slug": slug, "stream_url": streamURL, "mode": mode,
 			"transcode_codec": codec, "bitrate": bitrate, "segment_minutes": segmentMinutes, "auto_start": autoStart != 0,
 			"description": description, "retention_days": retentionDays, "retention_enabled": retentionEnabled,
-			"profile": profile, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
+			"profile": profile, "sound": sound, "is_recording": state == "recording", "recorder_state": state, "recorder_error": stateError, "recovery_error": recoveryError,
 			"metadata_state": metadataState, "metadata_error": metadataError, "current_track": currentTrack,
 			"source":    sourceSummary(sourceCodec, sourceProfile, sourceRate, sourceChannels, sourceSampleRate, decision, probedAt),
 			"parent_id": parentID, "stream_label": streamLabel, "declared": s.DeclaredSlugs[slug],
@@ -107,7 +111,8 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		failure(w, http.StatusInternalServerError, "The stations cannot be read")
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"stations": stations})
+	jsonResponse(w, http.StatusOK, map[string]any{"stations": stations,
+		"defaults": map[string]int{"segment_minutes": cmp.Or(s.DefaultSegmentMinutes, 30), "retention_days": cmp.Or(s.DefaultRetentionDays, 30)}})
 }
 
 func stationID(r *http.Request) (int64, error) {
@@ -453,6 +458,39 @@ func (s *Server) timelineCoverage(ctx context.Context, stationID int64, start, e
 	return result, truncated, rows.Err()
 }
 
+// resolveWindow is how much of the segment index resolve reads at a time.
+const resolveWindow = 24 * time.Hour
+
+// continuousSince returns since when the audio was recorded without a gap (by
+// the timeline's rules) up to at: a title seen before a gap is not known to be
+// the current one after it. It looks no further back than the newest title of
+// the connection that covers at; going further would not change what
+// metadata.AtCovered returns. segments are those that start in the
+// resolveWindow before at.
+func (s *Server) continuousSince(ctx context.Context, station int64, segments []archive.Segment, at time.Time) (time.Time, error) {
+	var title sql.NullFloat64
+	if err := s.DB.QueryRowContext(ctx, `SELECT max(timestamp_epoch) FROM metadata_logs WHERE station_id=? AND timestamp_epoch<=?
+		AND timestamp_epoch>=(SELECT start_epoch FROM go_metadata_coverage WHERE station_id=? AND start_epoch<=? ORDER BY start_epoch DESC,id DESC LIMIT 1)`,
+		station, epochSeconds(at), station, epochSeconds(at)).Scan(&title); err != nil {
+		return at, err
+	}
+	since := at
+	for title.Valid && epochSeconds(since) > title.Float64 {
+		if !since.Equal(at) {
+			var err error
+			if segments, err = archive.SegmentsBetween(ctx, s.DB, station, since.Add(-resolveWindow), since); err != nil {
+				return at, err
+			}
+		}
+		start := archive.ContinuousSince(segments, since)
+		if !start.Before(since) {
+			break
+		}
+		since = start
+	}
+	return since, nil
+}
+
 func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 	id, err := stationID(r)
 	if err != nil {
@@ -464,31 +502,26 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid time")
 		return
 	}
-	segments, err := archive.Segments(r.Context(), s.DB, id)
+	// The page asks this for every second it plays, so only the segments
+	// around the target are read; a recorded one is at most an hour long.
+	segments, err := archive.SegmentsBetween(r.Context(), s.DB, id, target.Add(-resolveWindow), target.Add(time.Minute))
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The archive index cannot be read")
 		return
 	}
-	spans, err := archive.Resolve(segments, target, target.Add(time.Nanosecond))
+	span, err := archive.At(segments, target)
 	if err != nil {
 		failure(w, http.StatusNotFound, "No audio at this time")
 		return
 	}
-	segment := spans[0].Segment
-	predecessors := make(map[string]time.Time, len(segments))
-	for _, candidate := range segments {
-		key := candidate.End.UTC().Format(time.RFC3339Nano)
-		if previous, ok := predecessors[key]; !ok || candidate.Start.Before(previous) {
-			predecessors[key] = candidate.Start
-		}
-	}
-	continuityStart := segment.Start
-	for {
-		previous, ok := predecessors[continuityStart.UTC().Format(time.RFC3339Nano)]
-		if !ok || !previous.Before(continuityStart) {
-			break
-		}
-		continuityStart = previous
+	segment := span.Segment
+	// Between two segments of continuous recording, playback starts with the
+	// next one.
+	target = segment.Start.Add(span.Offset)
+	continuityStart, err := s.continuousSince(r.Context(), id, segments, target)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The archive index cannot be read")
+		return
 	}
 	track, trackErr := metadata.AtCovered(r.Context(), s.DB, id, target, continuityStart)
 	if trackErr != nil && !errors.Is(trackErr, sql.ErrNoRows) {
@@ -513,7 +546,7 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonResponse(w, http.StatusOK, map[string]any{"segment_id": segment.ID,
 		"start_time": segment.Start.UTC().Format(time.RFC3339Nano), "end_time": segment.End.UTC().Format(time.RFC3339Nano),
-		"offset_seconds": spans[0].Offset.Seconds(), "stream_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10),
+		"offset_seconds": span.Offset.Seconds(), "stream_url": "/api/timeshift/segment/" + strconv.FormatInt(segment.ID, 10),
 		"track": currentTrack, "track_status": trackStatus, "programme": programme})
 }
 

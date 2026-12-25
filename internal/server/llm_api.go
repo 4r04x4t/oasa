@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -142,13 +143,18 @@ func scanLLMResult(row interface{ Scan(...any) error }) (llmResultJSON, error) {
 	if err == nil && r.Kind == "translation" && strings.HasPrefix(r.Text, "[") {
 		if lines, err := parseSegments(r.Text); err == nil {
 			r.Text = ""
-			r.Segments = make([]map[string]string, len(lines))
-			for i, line := range lines {
-				r.Segments[i] = map[string]string{"start": line.Start.UTC().Format(time.RFC3339Nano), "end": line.End.UTC().Format(time.RFC3339Nano), "text": line.Text}
-			}
+			r.Segments = llmSegments(lines)
 		}
 	}
 	return r, err
+}
+
+func llmSegments(lines []transcribe.TimedLine) []map[string]string {
+	segments := make([]map[string]string, len(lines))
+	for i, line := range lines {
+		segments[i] = map[string]string{"start": line.Start.UTC().Format(time.RFC3339Nano), "end": line.End.UTC().Format(time.RFC3339Nano), "text": line.Text}
+	}
+	return segments
 }
 
 const llmResultColumns = `id,kind,ref,station_id,lang,provider,model,prompt_version,text,tokens_in,tokens_out,neurons,created_at`
@@ -203,7 +209,8 @@ func (s *Server) llmResults(w http.ResponseWriter, r *http.Request, admin bool) 
 	station, _ := strconv.ParseInt(query.Get("station_id"), 10, 64)
 	programme, _ := strconv.ParseInt(query.Get("programme_id"), 10, 64)
 	ref := requestRef(query.Get("ref"), query.Get("job_id"), programme, station, query.Get("date"))
-	if _, ok := parseLLMRef(ref); !ok {
+	parsed, ok := parseLLMRef(ref)
+	if !ok {
 		failure(w, http.StatusBadRequest, "Invalid request")
 		return
 	}
@@ -234,6 +241,20 @@ func (s *Server) llmResults(w http.ResponseWriter, r *http.Request, admin bool) 
 			return
 		}
 		results = append(results, res)
+	}
+	// Without a translation of the whole day, the translations of its
+	// transcripts (the automatic ones, for example) are shown together. They
+	// have no single id, provider or model.
+	if lang := query.Get("lang"); len(results) == 0 && parsed.kind == "day" && query.Get("kind") == "translation" && lang != "" {
+		day, _ := time.Parse("2006-01-02", parsed.day) // parseLLMRef checked it
+		translations, err := dayTranslations(ctx, s.DB, parsed.station, parsed.day, day, day.AddDate(0, 0, 1))
+		if err != nil {
+			failure(w, http.StatusInternalServerError, "The results cannot be read")
+			return
+		}
+		if lines := translations[lang]; len(lines) > 0 {
+			results = append(results, llmResultJSON{Kind: "translation", Ref: ref, StationID: parsed.station, Lang: lang, Segments: llmSegments(lines)})
+		}
 	}
 	jobs := []map[string]string{}
 	jobRows, err := s.DB.QueryContext(ctx, `SELECT id,kind,lang,status,hold_reason,error FROM go_llm_jobs WHERE ref=? AND status IN ('pending','running','failed') AND (? OR kind<>'answer')
@@ -303,8 +324,17 @@ func (s *Server) llmRequestAPI(w http.ResponseWriter, r *http.Request, kind stri
 	if !request.Refresh && parsed.kind != "summary" {
 		if res, err := scanLLMResult(s.DB.QueryRowContext(ctx, `SELECT `+llmResultColumns+` FROM go_llm_results WHERE kind=? AND ref=? AND lang=?
 			ORDER BY created_at DESC,id DESC LIMIT 1`, resultKind, ref, request.Lang)); err == nil {
-			jsonResponse(w, http.StatusOK, map[string]any{"status": "completed", "result": res})
-			return
+			current := true
+			if kind == "translation" && parsed.kind == "day" {
+				if current, err = dayTranslationCurrent(ctx, s.DB, parsed, res); err != nil {
+					failure(w, http.StatusInternalServerError, "The results cannot be read")
+					return
+				}
+			}
+			if current {
+				jsonResponse(w, http.StatusOK, map[string]any{"status": "completed", "result": res})
+				return
+			}
 		}
 	}
 	id, existing, err := queueLLMJob(ctx, s.DB, s.clock(), llmRequest{Kind: kind, Ref: ref, Lang: request.Lang, Origin: "manual"})
@@ -320,6 +350,23 @@ func (s *Server) llmRequestAPI(w http.ResponseWriter, r *http.Request, kind stri
 		return
 	}
 	jsonResponse(w, http.StatusAccepted, map[string]any{"status": "pending", "job": id, "existing": existing})
+}
+
+// dayTranslationCurrent reports whether a stored translation of a day still has
+// the lines of the day's transcript: a day translated while it was running
+// lacks the transcripts that were finished later.
+func dayTranslationCurrent(ctx context.Context, q sqlQuerier, ref llmRef, res llmResultJSON) (bool, error) {
+	day, err := time.Parse("2006-01-02", ref.day)
+	if err != nil {
+		return false, err
+	}
+	lines, err := dayTranscript(ctx, q, ref.station, day, day.AddDate(0, 0, 1))
+	if err != nil || len(lines) == 0 {
+		return true, err
+	}
+	return slices.EqualFunc(lines, res.Segments, func(line transcribe.TimedLine, segment map[string]string) bool {
+		return line.Start.UTC().Format(time.RFC3339Nano) == segment["start"]
+	}), nil
 }
 
 // translateTextAPI translates a short text right away (track titles,

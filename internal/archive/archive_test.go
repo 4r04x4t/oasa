@@ -41,12 +41,38 @@ func TestSegmentsAndResolve(t *testing.T) {
 	if err != nil || len(spans) != 2 || spans[0].Offset != time.Second || spans[1].Length != time.Second {
 		t.Fatalf("spans = %+v, %v", spans, err)
 	}
-	segments[1].Start = segments[1].Start.Add(time.Millisecond)
+	segments[1].Start = segments[1].Start.Add(60 * time.Millisecond)
 	if _, err := Resolve(segments, start, start.Add(2*time.Second)); !errors.Is(err, ErrGap) {
 		t.Fatalf("expected gap, got %v", err)
 	}
 	if _, err := Resolve(segments, start, start); err == nil {
 		t.Fatal("accepted empty interval")
+	}
+}
+
+// SegmentsBetween filters texts through the index, but the parsed times
+// decide: the same moment sorts differently with another UTC offset.
+func TestSegmentsBetweenComparesTimesNotTexts(t *testing.T) {
+	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE segments (id INTEGER, station_id INTEGER, filepath TEXT, start_time TEXT, end_time TEXT, status TEXT,
+			codec TEXT, size_bytes INTEGER);
+		INSERT INTO segments(id,station_id,filepath,start_time,end_time,status) VALUES
+		(1,1,'before','2025-12-31T23:59:59.9Z','2026-01-01T00:05:00Z','completed'),
+		(2,1,'from','2026-01-01T14:00:00+14:00','2026-01-01T14:05:00+14:00','completed'),
+		(3,1,'to','2025-12-31T13:00:00-12:00','2025-12-31T13:05:00-12:00','completed'),
+		(4,1,'after','2026-01-01T01:00:00.1Z','2026-01-01T01:05:00Z','completed'),
+		(5,1,'recording','2026-01-01T00:10:00Z',NULL,'recording'),
+		(6,2,'other','2026-01-01T00:10:00Z','2026-01-01T00:15:00Z','completed')`); err != nil {
+		t.Fatal(err)
+	}
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	segments, err := SegmentsBetween(context.Background(), db, 1, from, from.Add(time.Hour))
+	if err != nil || len(segments) != 2 || segments[0].ID != 2 || segments[1].ID != 3 {
+		t.Fatalf("segments = %+v, %v", segments, err)
 	}
 }
 

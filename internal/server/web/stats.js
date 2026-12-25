@@ -133,7 +133,7 @@
     $("day").value = new Date(ms).toISOString().slice(0, 10);
     await loadTimeline();
     setInstantInput($("play-time"), ms);
-    $("archive-heading").scrollIntoView();
+    showPage("listen");
     $("play-time").focus();
   }
 

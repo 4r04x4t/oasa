@@ -16,8 +16,9 @@ systems or architectures has not been verified.
 
 ## Main features
 
-- English interface, bot and alerts by default; Hungarian is available with
-  `OASA_LANGUAGE=hu` or per browser from the header. Details:
+- Interface, bot and alerts in 12 languages: English (the default), Hungarian,
+  Czech, French, German, Italian, Polish, Romanian, Russian, Slovak, Spanish and
+  Ukrainian, with `OASA_LANGUAGE` or per browser from the header. Details:
   [language](docs/experimental-go.md#language).
 - Authenticated station management, start/stop; automatic format selection
   based on source probing (unchanged copy when possible), a space-saving mode,

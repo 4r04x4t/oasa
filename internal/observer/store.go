@@ -421,6 +421,28 @@ func SetLink(ctx context.Context, q execer, stationID, mountID int64, titleSourc
 	return err
 }
 
+// ImportLink links a station to a mount of the server baseURL from a config
+// export, replacing an earlier link of that station. A mount that was not
+// seen here yet is stored as offline: the first poll that finds it fills it
+// in, and until then the station reads the stream.
+func ImportLink(ctx context.Context, q execer, stationID int64, baseURL, mount, titleSource string, now time.Time) error {
+	if _, err := q.ExecContext(ctx, `INSERT INTO go_observed_mounts(server_id,mount,online,first_seen,last_seen)
+		SELECT id,?,0,?,? FROM go_observed_servers WHERE base_url=? ON CONFLICT(server_id,mount) DO NOTHING`,
+		mount, stamp(now), stamp(now), baseURL); err != nil {
+		return err
+	}
+	var id int64
+	err := q.QueryRowContext(ctx, `SELECT m.id FROM go_observed_mounts m JOIN go_observed_servers s ON s.id=m.server_id
+		WHERE s.base_url=? AND m.mount=?`, baseURL, mount).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return SetLink(ctx, q, stationID, id, titleSource, now)
+}
+
 // RemoveLink unlinks a station from a mount.
 func RemoveLink(ctx context.Context, q execer, stationID, mountID int64) error {
 	result, err := q.ExecContext(ctx, `DELETE FROM go_observed_links WHERE station_id=? AND mount_id=?`, stationID, mountID)

@@ -26,7 +26,8 @@ type LocalProvider struct {
 	Endpoint  string
 	ChatModel string
 	Client    *http.Client
-	// Context is the model's input size in tokens; 0 means 8,000.
+	// Context is the model's input size in tokens (OASA_LLM_LOCAL_CONTEXT); 0
+	// means 8,000.
 	Context int
 }
 
@@ -89,9 +90,18 @@ func NewLocal(rawURL, model string) (*LocalProvider, error) {
 		path += "/v1"
 	}
 	u.Path = path + "/chat/completions"
-	transport := &http.Transport{DialContext: localOnlyDialer().DialContext, Proxy: nil, ResponseHeaderTimeout: 10 * time.Minute}
-	return &LocalProvider{Endpoint: u.String(), ChatModel: model, Client: &http.Client{Transport: transport, Timeout: 15 * time.Minute,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirects are not accepted") }}}, nil
+	provider := &LocalProvider{Endpoint: u.String(), ChatModel: model,
+		Client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirects are not accepted") }}}
+	provider.SetTimeout(10 * time.Minute)
+	return provider, nil
+}
+
+// SetTimeout limits the wait for one answer (OASA_LLM_LOCAL_TIMEOUT). The
+// server sends its first bytes when the answer is complete; the whole request
+// gets five minutes more.
+func (l *LocalProvider) SetTimeout(limit time.Duration) {
+	l.Client.Transport = &http.Transport{DialContext: localOnlyDialer().DialContext, Proxy: nil, ResponseHeaderTimeout: limit}
+	l.Client.Timeout = limit + 5*time.Minute
 }
 
 func (l *LocalProvider) Name() string   { return Local }

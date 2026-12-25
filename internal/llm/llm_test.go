@@ -68,6 +68,12 @@ func newFakeWorkersLLM(t *testing.T, budget *aibudget.Budget) (*fakeWorkersLLM, 
 		case 4006:
 			w.WriteHeader(429)
 			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":4006,"message":"you have used up your daily free allocation of 10,000 neurons"}]}`))
+		case 3036:
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":3036,"message":"You have used up your daily free allocation of 10,000 neurons"}]}`))
+		case 3041:
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":3041,"message":"Account not allowed for private model"}]}`))
 		case 403:
 			w.WriteHeader(403)
 			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":5035,"message":"This model requires a paid plan"}]}`))
@@ -145,6 +151,13 @@ func TestWorkersAIChatBudgetSettleRetryAndReset(t *testing.T) {
 		t.Fatalf("403: %v", err)
 	}
 
+	// 403 / 3041 (the account may not use the model) is the same problem; it
+	// is not retried.
+	fake.status = 3041
+	if _, _, err = p.Complete(ctx, "system", "prompt", Options{}); !errors.Is(err, ErrModelNotFree) || used(t, budget) != before {
+		t.Fatalf("403/3041: %v used %v", err, used(t, budget))
+	}
+
 	// 403 with an authentication error code is a token problem, not a paid
 	// model: the message points at the token's permission.
 	fake.status = 10000
@@ -173,6 +186,11 @@ func TestWorkersAIChatBudgetSettleRetryAndReset(t *testing.T) {
 	fake.status = 200
 	if _, _, err := p.Complete(ctx, "s", "p", Options{MaxTokens: 10}); err != nil {
 		t.Fatalf("after reset: %v", err)
+	}
+	// 3036 is the published code of the same error.
+	fake.status = 3036
+	if _, _, err := p.Complete(ctx, "s", "p", Options{MaxTokens: 10}); !errors.Is(err, ErrDailyAllocation) || used(t, budget) != 100 {
+		t.Fatalf("3036: %v used %v", err, used(t, budget))
 	}
 }
 
@@ -440,5 +458,29 @@ func TestParseSummaryAndLanguages(t *testing.T) {
 	}
 	if _, err := ParseLanguages("en,xx"); err == nil {
 		t.Fatal("unknown language accepted")
+	}
+}
+
+// Only the list marker of a bullet point is removed, never a year, time or
+// count the point starts with.
+func TestParseSummaryKeepsLeadingNumbersOfPoints(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{"- 1956-os forradalom megemlékezés", "1956-os forradalom megemlékezés"},
+		{"- 14:05 interview with the mayor", "14:05 interview with the mayor"},
+		{"- 3 people were injured in Győr", "3 people were injured in Győr"},
+		{"• 2026. évi költségvetés", "2026. évi költségvetés"},
+		{"2. 14:05 interview with the mayor", "14:05 interview with the mayor"},
+		// List markers are still removed.
+		{"1. first", "first"},
+		{"10) tenth", "tenth"},
+		{"- dash", "dash"},
+		{"* star", "star"},
+		{"---", ""},
+		{"1.", ""},
+	} {
+		s := ParseSummary("SUMMARY: A day.\nPOINTS:\n" + c.line + "\nTOPICS: a, b, c")
+		if got := strings.Join(s.Points, "|"); got != c.want {
+			t.Errorf("%q becomes %q, want %q", c.line, got, c.want)
+		}
 	}
 }

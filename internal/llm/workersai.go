@@ -220,16 +220,17 @@ func (w *WorkersAIProvider) run(ctx context.Context, model string, body any) (wo
 	var envelope workersAIEnvelope
 	jsonErr := json.Unmarshal(raw, &envelope)
 	for _, e := range envelope.Errors {
-		if e.Code == 4006 {
+		// 3036 is the published code of a used-up free allocation.
+		if e.Code == 4006 || e.Code == 3036 {
 			return result, ErrDailyAllocation
 		}
-		if e.Code == 5035 {
+		if e.Code == 5035 || e.Code == 3041 {
 			return result, ErrModelNotFree
 		}
 	}
 	busy := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable
 	for _, e := range envelope.Errors {
-		busy = busy || e.Code == 3040 || e.Code == 3041 || e.Code == 3036 || e.Code == 429
+		busy = busy || e.Code == 3040 || e.Code == 429
 	}
 	if busy {
 		return result, &RetryLaterError{After: retryAfter(resp.Header.Get("Retry-After")), Reason: fmt.Sprintf("HTTP %d", resp.StatusCode)}

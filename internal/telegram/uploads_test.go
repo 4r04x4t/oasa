@@ -165,3 +165,39 @@ func TestSecretMessageIsDeletedBeforeTheCommandRunsAndNotKept(t *testing.T) {
 		t.Fatalf("entities: %+v", sender.entities)
 	}
 }
+
+// The bot deletes an admin's /ia_keys message even when it is malformed,
+// because it holds the Archive.org secret key. The words of a malformed
+// message are not stored.
+func TestMalformedKeysMessageIsDeletedWhateverItsLength(t *testing.T) {
+	inbox := &Inbox{BotName: "oasabot", AllowedUsers: map[int64]bool{10: true}, AllowedChats: map[int64]bool{10: true}, Admins: map[int64]bool{10: true}}
+	db := openInbox(t, inbox)
+	for i, test := range []struct{ text, argument string }{
+		{"/ia_keys ACCESSKEY1 SECRETKEY1", "ACCESSKEY1 SECRETKEY1"},
+		{"/IA_keys ACCESSKEY1 SECRETKEY1", "ACCESSKEY1 SECRETKEY1"},
+		{"/ia_keys ACCESSKEY1", ""},
+		{"/ia_keys access: ACCESSKEY1 secret: SECRETKEY1", ""},
+		{"/ia_keys@oasabot Your S3 access key: ACCESSKEY1\nYour S3 secret key: SECRETKEY1", ""},
+		{"/ia_keys ACCESSKEY1 " + strings.Repeat("S", 5000), ""},
+	} {
+		id := i + 1
+		status, message := inbox.Accept(context.Background(), []byte(fmt.Sprintf(
+			`{"update_id":%d,"message":{"message_id":77,"from":{"id":10},"chat":{"id":10,"type":"private"},"text":%q}}`, id, test.text)))
+		if status != http.StatusOK {
+			t.Errorf("%.80q: %d %q, the message with the keys stays in the chat", test.text, status, message)
+			continue
+		}
+		var command, argument string
+		var deleteID int64
+		if err := db.QueryRow(`SELECT command,argument,delete_message_id FROM go_telegram_inbox WHERE update_id=?`, id).
+			Scan(&command, &argument, &deleteID); err != nil {
+			t.Fatal(err)
+		}
+		if command != "ia_keys" || argument != test.argument || deleteID != 77 {
+			t.Errorf("%.80q: queued %q %q, deleting message %d", test.text, command, argument, deleteID)
+		}
+	}
+	if _, _, ok := parseCommand("/ia_keys@otherbot ACCESSKEY1 SECRETKEY1", "oasabot"); ok {
+		t.Error("a command for another bot was accepted")
+	}
+}

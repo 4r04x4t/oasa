@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -87,6 +87,13 @@ type Server struct {
 	// Transcription holds the automatic-selection, budget, parallelism and
 	// speech detection settings; nil means the defaults.
 	Transcription *TranscriptionConfig
+	// enginePauses are the engines that automatic jobs leave out for now (see
+	// pauseEngine).
+	enginePauseMu sync.Mutex
+	enginePauses  map[string]*holdError
+	// planTroubles is what the planner of automatic transcription could not
+	// read, by station; only the planner uses it.
+	planTroubles map[int64]planTrouble
 	// LLM holds the language model providers for summaries and
 	// translations; nil means none are configured.
 	LLM *LLMConfig
@@ -112,17 +119,70 @@ type Server struct {
 	// declared fields are reset from the environment at every start.
 	DeclaredSlugs map[string]bool
 	// Telegram is set when the bot is configured.
-	Telegram        *TelegramControl
-	settingsChanged atomic.Bool
+	Telegram *TelegramControl
+	// SessionLength is how long a login lasts; 0 means 12 hours.
+	SessionLength time.Duration
+	// ShareLinkLength is how long a new share link works when the request does
+	// not say it; 0 means 24 hours.
+	ShareLinkLength time.Duration
+	// TrustedProxies are the proxies in front of this server whose
+	// X-Forwarded-For names the visitor; without them the header is ignored.
+	TrustedProxies []netip.Prefix
+	// AlertGrace is added to two segment lengths before a station that records
+	// nothing is reported; 0 means 2 minutes.
+	AlertGrace time.Duration
+	// StorageWarningHours is how early a disk that fills up is reported; 0
+	// turns that off. New sets the default of 72.
+	StorageWarningHours int
+	// OffloadCacheKeep is how long a downloaded segment is kept, and
+	// OffloadBacklog how long a segment may wait for its upload before offload
+	// counts as behind; 0 means 1 hour for both.
+	OffloadCacheKeep, OffloadBacklog time.Duration
+	// TelegramAlerts are the kinds of alerts sent to the alert chats; nil
+	// means all of them.
+	TelegramAlerts []string
+	// DefaultSegmentMinutes and DefaultRetentionDays are what the form of a new
+	// station starts with; 0 means 30 for both.
+	DefaultSegmentMinutes, DefaultRetentionDays int
+	// ClipFormat is the format of clips whose request names none; empty means
+	// MP3.
+	ClipFormat string
+	// ClipPadding is added before and after a programme clip whose request
+	// names no padding.
+	ClipPadding time.Duration
+	// ArchiveSubjects are the Archive.org subjects of a day besides the station
+	// name; nil means radio and radio recording. ArchiveExtra are further
+	// metadata fields of new items.
+	ArchiveSubjects []string
+	ArchiveExtra    map[string]string
+	// ArchiveVerifyDeadline is how long Archive.org may take to list an upload;
+	// 0 means 24 hours.
+	ArchiveVerifyDeadline time.Duration
+	// TranscribeLanguages are the codes offered in the transcript forms; nil
+	// means Hungarian, English and German.
+	TranscribeLanguages []string
+	// started tells the page after "Apply" whether this is still the old
+	// program.
+	started time.Time
+	// capsMu saves and applies the caps form for one request at a time;
+	// appliedCaps are the caps settings that it put into effect.
+	capsMu      sync.Mutex
+	appliedCaps atomic.Pointer[map[string]string]
 	// DailyGrace is how long after a UTC day ends its daily archive is made
 	// (default 2 hours).
 	DailyGrace time.Duration
+	// reindexWaitLog logs once that the daily archive waits for the re-index
+	// after a restore.
+	reindexWaitLog sync.Once
 	// Language is the default interface language and the language of
 	// operator alerts ("en" or "hu").
 	Language string
 	// Now overrides the wall clock in tests.
 	Now            func() time.Time
 	mu             sync.Mutex
+	healthzMu      sync.Mutex
+	healthzAt      time.Time
+	healthzOK      bool
 	livenessMu     sync.Mutex
 	watching       map[int64]time.Time
 	storageState   string
@@ -130,7 +190,9 @@ type Server struct {
 	retentionMu    sync.Mutex
 	// revisionMu serialises day-file revisions: the management and the
 	// daily worker both write them, and each picks the next number.
-	revisionMu    sync.Mutex
+	revisionMu sync.Mutex
+	// retryDigests are the checksums prepareDayRetry took last, by path.
+	retryDigests  atomic.Pointer[map[string]dayDigest]
 	retentionLast atomic.Pointer[retentionPass]
 	// statfs overrides disk space reporting in tests.
 	statfs        func(string) (uint64, uint64, error)
@@ -164,7 +226,9 @@ type Server struct {
 	backupTick time.Duration
 	// Offload copies segments to a private destination; nil turns it off.
 	Offload *OffloadConfig
-	offload offloadMemory
+	// OffloadCache bounds the downloaded copies while Offload is nil.
+	OffloadCache int64
+	offload      offloadMemory
 	// offloadPoll overrides the offload worker's 30-second poll in tests.
 	offloadPoll time.Duration
 	// opMu runs one archive management job step at a time.
@@ -185,8 +249,8 @@ type Server struct {
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
-	return &Server{DB: db, Recordings: recordings, Exports: exports, FFmpeg: "ffmpeg", FFprobe: "ffprobe", Secure: secureCookies,
-		sessions: make(map[string]session), loginFailures: make(map[string]loginFailure)}
+	return &Server{DB: db, Recordings: recordings, Exports: exports, FFmpeg: "ffmpeg", FFprobe: "ffprobe", Secure: secureCookies, started: time.Now(),
+		StorageWarningHours: 72, sessions: make(map[string]session), loginFailures: make(map[string]loginFailure)}
 }
 
 func jsonResponse(w http.ResponseWriter, status int, value any) {
@@ -201,7 +265,11 @@ func failure(w http.ResponseWriter, status int, detail string) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dest any) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	return decodeJSONLimit(w, r, dest, 64*1024)
+}
+
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, dest any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(dest); err != nil {
@@ -225,10 +293,26 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 		u.Host == r.Host && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
 }
 
+// sessionLength is how long a login lasts.
+func (s *Server) sessionLength() time.Duration { return orDefault(s.SessionLength, 12*time.Hour) }
+
+// orDefault is d, or fallback when d was not set.
+func orDefault(d, fallback time.Duration) time.Duration {
+	if d <= 0 {
+		return fallback
+	}
+	return d
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.believeTrustedProxies(r)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if serveWeb(w, r, s.Language) {
+		return
+	}
+	if r.URL.Path == "/healthz" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		s.healthz(w)
 		return
 	}
 	if r.URL.Path == "/api/auth/login" && r.Method == http.MethodPost {
@@ -311,7 +395,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/capacity" && r.Method == http.MethodGet:
 		s.capacity(w, r)
 	case r.URL.Path == "/api/daily-archive" && r.Method == http.MethodGet:
-		s.dailyArchiveState(w, r)
+		s.dailyArchiveState(w, r, user)
 	case r.URL.Path == "/api/daily-archive/rules" && r.Method == http.MethodPost:
 		s.saveDailyRule(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/daily-archive/days/") && r.Method == http.MethodPost:
@@ -334,6 +418,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.downloadDayFile(w, r)
 	case r.URL.Path == "/api/timeshift/timeline" && r.Method == http.MethodGet:
 		s.timeline(w, r)
+	case r.URL.Path == "/api/coverage" && r.Method == http.MethodGet:
+		s.coverage(w, r)
 	case r.URL.Path == "/api/epg/sources" && r.Method == http.MethodGet:
 		s.listEPGSources(w, r, user)
 	case r.URL.Path == "/api/epg/sources" && r.Method == http.MethodPost:
@@ -381,7 +467,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/api/destination-uploads/") && r.Method == http.MethodPost:
 		s.destinationUploadAction(w, r, user)
 	case r.URL.Path == "/api/archiveorg/jobs" && r.Method == http.MethodGet:
-		s.archiveJobs(w, r)
+		s.archiveJobs(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/segments/") && strings.HasSuffix(r.URL.Path, "/publish") && r.Method == http.MethodPost:
 		s.publishSegment(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/exports/") && strings.HasSuffix(r.URL.Path, "/publish") && r.Method == http.MethodPost:
@@ -400,6 +486,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.transcriptionAPI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/llm/"):
 		s.llmAPI(w, r, user)
+	case r.URL.Path == "/api/shares" && r.Method == http.MethodGet:
+		s.listShares(w, r, user)
 	case strings.HasPrefix(r.URL.Path, "/api/shares/") && r.Method == http.MethodDelete:
 		s.revokeShare(w, r)
 	case r.URL.Path == "/api/observer" || strings.HasPrefix(r.URL.Path, "/api/observer/"):
@@ -434,10 +522,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = "unknown"
-	}
+	host := clientIP(r)
 	now := time.Now()
 	for key, value := range s.loginFailures {
 		if !now.Before(value.until) {
@@ -476,12 +561,24 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(random)
-	expires := time.Now().Add(12 * time.Hour)
+	length := s.sessionLength()
+	expires := time.Now().Add(length)
 	s.mu.Lock()
+	// One account must not fill the table and lock out the others, so a login
+	// too many ends the account's oldest one.
+	mine, oldest := 0, ""
 	for key, existing := range s.sessions {
 		if time.Now().After(existing.expires) {
 			delete(s.sessions, key)
+		} else if existing.user.ID == user.ID {
+			mine++
+			if oldest == "" || existing.expires.Before(s.sessions[oldest].expires) {
+				oldest = key
+			}
 		}
+	}
+	if mine >= maxSessionsPerUser {
+		delete(s.sessions, oldest)
 	}
 	if len(s.sessions) >= 1000 {
 		s.mu.Unlock()
@@ -491,7 +588,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.sessions[token] = session{user: user, expires: expires}
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/", HttpOnly: true, Secure: s.Secure,
-		SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: 12 * 3600})
+		SameSite: http.SameSiteStrictMode, Expires: expires, MaxAge: int(length / time.Second)})
 	jsonResponse(w, http.StatusOK, map[string]any{"status": "success", "user": user})
 }
 

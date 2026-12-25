@@ -1,7 +1,7 @@
 # OASA for cloud container platforms (Google Cloud Run, DigitalOcean App
 # Platform, ...): worker and frontend in one container, see
 # deploy/cloud/README.md. Recording needs one always-running instance.
-FROM golang:1.24-bookworm AS build
+FROM golang:1.27-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

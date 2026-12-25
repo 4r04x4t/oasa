@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/observer"
@@ -522,14 +523,14 @@ func (s *Server) linkObservedMount(w http.ResponseWriter, r *http.Request, mount
 		failure(w, http.StatusBadRequest, "Invalid station")
 		return
 	}
-	// A station that took its titles from this mount's status, and no longer
+	// A station that took its titles from a mount's status, and no longer
 	// does, reads the stream from now on.
 	previous, previousMount, err := observer.StationTitleSource(r.Context(), s.DB, request.StationID)
 	if err != nil {
 		observerFailure(w, err, "The link cannot be saved")
 		return
 	}
-	wasStatus := previous == "status" && previousMount == mountID
+	wasStatus := previous == "status" && (link || previousMount == mountID)
 	stopped := []observer.TitleEvent{{StationID: request.StationID, MountID: mountID, TitleSource: "status", Missing: true, At: s.clock()}}
 	if !link {
 		if err := observer.RemoveLink(r.Context(), s.DB, request.StationID, mountID); err != nil {
@@ -589,7 +590,7 @@ func (s *Server) collectTitlesOnly(w http.ResponseWriter, r *http.Request, mount
 		return
 	}
 	request.Name = strings.TrimSpace(request.Name)
-	if request.Name == "" || len(request.Name) > 200 || !stationSlug.MatchString(request.Slug) {
+	if request.Name == "" || utf8.RuneCountInString(request.Name) > 200 || !stationSlug.MatchString(request.Slug) {
 		failure(w, http.StatusBadRequest, "Invalid station details")
 		return
 	}
@@ -604,7 +605,22 @@ func (s *Server) collectTitlesOnly(w http.ResponseWriter, r *http.Request, mount
 		observerFailure(w, err, "The station cannot be saved")
 		return
 	}
-	station, err := s.Observer.CreateTitleOnlyStation(r.Context(), tx, m, request.Name, request.Slug)
+	// The page derives the identifier from the mount's name and does not show
+	// it, and other mounts can have the same one: a taken identifier gets a
+	// number. The same mount is not collected twice that way.
+	slug, err := freeStationSlug(r.Context(), tx, request.Slug)
+	if err == nil && slug != request.Slug {
+		var collected bool
+		if err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM go_observed_links l JOIN go_station_options o ON o.station_id=l.station_id
+			WHERE l.mount_id=? AND l.title_source='status' AND o.capture='metadata')`, mountID).Scan(&collected); err == nil && collected {
+			failure(w, http.StatusConflict, "A station already collects the titles of this mount")
+			return
+		}
+	}
+	var station int64
+	if err == nil {
+		station, err = s.Observer.CreateTitleOnlyStation(r.Context(), tx, m, request.Name, slug)
+	}
 	if err == nil {
 		err = observer.SetLink(r.Context(), tx, station, mountID, "status", s.clock())
 	}
@@ -616,7 +632,21 @@ func (s *Server) collectTitlesOnly(w http.ResponseWriter, r *http.Request, mount
 		failure(w, http.StatusConflict, "The station cannot be saved")
 		return
 	}
-	jsonResponse(w, http.StatusCreated, map[string]any{"id": station})
+	jsonResponse(w, http.StatusCreated, map[string]any{"id": station, "slug": slug})
+}
+
+// freeStationSlug returns slug, or the first of slug-2, slug-3 and so on that
+// no station has.
+func freeStationSlug(ctx context.Context, tx *sql.Tx, slug string) (string, error) {
+	free := slug
+	for n := 2; ; n++ {
+		var taken bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM stations WHERE slug=?)`, free).Scan(&taken); err != nil || !taken {
+			return free, err
+		}
+		suffix := "-" + strconv.Itoa(n)
+		free = slug[:min(len(slug), 101-len(suffix))] + suffix // 101 is the longest stationSlug allows
+	}
 }
 
 // discoverMounts reads the status page of the server behind a stream

@@ -2,10 +2,10 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -223,6 +223,9 @@ func (s *Server) usageState(ctx context.Context, admin bool) (map[string]any, er
 	values, locked := map[string]string{}, []string{}
 	for key := range usageSettingKeys() {
 		values[key] = get(key)
+		if d, _ := settings.Find(key); d.Kind == settings.Bool {
+			values[key] = settings.BoolText(values[key])
+		}
 		if settings.Locked(env, key) {
 			locked = append(locked, key)
 		}
@@ -325,57 +328,104 @@ func (s *Server) saveUsageCaps(w http.ResponseWriter, r *http.Request, user User
 		failure(w, http.StatusBadRequest, "Invalid caps")
 		return
 	}
-	ctx := r.Context()
-	saved, err := storedSettings(ctx, s.DB)
-	if err != nil {
-		failure(w, http.StatusInternalServerError, "The settings cannot be read")
-		return
-	}
 	env := s.Settings.env()
 	allowed := usageSettingKeys()
-	next := make(map[string]string, len(saved)+len(request.Settings))
-	for k, v := range saved {
-		next[k] = v
-	}
+	values := make(map[string]string, len(request.Settings))
 	for key, value := range request.Settings {
 		cleaned, valid := settings.Clean(value)
 		if !allowed[key] || !valid || settings.Locked(env, key) {
 			failure(w, http.StatusBadRequest, "Invalid caps")
 			return
 		}
-		next[key] = cleaned
+		values[key] = cleaned
 	}
-	before, after := settings.Lookup(saved, env), settings.Lookup(next, env)
-	oldCfg, err := usage.Parse(before)
+	ctx := r.Context()
+	// One request at a time, so that the caps saved last are also the ones
+	// in effect.
+	s.capsMu.Lock()
+	defer s.capsMu.Unlock()
+	saved, err := s.storeUsageCaps(ctx, user, values, request.Stations, false)
+	if errors.Is(err, errSettingsProtected) {
+		if !s.requireConfirmation(w, r, user, request.Password, "Enter your current password to let a storage cap delete recordings") {
+			return
+		}
+		saved, err = s.storeUsageCaps(ctx, user, values, request.Stations, true)
+	}
+	var invalid invalidSettings
+	switch {
+	case errors.As(err, &invalid):
+		failure(w, http.StatusBadRequest, invalid.Error())
+		return
+	case errors.Is(err, errSettingsUnreadable):
+		failure(w, http.StatusInternalServerError, "The settings cannot be read")
+		return
+	case err != nil:
+		failure(w, http.StatusInternalServerError, "The caps cannot be saved")
+		return
+	}
+	// The caps apply at once; nothing waits for "Apply".
+	after := settings.Lookup(saved, env)
+	if cfg, err := usage.Parse(after); err == nil {
+		s.Usage.SetConfig(cfg)
+		applied := make(map[string]string, len(allowed))
+		for key := range allowed {
+			applied[key] = after(key)
+		}
+		s.appliedCaps.Store(&applied)
+	}
+	if s.Usage != nil {
+		if stations, err := loadStationCaps(ctx, s.DB); err == nil {
+			s.Usage.mu.Lock()
+			s.Usage.stations = stations
+			s.Usage.mu.Unlock()
+		}
+	}
+	log.Printf("usage caps changed by user %d: %d settings, %d stations", user.ID, len(request.Settings), len(request.Stations))
+	jsonResponse(w, http.StatusOK, map[string]any{"status": "saved"})
+}
+
+// storeUsageCaps checks and saves the caps in one transaction, like
+// storeSettings, and returns all saved settings.
+func (s *Server) storeUsageCaps(ctx context.Context, user User, values map[string]string, stations []stationCapsRequest,
+	confirmed bool) (map[string]string, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	saved, err := storedSettings(ctx, tx)
+	if err != nil {
+		return nil, errors.Join(errSettingsUnreadable, err)
+	}
+	env := s.Settings.env()
+	next := maps.Clone(saved)
+	maps.Copy(next, values)
+	oldCfg, err := usage.Parse(settings.Lookup(saved, env))
 	if err != nil {
 		oldCfg = usage.Defaults()
 	}
-	newCfg, err := usage.Parse(after)
+	newCfg, err := usage.Parse(settings.Lookup(next, env))
 	if err != nil {
-		failure(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, invalidSettings{err}
 	}
-	if s.Settings != nil && s.Settings.Validate != nil && len(request.Settings) > 0 {
-		if err := s.Settings.Validate(after); err != nil {
-			failure(w, http.StatusBadRequest, err.Error())
-			return
+	if s.Settings != nil && s.Settings.Validate != nil && len(values) > 0 {
+		if err := s.Settings.Validate(settings.Effective(next, env)); err != nil {
+			return nil, invalidSettings{err}
 		}
 	}
-	current, err := s.loadStationCaps(ctx)
+	current, err := loadStationCaps(ctx, tx)
 	if err != nil {
-		failure(w, http.StatusInternalServerError, "The settings cannot be read")
-		return
+		return nil, errors.Join(errSettingsUnreadable, err)
 	}
 	lowered := func(old, next int64) bool { return next > 0 && (old == 0 || next < old) }
 	protected := newCfg.StorageAction == usage.ActionDeleteOldest &&
 		(oldCfg.StorageAction != usage.ActionDeleteOldest || lowered(oldCfg.StorageCap, newCfg.StorageCap))
 	seen := map[int64]bool{}
-	for _, st := range request.Stations {
+	for _, st := range stations {
 		old, ok := current[st.StationID]
 		if !ok || seen[st.StationID] || st.StorageCap < 0 || st.DataCapIn < 0 || st.StorageCap > 1<<60 || st.DataCapIn > 1<<60 ||
 			!usage.ValidAction(st.Action, true) || st.StorageCap > 0 && st.StorageCap < 1<<20 {
-			failure(w, http.StatusBadRequest, "Invalid caps")
-			return
+			return nil, invalidSettings{errors.New("Invalid caps")}
 		}
 		seen[st.StationID] = true
 		effective, oldEffective := st.Action, old.Action
@@ -389,50 +439,24 @@ func (s *Server) saveUsageCaps(w http.ResponseWriter, r *http.Request, user User
 			protected = true
 		}
 	}
-	if protected && !s.requireConfirmation(w, r, user, request.Password, "Enter your current password to let a storage cap delete recordings") {
-		return
+	if protected && !confirmed {
+		return nil, errSettingsProtected
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		failure(w, http.StatusInternalServerError, "The caps cannot be saved")
-		return
+	now := time.Now()
+	if err := writeSettings(ctx, tx, values, now); err != nil {
+		return nil, err
 	}
-	defer tx.Rollback()
-	stamp := time.Now().UTC().Format(time.RFC3339Nano)
-	for key := range request.Settings {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO go_settings(key,value,updated_at) VALUES(?,?,?)
-			ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, next[key], stamp); err != nil {
-			failure(w, http.StatusInternalServerError, "The caps cannot be saved")
-			return
-		}
-	}
-	for _, st := range request.Stations {
-		if err := saveStationCaps(ctx, tx, st, stamp); err != nil {
-			failure(w, http.StatusInternalServerError, "The caps cannot be saved")
-			return
+	for _, st := range stations {
+		if err := saveStationCaps(ctx, tx, st, now.UTC().Format(time.RFC3339Nano)); err != nil {
+			return nil, err
 		}
 	}
 	kind, actor := actorOf(user)
-	if err := writeAudit(ctx, tx, time.Now(), auditEntry{ActorKind: kind, Actor: actor, Action: "usage.caps", ObjectKind: "settings",
-		ObjectID: "caps", Outcome: "completed", Details: map[string]any{"settings": configKeys(request.Settings), "stations": len(request.Stations)}}); err != nil {
-		failure(w, http.StatusInternalServerError, "The caps cannot be saved")
-		return
+	if err := writeAudit(ctx, tx, now, auditEntry{ActorKind: kind, Actor: actor, Action: "usage.caps", ObjectKind: "settings",
+		ObjectID: "caps", Outcome: "completed", Details: map[string]any{"settings": configKeys(values), "stations": len(stations)}}); err != nil {
+		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		failure(w, http.StatusInternalServerError, "The caps cannot be saved")
-		return
-	}
-	// The caps apply at once; nothing waits for "Apply".
-	s.Usage.SetConfig(newCfg)
-	if s.Usage != nil {
-		if stations, err := s.loadStationCaps(ctx); err == nil {
-			s.Usage.mu.Lock()
-			s.Usage.stations = stations
-			s.Usage.mu.Unlock()
-		}
-	}
-	log.Printf("usage caps changed by user %d: %d settings, %d stations", user.ID, len(request.Settings), len(request.Stations))
-	jsonResponse(w, http.StatusOK, map[string]any{"status": "saved"})
+	return next, tx.Commit()
 }
 
 // saveStationCaps stores a station's caps in go_station_options.
@@ -456,8 +480,9 @@ func (s *Server) usageWarnings(admin bool) []capMeter {
 }
 
 // usageReport answers /usage in Telegram: the totals for everyone, the
-// stations and destinations for admins.
-func (h *TelegramCommands) usageReport(ctx context.Context, tx *sql.Tx, admin bool) (string, error) {
+// stations and destinations for admins. It reads through the database pool,
+// so the dispatcher runs it through Prepare, outside its write transaction.
+func (h *TelegramCommands) usageReport(ctx context.Context, admin bool) (string, error) {
 	lang := h.Language
 	s := h.App
 	if s == nil || s.Usage == nil {

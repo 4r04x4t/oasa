@@ -92,7 +92,7 @@ func ExportWithOptions(ctx context.Context, root, destination string, opts Expor
 			return err
 		}
 		sourceCodec = params.codec
-		if err := exportCopy(ctx, root, tempName, extension, spans, ffmpeg); err != nil {
+		if err := exportCopy(ctx, root, tempName, extension, spans, ffmpeg, ffprobe); err != nil {
 			return err
 		}
 	default:
@@ -210,11 +210,47 @@ func checkCopySources(ctx context.Context, root, ffprobe string, spans []Span) (
 	return first, nil
 }
 
+// shortCut bounds the parts that may hold too few packets to be read.
+const shortCut = 250 * time.Millisecond
+
+// cutPart copies a span out of path, its segment's file, into the new file
+// part without re-encoding. The cut uses output-side -ss/-t, which drops
+// whole packets by timestamp. A span shorter than a few packets (a clip that
+// starts just before a segment boundary) can leave a part without audio, or
+// one FFmpeg cannot open again; cutPart then reports false.
+func cutPart(ctx context.Context, ffmpeg, ffprobe, path, part string, span Span) (bool, error) {
+	seconds := func(d time.Duration) string {
+		return strconv.FormatFloat(d.Seconds(), 'f', 9, 64)
+	}
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-i", path,
+		"-ss", seconds(span.Offset), "-t", seconds(span.Length), "-map", "0:a:0", "-c:a", "copy",
+		"-f", dayMuxers[strings.ToLower(filepath.Ext(part))], part}
+	if out, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput(); err != nil {
+		return false, fmt.Errorf("ffmpeg copy cut failed: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	info, err := os.Stat(part)
+	if err != nil {
+		return false, err
+	}
+	if span.Length >= shortCut {
+		if info.Size() == 0 {
+			return false, fmt.Errorf("segment %d: the cut is empty", span.Segment.ID)
+		}
+		return true, nil
+	}
+	if _, err := packetDuration(ctx, ffprobe, part); errors.Is(err, ErrUnreadableMedia) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // exportCopy cuts every span without re-encoding and joins the parts into
-// output. Each span is cut with output-side -ss/-t, which drops whole packets
-// by timestamp; the concat demuxer's in- and outpoints are not used because
-// FFmpeg ignores them when stream copying Ogg and FLAC.
-func exportCopy(ctx context.Context, root, output, ext string, spans []Span, ffmpeg string) error {
+// output. The concat demuxer's in- and outpoints are not used because FFmpeg
+// ignores them when stream copying Ogg and FLAC. Spans too short to hold
+// readable audio are left out.
+func exportCopy(ctx context.Context, root, output, ext string, spans []Span, ffmpeg, ffprobe string) error {
 	muxer := dayMuxers[ext]
 	if muxer == "" {
 		return ErrNotCopyable
@@ -224,9 +260,6 @@ func exportCopy(ctx context.Context, root, output, ext string, spans []Span, ffm
 		return err
 	}
 	defer os.RemoveAll(dir)
-	seconds := func(d time.Duration) string {
-		return strconv.FormatFloat(d.Seconds(), 'f', 9, 64)
-	}
 	var list strings.Builder
 	list.WriteString("ffconcat version 1.0\n")
 	var parts []string
@@ -237,20 +270,18 @@ func exportCopy(ctx context.Context, root, output, ext string, spans []Span, ffm
 		}
 		name := fmt.Sprintf("part-%04d%s", i, ext)
 		part := filepath.Join(dir, name)
-		args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-i", path,
-			"-ss", seconds(span.Offset), "-t", seconds(span.Length), "-map", "0:a:0", "-c:a", "copy", "-f", muxer, part}
-		if out, err := exec.CommandContext(ctx, ffmpeg, args...).CombinedOutput(); err != nil {
-			return fmt.Errorf("ffmpeg copy cut failed: %w: %s", err, strings.TrimSpace(string(out)))
-		}
-		info, err := os.Stat(part)
+		ok, err := cutPart(ctx, ffmpeg, ffprobe, path, part, span)
 		if err != nil {
 			return err
 		}
-		if info.Size() == 0 {
-			return fmt.Errorf("segment %d: the cut is empty", span.Segment.ID)
+		if !ok {
+			continue
 		}
 		parts = append(parts, part)
 		fmt.Fprintf(&list, "file '%s'\n", name)
+	}
+	if len(parts) == 0 {
+		return errors.New("the cut is empty")
 	}
 	if len(parts) == 1 {
 		return os.Rename(parts[0], output)
@@ -268,7 +299,8 @@ func exportCopy(ctx context.Context, root, output, ext string, spans []Span, ffm
 }
 
 // spanGraph returns FFmpeg input arguments and a filter graph labelled [out]
-// that concatenates contiguous spans of one station's segments.
+// that concatenates contiguous spans (as Resolve returns them) of one
+// station's segments.
 func spanGraph(root string, spans []Span) ([]string, string, time.Duration, error) {
 	var total time.Duration
 	var args []string
@@ -284,7 +316,7 @@ func spanGraph(root string, spans []Span) ([]string, string, time.Duration, erro
 			return nil, "", 0, errors.New("invalid segment span")
 		}
 		spanStart := span.Segment.Start.Add(span.Offset)
-		if span.Segment.StationID != stationID || i > 0 && !spanStart.Equal(lastEnd) {
+		if span.Segment.StationID != stationID || i > 0 && (spanStart.Before(lastEnd) || spanStart.Sub(lastEnd) > joinTolerance) {
 			return nil, "", 0, errors.New("segment spans must be contiguous and belong to one station")
 		}
 		lastEnd = spanStart.Add(span.Length)
@@ -374,8 +406,9 @@ func validateExport(ctx context.Context, ffprobe, path string, opts ExportOption
 		return errors.New("exported audio has the wrong sample rate")
 	}
 	seconds, err := strconv.ParseFloat(result.Format.Duration, 64)
-	if err != nil || want == "flac" && seconds <= 0 {
-		if seconds, err = packetDuration(probeCtx, ffprobe, path); err != nil {
+	if err != nil || streamCopy && lengthNeedsPackets(want) || want == "flac" && seconds <= 0 {
+		// Listing the packets of a long clip takes longer than the probe.
+		if seconds, err = packetDuration(ctx, ffprobe, path); err != nil {
 			return errors.New("exported audio has an invalid duration")
 		}
 	}

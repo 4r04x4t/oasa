@@ -55,6 +55,11 @@ type stationSettings struct {
 	MetadataLog *string   `json:"metadata_log,omitempty"`
 	TitleOrder  *string   `json:"title_order,omitempty"`
 	TitleIgnore *[]string `json:"title_ignore,omitempty"`
+	// Sound are the encoder choices of the form's formats, Profile the
+	// recording profile ("legacy": the form's format). Omitted keeps the
+	// current ones. Like the format, both take effect at the next start.
+	Sound   *recorder.Sound `json:"sound,omitempty"`
+	Profile *string         `json:"profile,omitempty"`
 	// Password is the current password of the user; it is needed only when
 	// retention deletion is enabled (OASA_RETENTION_DELETE) and the change
 	// turns retention on or shortens the retention period.
@@ -169,7 +174,7 @@ func (request *stationSettings) valid() string {
 		return invalidUserAgent
 	}
 	request.Name = strings.TrimSpace(request.Name)
-	if request.Name == "" || !utf8.ValidString(request.Name) || len(request.Name) > 200 {
+	if request.Name == "" || !utf8.ValidString(request.Name) || utf8.RuneCountInString(request.Name) > 200 {
 		return "Invalid station name"
 	}
 	if !stationSlug.MatchString(request.Slug) {
@@ -189,13 +194,29 @@ func (request *stationSettings) valid() string {
 	if request.SegmentMinutes < 1 || request.SegmentMinutes > 60 {
 		return "Invalid segment length: 1 to 60 minutes"
 	}
-	if request.RetentionDays < 1 || request.RetentionDays > 365 {
-		return "Invalid retention period: 1 to 365 days"
+	if request.RetentionDays < 1 || request.RetentionDays > 3650 {
+		return "Invalid retention period: 1 to 3650 days"
 	}
 	if _, _, encodingErr := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3"); encodingErr != nil {
 		return "Invalid encoding settings"
 	}
-	return ""
+	if request.Profile != nil && !validProfile(*request.Profile) {
+		return "Invalid profile"
+	}
+	return checkSound(request.Sound, request.Mode, request.TranscodeCodec, request.Bitrate)
+}
+
+// saveSound stores the sent encoder choices and profile.
+func (request *stationSettings) saveSound(ctx context.Context, exec sqlExecer, id int64, now time.Time) error {
+	if request.Sound != nil {
+		if err := setStationSound(ctx, exec, id, *request.Sound, now); err != nil {
+			return err
+		}
+	}
+	if request.Profile != nil {
+		return setStationProfile(ctx, exec, id, *request.Profile)
+	}
+	return nil
 }
 
 func recordIntent(ctx context.Context, exec sqlExecer, id int64, desired bool) error {
@@ -215,6 +236,16 @@ func recordIntent(ctx context.Context, exec sqlExecer, id int64, desired bool) e
 	return nil
 }
 
+// KeepRecordingIntent saves a start request for a station that records, or
+// should, without one ("Start when the server starts"), so it is started
+// again after a cap or limit stopped or refused it. A saved start or stop
+// request stays as it is.
+func KeepRecordingIntent(ctx context.Context, exec sqlExecer, id int64) error {
+	_, err := exec.ExecContext(ctx, `INSERT INTO go_station_intents(station_id,desired,last_attempt,error)
+		SELECT id,1,0,'' FROM stations WHERE id=? ON CONFLICT(station_id) DO NOTHING`, id)
+	return err
+}
+
 // setRecordingIntent starts or stops a station together with its extra
 // streams, in one transaction.
 func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool) error {
@@ -223,6 +254,15 @@ func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool)
 		return err
 	}
 	defer tx.Rollback()
+	if err := recordIntents(ctx, tx, id, desired); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// recordIntents records the wish to start or stop a station and its extra
+// streams.
+func recordIntents(ctx context.Context, tx *sql.Tx, id int64, desired bool) error {
 	if err := recordIntent(ctx, tx, id, desired); err != nil {
 		return err
 	}
@@ -247,7 +287,7 @@ func (s *Server) setRecordingIntent(ctx context.Context, id int64, desired bool)
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Server) createStation(w http.ResponseWriter, r *http.Request, user User) {
@@ -326,6 +366,10 @@ func (s *Server) createStation(w http.ResponseWriter, r *http.Request, user User
 		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
 	}
+	if err := request.saveSound(r.Context(), tx, id, s.clock()); err != nil {
+		failure(w, http.StatusInternalServerError, "The station cannot be saved")
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		failure(w, http.StatusInternalServerError, "The station cannot be saved")
 		return
@@ -353,6 +397,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request, user User
 		return
 	case "streams":
 		s.addStream(w, r, id)
+		return
+	case "restart":
+		s.restartStation(w, r, id)
 		return
 	case "settings":
 		var request stationSettings
@@ -415,6 +462,9 @@ func (s *Server) stationAction(w http.ResponseWriter, r *http.Request, user User
 		}
 		if updateErr == nil {
 			updateErr = request.saveTitles(r.Context(), tx, id, s.clock())
+		}
+		if updateErr == nil {
+			updateErr = request.saveSound(r.Context(), tx, id, s.clock())
 		}
 		if updateErr != nil || tx.Commit() != nil {
 			failure(w, http.StatusInternalServerError, "The station cannot be changed")

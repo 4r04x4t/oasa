@@ -580,10 +580,12 @@ func (s *Server) trackStatsPlays(w http.ResponseWriter, r *http.Request, id int6
 	jsonResponse(w, http.StatusOK, map[string]any{"key": key, "plays": out})
 }
 
-// Prepare answers /top, /plays and /search before the dispatcher's write
-// transaction. They only read, for up to trackStatsTelegramBudget, so they
-// hold no lock that would make the recorder's indexing wait, and a commit
-// by another writer meanwhile cannot make the reply's write fail.
+// Prepare answers /top, /plays, /search and /usage before the dispatcher's
+// write transaction. They only read, for up to trackStatsTelegramBudget, so
+// they hold no lock that would make the recorder's indexing wait, and a
+// commit by another writer meanwhile cannot make the reply's write fail.
+// For /ia_retry it only does the slow work that must not happen inside that
+// transaction.
 func (h *TelegramCommands) Prepare(ctx context.Context, db *sql.DB, update telegram.AcceptedUpdate) (telegram.Reply, bool, error) {
 	switch update.Command {
 	case "top", "plays":
@@ -592,6 +594,17 @@ func (h *TelegramCommands) Prepare(ctx context.Context, db *sql.DB, update teleg
 	case "search":
 		reply, err := h.searchReply(ctx, db, update.Argument)
 		return reply, err == nil, err
+	case "ia_retry":
+		if h.App != nil && update.Admin {
+			// The job itself is changed in the transaction, which refuses what
+			// could not be prepared.
+			if err := h.App.prepareUploadRetry(ctx, update.Argument); err != nil && ctx.Err() == nil {
+				log.Printf("Telegram: preparing the retry of upload %q: %v", update.Argument, err)
+			}
+		}
+	case "usage":
+		text, err := h.usageReport(ctx, update.Admin)
+		return telegram.Reply{Text: text}, err == nil, err
 	}
 	return telegram.Reply{}, false, nil
 }

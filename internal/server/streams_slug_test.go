@@ -1,7 +1,9 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -37,5 +39,63 @@ func TestExtraStreamChosenSlug(t *testing.T) {
 		`{"label":"AAC 64k","stream_url":"https://radio.example/aac64","slug":""}`)
 	if code != http.StatusCreated || out["slug"] != "radio-aac-64k" {
 		t.Fatalf("derived slug: %d %v", code, out)
+	}
+}
+
+// A label is display text: it may have the parentheses that the stream finder
+// writes for HE-AAC, and accents. A refused label is named in the message.
+func TestExtraStreamLabels(t *testing.T) {
+	s := streamTestServer(t)
+	s.Recorders = &fakeRecorder{}
+	const refused = "Invalid stream label: use 1 to 40 letters, digits, spaces or . _ ( ) + / - and start with a letter or digit"
+	const nameless = "No folder name can be made from this label; enter one in the folder name field"
+	for _, c := range []struct{ label, slug, want, detail string }{
+		{"AAC (HE-AAC) 64k", "", "radio-aac-he-aac-64k", ""},
+		{"AAC (HE-AACv2) 48k", "", "radio-aac-he-aacv2-48k", ""},
+		{"Tartalék szerver", "", "radio-tartal-k-szerver", ""},
+		{"Резерв", "radio-reserve", "radio-reserve", ""},
+		{"Резерв", "", "", nameless},
+		{"", "", "", refused},
+		{"(AAC)", "", "", refused},
+		{"AAC <b>", "", "", refused},
+		{"AAC\n64k", "", "", refused},
+		{strings.Repeat("a", 41), "", "", refused},
+	} {
+		body, _ := json.Marshal(map[string]string{"label": c.label, "slug": c.slug, "stream_url": "https://radio.example/x"})
+		code, out := adminCall(t, s, http.MethodPost, "/api/stations/1/streams", string(body))
+		if c.detail != "" {
+			if code != http.StatusBadRequest || out["detail"] != c.detail {
+				t.Errorf("label %q: %d %v, want %q", c.label, code, out, c.detail)
+			}
+			continue
+		}
+		if code != http.StatusCreated || out["slug"] != c.want {
+			t.Errorf("label %q: %d %v, want folder %q", c.label, code, out, c.want)
+		}
+	}
+}
+
+// Different labels can give the same folder name; the message then points to
+// the folder name field instead of a label that does not exist.
+func TestExtraStreamLabelsWithTheSameFolderName(t *testing.T) {
+	s := streamTestServer(t)
+	s.Recorders = &fakeRecorder{}
+	const taken = "The folder name made from this label is already in use; enter another one in the folder name field"
+	for _, c := range []struct {
+		label, slug string
+		want        int
+		detail      string
+	}{
+		{"Канал 64k", "", http.StatusCreated, ""},
+		{"Резерв 64k", "", http.StatusConflict, taken},
+		{"Канал 64k", "", http.StatusConflict, "A stream with this label already exists"},
+		{"Резерв 64k", "radio-64k", http.StatusConflict, "A station or stream with this folder name already exists"},
+		{"Резерв 64k", "radio-reserve", http.StatusCreated, ""},
+	} {
+		body, _ := json.Marshal(map[string]string{"label": c.label, "slug": c.slug, "stream_url": "https://radio.example/x"})
+		code, out := adminCall(t, s, http.MethodPost, "/api/stations/1/streams", string(body))
+		if code != c.want || c.detail != "" && out["detail"] != c.detail {
+			t.Errorf("label %q, folder %q: %d %v, want %d %q", c.label, c.slug, code, out, c.want, c.detail)
+		}
 	}
 }

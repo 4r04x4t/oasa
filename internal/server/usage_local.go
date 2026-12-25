@@ -93,8 +93,8 @@ func (m *UsageMeter) stationCapsOf() map[int64]stationCaps {
 }
 
 // loadStationCaps reads every station's name, slug and caps.
-func (s *Server) loadStationCaps(ctx context.Context) (map[int64]stationCaps, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,COALESCE(s.name,''),s.slug,COALESCE(o.storage_cap_bytes,0),
+func loadStationCaps(ctx context.Context, q rowQuerier) (map[int64]stationCaps, error) {
+	rows, err := q.QueryContext(ctx, `SELECT s.id,COALESCE(s.name,''),s.slug,COALESCE(o.storage_cap_bytes,0),
 		COALESCE(o.storage_cap_action,''),COALESCE(o.data_cap_in_bytes,0)
 		FROM stations s LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.id`)
 	if err != nil {
@@ -240,7 +240,10 @@ func (s *Server) measureLocal(ctx context.Context, force bool) error {
 	m.mu.Lock()
 	since := m.local.walkSegment
 	m.mu.Unlock()
-	rows, err := s.DB.QueryContext(ctx, `SELECT station_id,COALESCE(sum(size_bytes),0) FROM segments WHERE id>? GROUP BY station_id`, since)
+	// Segments without a local file, such as those a re-index added, take no
+	// space here.
+	rows, err := s.DB.QueryContext(ctx, `SELECT station_id,COALESCE(sum(size_bytes),0) FROM segments WHERE id>?
+		AND NOT EXISTS (SELECT 1 FROM go_segment_offloads o WHERE o.segment_id=segments.id AND o.local_state='removed') GROUP BY station_id`, since)
 	if err != nil {
 		return err
 	}
@@ -279,12 +282,16 @@ func (s *Server) measureLocal(ctx context.Context, force bool) error {
 
 // manifestStored is what OASA has stored at each destination by its own
 // records: private copies, offloaded segments and their kept tombstones,
-// and backups.
-func manifestStored(ctx context.Context, q rowQuerier) (map[string]int64, error) {
+// and backups. running includes copies that are being uploaded now.
+func manifestStored(ctx context.Context, q rowQuerier, running bool) (map[string]int64, error) {
+	copies := `'uncertain','verified','deleting'`
+	if running {
+		copies += `,'uploading'`
+	}
 	out := map[string]int64{}
 	for _, query := range []struct{ table, sql string }{
 		{"go_destination_uploads", `SELECT destination,COALESCE(sum(size_bytes),0) FROM go_destination_uploads
-			WHERE status IN ('uploading','uncertain','verified','deleting') GROUP BY destination`},
+			WHERE status IN (` + copies + `) GROUP BY destination`},
 		{"go_segment_offloads", `SELECT destination,COALESCE(sum(size_bytes),0) FROM go_segment_offloads WHERE status='verified' GROUP BY destination`},
 		{"go_offload_remote_deletions", `SELECT destination,COALESCE(sum(size_bytes),0) FROM go_offload_remote_deletions
 			WHERE state IN ('pending','kept','failed') GROUP BY destination`},
@@ -316,9 +323,10 @@ func manifestStored(ctx context.Context, q rowQuerier) (map[string]int64, error)
 }
 
 // refreshStored sets each destination's stored bytes: the manifest plus
-// the other objects the last reconciliation found.
+// the other objects the last reconciliation found. Uploads that run now are
+// left out: PlanUpload has reserved their bytes.
 func (s *Server) refreshStored(ctx context.Context) error {
-	stored, err := manifestStored(ctx, s.DB)
+	stored, err := manifestStored(ctx, s.DB, false)
 	if err != nil {
 		return err
 	}
@@ -377,7 +385,7 @@ func (s *Server) reconcileStored(ctx context.Context) error {
 		}
 		after = next
 	}
-	manifest, err := manifestStored(ctx, s.DB)
+	manifest, err := manifestStored(ctx, s.DB, true)
 	if err != nil {
 		return err
 	}
@@ -531,6 +539,7 @@ func capAlertText(lang string, c capMeter) string {
 // and 100 %, in the log and the Telegram alert chats. A storage meter warns
 // again after it dropped below 80 %.
 func (s *Server) checkCapAlerts(ctx context.Context, meters []capMeter, notifier LivenessNotifier) error {
+	notifier = s.alerts(alertCaps, notifier)
 	seen := map[string]bool{}
 	for _, c := range meters {
 		seen[c.ID] = true
@@ -611,10 +620,14 @@ func (s *Server) activeRecorders(ids []int64) []int64 {
 	return active
 }
 
-// stopForCap stops running recorders cleanly. Their recording intent stays,
-// so they start again once the cap allows it.
+// stopForCap stops running recorders cleanly. Their recording intent stays
+// (an autostarted station gets one), so they start again once the cap
+// allows it.
 func (s *Server) stopForCap(ctx context.Context, ids []int64, why string) {
 	for _, id := range s.activeRecorders(ids) {
+		if err := KeepRecordingIntent(ctx, s.DB, id); err != nil {
+			log.Printf("usage caps: the start request of station %d could not be saved: %v", id, err)
+		}
 		stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err := s.Recorders.Stop(stopCtx, id)
 		cancel()
@@ -629,8 +642,9 @@ func (s *Server) stopForCap(ctx context.Context, ids []int64, why string) {
 
 // applyCapActions runs the action of every storage cap at 100 %, refuses
 // new recordings at a full inbound cap, and stores the storage blocks that
-// clips check.
-func (s *Server) applyCapActions(ctx context.Context, meters []capMeter) error {
+// clips check. At startup it frees nothing, because reading copies back can
+// take long: the first regular check does that.
+func (s *Server) applyCapActions(ctx context.Context, meters []capMeter, startup bool) error {
 	cfg := s.Usage.Config()
 	blocks := map[string]bool{}
 	var failures []error
@@ -651,13 +665,23 @@ func (s *Server) applyCapActions(ctx context.Context, meters []capMeter) error {
 					log.Printf("usage caps: %s is full; delete-oldest needs OASA_RETENTION_DELETE=true, so new recordings are refused instead", c.ID)
 					break
 				}
+				if startup {
+					pending = true
+					break
+				}
 				freed, err = s.capDeleteOldest(ctx, c.StationID, need)
 			case usage.ActionOffload:
 				if s.Offload == nil || s.Offload.Err != nil || s.Offload.Store == nil {
 					log.Printf("usage caps: %s is full; offload is not configured, so new recordings are refused instead", c.ID)
 					break
 				}
-				freed, pending, err = s.capOffloadOldest(ctx, c.StationID, need)
+				if startup {
+					pending = true
+					break
+				}
+				// Uploads that already run may take the use up to 105 % of
+				// the cap.
+				freed, pending, err = s.capOffloadOldest(ctx, c.StationID, need, c.Used <= c.Cap*105/100)
 			}
 			if err != nil {
 				failures = append(failures, fmt.Errorf("%s: %w", c.ID, err))
@@ -668,13 +692,16 @@ func (s *Server) applyCapActions(ctx context.Context, meters []capMeter) error {
 			// stop, or nothing could be freed: refuse new recordings and
 			// clips, and stop the recorders over the cap.
 			blocks[scope] = true
+			s.Usage.block(scope)
 			var ids []int64
 			if c.StationID > 0 {
 				ids = []int64{c.StationID}
 			}
 			s.stopForCap(ctx, ids, "storage cap")
 		case "data_in", "station_in":
-			blocks["in:"+strconv.FormatInt(c.StationID, 10)] = true
+			scope := "in:" + strconv.FormatInt(c.StationID, 10)
+			blocks[scope] = true
+			s.Usage.block(scope)
 			if cfg.Enforce == usage.EnforceStop {
 				var ids []int64
 				if c.StationID > 0 {
@@ -871,23 +898,30 @@ func (s *Server) capDeleteOldest(ctx context.Context, station, need int64) (int6
 // capOffloadOldest frees space by moving the oldest segments to the offload
 // destination: segments already verified there lose their local copy; the
 // others are queued for upload first, at most 50 per check. pending is true
-// when copies were queued: space is freed once they are verified, and
-// meanwhile recording continues.
-func (s *Server) capOffloadOldest(ctx context.Context, station, need int64) (int64, bool, error) {
+// when copies were queued, or, with mayWait, when the copies that are
+// queued already will free enough: space is freed once they are verified,
+// and meanwhile recording continues. Copies that are held or keep failing do
+// not count.
+func (s *Server) capOffloadOldest(ctx context.Context, station, need int64, mayWait bool) (int64, bool, error) {
 	candidates, err := s.capCandidates(ctx, station, false)
 	if err != nil {
 		return 0, false, err
 	}
-	var freed int64
+	var freed, waiting int64
 	queued := 0
 	var failures []error
 	for _, c := range candidates {
 		if freed >= need || queued >= 50 || ctx.Err() != nil {
 			break
 		}
-		var status, grade, local string
-		err := s.DB.QueryRowContext(ctx, `SELECT status,verify_grade,local_state FROM go_segment_offloads WHERE segment_id=?`, c.cand.id).
-			Scan(&status, &grade, &local)
+		var status, grade, local, dest, message string
+		var attempts int
+		err := s.DB.QueryRowContext(ctx, `SELECT status,verify_grade,local_state,destination,error,attempts FROM go_segment_offloads
+			WHERE segment_id=?`, c.cand.id).Scan(&status, &grade, &local, &dest, &message, &attempts)
+		if errors.Is(err, sql.ErrNoRows) && mayWait && freed+waiting >= need {
+			// Enough is on its way already.
+			break
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			ok, err := s.queueSegmentOffload(ctx, c.station, c.cand)
@@ -899,6 +933,10 @@ func (s *Server) capOffloadOldest(ctx context.Context, station, need int64) (int
 			continue
 		case err != nil:
 			return freed, queued > 0, err
+		}
+		if status == "pending" && attempts < 3 && message != msgCapHeld && s.offloadStore(dest) != nil {
+			waiting += c.cand.size
+			continue
 		}
 		if status != "verified" || local != "present" || grade != destination.GradeChecksum && grade != destination.GradeDownload {
 			continue
@@ -920,7 +958,7 @@ func (s *Server) capOffloadOldest(ctx context.Context, station, need int64) (int
 	if freed > 0 {
 		log.Printf("usage caps: the local copies of offloaded segments were removed, %d bytes", freed)
 	}
-	return freed, queued > 0, errors.Join(failures...)
+	return freed, queued > 0 || mayWait && freed+waiting >= need, errors.Join(failures...)
 }
 
 // UsagePass measures, counts, warns and enforces once.
@@ -933,21 +971,32 @@ func (s *Server) UsagePass(ctx context.Context, notifier LivenessNotifier) error
 	if counter, ok := s.Recorders.(interface{ InboundBytes() map[int64]int64 }); ok {
 		m.SampleInbound(counter.InboundBytes())
 	}
-	if stations, err := s.loadStationCaps(ctx); err != nil {
+	if stations, err := loadStationCaps(ctx, s.DB); err != nil {
 		failures = append(failures, err)
 	} else {
 		m.mu.Lock()
 		m.stations = stations
 		m.mu.Unlock()
 	}
-	near := false
-	for _, c := range s.capMeters() {
-		if (c.Kind == "local" || c.Kind == "station_storage") && c.Level >= usage.LevelHigh {
-			near = true
+	near := func() bool {
+		for _, c := range s.capMeters() {
+			if (c.Kind == "local" || c.Kind == "station_storage") && c.Level >= usage.LevelHigh {
+				return true
+			}
 		}
+		return false
 	}
-	if err := s.measureLocal(ctx, near); err != nil {
+	force := near()
+	if err := s.measureLocal(ctx, force); err != nil {
 		failures = append(failures, fmt.Errorf("measure storage: %w", err))
+	} else if local := m.Local(); !force && near() && local.WalkedAt.Before(local.MeasuredAt) {
+		// The sizes added since the last walk brought the use near a cap.
+		// They can be too high (the walk also counted the part of a segment
+		// that was being written), so no cap acts on them without a new
+		// walk.
+		if err := s.measureLocal(ctx, true); err != nil {
+			failures = append(failures, fmt.Errorf("measure storage: %w", err))
+		}
 	}
 	if err := s.reconcileStored(ctx); err != nil {
 		failures = append(failures, err)
@@ -959,7 +1008,7 @@ func (s *Server) UsagePass(ctx context.Context, notifier LivenessNotifier) error
 	if err := s.checkCapAlerts(ctx, meters, notifier); err != nil {
 		failures = append(failures, err)
 	}
-	if err := s.applyCapActions(ctx, meters); err != nil {
+	if err := s.applyCapActions(ctx, meters, false); err != nil {
 		failures = append(failures, err)
 	}
 	if err := m.Flush(ctx); err != nil {
@@ -1013,12 +1062,13 @@ func (s *Server) RunUsage(ctx context.Context, notifier LivenessNotifier) error 
 
 // PrepareUsage measures once and sets the blocks before the recorders
 // start, so a station over its cap is not started only to be stopped a
-// moment later. Alerts are left to the first regular check.
+// moment later. Alerts, and freeing space, are left to the first regular
+// check.
 func (s *Server) PrepareUsage(ctx context.Context) error {
 	if s.Usage == nil {
 		return nil
 	}
-	stations, err := s.loadStationCaps(ctx)
+	stations, err := loadStationCaps(ctx, s.DB)
 	if err != nil {
 		return err
 	}
@@ -1031,5 +1081,5 @@ func (s *Server) PrepareUsage(ctx context.Context) error {
 	if err := s.refreshStored(ctx); err != nil {
 		return err
 	}
-	return s.applyCapActions(ctx, s.capMeters())
+	return s.applyCapActions(ctx, s.capMeters(), true)
 }

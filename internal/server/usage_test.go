@@ -234,6 +234,10 @@ func TestStorageCapDeleteOldestKeepsUnverifiedDays(t *testing.T) {
 	ctx := context.Background()
 	f.s.RetentionDelete = true
 	coverageRule(t, f.s)
+	// Days that the rule still has to archive would keep every recording.
+	if _, err := f.s.DB.Exec(`UPDATE go_daily_archive_rules SET first_day='2026-11-01'`); err != nil {
+		t.Fatal(err)
+	}
 	for _, d := range []struct{ day, status string }{{"2026-11-01", "verified"}, {"2026-11-02", "uploading"}} {
 		if _, err := f.s.DB.Exec(`INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at) VALUES(1,?,?,'x','x')`, d.day, d.status); err != nil {
 			t.Fatal(err)
@@ -314,6 +318,10 @@ func TestStorageCapKeepsUnprovenDailyCoverage(t *testing.T) {
 	f.s.RetentionDelete = true
 	coverageRule(t, f.s)
 	start := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	// Days that the rule still has to archive would keep the recording.
+	if _, err := f.s.DB.Exec(`UPDATE go_daily_archive_rules SET first_day='2026-11-01'`); err != nil {
+		t.Fatal(err)
+	}
 	id, path := usageSegment(t, f, "old.mp3", start)
 	f.verifiedOffload(t, id, path)
 	addCoverageDay(t, f.s, start.Truncate(24*time.Hour), retentionCandidate{id: id, start: start, end: start.Add(5 * time.Minute)})

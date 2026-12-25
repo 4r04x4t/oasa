@@ -157,9 +157,13 @@
   }
 
   // transcriptRange widens a range to whole seconds, as the transcript
-  // inputs (step=1) require.
-  function transcriptRange(start, end) {
-    return { start: Math.floor(start / SECOND) * SECOND, end: Math.ceil(end / SECOND) * SECOND };
+  // inputs (step=1) require. An edge that would leave the recording that way
+  // is moved into it instead: a transcript cannot cover a gap.
+  function transcriptRange(start, end, gaps = []) {
+    const from = Math.floor(start / SECOND) * SECOND;
+    const to = Math.ceil(end / SECOND) * SECOND;
+    return { start: from < start && rangeHasGap(gaps, from, start) ? from + SECOND : from,
+      end: to > end && rangeHasGap(gaps, end, to) ? to - SECOND : to };
   }
 
   function formatDuration(ms, t) {
@@ -178,18 +182,21 @@
     return [windowMs, ...ZOOM_SPANS.filter((span) => span < windowMs)];
   }
 
-  // normalize converts a timeline response into milliseconds.
+  // normalize converts a timeline response into milliseconds. A recording's
+  // start (and the end of the gap before it) is rounded up: a moment before it
+  // has no audio.
   function normalize(data) {
     const ms = (value) => Date.parse(value);
     const interval = (item) => ({ start: ms(item.start), end: ms(item.end) });
+    const firstMs = typeof OasaTime !== "undefined" ? OasaTime.firstMs : require("./time.js").firstMs;
     const valid = (item) => Number.isFinite(item.start) && Number.isFinite(item.end) && item.end > item.start;
     const start = ms(data.window.start);
     const end = ms(data.window.end);
     return {
       start, end,
       now: Number.isFinite(ms(data.now)) ? ms(data.now) : Date.now(),
-      bands: (data.bands || []).map((band) => ({ ...interval(band), salvaged: band.kind === "salvaged" })).filter(valid),
-      gaps: (data.gaps || []).map(interval).filter(valid),
+      bands: (data.bands || []).map((band) => ({ start: firstMs(band.start), end: ms(band.end), salvaged: band.kind === "salvaged" })).filter(valid),
+      gaps: (data.gaps || []).map((gap) => ({ start: ms(gap.start), end: firstMs(gap.end) })).filter(valid),
       pending: data.pending && valid(interval(data.pending)) ? interval(data.pending) : null,
       coverage: (data.metadata_coverage || []).map((item) => ({ ...interval(item), carried: item.carried ? String(item.carried) : "" })).filter(valid),
       // Flapping entries are left out; "no title" and ignored entries keep
@@ -222,7 +229,7 @@
     const svg = el("tl-svg");
     const overview = el("tl-overview");
     const tip = el("tl-tip");
-    const locale = options.language === "hu" ? "hu-HU" : "en-GB";
+    const locale = !options.language || options.language === "en" ? "en-GB" : options.language;
     const noop = () => {};
     const onPlay = options.onPlay || noop;
     const onSelect = options.onSelect || noop;
@@ -426,6 +433,8 @@
       const x = visible ? scaleOf(view.start, view.end, width || 600).x(playhead).toFixed(2) : -10;
       playheadLine.setAttribute("x1", x);
       playheadLine.setAttribute("x2", x);
+      // The bar shows what overflows it, so an unused line is not drawn.
+      playheadLine.setAttribute("visibility", visible ? "visible" : "hidden");
     }
 
     function renderOverview() {
@@ -560,7 +569,7 @@
       pendingStart = null;
       updateSelectionText();
       render();
-      onSelect(start, end);
+      onSelect(start, end, data.gaps);
     }
 
     function setStart(ms) {
@@ -830,6 +839,14 @@
         if (!data || !Number.isFinite(ms)) return;
         moveCursor(ms);
       },
+      // playFrom plays from ms like a click there. It returns false when no
+      // day is loaded.
+      playFrom(ms) {
+        if (!data || !Number.isFinite(ms)) return false;
+        moveCursor(ms);
+        play(ms);
+        return true;
+      },
       setTimeZone(name) {
         const next = name || "UTC";
         if (next === zone) return;
@@ -840,7 +857,7 @@
         render();
       },
       wantsLiveReload() {
-        return Boolean(data) && data.end > data.now && (typeof document === "undefined" || document.visibilityState !== "hidden");
+        return Boolean(data) && data.end > data.now;
       },
       destroy() {
         for (const remove of listeners.splice(0)) remove();

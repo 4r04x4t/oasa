@@ -12,7 +12,7 @@ import (
 // Values of Candidate.Metadata: where track titles can be read, as far as the
 // probe could tell.
 const (
-	// MetadataICY: ICY StreamTitle with text (OASA records these).
+	// MetadataICY: ICY StreamTitle with text.
 	MetadataICY = "icy"
 	// MetadataICYEmpty: ICY metadata is sent but StreamTitle was empty.
 	MetadataICYEmpty = "icy-empty"

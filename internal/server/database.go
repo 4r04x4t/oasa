@@ -6,15 +6,26 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 
 	"onlineaudiostreamarchiver/internal/observer"
 	"onlineaudiostreamarchiver/internal/trackstats"
+)
+
+// Another program on the server can stall the disk for many seconds, and a
+// commit syncs it. A write therefore waits busyTimeout (in milliseconds) for
+// another one, and the recorders, the web interface and the background
+// workers have enough connections not to queue for one behind the writers.
+const (
+	busyTimeout         = "15000"
+	databaseConnections = 10
 )
 
 // OpenDatabase opens an existing legacy database without changing its records,
@@ -40,12 +51,13 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 	// write lock at BEGIN, so a concurrent writer makes them wait for the
 	// busy timeout instead of failing with "database is locked" when they
 	// try to upgrade a read snapshot.
-	dsn := u.String() + "?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL&_synchronous=FULL&_txlock=immediate"
+	dsn := u.String() + "?_busy_timeout=" + busyTimeout + "&_foreign_keys=on&_journal_mode=WAL&_synchronous=FULL&_txlock=immediate"
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
+	db.SetMaxOpenConns(databaseConnections)
+	db.SetMaxIdleConns(databaseConnections)
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize database: %w", err)
@@ -77,6 +89,10 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
 	if err := migrateDailyArchiveUpdates(ctx, db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate database: %w", err)
+	}
+	if err := migrateDailyFirstDay(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
@@ -179,6 +195,20 @@ var addedColumns = []struct{ table, column, ddl string }{
 	{"go_station_options", "storage_cap_action", "TEXT NOT NULL DEFAULT '' CHECK(storage_cap_action IN ('','stop','delete-oldest','offload'))"},
 	{"go_station_options", "data_cap_in_bytes", "INTEGER NOT NULL DEFAULT 0 CHECK(data_cap_in_bytes>=0)"},
 	{"go_daily_archive_parts", "layout_proof_v1", "TEXT NOT NULL DEFAULT ''"},
+	// The refresh that last produced a programme; updated_at says when the
+	// programme last changed.
+	{"go_epg_programmes", "refresh_pass", "TEXT NOT NULL DEFAULT ''"},
+	// An administrator retried a day that had failed because recordings are
+	// missing on this server: the rest of the day is archived.
+	{"go_daily_archive_days", "accept_missing", "INTEGER NOT NULL DEFAULT 0 CHECK(accept_missing IN (0,1))"},
+	// A clip queued by the rule's upload_clips, not published by hand: it needs
+	// the rule's current rights confirmation until it is sent.
+	{"go_archive_jobs", "automatic", "INTEGER NOT NULL DEFAULT 0 CHECK(automatic IN (0,1))"},
+	// The encoder choices of the station form's formats (recorder.Sound).
+	{"go_station_options", "rate_mode", "TEXT NOT NULL DEFAULT '' CHECK(rate_mode IN ('','vbr','cbr'))"},
+	{"go_station_options", "channels", "TEXT NOT NULL DEFAULT '' CHECK(channels IN ('','mono','stereo'))"},
+	{"go_station_options", "sample_rate", "INTEGER NOT NULL DEFAULT 0 CHECK(sample_rate BETWEEN 0 AND 192000)"},
+	{"go_station_options", "effort", "TEXT NOT NULL DEFAULT '' CHECK(effort IN ('','low','high'))"},
 }
 
 // migrateAddedColumns adds the missing addedColumns in one transaction.
@@ -223,6 +253,36 @@ func migrateDailyArchiveUpdates(ctx context.Context, db *sql.DB) error {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return err
 		}
+	}
+	return tx.Commit()
+}
+
+// migrateDailyFirstDay moves the first day of uploading rules to the start
+// of their unbroken run of scheduled days, once. Earlier versions ignored a
+// first day moved back before days already scheduled; without this, the
+// update would publish those older days without anyone asking for it now.
+func migrateDailyFirstDay(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	const key = "daily_first_day_aligned"
+	if done, err := getMeta(ctx, tx, key); err != nil || done != "" {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_rules SET first_day=a.day FROM (
+		SELECT d.station_id,max(d.day) AS day FROM go_daily_archive_days d WHERE NOT EXISTS (SELECT 1 FROM go_daily_archive_days p
+			WHERE p.station_id=d.station_id AND p.day=date(d.day,'-1 day')) GROUP BY d.station_id) a
+		WHERE a.station_id=go_daily_archive_rules.station_id AND go_daily_archive_rules.upload=1 AND go_daily_archive_rules.first_day<a.day`)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err == nil && n > 0 {
+		log.Printf("daily archive: the first day of %d uploading rules is now the first day that was really scheduled", n)
+	}
+	if err := setMeta(ctx, tx, key, "1", time.Now()); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -316,6 +376,8 @@ CREATE TABLE IF NOT EXISTS segments (
 );
 CREATE INDEX IF NOT EXISTS idx_segments_station_time ON segments(station_id,start_time);
 CREATE INDEX IF NOT EXISTS idx_segments_filepath ON segments(filepath);
+-- Ends with the rowid, so it gives the newest segment of a station (health, liveness).
+CREATE INDEX IF NOT EXISTS idx_segments_station ON segments(station_id);
 CREATE TABLE IF NOT EXISTS go_finalized_segments (
   segment_id INTEGER PRIMARY KEY REFERENCES segments(id) ON DELETE CASCADE,
   size_bytes INTEGER NOT NULL, mtime_ns INTEGER NOT NULL
@@ -348,6 +410,11 @@ CREATE TABLE IF NOT EXISTS go_export_options (
   channels TEXT NOT NULL DEFAULT 'keep' CHECK(channels IN ('keep','mono','stereo')),
   sample_rate INTEGER NOT NULL DEFAULT 0 CHECK(sample_rate=0 OR sample_rate BETWEEN 8000 AND 192000),
   source_extension TEXT NOT NULL DEFAULT '' CHECK(source_extension IN ('','.mp3','.aac','.opus','.ogg','.flac'))
+);
+CREATE TABLE IF NOT EXISTS go_export_publish (
+  job_id TEXT PRIMARY KEY REFERENCES export_jobs(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
+  rights_confirmed_at TEXT NOT NULL CHECK(rights_confirmed_at<>'')
 );
 CREATE TABLE IF NOT EXISTS go_archive_jobs (
   id TEXT PRIMARY KEY, export_id TEXT NOT NULL REFERENCES export_jobs(id),
@@ -588,6 +655,7 @@ CREATE TABLE IF NOT EXISTS go_offload_remote_deletions (
   attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_go_offload_remote_pending ON go_offload_remote_deletions(state);
+CREATE INDEX IF NOT EXISTS idx_go_offload_remote_key ON go_offload_remote_deletions(object_key,state);
 CREATE TABLE IF NOT EXISTS go_offload_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS go_manage_ops (
   id TEXT PRIMARY KEY,

@@ -89,24 +89,77 @@ func indexSalvaged(ctx context.Context, db *sql.DB, root string, stationID int64
 	return errors.Join(clearIndexFailure(ctx, db, path), resolveDuplicate(ctx, db, stationID, path))
 }
 
+// salvageResult is the content of the marker of a salvaged run.
+type salvageResult struct {
+	Version  int      `json:"version"`
+	Salvaged []string `json:"salvaged"`
+	Skipped  string   `json:"skipped,omitempty"`
+}
+
+// salvageDone reports whether dir has been salvaged and the database knows
+// what was salvaged. It does not know it after a restore from a backup made
+// before the run ended, or when it is new: then the run is salvaged again,
+// except for the files in gone, which were deleted since.
+func salvageDone(ctx context.Context, db *sql.DB, dir string) (done bool, gone map[string]bool, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, salvageMarker))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	var result salvageResult
+	if json.Unmarshal(data, &result) != nil {
+		return false, nil, nil
+	}
+	gone = make(map[string]bool)
+	unknown := false
+	for _, name := range result.Salvaged {
+		path := filepath.Join(dir, name)
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			gone[name] = true
+			continue
+		} else if err != nil {
+			return false, nil, err
+		}
+		var rows int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM segments WHERE filepath=?`, path).Scan(&rows); err != nil {
+			return false, nil, err
+		}
+		if rows > 0 {
+			continue
+		}
+		removed, err := retentionRemoved(ctx, db, dir)
+		if err != nil {
+			return false, nil, err
+		}
+		unknown = unknown || !removed[name]
+	}
+	return !unknown, gone, nil
+}
+
 // salvageRun makes the tail of an ended run available after an interruption,
-// a stream end or a stop. Two cases are handled:
+// a stream end or a stop. Three cases are handled:
 //
 //   - segments FFmpeg closed and listed, but which end after the last durable
-//     checkpoint (normally the last segment of every run), and
+//     checkpoint (normally the last segment of every run),
+//   - a segment that ends further beyond the checkpoint, because the media
+//     clock was no longer trusted (an HLS source that paused goes on with a
+//     whole media segment): the audio up to the checkpoint is copied into a
+//     separate salvaged-*.ext file, and
 //   - a segment FFmpeg was still writing when it was killed or the host lost
-//     power; its readable frames are copied into a separate salvaged-*.ext
-//     file, leaving the original untouched.
+//     power; its readable frames are copied into such a file too.
 //
-// Both keep the run's anchor and the manifest's media offsets, may extend at
-// most salvageSlack past the last checkpoint, and are recorded in
-// go_salvaged_segments instead of go_finalized_segments, so they are playable
-// and exportable but not offered as attested original segments. Call only after
-// FFmpeg for this run has exited. A marker makes repeated calls cheap.
+// The originals are left untouched. All keep the run's anchor and the
+// manifest's media offsets, may extend at most salvageSlack past the last
+// checkpoint, and are recorded in go_salvaged_segments instead of
+// go_finalized_segments, so they are playable and exportable but not offered
+// as attested original segments. Call only after FFmpeg for this run has
+// exited. A marker makes repeated calls cheap.
 func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, dir, ffmpeg, ffprobe string) error {
-	marker := filepath.Join(dir, salvageMarker)
-	if _, err := os.Stat(marker); err == nil {
-		return nil
+	done, gone, err := salvageDone(ctx, db, dir)
+	if err != nil || done {
+		return err
 	}
 	// Databases without the salvage table (only minimal test schemas) are
 	// left untouched; the server schema always creates it.
@@ -117,11 +170,7 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 	if tables == 0 {
 		return nil
 	}
-	result := struct {
-		Version  int      `json:"version"`
-		Salvaged []string `json:"salvaged"`
-		Skipped  string   `json:"skipped,omitempty"`
-	}{Version: 1}
+	result := salvageResult{Version: 1}
 	finalizer := &segmentFinalizer{ffmpeg: ffmpeg}
 	var failures []error
 	anchor, err := readAnchor(dir)
@@ -141,18 +190,44 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 		if err != nil {
 			return err
 		}
+		isRemoved := func(name string) bool { return removed[name] || gone[name] }
 		trusted := time.Duration(anchor.TrustedUS) * time.Microsecond
 		limit := trusted + salvageSlack
 		last := time.Duration(0)
 		complete := true
-		for _, row := range rows {
+		// salvageCopy copies at most length of segment index, called name,
+		// which starts at offset, into a salvaged file and indexes that.
+		salvageCopy := func(name string, index int, offset, length time.Duration, reason string) error {
+			target := filepath.Join(dir, fmt.Sprintf("salvaged-%09d%s", index, filepath.Ext(name)))
+			if !isRemoved(filepath.Base(target)) {
+				if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
+					if err := remuxPartial(ctx, ffmpeg, filepath.Join(dir, name), target, length); err != nil {
+						return fmt.Errorf("%s: %w", name, err)
+					}
+				} else if err != nil {
+					return err
+				}
+				finalizer.finalize(ctx, db, ffprobe, target)
+				duration, err := probeDuration(ctx, ffprobe, target)
+				if err == nil {
+					err = indexSalvaged(ctx, db, root, stationID, target, anchor.UTC.Add(offset), duration, false, ffprobe, reason)
+				}
+				if err != nil {
+					return fmt.Errorf("%s: %w", filepath.Base(target), err)
+				}
+			}
+			// A copy that was offloaded is not made again.
+			result.Salvaged = append(result.Salvaged, filepath.Base(target))
+			return nil
+		}
+		for i, row := range rows {
 			start := time.Duration(row.start * float64(time.Second))
 			end := time.Duration(row.end * float64(time.Second))
 			if end <= trusted {
 				last = end
 				continue
 			}
-			if removed[row.name] {
+			if isRemoved(row.name) {
 				last = end
 				result.Salvaged = append(result.Salvaged, row.name)
 				continue
@@ -160,6 +235,13 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 			if start > trusted || end > limit {
 				result.Skipped = row.name + " extends beyond the trusted media clock"
 				complete = false
+				// The overrun shows that the clock is wrong after the
+				// checkpoint, so the copy ends there, without slack.
+				if trusted-start >= 500*time.Millisecond && salvageMuxers[filepath.Ext(row.name)] != "" {
+					if err := salvageCopy(row.name, i, start, trusted-start, "closed beyond the trusted media clock"); err != nil {
+						failures = append(failures, err)
+					}
+				}
 				break
 			}
 			path := filepath.Join(dir, row.name)
@@ -183,30 +265,8 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 			if err != nil {
 				failures = append(failures, err)
 			} else if name != "" && limit-last >= 500*time.Millisecond {
-				target := filepath.Join(dir, fmt.Sprintf("salvaged-%09d%s", len(rows), filepath.Ext(name)))
-				if removed[filepath.Base(target)] {
-					// The salvaged copy was offloaded; it is not made again.
-					result.Salvaged = append(result.Salvaged, filepath.Base(target))
-				} else if _, err := os.Stat(target); errors.Is(err, os.ErrNotExist) {
-					err = remuxPartial(ctx, ffmpeg, filepath.Join(dir, name), target, limit-last)
-					if err != nil {
-						failures = append(failures, fmt.Errorf("%s: %w", name, err))
-					}
-				} else if err != nil {
+				if err := salvageCopy(name, len(rows), last, limit-last, "partial segment of an interrupted run"); err != nil {
 					failures = append(failures, err)
-				}
-				if len(failures) == 0 && !removed[filepath.Base(target)] {
-					finalizer.finalize(ctx, db, ffprobe, target)
-					duration, err := probeDuration(ctx, ffprobe, target)
-					if err == nil {
-						err = indexSalvaged(ctx, db, root, stationID, target, anchor.UTC.Add(last), duration, false, ffprobe,
-							"partial segment of an interrupted run")
-					}
-					if err != nil {
-						failures = append(failures, fmt.Errorf("%s: %w", filepath.Base(target), err))
-					} else {
-						result.Salvaged = append(result.Salvaged, filepath.Base(target))
-					}
 				}
 			}
 		}
@@ -218,6 +278,7 @@ func salvageRun(ctx context.Context, db *sql.DB, root string, stationID int64, d
 	if err != nil {
 		return err
 	}
+	marker := filepath.Join(dir, salvageMarker)
 	temp := marker + ".tmp"
 	if err := os.WriteFile(temp, data, 0600); err != nil {
 		return err

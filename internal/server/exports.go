@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -105,6 +106,17 @@ func queueExportJob(ctx context.Context, tx *sql.Tx, exportsDir string, stationI
 	return id, nil
 }
 
+// mp3Clip replaces the original format, when a clip has it only by default and
+// the recordings cannot be cut without re-encoding.
+func mp3Clip(spans []archive.Span) (archive.ExportOptions, string, error) {
+	opts, err := archive.ExportOptions{Format: "mp3"}.Normalize()
+	if err != nil {
+		return opts, "", err
+	}
+	ext, err := opts.Extension(spans)
+	return opts, ext, err
+}
+
 func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		StationID  int64  `json:"station_id"`
@@ -115,6 +127,8 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 		Channels   string `json:"channels"`
 		SampleRate int    `json:"sample_rate"`
 		Title      string `json:"title"`
+		// Publish uploads the finished clip to Archive.org (public).
+		Publish *publicationRequest `json:"publish,omitempty"`
 	}
 	if err := decodeJSON(w, r, &request); err != nil || request.StationID <= 0 || len(request.Title) > 256 {
 		failure(w, http.StatusBadRequest, "Invalid export request")
@@ -122,9 +136,14 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	}
 	start, e1 := time.Parse(time.RFC3339Nano, request.StartTime)
 	end, e2 := time.Parse(time.RFC3339Nano, request.EndTime)
-	if e1 != nil || e2 != nil || !end.After(start) || end.Sub(start) > 12*time.Hour || !slices.Contains(archive.ExportFormats, request.Format) {
+	if e1 != nil || e2 != nil || !end.After(start) || end.Sub(start) > 12*time.Hour ||
+		request.Format != "" && !slices.Contains(archive.ExportFormats, request.Format) {
 		failure(w, http.StatusBadRequest, "Invalid time range or format")
 		return
+	}
+	wanted := request.Format
+	if wanted == "" {
+		request.Format = cmp.Or(s.ClipFormat, "mp3")
 	}
 	bitrate, err := archive.ParseBitrate(request.Bitrate)
 	if err != nil {
@@ -150,8 +169,18 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ext, err := opts.Extension(spans)
+	if err != nil && wanted == "" {
+		opts, ext, err = mp3Clip(spans)
+	}
 	if err != nil {
 		failure(w, http.StatusBadRequest, exportOptionMessage(err))
+		return
+	}
+	if status, message := s.checkPublication(request.Publish, ext); status != 0 {
+		failure(w, status, message)
+		return
+	}
+	if request.Publish != nil && s.refuseArchivedRange(w, r, request.StationID, start.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano)) {
 		return
 	}
 	tx, err := s.DB.BeginTx(r.Context(), nil)
@@ -168,6 +197,9 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, errStorageCap) {
 		failure(w, http.StatusInsufficientStorage, msgStorageCap)
 		return
+	}
+	if err == nil {
+		err = savePublication(r.Context(), tx, id, request.Publish, s.clock())
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -196,14 +228,35 @@ func (s *Server) exportOptions(w http.ResponseWriter, _ *http.Request) {
 		}
 		formats = append(formats, entry)
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"formats": formats})
+	jsonResponse(w, http.StatusOK, map[string]any{"formats": formats, "default_format": cmp.Or(s.ClipFormat, "mp3")})
 }
 
+const (
+	exportPageSize = 100
+	maxExportPage  = 1_000_000
+)
+
+// listExports serves GET /api/exports: the clips of all stations, newest
+// first, in pages of exportPageSize (page=1 without a parameter).
 func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
+	page := 1
+	if value := r.URL.Query().Get("page"); value != "" {
+		var err error
+		if page, err = strconv.Atoi(value); err != nil || page < 1 || page > maxExportPage {
+			failure(w, http.StatusBadRequest, "Invalid page")
+			return
+		}
+	}
+	var total int
+	if err := s.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM export_jobs WHERE status!='deleted'`).Scan(&total); err != nil {
+		failure(w, http.StatusInternalServerError, "The export list cannot be read")
+		return
+	}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT e.id,e.station_id,COALESCE(e.title,''),e.start_time,e.end_time,COALESCE(e.format,''),
 		COALESCE(e.bitrate,''),COALESCE(o.channels,'keep'),COALESCE(o.sample_rate,0),COALESCE(e.output_path,''),
 		COALESCE(e.output_filename,''),COALESCE(e.file_size,0),e.status,COALESCE(e.error_msg,''),e.created_at
-		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id WHERE e.status!='deleted' ORDER BY e.created_at DESC LIMIT 100`)
+		FROM export_jobs e LEFT JOIN go_export_options o ON o.job_id=e.id WHERE e.status!='deleted'
+		ORDER BY e.created_at DESC,e.id DESC LIMIT ? OFFSET ?`, exportPageSize, (page-1)*exportPageSize)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
@@ -235,7 +288,8 @@ func (s *Server) listExports(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The export list cannot be read")
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs})
+	jsonResponse(w, http.StatusOK, map[string]any{"jobs": jobs, "page": page, "page_size": exportPageSize, "total": total,
+		"share_link_hours": int(s.shareLength() / time.Hour)})
 }
 
 func (s *Server) downloadExport(w http.ResponseWriter, r *http.Request) {
@@ -260,7 +314,7 @@ func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, id string) 
 		return
 	}
 	notAvailable := func() {
-		if remote, _ := exportStoredRemotely(r.Context(), s.DB, id); remote {
+		if remote, _ := s.exportNeedsRestore(r.Context(), s.DB, id); remote {
 			failure(w, http.StatusConflict, storedRemoteDetail)
 			return
 		}
@@ -294,7 +348,7 @@ func (s *Server) serveExport(w http.ResponseWriter, r *http.Request, id string) 
 // RunExports processes one durable queue at a time. Call once per database;
 // shutdown cancels FFmpeg and leaves the job pending for restart.
 func (s *Server) RunExports(ctx context.Context) error {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE export_jobs SET status='pending' WHERE id LIKE 'go-%' AND status='running'`); err != nil {
+	if err := s.execRetry(ctx, `UPDATE export_jobs SET status='pending' WHERE id LIKE 'go-%' AND status='running'`); err != nil {
 		return err
 	}
 	// OASA_EXPORT_WORKERS loops claim jobs atomically.
@@ -302,6 +356,9 @@ func (s *Server) RunExports(ctx context.Context) error {
 }
 
 func (s *Server) processNextExport(ctx context.Context) error {
+	if err := s.publishFinishedClips(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("requested Archive.org uploads: %v", err)
+	}
 	var id, startText, endText, format, bitrate, channels, sourceExtension, path string
 	var stationID int64
 	var sampleRate int
@@ -327,24 +384,24 @@ func (s *Server) processNextExport(ctx context.Context) error {
 	start, e1 := time.Parse(time.RFC3339Nano, startText)
 	end, e2 := time.Parse(time.RFC3339Nano, endText)
 	if e1 != nil || e2 != nil {
-		return s.failExport(id, errors.New("invalid stored export timestamps"))
+		return s.failExport(ctx, id, errors.New("invalid stored export timestamps"))
 	}
 	opts, ext, optsErr := storedExportOptions(format, bitrate, channels, sampleRate, sourceExtension)
 	outputDir, err := filepath.Abs(s.Exports)
 	if err != nil || optsErr != nil || !safeJobID.MatchString(id) || !strings.HasPrefix(id, "go-") ||
 		filepath.Clean(path) != filepath.Join(outputDir, id+ext) {
-		return s.failExport(id, errors.New("invalid stored export destination"))
+		return s.failExport(ctx, id, errors.New("invalid stored export destination"))
 	}
 	info, err := os.Lstat(path)
 	if err == nil {
 		if !info.Mode().IsRegular() {
-			return s.failExport(id, errors.New("export destination is not a regular file"))
+			return s.failExport(ctx, id, errors.New("export destination is not a regular file"))
 		}
 		var expectedHash string
 		var expectedSize int64
 		err = s.DB.QueryRowContext(ctx, "SELECT sha256,size_bytes FROM go_export_artifacts WHERE job_id=?", id).Scan(&expectedHash, &expectedSize)
 		if errors.Is(err, sql.ErrNoRows) {
-			return s.failExport(id, errors.New("unverified export destination already exists"))
+			return s.failExport(ctx, id, errors.New("unverified export destination already exists"))
 		}
 		if err != nil {
 			return err
@@ -354,19 +411,19 @@ func (s *Server) processNextExport(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return s.failExport(id, err)
+			return s.failExport(ctx, id, err)
 		}
 		if hash != expectedHash || size != expectedSize {
-			return s.failExport(id, errors.New("existing export does not match the saved fingerprint"))
+			return s.failExport(ctx, id, errors.New("existing export does not match the saved fingerprint"))
 		}
-		_, err = s.DB.ExecContext(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", size, id)
+		err = s.execFinal(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", size, id)
 		if err == nil {
 			s.autoUploadClip(ctx, id)
 		}
 		return err
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return s.failExport(id, err)
+		return s.failExport(ctx, id, err)
 	}
 	segments, err := archive.Segments(ctx, s.DB, stationID)
 	if err == nil {
@@ -394,24 +451,27 @@ func (s *Server) processNextExport(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				_, err = s.DB.ExecContext(ctx, `INSERT INTO go_export_artifacts(job_id,sha256,size_bytes) VALUES(?,?,?)
+				return s.execFinal(ctx, `INSERT INTO go_export_artifacts(job_id,sha256,size_bytes) VALUES(?,?,?)
 					ON CONFLICT(job_id) DO UPDATE SET sha256=excluded.sha256,size_bytes=excluded.size_bytes`, id, hash, size)
-				return err
 			})
 		}
 	}
-	if ctx.Err() != nil {
-		_, updateErr := s.DB.ExecContext(context.Background(), "UPDATE export_jobs SET status='pending' WHERE id=?", id)
-		return updateErr
+	// A database that another writer held too long is not the clip's fault:
+	// it is made again later, as after a stop.
+	if DatabaseBusy(err) {
+		log.Printf("export %s: %v; it is tried again", id, err)
+	}
+	if ctx.Err() != nil || DatabaseBusy(err) {
+		return s.execFinal(ctx, "UPDATE export_jobs SET status='pending' WHERE id=?", id)
 	}
 	if err != nil {
-		return s.failExport(id, err)
+		return s.failExport(ctx, id, err)
 	}
 	info, err = os.Stat(path)
 	if err != nil {
-		return s.failExport(id, err)
+		return s.failExport(ctx, id, err)
 	}
-	_, err = s.DB.ExecContext(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", info.Size(), id)
+	err = s.execFinal(ctx, "UPDATE export_jobs SET status='completed',file_size=?,error_msg=NULL WHERE id=?", info.Size(), id)
 	if err == nil {
 		s.autoUploadClip(ctx, id)
 	}
@@ -447,9 +507,9 @@ func exportFingerprint(ctx context.Context, path string) (string, int64, error) 
 	return hex.EncodeToString(digest.Sum(nil)), size, nil
 }
 
-func (s *Server) failExport(id string, cause error) error {
+func (s *Server) failExport(ctx context.Context, id string, cause error) error {
 	log.Printf("export %s failed: %v", id, cause)
-	_, err := s.DB.ExecContext(context.Background(), "UPDATE export_jobs SET status='failed',error_msg=? WHERE id=?", exportFailure(cause), id)
+	err := s.execFinal(ctx, "UPDATE export_jobs SET status='failed',error_msg=? WHERE id=?", exportFailure(cause), id)
 	if err != nil {
 		return fmt.Errorf("save export failure: %w", err)
 	}
@@ -460,6 +520,8 @@ func (s *Server) failExport(id string, cause error) error {
 // paths; anything unexpected points to the server log.
 func exportFailure(err error) string {
 	switch {
+	case errors.Is(err, errHydrateSpace):
+		return msgHydrateSpace
 	case errors.Is(err, errHydrate):
 		return "Remote audio could not be downloaded"
 	case errors.Is(err, archive.ErrMixedSources):
@@ -499,7 +561,9 @@ func storedExportOptions(format, bitrate, channels string, sampleRate int, sourc
 }
 
 // addExportCopies adds each clip's private copies and whether the clip is
-// still stored here.
+// still stored here. A verified copy of a clip whose file was lost is shown
+// like that of a moved clip, so it can be restored. The page restores from the
+// first copy, so one that could not be restored comes last.
 func (s *Server) addExportCopies(ctx context.Context, jobs []map[string]any) error {
 	if len(jobs) == 0 {
 		return nil
@@ -513,19 +577,22 @@ func (s *Server) addExportCopies(ctx context.Context, jobs []map[string]any) err
 		job["stored_locally"] = true
 		args = append(args, id)
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,source_id,destination,status,local_state FROM go_destination_uploads
-		WHERE source_kind='export' AND status NOT IN ('superseded') AND source_id IN (?`+strings.Repeat(",?", len(args)-1)+`)
-		ORDER BY created_at`, args...)
+	rows, err := s.DB.QueryContext(ctx, `SELECT u.id,u.source_id,u.destination,u.status,u.local_state,COALESCE(e.output_path,'')
+		FROM go_destination_uploads u JOIN export_jobs e ON e.id=u.source_id WHERE u.source_kind='export' AND u.status NOT IN ('superseded')
+		AND u.source_id IN (?`+strings.Repeat(",?", len(args)-1)+`) ORDER BY u.status='verified' AND u.error!='',u.created_at`, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, source, dest, status, local string
-		if err := rows.Scan(&id, &source, &dest, &status, &local); err != nil {
+		var id, source, dest, status, local, path string
+		if err := rows.Scan(&id, &source, &dest, &status, &local, &path); err != nil {
 			return err
 		}
 		job := byID[source]
+		if local == "kept" && status == "verified" && job["status"] == "completed" && exportFileGone(s.Exports, path) {
+			local = "removed"
+		}
 		job["copies"] = append(job["copies"].([]map[string]string), map[string]string{"id": id, "destination": dest, "status": status,
 			"local_state": local})
 		if local != "kept" {

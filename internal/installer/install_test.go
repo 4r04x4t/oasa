@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/i18n"
 )
 
 var script = filepath.Join("..", "..", "install.sh")
@@ -88,7 +90,7 @@ func TestInstallUpgradeAndUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"ExecStart=/usr/local/bin/oasa", "EnvironmentFile=/etc/oasa/oasa.env", "ReadWritePaths=/var/lib/oasa",
-		"User=oasa", "NoNewPrivileges=true", "ProtectSystem=strict"} {
+		"User=oasa", "NoNewPrivileges=true", "ProtectSystem=strict", "SystemCallFilter=@system-service", "CapabilityBoundingSet=\n"} {
 		if !strings.Contains(string(unitText), want) {
 			t.Errorf("unit lacks %q", want)
 		}
@@ -104,6 +106,22 @@ func TestInstallUpgradeAndUninstall(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The daily database backup is installed with the same user and paths.
+	backupUnit := filepath.Join(root, "etc/systemd/system/oasa-backup.service")
+	backupTimer := filepath.Join(root, "etc/systemd/system/oasa-backup.timer")
+	backupText, err := os.ReadFile(backupUnit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ExecStart=/usr/local/bin/oasa backup /var/lib/oasa/local-backups\n",
+		"EnvironmentFile=/etc/oasa/oasa.env", "ReadWritePaths=/var/lib/oasa", "User=oasa"} {
+		if !strings.Contains(string(backupText), want) {
+			t.Errorf("backup unit lacks %q", want)
+		}
+	}
+	if _, err := os.Stat(backupTimer); err != nil {
+		t.Fatal(err)
+	}
 	before, _ := os.ReadFile(env)
 	out, err = runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v2"), "--language", "hu", "-y")
 	if err != nil || !strings.Contains(out, "Upgrading") || !strings.Contains(out, "Keeping the existing configuration") {
@@ -115,6 +133,17 @@ func TestInstallUpgradeAndUninstall(t *testing.T) {
 	if content, _ := os.ReadFile(bin); !strings.Contains(string(content), "v2") {
 		t.Fatal("upgrade did not replace the binary")
 	}
+	previous := bin + ".previous"
+	if content, _ := os.ReadFile(previous); !strings.Contains(string(content), "v1") {
+		t.Fatal("upgrade did not keep the replaced binary")
+	}
+	// Installing the same program again keeps the one before it.
+	if out, err := runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v2"), "-y"); err != nil {
+		t.Fatalf("reinstall: %v\n%s", err, out)
+	}
+	if content, _ := os.ReadFile(previous); !strings.Contains(string(content), "v1") {
+		t.Fatal("reinstalling lost the replaced binary")
+	}
 	if strings.Contains(out, config["OASA_ADMIN_PASSWORD"]) {
 		t.Fatal("upgrade printed the stored password")
 	}
@@ -123,7 +152,7 @@ func TestInstallUpgradeAndUninstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uninstall: %v\n%s", err, out)
 	}
-	for _, gone := range []string{bin, unit} {
+	for _, gone := range []string{bin, previous, unit, backupUnit, backupTimer} {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Errorf("%s still exists", gone)
 		}
@@ -159,7 +188,7 @@ func TestRejectedOptionsAndDryRun(t *testing.T) {
 		{"--listen", "0.0.0.0:8000"},
 		{"--listen", "192.168.1.10:8000"},
 		{"--data-dir", "relative/path"},
-		{"--language", "de"},
+		{"--language", "xx"}, {"--language", "en hu"}, {"--language", ""},
 		{"--user", "Bad User"},
 		{"--frobnicate"},
 	} {
@@ -292,5 +321,177 @@ func TestEnvFileInstallAndValidation(t *testing.T) {
 		if out, err := runInstaller(t, "--root", t.TempDir(), "--binary", fakeBinary(t, "x"), "--env-file", bad, "-y"); err == nil {
 			t.Errorf("bad --env-file %s accepted:\n%s", bad, out)
 		}
+	}
+}
+
+// unitSetting returns the values of a key of the staged systemd unit.
+func unitSetting(t *testing.T, root, key string) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join(root, "etc/systemd/system/oasa.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var values []string
+	for _, line := range strings.Split(string(text), "\n") {
+		if value, ok := strings.CutPrefix(line, key+"="); ok {
+			values = append(values, value)
+		}
+	}
+	return strings.Join(values, " ")
+}
+
+// "Upgrading is running the installer again": without repeating the options
+// of the first run, the service must still find its configuration and be able
+// to write its data store.
+func TestUpgradeWithoutOptionsKeepsInstalledPathsAndUser(t *testing.T) {
+	root := t.TempDir()
+	out, err := runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v1"), "--prefix", "/opt/oasa", "--data-dir", "/srv/oasa",
+		"--config-dir", "/srv/oasa-config", "--user", "radio", "--listen", "127.0.0.1:9000", "-y")
+	if err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	bin := filepath.Join(root, "opt/oasa/bin/oasa")
+	env := filepath.Join(root, "srv/oasa-config/oasa.env")
+	check := func(out, storage string) {
+		t.Helper()
+		for key, want := range map[string]string{"User": "radio", "Group": "radio", "ReadWritePaths": storage,
+			"EnvironmentFile": "/srv/oasa-config/oasa.env", "ExecStart": "/opt/oasa/bin/oasa"} {
+			if got := unitSetting(t, root, key); got != want {
+				t.Errorf("after the upgrade the unit has %s=%s, want %s", key, got, want)
+			}
+		}
+		for _, second := range []string{"etc/oasa", "var/lib/oasa", "usr/local/bin/oasa"} {
+			if _, err := os.Stat(filepath.Join(root, second)); err == nil {
+				t.Errorf("the upgrade created /%s", second)
+			}
+		}
+		if strings.Contains(out, "First administrator") {
+			t.Error("the upgrade generated a new administrator")
+		}
+		if !strings.Contains(out, "http://127.0.0.1:9000/") {
+			t.Errorf("the upgrade does not show the configured address:\n%s", out)
+		}
+	}
+	if out, err = runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v2"), "-y"); err != nil {
+		t.Fatalf("upgrade: %v\n%s", err, out)
+	}
+	check(out, "/srv/oasa")
+	if content, _ := os.ReadFile(bin); !strings.Contains(string(content), "v2") {
+		t.Error("the upgrade did not replace the installed binary")
+	}
+	// Another data store than the configured one is refused before anything
+	// changes; another address is ignored like --env-file.
+	before, _ := os.ReadFile(env)
+	out, err = runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v3"), "--data-dir", "/srv/other", "-y")
+	if err == nil || !strings.Contains(out, "OASA_STORAGE=/srv/oasa") {
+		t.Errorf("--data-dir against the configuration: %v\n%s", err, out)
+	}
+	if content, _ := os.ReadFile(bin); !strings.Contains(string(content), "v2") {
+		t.Error("the refused upgrade replaced the binary")
+	}
+	out, err = runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v3"), "--data-dir", "/srv/oasa/", "--listen", "127.0.0.1:9001", "-y")
+	if err != nil || !strings.Contains(out, "--listen 127.0.0.1:9001 ignored") {
+		t.Fatalf("upgrade with repeated options: %v\n%s", err, out)
+	}
+	check(out, "/srv/oasa")
+	if after, _ := os.ReadFile(env); string(after) != string(before) {
+		t.Error("the upgrade changed the configuration")
+	}
+	// The configuration names the data store, also after it was edited by
+	// hand (as after oasa move-storage).
+	moved := strings.Replace(string(before), "OASA_STORAGE=/srv/oasa\n", "#OASA_STORAGE=/srv/oasa\nOASA_STORAGE=\"/srv/new disk\" \n", 1)
+	if err := os.WriteFile(env, []byte(moved), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v4"), "-y"); err == nil {
+		t.Errorf("a data store with a space was accepted, but the unit cannot name it:\n%s", out)
+	}
+	if err := os.WriteFile(env, []byte(strings.Replace(moved, "new disk", "new", 1)), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v4"), "-y"); err != nil {
+		t.Fatalf("upgrade after a move: %v\n%s", err, out)
+	}
+	check(out, "/srv/new")
+	// Uninstalling finds the program in its own directory.
+	if out, err = runInstaller(t, "--root", root, "--uninstall", "-y"); err != nil || !strings.Contains(out, "Kept: /srv/new ") {
+		t.Fatalf("uninstall: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(bin); !os.IsNotExist(err) {
+		t.Errorf("uninstall left %s", bin)
+	}
+	if _, err := os.Stat(env); err != nil {
+		t.Errorf("uninstall removed the configuration: %v", err)
+	}
+}
+
+// The unit must allow writes to the data store that --env-file configures.
+func TestEnvFileStorageIsWritableForTheService(t *testing.T) {
+	root := t.TempDir()
+	envFile := filepath.Join(t.TempDir(), "my.env")
+	if err := os.WriteFile(envFile, []byte("OASA_STORAGE=/srv/radio\nOASA_LISTEN=127.0.0.1:9000\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v1"), "--env-file", envFile, "-y")
+	if err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	if got := unitSetting(t, root, "ReadWritePaths"); got != "/srv/radio" {
+		t.Errorf("OASA_STORAGE=/srv/radio, but the unit has ReadWritePaths=%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, "srv/radio")); err != nil {
+		t.Errorf("the configured data store was not created: %v", err)
+	}
+	if !strings.Contains(out, "http://127.0.0.1:9000/") {
+		t.Errorf("the installer does not show the configured address:\n%s", out)
+	}
+}
+
+// ProtectHome=true hides /home, /root and /run/user from the service, and
+// ReadWritePaths cannot re-open a directory below them.
+func TestPathsHiddenByProtectHomeAreRefused(t *testing.T) {
+	for _, args := range [][]string{{"--data-dir", "/home/radio/oasa"}, {"--data-dir", "/root/oasa"}, {"--prefix", "/home/radio"}} {
+		root := t.TempDir()
+		out, err := runInstaller(t, append([]string{"--root", root, "--binary", fakeBinary(t, "v1"), "-y"}, args...)...)
+		if err == nil || !strings.Contains(out, args[1]) || !strings.Contains(out, "ProtectHome") {
+			t.Errorf("%v: the service cannot reach this directory: %v\n%s", args, err, out)
+		}
+		if entries, _ := os.ReadDir(root); len(entries) != 0 {
+			t.Errorf("%v was refused after files were changed: %v", args, entries)
+		}
+	}
+	if out, err := runInstaller(t, "--root", t.TempDir(), "--binary", fakeBinary(t, "v1"), "--data-dir", "/srv/home/oasa", "-y"); err != nil {
+		t.Errorf("/srv/home/oasa is not hidden, but was refused: %v\n%s", err, out)
+	}
+	// An operator's own drop-in decides about ProtectHome.
+	root := t.TempDir()
+	dropIns := filepath.Join(root, "etc/systemd/system/oasa.service.d")
+	if err := os.MkdirAll(dropIns, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dropIns, "override.conf"), []byte("[Service]\nProtectHome=false\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v1"), "--data-dir", "/home/radio/oasa", "-y"); err != nil {
+		t.Errorf("a drop-in allows /home, but it was refused: %v\n%s", err, out)
+	}
+}
+
+// The installer offers the languages of the program: its list is the same,
+// and a new configuration gets the chosen one.
+func TestInstallerKnowsEveryLanguage(t *testing.T) {
+	content, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `LANGUAGES="` + strings.Join(i18n.Codes(), " ") + `"`; !strings.Contains(string(content), "\n"+want+"\n") {
+		t.Errorf("install.sh does not have the line %s", want)
+	}
+	root := t.TempDir()
+	if out, err := runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v1"), "--language", "sk", "-y"); err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+	if got := readEnv(t, filepath.Join(root, "etc", "oasa", "oasa.env"))["OASA_LANGUAGE"]; got != "sk" {
+		t.Errorf("OASA_LANGUAGE=%q", got)
 	}
 }

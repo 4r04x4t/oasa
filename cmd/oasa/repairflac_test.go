@@ -358,3 +358,35 @@ func TestRepairFLACCommandRejectsUnexpectedArguments(t *testing.T) {
 		t.Fatalf("unexpected argument error=%v", err)
 	}
 }
+
+// The command must run the programs that the worker uses: those saved on the
+// settings page, not others that happen to be on the PATH. The test runs main
+// in a child process.
+func TestRepairFLACUsesTheSavedPrograms(t *testing.T) {
+	if os.Getenv("OASA_TEST_RUN_MAIN") == "1" {
+		os.Args = []string{"oasa", "repair-flac", "--apply"}
+		main()
+		return
+	}
+	cfg, _ := repairFixture(t)
+	dir := t.TempDir()
+	for key, tool := range map[string]string{"OASA_FFMPEG": "ffmpeg", "OASA_FFPROBE": "ffprobe"} {
+		program := filepath.Join(dir, tool)
+		script := "#!/bin/sh\n: > \"$0.used\"\nexec " + tool + " \"$@\"\n"
+		if err := os.WriteFile(program, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		prepareDatabase(t, cfg.storage, `INSERT INTO go_settings(key,value,updated_at) VALUES('`+key+`','`+program+`','x')`)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRepairFLACUsesTheSavedPrograms$")
+	cmd.Env = append(os.Environ(), "OASA_TEST_RUN_MAIN=1", "OASA_STORAGE="+cfg.storage, "OASA_LISTEN=127.0.0.1:8000")
+	output, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "eligible=1 written=1 skipped=0 failed=0") {
+		t.Fatalf("%v\n%s", err, output)
+	}
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := os.Stat(filepath.Join(dir, tool+".used")); err != nil {
+			t.Errorf("the saved %s was not used: %v", tool, err)
+		}
+	}
+}

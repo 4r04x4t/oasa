@@ -14,8 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/archive"
@@ -25,13 +27,15 @@ import (
 var safeSlug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$`)
 
 type Station struct {
-	ID             int64
-	Slug           string
-	URL            string
-	Profile        Profile
-	Mode           string
-	Codec          string
-	Bitrate        string
+	ID      int64
+	Slug    string
+	URL     string
+	Profile Profile
+	Mode    string
+	Codec   string
+	Bitrate string
+	// Sound are the encoder choices of the station form's formats.
+	Sound          Sound
 	SourceCodec    string
 	SegmentSeconds int
 	// UserAgent is sent to the stream server by FFmpeg and ffprobe; ""
@@ -51,10 +55,13 @@ func userAgentArgs(ua string) []string {
 // Worker supervises a single explicitly started station. It does not own db
 // or delete archived files. Run returns only on cancellation or invalid setup.
 type Worker struct {
-	DB         *sql.DB
-	Root       string
-	FFmpeg     string
-	FFprobe    string
+	DB      *sql.DB
+	Root    string
+	FFmpeg  string
+	FFprobe string
+	// StallAfter ends a capture whose files have not grown for this long; 0
+	// means 45 seconds. A source that sends nothing at all is ended earlier,
+	// by FFmpeg's own network timeout.
 	StallAfter time.Duration
 	Logger     *log.Logger
 	OnEvent    func(state string, err error)
@@ -73,6 +80,16 @@ type Worker struct {
 	// OnIndexed is called after new segments were indexed (finalized or
 	// salvaged), so the offload worker can copy them right away.
 	OnIndexed func(stationID int64)
+	// unfinished takes the directory of an ended run whose final indexing or
+	// salvage failed; Run retries it.
+	unfinished func(dir string)
+}
+
+func (w *Worker) stallAfter() time.Duration {
+	if w.StallAfter <= 0 {
+		return 45 * time.Second
+	}
+	return w.StallAfter
 }
 
 func (w *Worker) ffmpeg() string {
@@ -109,7 +126,13 @@ func (station Station) probeRequired() bool {
 }
 
 func (station Station) probeUseful() bool {
-	return station.probeRequired() || station.Profile != ""
+	return station.probeRequired() || station.Profile != "" || station.formFLAC()
+}
+
+// formFLAC reports whether the station form asks for FLAC. Which FLAC settings
+// fit depends on the source, so it is probed when possible.
+func (station Station) formFLAC() bool {
+	return station.Profile == "" && station.Mode == "transcode" && station.Codec == "flac"
 }
 
 func (station Station) plan(info SourceInfo, effort Effort) (Plan, error) {
@@ -128,8 +151,22 @@ func (station Station) plan(info SourceInfo, effort Effort) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
+	if station.formFLAC() {
+		args = flacArgs(effort)
+		switch info.Codec {
+		case "flac":
+			args = append([]string{"-af", sampleClock}, args...)
+		case "mp3", "aac", "opus", "vorbis":
+			// FFmpeg decodes these to more than 16 bits and would store 24,
+			// which makes the files half as large again for nothing.
+			args = append(args, "-sample_fmt", "s16")
+		}
+		args = append(args, station.Sound.args("flac")...)
+		return Plan{Args: args, Ext: ext, Decision: "legacy flac"}, nil
+	}
 	decision := "copy"
 	if station.Mode != "bypass" {
+		args = append(args, station.Sound.args(station.Codec)...)
 		decision = "legacy " + station.Codec + " " + station.Bitrate
 	}
 	return Plan{Args: args, Ext: ext, Decision: decision}, nil
@@ -185,40 +222,31 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 	if _, err := exec.LookPath(w.ffprobe()); err != nil {
 		return fmt.Errorf("ffprobe: %w", err)
 	}
+	// Runs that ended while they could not be indexed are retried beside the
+	// recording, one at a time. Run waits for the retries, so Recover never
+	// works on the same directories.
+	var retries sync.WaitGroup
+	defer retries.Wait()
+	slot := make(chan struct{}, 1)
+	w.unfinished = func(dir string) {
+		retries.Add(1)
+		go func() {
+			defer retries.Done()
+			w.retryEndedRun(ctx, slot, root, station.ID, dir)
+		}()
+	}
 	backoff := time.Second
 	for ctx.Err() == nil {
-		if w.OnEvent != nil {
-			w.OnEvent("connecting", nil)
-		}
 		started := time.Now()
-		info := SourceInfo{Codec: station.SourceCodec}
-		var runErr error
-		if info.Codec == "" && station.probeUseful() {
-			info, runErr = w.probeSource(ctx, station.URL, station.UserAgent)
-			if runErr != nil && !station.probeRequired() {
-				w.logf("station %d source probe failed; using the profile without a bit-rate cap", station.ID)
-				info, runErr = SourceInfo{}, nil
-			}
-		}
-		if runErr == nil {
-			var plan Plan
-			effort := DefaultEffort()
-			if w.Effort != nil {
-				effort = w.Effort()
-			}
-			plan, runErr = station.plan(info, effort)
-			if runErr == nil {
-				if w.OnSource != nil {
-					w.OnSource(info, plan.Decision)
-				}
-				runErr = w.capture(ctx, root, station, binary, plan.Args, plan.Ext)
-			}
-		}
-		if err := runErr; err != nil {
+		if err := w.attempt(ctx, root, station, binary); err != nil {
 			if ctx.Err() == nil {
 				w.logf("station %d capture failed: %v", station.ID, err)
 				if w.OnEvent != nil {
-					w.OnEvent("backoff", err)
+					cause := err
+					if errors.Is(err, errPanicked) {
+						cause = nil // no new text for the interface; the log has it
+					}
+					w.OnEvent("backoff", cause)
 				}
 			} else if !errors.Is(err, ctx.Err()) {
 				w.logf("station %d finalization failed: %v", station.ID, err)
@@ -244,6 +272,52 @@ func (w *Worker) Run(ctx context.Context, station Station) error {
 		}
 	}
 	return nil
+}
+
+// errPanicked is work that ended in a panic.
+var errPanicked = errors.New("recovered from a panic")
+
+// panicked logs a recovered panic with its stack.
+func (w *Worker) panicked(stationID int64, what string, value any) error {
+	w.logf("station %d %s: panic: %v\n%s", stationID, what, value, debug.Stack())
+	return errPanicked
+}
+
+// attempt probes the source and records it until the capture ends. A panic
+// fails only this attempt: the station connects again and the process, with
+// the other stations' recordings, goes on.
+func (w *Worker) attempt(ctx context.Context, root string, station Station, binary string) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = w.panicked(station.ID, "recorder", p)
+		}
+	}()
+	if w.OnEvent != nil {
+		w.OnEvent("connecting", nil)
+	}
+	info := SourceInfo{Codec: station.SourceCodec}
+	if info.Codec == "" && station.probeUseful() {
+		info, err = w.probeSource(ctx, station.URL, station.UserAgent)
+		if err != nil && !station.probeRequired() {
+			w.logf("station %d source probe failed; using the profile without a bit-rate cap", station.ID)
+			info, err = SourceInfo{}, nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	effort := DefaultEffort()
+	if w.Effort != nil {
+		effort = w.Effort()
+	}
+	plan, err := station.plan(info, effort)
+	if err != nil {
+		return err
+	}
+	if w.OnSource != nil {
+		w.OnSource(info, plan.Decision)
+	}
+	return w.capture(ctx, root, station, binary, plan.Args, plan.Ext)
 }
 
 func (w *Worker) probeSource(ctx context.Context, source, userAgent string) (SourceInfo, error) {
@@ -358,19 +432,15 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		return err
 	}
 	cmd := exec.Command(binary, captureArgs(station, encoding, ext, dir)...)
+	release := tieToParent(cmd)
+	defer release()
 	// FFmpeg diagnostics can contain stream URLs or credentials; do not log them.
 	progress, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
 	}
-	if err := cmd.Start(); err == nil && w.OnProcess != nil {
-		w.OnProcess(cmd.Process.Pid)
-		defer w.OnProcess(0)
-	} else if err != nil {
+	if err := cmd.Start(); err != nil {
 		return err
-	}
-	if w.OnEvent != nil {
-		w.OnEvent("starting", nil)
 	}
 	type anchorResult struct {
 		at     time.Time
@@ -390,7 +460,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			if strings.HasPrefix(line, "out_time_us=") {
 				var parseErr error
 				micros, parseErr = strconv.ParseInt(strings.TrimPrefix(line, "out_time_us="), 10, 64)
-				haveTime = parseErr == nil && micros >= 0 && micros <= (30*24*time.Hour).Microseconds()
+				haveTime = parseErr == nil && micros >= 0 && micros <= maxRunLength.Microseconds()
 			}
 			if haveTime && strings.HasPrefix(line, "progress=") {
 				result := anchorResult{at: time.Now().UTC(), micros: micros}
@@ -410,20 +480,40 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		}
 	}()
 	done := make(chan error, 1)
+	exited := make(chan struct{})
 	go func() {
 		<-progressDone
-		done <- cmd.Wait()
+		err := cmd.Wait()
+		close(exited)
+		done <- err
 	}()
-	stall := w.StallAfter
-	if stall <= 0 {
-		stall = 45 * time.Second
-	}
+	stall := w.stallAfter()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	lastChange := time.Now()
 	var lastSize int64 = -1
+	var written writtenAudio
 	indexed := newIndexState()
 	var clock runClock
+	// run.json costs a file and a directory fsync and FFmpeg reports twice a
+	// second, so it is saved at most once a checkpointEvery; salvage allows
+	// salvageSlack beyond the saved time. The first anchor and a moved one are
+	// saved at once, and the latest report when the run ends.
+	var saved time.Time
+	unsaved := false
+	save := func(next runAnchor, first bool) error {
+		if err := saveCheckpoint(dir, next, first); err != nil {
+			return fmt.Errorf("save run anchor: %w", err)
+		}
+		saved, unsaved = time.Now(), false
+		return nil
+	}
+	flush := func() error {
+		if !unsaved {
+			return nil
+		}
+		return save(clock.anchor, false)
+	}
 	saveResult := func(result anchorResult) error {
 		if result.err != nil {
 			return result.err
@@ -433,8 +523,12 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		if err != nil || !changed {
 			return err
 		}
-		if err := saveCheckpoint(dir, next, first); err != nil {
-			return fmt.Errorf("save run anchor: %w", err)
+		if first || !next.UTC.Equal(clock.anchor.UTC) || time.Since(saved) >= checkpointEvery {
+			if err := save(next, first); err != nil {
+				return err
+			}
+		} else {
+			unsaved = true
 		}
 		clock.commit(next)
 		if first && w.OnEvent != nil {
@@ -442,16 +536,49 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		}
 		return nil
 	}
+	incomplete := false // the final indexing or salvage failed
+	defer func() {
+		if incomplete {
+			if w.unfinished != nil {
+				w.unfinished(dir)
+			}
+		} else if _, err := removeEmptyRun(dir); err != nil {
+			w.logf("station %d removing an empty run directory: %v", station.ID, err)
+		}
+	}()
+	// A panic must not leave FFmpeg recording beside its successor, and the
+	// run is indexed like one whose final pass failed.
+	defer func() {
+		if p := recover(); p != nil {
+			_ = cmd.Process.Kill() // fails when it has already exited
+			<-exited
+			incomplete = true
+			panic(p) // logged by attempt
+		}
+	}()
+	if w.OnProcess != nil {
+		w.OnProcess(cmd.Process.Pid)
+		defer w.OnProcess(0)
+	}
+	if w.OnEvent != nil {
+		w.OnEvent("starting", nil)
+	}
 	// index indexes the closed segments. The final pass of a run retries
-	// failed segments regardless of their backoff and keeps trying for
-	// about 15 s while the database is locked, so the last segment of a
-	// stopped station is not left for the next start. While recording,
+	// failed segments regardless of their backoff and, while the database is
+	// locked, tries again (see finalRetryDelays and retryBudget), so the last
+	// segment of a stopped station is not left for the next start. While recording,
 	// indexing never waits for a slot of OASA_INDEX_WORKERS, so the loop
 	// keeps reacting to Stop, Apply and stalls; busy segments are indexed at
 	// a later tick. The final pass waits for a slot.
 	index := func(final bool) {
 		if !clock.ready {
 			return
+		}
+		if final {
+			// The manifest is read up to the saved time.
+			if err := flush(); err != nil {
+				w.logf("station %d %v", station.ID, err)
+			}
 		}
 		indexed.force = final
 		before := len(indexed.done)
@@ -468,6 +595,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		})
 		if err != nil {
 			w.logf("station %d indexing finalized segments: %v", station.ID, err)
+			incomplete = incomplete || final
 		}
 		if len(indexed.done) > before && w.OnIndexed != nil {
 			w.OnIndexed(station.ID)
@@ -482,6 +610,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 		})
 		if err != nil {
 			w.logf("station %d salvaging the end of an interrupted run: %v", station.ID, err)
+			incomplete = true
 		}
 		if w.OnIndexed != nil {
 			w.OnIndexed(station.ID)
@@ -513,6 +642,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			}
 		case err := <-done:
 			if anchorErr := drain(); anchorErr != nil {
+				index(true)
 				salvage()
 				return anchorErr
 			}
@@ -523,12 +653,16 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 			}
 			return fmt.Errorf("ffmpeg exited: %w", err)
 		case <-ticker.C:
+			// Reports that stand still (between two HLS fragments) do not save.
+			if time.Since(saved) >= checkpointEvery {
+				cause = flush()
+			}
 			// Segments are indexed only with a settled anchor; at the end
 			// of the run the best anchor so far is used.
 			if clock.settled {
 				index(false)
 			}
-			size, err := totalAudioBytes(dir, ext)
+			size, err := written.measure(dir, ext)
 			if err == nil && w.OnProgress != nil {
 				w.OnProgress(size)
 			}
@@ -554,6 +688,7 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	}
 	if errors.Is(cause, ctx.Err()) {
 		if err := drain(); err != nil {
+			index(true)
 			salvage()
 			return err
 		}
@@ -561,6 +696,55 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 	index(true)
 	salvage()
 	return cause
+}
+
+// retryEndedRun indexes and salvages an ended run whose final pass failed (a
+// long database lock, a broken ffprobe, a full disk) while the station goes on
+// recording. It waits 5 s before the first attempt and up to 10 minutes
+// between later ones, until one succeeds or the station is stopped; Recover
+// tries again at the next start. slot allows one attempt at a time. It reports
+// whether the run was indexed.
+func (w *Worker) retryEndedRun(ctx context.Context, slot chan struct{}, root string, stationID int64, dir string) (indexed bool) {
+	attempt := func() (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = w.panicked(stationID, "indexing an ended run", p)
+			}
+		}()
+		select {
+		case slot <- struct{}{}:
+			defer func() { <-slot }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		return errors.Join(indexManifest(attemptCtx, w.DB, root, stationID, dir, w.ffprobe(), nil, w.finalizer(nil)),
+			salvageRun(attemptCtx, w.DB, root, stationID, dir, w.ffmpeg(), w.ffprobe()))
+	}
+	logged := ""
+	for delay := 5 * time.Second; ; delay = min(2*delay, 10*time.Minute) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(delay):
+		}
+		err := attempt()
+		if ctx.Err() != nil {
+			return false
+		}
+		if w.OnIndexed != nil {
+			w.OnIndexed(stationID)
+		}
+		if err == nil {
+			w.logf("station %d indexed the ended run %s", stationID, filepath.Base(dir))
+			return true
+		}
+		if err.Error() != logged {
+			logged = err.Error()
+			w.logf("station %d ended run %s is still not indexed: %v", stationID, filepath.Base(dir), err)
+		}
+	}
 }
 
 // interruptionSafeOutput makes FFmpeg hand every packet to the operating
@@ -577,20 +761,41 @@ func interruptionSafeOutput(ext string) []string {
 	return []string{"-flush_packets", "1", "-segment_format_options", options}
 }
 
-func totalAudioBytes(dir, ext string) (int64, error) {
+// writtenAudio adds up the audio one capture has written into its run
+// directory. Closed segments may be removed (offload, retention, daily source
+// cleanup), rewritten or downloaded again while the run goes on, so only the
+// growth of each segment beyond its largest size so far counts: the total
+// never shrinks and counts nothing twice.
+type writtenAudio struct {
+	sizes map[string]int64
+	total int64
+}
+
+func (w *writtenAudio) measure(dir, ext string) (int64, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, err
 	}
-	var size int64
+	if w.sizes == nil {
+		w.sizes = make(map[string]int64)
+	}
 	for _, entry := range entries {
-		if !entry.IsDir() && filepath.Ext(entry.Name()) == ext {
-			info, err := entry.Info()
-			if err != nil {
-				return 0, err
-			}
-			size += info.Size()
+		name := entry.Name()
+		if entry.IsDir() || filepath.Ext(name) != ext || !segmentName.MatchString(name) {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			// Removed since the directory was read.
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if grown := info.Size() - w.sizes[name]; grown > 0 {
+			w.sizes[name] = info.Size()
+			w.total += grown
 		}
 	}
-	return size, nil
+	return w.total, nil
 }

@@ -171,6 +171,18 @@ type Options struct {
 	Hint string
 }
 
+// audioReply reports a reply that is audio rather than a web page: an audio
+// type, the headers of a streaming server, or binary data without a type of
+// its own.
+func audioReply(resp *response) bool {
+	for _, key := range []string{"icy-name", "icy-br", "icy-metaint"} {
+		if resp.Header.Get(key) != "" {
+			return true
+		}
+	}
+	return isAudioType(resp.ContentType) || resp.ContentType == "application/octet-stream" && bytes.IndexByte(resp.Body, 0) >= 0
+}
+
 // FromPage scans a station web page, its frames and player scripts. When
 // the page itself yields no working stream, it also reads, one level deep,
 // the web player or "Listen" pages it links to, further scripts of the same
@@ -190,7 +202,7 @@ func (f *Finder) FromPage(ctx context.Context, pageURL string, opts Options) (Re
 		return Result{}, err
 	}
 	// The address may already be a stream or playlist.
-	if !strings.Contains(resp.ContentType, "html") && (strings.HasPrefix(resp.ContentType, "audio/") ||
+	if !strings.Contains(resp.ContentType, "html") && (audioReply(resp) ||
 		strings.Contains(resp.ContentType, "mpegurl") || isHLS(resp.Body) || looksLikePlaylist(resp.ContentType, resp.Body, resp.URL)) {
 		list := f.verifyAll(ctx, []found{{URL: base.String(), From: "given address", Score: 10}}, "", ua)
 		return Result{Candidates: f.finish(ctx, list, siteHint{}, ua)}, nil
@@ -402,6 +414,7 @@ func (f *Finder) verifyAll(ctx context.Context, list []found, title, ua string) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer logPanic()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			results[i] = f.verify(ctx, item, true, ua)
@@ -470,6 +483,7 @@ func (f *Finder) upgradeHTTPS(ctx context.Context, list []Candidate, ua string) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer logPanic()
 			u, err := url.Parse(c.URL)
 			if err != nil {
 				return
@@ -601,7 +615,7 @@ func (f *Finder) verify(ctx context.Context, item found, expand bool, ua string)
 		}
 		c.Metadata = f.hlsTitles(ctx, playlist, ua)
 		return []Candidate{c}
-	case looksLikePlaylist(resp.ContentType, resp.Body, resp.URL) && !strings.HasPrefix(resp.ContentType, "audio/mpeg"):
+	case looksLikePlaylist(resp.ContentType, resp.Body, resp.URL) && resp.ContentType != "audio/mpeg":
 		c.Kind = "playlist"
 		entries := parsePlaylist(resp.URL, string(resp.Body))
 		if !expand || len(entries) == 0 {
@@ -747,6 +761,7 @@ func (f *Finder) Search(ctx context.Context, query string, opts Options) (Result
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer logPanic()
 			found, err := search(ctx, searched)
 			mu.Lock()
 			defer mu.Unlock()
@@ -935,8 +950,12 @@ func (f *Finder) verifyHits(ctx context.Context, hits []Candidate, ua string) []
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer logPanic()
 			for i := range next {
-				out[i] = f.verifyHit(ctx, hits[i], len(hits)-i, ua)
+				func() {
+					defer logPanic()
+					out[i] = f.verifyHit(ctx, hits[i], len(hits)-i, ua)
+				}()
 			}
 		}()
 	}

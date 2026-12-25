@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -231,6 +232,7 @@ type Document struct {
 	URL                       string
 	Status                    int
 	ContentType, ETag         string
+	Charset                   string // of the Content-Type header, "" when not given
 	LastModified              string
 	Body                      []byte
 	NotModified, PartialRange bool
@@ -338,9 +340,10 @@ func (f *Fetcher) Open(ctx context.Context, raw string, opt FetchOptions) (*Docu
 		}
 		return nil, nil, fmt.Errorf("request failed: %w", unwrapURLError(err))
 	}
+	_, params, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	doc := &Document{URL: resp.Request.URL.String(), Status: resp.StatusCode, ETag: resp.Header.Get("ETag"),
-		LastModified: resp.Header.Get("Last-Modified"),
-		ContentType:  strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))}
+		LastModified: resp.Header.Get("Last-Modified"), Charset: params["charset"],
+		ContentType: strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))}
 	switch {
 	case resp.StatusCode == http.StatusNotModified && (opt.ETag != "" || opt.LastModified != ""):
 		resp.Body.Close()

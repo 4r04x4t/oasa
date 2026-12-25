@@ -148,6 +148,8 @@ func openDB(t *testing.T) *sql.DB {
 		CREATE TABLE metadata_logs(id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
 		  artist TEXT DEFAULT '', title TEXT DEFAULT '', raw_text TEXT NOT NULL, timestamp TEXT NOT NULL, timestamp_epoch REAL NOT NULL,
 		  duration_sec REAL DEFAULT 0, created_at TEXT NOT NULL, no_title INTEGER NOT NULL DEFAULT 0, ignored INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE go_metadata_coverage(id INTEGER PRIMARY KEY AUTOINCREMENT, station_id INTEGER NOT NULL, start_epoch REAL NOT NULL,
+		  end_epoch REAL NOT NULL, carried_id INTEGER NULL);
 		INSERT INTO stations VALUES(1,'One'),(2,'Two');` + Schema); err != nil {
 		t.Fatal(err)
 	}
@@ -422,5 +424,47 @@ func TestMetadataDynamicsColumns(t *testing.T) {
 	}
 	if prepared(t, Options{Order: OrderTitleArtist}).hash() == prepared(t, Options{}).hash() {
 		t.Fatal("the title order does not change the cache fingerprint")
+	}
+}
+
+// Without a stored duration a play ends where the title connection last
+// verified it: at a gap, but not at the short pause of a normal reconnect,
+// and at the last connection that carried the title. Changes from before the
+// coverage was recorded still last until the next change.
+func TestPlaysEndWithTheVerifiedCoverage(t *testing.T) {
+	db := openDB(t)
+	day := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) float64 { return float64(day.Add(d).Unix()) }
+	for i, raw := range []string{"Artist - Legacy", "Artist - Gap", "Artist - Carried", "Artist - Reconnect", "Artist - Last"} {
+		insert(t, db, 1, day.Add(time.Duration(i+1)*time.Hour), raw) // ids 1 to 5 at 1:00 to 5:00
+	}
+	for _, c := range []struct {
+		from, to time.Duration
+		carried  any
+	}{
+		{2 * time.Hour, 2*time.Hour + 2*time.Minute, nil},
+		{3 * time.Hour, 3*time.Hour + 5*time.Minute, nil},
+		{3*time.Hour + 6*time.Minute, 3*time.Hour + 7*time.Minute, nil}, // dropped before it saw a title
+		{3*time.Hour + 8*time.Minute, 3*time.Hour + 20*time.Minute, 3},
+		{4 * time.Hour, 5*time.Hour - time.Second, nil},
+		{5 * time.Hour, 5*time.Hour + 3*time.Minute, nil},
+	} {
+		if _, err := db.Exec(`INSERT INTO go_metadata_coverage(station_id,start_epoch,end_epoch,carried_id) VALUES(1,?,?,?)`, at(c.from), at(c.to), c.carried); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := &Engine{DB: db, Station: 1, Options: prepared(t, Options{MinLength: DefaultMinLength}), Location: time.UTC, Now: day.Add(24 * time.Hour)}
+	plays, err := e.window(context.Background(), at(0), at(24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]time.Duration{"Legacy": time.Hour, "Gap": 2 * time.Minute, "Carried": 20 * time.Minute, "Reconnect": time.Hour, "Last": 3 * time.Minute}
+	if len(plays) != len(want) {
+		t.Fatalf("%d plays, want %d: %+v", len(plays), len(want), plays)
+	}
+	for _, p := range plays {
+		if got := time.Duration(p.End-p.Start) * time.Second; got != want[p.Title] {
+			t.Errorf("%s lasts %s, want %s", p.Title, got, want[p.Title])
+		}
 	}
 }

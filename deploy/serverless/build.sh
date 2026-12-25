@@ -35,7 +35,7 @@ copy google-cloud/index.mjs google-cloud/index.mjs
 copy google-cloud/package.json google-cloud/package.json
 copy relay.mjs google-cloud/relay.mjs
 
-for file in handlers/message.js handlers/callback_query.js lib/forward.js lib/config.example.js; do
+for file in config.example.js tgcloud/handlers/message.js tgcloud/handlers/callback_query.js tgcloud/lib/forward.js tgcloud/tasks/retryUpdate.js; do
 	copy "telegram-serverless/$file" "telegram-serverless/$file"
 done
 echo "Built into $out"

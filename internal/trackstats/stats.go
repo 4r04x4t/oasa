@@ -182,6 +182,9 @@ func (e *Engine) window(ctx context.Context, from, to float64) ([]Play, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := e.endAtCoverage(ctx, changes, to); err != nil {
+		return nil, err
+	}
 	var plays []Play
 	for _, p := range e.Options.BuildPlays(changes, math.Max(epoch(e.Now), from)) {
 		if p.Start >= from && p.Start < to {
@@ -189,6 +192,70 @@ func (e *Engine) window(ctx context.Context, from, to float64) ([]Play, error) {
 		}
 	}
 	return plays, nil
+}
+
+// endAtCoverage gives changes without a stored duration one that ends with
+// the verified title connection: the duration is stored only when the next
+// title came on the same connection, so a title before a gap has none.
+// Changes without coverage (from before it was recorded) keep lasting until
+// the next change.
+func (e *Engine) endAtCoverage(ctx context.Context, changes []Change, to float64) error {
+	// The last change of a full context is followed by others that were not
+	// loaded; it is only context, so its end does not matter.
+	last, after := len(changes)-1, 0
+	for i := last; i >= 0 && changes[i].At >= to; i-- {
+		after++
+	}
+	if after >= contextChanges {
+		last--
+	}
+	open := func(c Change) bool { return c.Duration == 0 && !c.NoTitle }
+	first := 0
+	for first <= last && !open(changes[first]) {
+		first++
+	}
+	if first > last {
+		return nil
+	}
+	upper := epoch(e.Now)
+	if last+1 < len(changes) {
+		upper = changes[last+1].At
+	}
+	rows, err := e.DB.QueryContext(ctx, `SELECT start_epoch,end_epoch,COALESCE(carried_id,0) FROM go_metadata_coverage
+		WHERE station_id=? AND end_epoch>=? AND start_epoch<=? ORDER BY start_epoch,id`, e.Station, changes[first].At, upper)
+	if err != nil {
+		return err
+	}
+	type span struct{ start, end float64 }
+	var spans []span
+	carried := map[int64]float64{} // the end of the last connection that found the title still playing
+	for rows.Next() {
+		var s span
+		var id int64
+		if err := rows.Scan(&s.start, &s.end, &id); err != nil {
+			rows.Close()
+			return err
+		}
+		spans = append(spans, s)
+		carried[id] = math.Max(carried[id], s.end)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	reach := 0.0 // the latest end of the connections that started so far
+	for i := first; i <= last; i++ {
+		c := &changes[i]
+		for len(spans) > 0 && spans[0].start <= c.At {
+			reach, spans = math.Max(reach, spans[0].end), spans[1:]
+		}
+		end := math.Max(reach, carried[c.ID])
+		// A normal reconnect takes up to a second; the title goes on.
+		if !open(*c) || end < c.At || i+1 < len(changes) && changes[i+1].At <= end+1 {
+			continue
+		}
+		c.Duration = math.Max(end-c.At, 0.001) // 0 means unknown
+	}
+	return nil
 }
 
 func aggregate(day int64, from, to float64, plays []Play) *dayAgg {

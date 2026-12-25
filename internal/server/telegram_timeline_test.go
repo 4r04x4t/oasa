@@ -114,8 +114,8 @@ func TestTelegramTimelineReport(t *testing.T) {
 		strings.Count(got, " – ") != 10 {
 		t.Fatalf("many gaps:\n%s", got)
 	}
-	if got := reply(h, "3:2026-12-09"); len(got) > 4000 {
-		t.Fatalf("long name reply has %d bytes", len(got))
+	if got := reply(h, "3:2026-12-09"); telegram.Length(got) > 4000 {
+		t.Fatalf("long name reply has %d characters", telegram.Length(got))
 	}
 	help, err := (&TelegramCommands{}).Handle(ctx, nil, telegram.AcceptedUpdate{Command: "help"})
 	if err != nil || !strings.Contains(help, "/timeline ID [DAY]") {

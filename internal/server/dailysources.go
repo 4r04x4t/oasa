@@ -31,8 +31,6 @@ func (s *Server) dailySourceCleanup(ctx context.Context) error {
 	if !s.RetentionDelete || s.Offload == nil || s.Offload.Err != nil {
 		return nil
 	}
-	s.retentionMu.Lock()
-	defer s.retentionMu.Unlock()
 	var rules int
 	if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_rules WHERE enabled=1 AND delete_recordings=1`).Scan(&rules); err != nil {
 		return err
@@ -40,6 +38,12 @@ func (s *Server) dailySourceCleanup(ctx context.Context) error {
 	if rules == 0 {
 		return nil
 	}
+	// A retention pass can read copies back for hours; the next pass goes on
+	// from the cursor instead of holding up the daily archive.
+	if !s.retentionMu.TryLock() {
+		return nil
+	}
+	defer s.retentionMu.Unlock()
 	now := stamp(s.clock())
 	if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_daily_source_cleanup_cursor(id,last_segment_id,updated_at)
 		VALUES(1,0,?) ON CONFLICT(id) DO NOTHING`, now); err != nil {

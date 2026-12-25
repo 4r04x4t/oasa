@@ -87,14 +87,17 @@ func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {
 }
 
 // knownUnindexable reports whether path was given up on and has not changed
-// since. Databases without the table (minimal test schemas) have none.
+// since. Ogg files given up on because ffprobe's warnings were read as part of
+// their length are tried again: they are measured correctly now. Databases
+// without the table (minimal test schemas) have none.
 func knownUnindexable(ctx context.Context, db *sql.DB, path string) bool {
 	info, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
 	var attempts int
-	err = db.QueryRowContext(ctx, `SELECT attempts FROM go_unindexable_segments WHERE filepath=? AND size_bytes=? AND mtime_ns=?`,
+	err = db.QueryRowContext(ctx, `SELECT attempts FROM go_unindexable_segments WHERE filepath=? AND size_bytes=? AND mtime_ns=?
+		AND reason NOT LIKE '%: invalid duration for %[ogg @ %'`,
 		path, info.Size(), info.ModTime().UnixNano()).Scan(&attempts)
 	return err == nil && attempts >= unindexableAfter
 }
@@ -147,16 +150,22 @@ func transient(err error) bool {
 }
 
 // finalRetryDelays are the pauses between attempts of the final indexing
-// and salvage of a run while the database is locked: about 15 s in all.
+// and salvage of a run while the database is locked.
 var finalRetryDelays = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second,
 	4 * time.Second, 8 * time.Second}
+
+// retryBudget ends the retries by time too: each attempt may wait out the
+// database's busy timeout, and a run that ended keeps its station from
+// reconnecting meanwhile. What is left is retried beside later captures.
+var retryBudget = 20 * time.Second
 
 // retryLocked runs f again after each delay while it fails because the
 // database is locked. Other failures are returned at once.
 func retryLocked(delays []time.Duration, f func() error) error {
+	start := time.Now()
 	err := f()
 	for _, delay := range delays {
-		if err == nil || !transient(err) {
+		if err == nil || !transient(err) || time.Since(start) >= retryBudget {
 			return err
 		}
 		time.Sleep(delay)

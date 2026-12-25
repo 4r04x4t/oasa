@@ -304,6 +304,8 @@ func LegacyEncoding(mode, codec, bitrate, sourceCodec string) ([]string, string,
 		// ADTS rather than MP4: a partially written MP4 segment has no index
 		// and cannot be read after an interruption.
 		encoder, ext = "aac", ".aac"
+	case "flac":
+		return flacArgs(DefaultEffort()), ".flac", nil
 	default:
 		return nil, "", fmt.Errorf("unsupported legacy codec %q", codec)
 	}

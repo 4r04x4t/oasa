@@ -55,7 +55,7 @@ var quoteEscaper = strings.NewReplacer("\\", "\\\\", `"`, "\\\"")
 // not delivered; ErrFileChanged means the file changed while it was read;
 // any other error means delivery is unknown.
 func (c *Client) SendDocument(ctx context.Context, chatID int64, u Upload) (SentFile, error) {
-	if chatID == 0 || !validFileName(u.Name) || len(u.Caption) > 1024 {
+	if chatID == 0 || !validFileName(u.Name) || Length(u.Caption) > maxCaptionLength {
 		return SentFile{}, errors.New("invalid Telegram document")
 	}
 	if err := c.pace(ctx, chatID); err != nil {

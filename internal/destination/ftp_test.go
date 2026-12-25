@@ -1,9 +1,12 @@
 package destination_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -110,13 +113,14 @@ func TestFTPPassiveIgnoresAddressAndPins(t *testing.T) {
 	if commandIndex(fake.Commands(), "PASV") < 0 {
 		t.Fatal("PASV not used")
 	}
+	const badCertificate = "The FTP server's certificate cannot be verified"
 	wrongPin := newFTP(t, fake, func(c *destination.FTPConfig) { c.RootCAs, c.CertSHA256 = nil, strings.Repeat("ab", 32) })
-	if _, err := wrongPin.Stat(ctx, "a.mp3"); err == nil {
-		t.Fatal("a wrong pin was accepted")
+	if _, err := wrongPin.Stat(ctx, "a.mp3"); !destination.Permanent(err) || destination.Message(err) != badCertificate {
+		t.Fatalf("a wrong pin: %v", err)
 	}
 	untrusted := newFTP(t, fake, func(c *destination.FTPConfig) { c.RootCAs = nil })
-	if _, err := untrusted.Stat(ctx, "a.mp3"); err == nil {
-		t.Fatal("an untrusted certificate was accepted")
+	if _, err := untrusted.Stat(ctx, "a.mp3"); !destination.Permanent(err) || destination.Message(err) != badCertificate {
+		t.Fatalf("an untrusted certificate: %v", err)
 	}
 }
 
@@ -174,5 +178,44 @@ func TestFTPNoDowngradeAndErrors(t *testing.T) {
 	}
 	if len(cut.Commands()) != before {
 		t.Fatal("commands were sent for an invalid key")
+	}
+}
+
+// A server that restarts between AUTH TLS and the end of the handshake has
+// not shown a wrong certificate; the copy has to be tried again.
+func TestFTPConnectionLostInTLSHandshakeIsNotPermanent(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				io.WriteString(conn, "220 ready\r\n")
+				if line, err := reader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "AUTH TLS") {
+					return
+				}
+				io.WriteString(conn, "234 go ahead\r\n")
+			}()
+		}
+	}()
+	path, want := writeFile(t, []byte("audio"))
+	for _, pin := range []string{"", strings.Repeat("ab", 32)} {
+		ftp, err := destination.NewFTP(destination.FTPConfig{URL: "ftp://" + listener.Addr().String() + "/oasa", User: "u", Password: "p",
+			TLS: "explicit", Verify: "size", CertSHA256: pin})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = ftp.Put(context.Background(), "a.mp3", path, want, nil)
+		if err == nil || destination.Permanent(err) {
+			t.Fatalf("a connection lost before the certificate was seen is reported as %q (permanent %v): %v", destination.Message(err), destination.Permanent(err), err)
+		}
 	}
 }

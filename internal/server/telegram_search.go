@@ -108,7 +108,7 @@ func (h *TelegramCommands) searchMoment(ctx context.Context, tx *sql.Tx, argumen
 	return text + "\n" + link, nil
 }
 
-// searchClip queues an MP3 clip of a search hit with its padding.
+// searchClip queues a clip of a search hit with its padding.
 func (h *TelegramCommands) searchClip(ctx context.Context, tx *sql.Tx, argument string) (string, error) {
 	station, times, ok := telegram.ParseSearchCallback("sclip", argument)
 	if !ok {

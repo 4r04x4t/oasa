@@ -21,8 +21,12 @@ import (
 // daily archive and retention) linked to the main station. Starting or
 // stopping the main station also starts or stops its streams.
 
-var streamLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$`)
+// streamLabel is the form of a label. It is display text, so it may have
+// accents and the parentheses of names such as "AAC (HE-AAC) 64k".
+var streamLabel = regexp.MustCompile(`^[\pL\pN][\pL\pM\pN ._()+/-]{0,39}$`)
 
+// labelSlug makes the end of a folder name from a label; "" when the label
+// has no ASCII letter or digit.
 func labelSlug(label string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(label) {
@@ -47,14 +51,26 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 		// Slug names the stream's recordings folder; "" derives it from
 		// the main station's slug and the label.
 		Slug string `json:"slug,omitempty"`
+		// Mode, TranscodeCodec, Bitrate, SegmentMinutes and Sound are the
+		// stream's own recording settings; without mode it copies those of
+		// the main station.
+		Mode           string          `json:"mode,omitempty"`
+		TranscodeCodec string          `json:"transcode_codec,omitempty"`
+		Bitrate        string          `json:"bitrate,omitempty"`
+		SegmentMinutes int             `json:"segment_minutes,omitempty"`
+		Sound          *recorder.Sound `json:"sound,omitempty"`
 	}
 	if decodeJSON(w, r, &request) != nil {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
 		return
 	}
 	request.Label = strings.TrimSpace(request.Label)
+	if !streamLabel.MatchString(request.Label) {
+		failure(w, http.StatusBadRequest, "Invalid stream label: use 1 to 40 letters, digits, spaces or . _ ( ) + / - and start with a letter or digit")
+		return
+	}
 	u, err := url.Parse(request.StreamURL)
-	if !streamLabel.MatchString(request.Label) || labelSlug(request.Label) == "" || err != nil || len(request.StreamURL) > 2048 ||
+	if err != nil || len(request.StreamURL) > 2048 ||
 		(u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
 		failure(w, http.StatusBadRequest, "Invalid stream details")
 		return
@@ -62,6 +78,10 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	request.Slug = strings.TrimSpace(request.Slug)
 	if request.Slug != "" && !stationSlug.MatchString(request.Slug) {
 		failure(w, http.StatusBadRequest, "Invalid stream folder name")
+		return
+	}
+	if request.Slug == "" && labelSlug(request.Label) == "" {
+		failure(w, http.StatusBadRequest, "No folder name can be made from this label; enter one in the folder name field")
 		return
 	}
 	if request.UserAgent != nil {
@@ -77,6 +97,27 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 			failure(w, http.StatusBadRequest, "Invalid profile")
 			return
 		}
+	}
+	if request.Mode != "" {
+		settings := stationSettings{Mode: request.Mode, TranscodeCodec: request.TranscodeCodec, Bitrate: request.Bitrate}
+		settings.fillBypassDefaults()
+		request.TranscodeCodec, request.Bitrate = settings.TranscodeCodec, settings.Bitrate
+		if request.Mode != "bypass" && request.Mode != "transcode" {
+			failure(w, http.StatusBadRequest, "Invalid recording mode: use bypass or transcode")
+			return
+		}
+		if _, _, err := recorder.LegacyEncoding("transcode", request.TranscodeCodec, request.Bitrate, "mp3"); err != nil {
+			failure(w, http.StatusBadRequest, "Invalid encoding settings")
+			return
+		}
+	}
+	if message := checkSound(request.Sound, request.Mode, request.TranscodeCodec, request.Bitrate); message != "" {
+		failure(w, http.StatusBadRequest, message)
+		return
+	}
+	if request.SegmentMinutes < 0 || request.SegmentMinutes > 60 {
+		failure(w, http.StatusBadRequest, "Invalid segment length: 1 to 60 minutes")
+		return
 	}
 	tx, err := s.DB.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -118,9 +159,15 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	if err != nil {
 		var sqliteErr sqlite3.Error
 		if errors.As(err, &sqliteErr) && sqliteErr.ExtendedCode == sqlite3.ErrConstraintUnique {
-			if request.Slug != "" {
+			// Different labels can give the same folder name.
+			var same int
+			labelErr := tx.QueryRowContext(r.Context(), `SELECT count(*) FROM go_station_streams WHERE parent_id=? AND label=?`, parent, request.Label).Scan(&same)
+			switch {
+			case request.Slug != "":
 				failure(w, http.StatusConflict, "A station or stream with this folder name already exists")
-			} else {
+			case labelErr == nil && same == 0:
+				failure(w, http.StatusConflict, "The folder name made from this label is already in use; enter another one in the folder name field")
+			default:
 				failure(w, http.StatusConflict, "A stream with this label already exists")
 			}
 		} else {
@@ -132,6 +179,24 @@ func (s *Server) addStream(w http.ResponseWriter, r *http.Request, parent int64)
 	id, err := result.LastInsertId()
 	if err == nil {
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO go_station_streams(station_id,parent_id,label) VALUES(?,?,?)`, id, parent, request.Label)
+	}
+	if err == nil && request.Mode != "" {
+		_, err = tx.ExecContext(r.Context(), `UPDATE stations SET mode=?,transcode_codec=?,bitrate=? WHERE id=?`,
+			request.Mode, request.TranscodeCodec, request.Bitrate, id)
+	}
+	if err == nil && request.SegmentMinutes > 0 {
+		_, err = tx.ExecContext(r.Context(), `UPDATE stations SET segment_minutes=? WHERE id=?`, request.SegmentMinutes, id)
+	}
+	if err == nil {
+		sound := request.Sound
+		if sound == nil && request.Mode == "" {
+			var inherited recorder.Sound
+			inherited, err = loadStationSound(r.Context(), tx, parent)
+			sound = &inherited
+		}
+		if err == nil && sound != nil {
+			err = setStationSound(r.Context(), tx, id, *sound, s.clock())
+		}
 	}
 	if err == nil && request.Profile != "" && request.Profile != "legacy" {
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO station_profiles(station_id,profile) VALUES(?,?)`, id, request.Profile)

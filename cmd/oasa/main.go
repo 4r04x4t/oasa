@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -29,6 +30,7 @@ import (
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/internetarchive"
 	oasalimits "onlineaudiostreamarchiver/internal/limits"
+	"onlineaudiostreamarchiver/internal/llm"
 	"onlineaudiostreamarchiver/internal/recorder"
 	"onlineaudiostreamarchiver/internal/server"
 	oasasettings "onlineaudiostreamarchiver/internal/settings"
@@ -97,6 +99,10 @@ type config struct {
 	telegramAllowSecrets                bool
 	// usage holds the data and storage caps (usage-caps).
 	usage usage.Config
+	tuning
+	// saved are the settings of the web interface that this configuration
+	// was made with, besides the environment; nil: none.
+	saved map[string]string
 }
 
 func settings() (config, error) {
@@ -128,13 +134,11 @@ func settingsFrom(get func(string) string) (config, error) {
 		c.listen = "127.0.0.1:8000"
 	}
 	host, portText, err := net.SplitHostPort(c.listen)
-	if err != nil {
-		return c, errors.New("invalid OASA_LISTEN")
-	}
 	ip := net.ParseIP(host)
-	port, err := strconv.Atoi(portText)
-	if err != nil || port < 0 || port > 65535 || (host != "localhost" && (ip == nil || !ip.IsLoopback())) {
-		return c, errors.New("experimental server only listens on a loopback address")
+	port, portErr := strconv.Atoi(portText)
+	// Port 0 would be a new one, unknown to everybody, at every start.
+	if err != nil || portErr != nil || port < 1 || port > 65535 || (host != "localhost" && (ip == nil || !ip.IsLoopback())) {
+		return c, errors.New("OASA_LISTEN must be a loopback address with a port from 1 to 65535, e.g. 127.0.0.1:8000")
 	}
 	if c.ffmpeg == "" {
 		c.ffmpeg = "ffmpeg"
@@ -181,7 +185,7 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, err
 	}
 	if c.language, err = i18n.Parse(get("OASA_LANGUAGE")); err != nil {
-		return c, errors.New("OASA_LANGUAGE must be en or hu")
+		return c, errors.New("OASA_LANGUAGE must be one of: " + strings.Join(i18n.Codes(), ", "))
 	}
 	c.encoderEffort = strings.ToLower(strings.TrimSpace(get("OASA_ENCODER_EFFORT")))
 	if c.encoderEffort == "" {
@@ -213,8 +217,8 @@ func settingsFrom(get func(string) string) (config, error) {
 		}
 	}
 	if value := get("OASA_MAX_RECORDER_CPU"); value != "" {
-		percent, err := strconv.ParseFloat(value, 64)
-		if err != nil || percent < 0 || percent > 100 {
+		percent, err := oasasettings.ParseNumber(value, 0, 100)
+		if err != nil {
 			return c, errors.New("OASA_MAX_RECORDER_CPU must be a percentage from 0 (no limit) to 100")
 		}
 		c.limits.MaxCPUPercent = percent
@@ -308,6 +312,9 @@ func settingsFrom(get func(string) string) (config, error) {
 		return c, err
 	}
 	if c.usage, err = usage.Parse(get); err != nil {
+		return c, err
+	}
+	if c.tuning, err = parseTuning(get); err != nil {
 		return c, err
 	}
 	if (c.archiveAccess == "") != (c.archiveSecret == "") {
@@ -426,6 +433,52 @@ func checkTelegram(c config) error {
 	if c.telegramWorkerSecret != "" && (len(c.telegramWorkerSecret) < 32 || c.telegramWorkerSecret == c.telegramSecret ||
 		strings.ContainsAny(c.telegramWorkerSecret, " \t\r\n")) {
 		return errors.New("OASA_TELEGRAM_WORKER_SECRET must have at least 32 characters and differ from the webhook secret")
+	}
+	return nil
+}
+
+// checkStartup makes the checks of run that settingsFrom leaves out: the
+// programs and files must exist on this machine, and the clients must accept
+// their settings. The settings page and its import use it, because a value
+// that the next run refuses would make that run ignore every saved setting.
+// The import first leaves out the paths that this machine does not have. It is
+// not part of settingsFrom, so that such a value never stops a restore.
+func checkStartup(c config) error {
+	for _, tool := range []struct{ key, path string }{{"OASA_FFMPEG", c.ffmpeg}, {"OASA_FFPROBE", c.ffprobe}} {
+		if _, err := exec.LookPath(tool.path); err != nil {
+			return fmt.Errorf("%s: the program cannot be found or run", tool.key)
+		}
+	}
+	if c.whisperCLI != "" {
+		if _, err := transcribe.NewWhisperCPP(c.whisperCLI, c.whisperModel, c.whisperThreads); err != nil {
+			return errors.New("OASA_WHISPER_CLI must be a program and OASA_WHISPER_MODEL a model file that exist on this machine")
+		}
+	}
+	if c.transcribeURL != "" {
+		if _, err := transcribe.NewOpenAICompatible(c.transcribeURL, c.transcribeKey, c.transcribeModel); err != nil {
+			return errors.New("OASA_TRANSCRIBE_API_URL must be an HTTPS address without credentials or query, OASA_TRANSCRIBE_API_KEY " +
+				"8 to 512 characters without spaces and OASA_TRANSCRIBE_API_MODEL at most 128 characters")
+		}
+	}
+	if t := c.transcription; t.workersAccount != "" {
+		if _, err := llm.NewWorkersAI(t.workersAccount, t.workersToken, c.llm.workersModel, c.llm.translateModel, nil); err != nil {
+			return errors.New("OASA_LLM_MODEL_WORKERS_AI and OASA_LLM_TRANSLATE_MODEL_WORKERS_AI must be Workers AI model names, which start with @")
+		}
+	}
+	if c.archiveAccess != "" {
+		if _, err := internetarchive.New(c.archiveAccess, c.archiveSecret); err != nil {
+			return errors.New("OASA_ARCHIVE_ACCESS_KEY must not contain a colon")
+		}
+	}
+	if c.backendSecret != "" {
+		if _, err := server.BackendHandler(http.NotFoundHandler(), c.backendSecret); err != nil {
+			return errors.New("OASA_BACKEND_SECRET must have 32 to 256 letters, digits, - or _")
+		}
+	}
+	if c.telegramToken != "" && c.telegramMode == "webhook" && c.telegramWorkerSecret != "" {
+		if _, err := telegram.WorkerHandler(&telegram.Inbox{}, c.telegramWorkerSecret); err != nil {
+			return errors.New("OASA_TELEGRAM_WORKER_SECRET must have 32 to 256 characters without spaces")
+		}
 	}
 	return nil
 }
@@ -595,23 +648,61 @@ func envBool(get func(string) string, key string, fallback bool) (bool, error) {
 	return result, nil
 }
 
+// startupSettings returns the environment configuration. If that is not
+// valid on its own but is together with the settings saved in the web
+// interface, it returns the effective configuration.
+func startupSettings() (config, error) {
+	cfg, envErr := settings()
+	if envErr == nil || cfg.storage == "" {
+		return cfg, envErr
+	}
+	saved, err := readSettings(context.Background(), cfg.storage)
+	if err != nil || len(saved) == 0 {
+		return cfg, envErr
+	}
+	effective, err := settingsFrom(oasasettings.Effective(saved, os.Getenv))
+	if err != nil {
+		return cfg, envErr
+	}
+	effective.saved = saved
+	log.Printf("the environment alone is not a valid configuration (%v); starting with the saved settings", envErr)
+	return effective, nil
+}
+
 func main() {
-	cfg, err := settings()
+	// Needs no settings, so it also answers when they are broken.
+	if len(os.Args) == 2 && (os.Args[1] == "version" || os.Args[1] == "--version") {
+		fmt.Println("oasa", server.Version())
+		return
+	}
+	cfg, err := startupSettings()
 	if err == nil && len(os.Args) > 1 && os.Args[1] == "config" {
 		err = configCommand(context.Background(), cfg, os.Args[2:], os.Stdout)
 	} else if err == nil && len(os.Args) > 1 && os.Args[1] == "repair-flac" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		err = repairFLACCommand(ctx, cfg, os.Args[2:], os.Stdout)
+		// The command runs FFmpeg and ffprobe, so it needs the paths that the
+		// worker uses.
+		effective, problem := withSavedSettings(ctx, cfg)
+		if problem != "" {
+			log.Print(problem)
+		}
+		err = repairFLACCommand(ctx, effective, os.Args[2:], os.Stdout)
+	} else if err == nil && len(os.Args) > 1 && os.Args[1] == "backup" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		err = localBackup(ctx, cfg, os.Args[2:], time.Now(), os.Stdout)
 	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "move-storage" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		err = moveStorage(ctx, cfg, os.Args[2], os.Stdout)
 	} else if err == nil && len(os.Args) == 3 && os.Args[1] == "delete-old-storage" {
 		err = deleteOldStorage(context.Background(), cfg, os.Args[2], os.Stdin, os.Stdout)
+	} else if err == nil && len(os.Args) == 2 && (os.Args[1] == "add-user" || os.Args[1] == "remove-user") {
+		err = userCommand(context.Background(), cfg, os.Args[1], os.Stdout)
 	} else if err == nil && len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "migrate-user" {
-			err = errors.New("usage: oasa [migrate-user | repair-flac [--apply] | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
+			err = errors.New("usage: oasa [version | backup DIR [--keep N] | migrate-user | add-user | remove-user | repair-flac [--apply] | move-storage NEWDIR | delete-old-storage OLDDIR | config export [--include-secrets] | config import FILE [--dry-run]]")
 		} else {
 			err = migrateUser(cfg)
 			if err == nil {
@@ -629,36 +720,73 @@ func main() {
 	}
 }
 
+// readSettings reads the settings saved in the web interface. It waits while
+// another writer keeps the database locked: that says nothing about the
+// settings, and the environment alone would turn off what they configure.
+func readSettings(ctx context.Context, storage string) (map[string]string, error) {
+	for {
+		saved, err := server.ReadSettings(ctx, storage)
+		if !server.DatabaseBusy(err) || ctx.Err() != nil {
+			return saved, err
+		}
+		log.Printf("reading the saved settings: %v; trying again", err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// withSavedSettings returns the configuration with the settings saved in the
+// web interface. If they cannot be used, it returns envCfg and the reason.
+func withSavedSettings(ctx context.Context, envCfg config) (config, string) {
+	saved, err := readSettings(ctx, envCfg.storage)
+	if err != nil {
+		return envCfg, "The saved settings cannot be read; the environment settings are used: " + err.Error()
+	}
+	if len(saved) == 0 {
+		return envCfg, ""
+	}
+	cfg, err := settingsFrom(oasasettings.Effective(saved, os.Getenv))
+	if err != nil {
+		return envCfg, "The saved settings are invalid; the environment settings are used: " + err.Error()
+	}
+	cfg.saved = saved
+	return cfg, ""
+}
+
 // serve runs the worker with the effective settings (saved in the web
 // interface, then the environment, then defaults) and starts it again when
 // the settings page applies changes. If the saved settings are invalid or
 // fail at startup, it runs with the environment alone and reports why.
-func serve(ctx context.Context, envCfg config) error {
+func serve(ctx context.Context, envCfg config) (result error) {
+	log.Printf("OASA %s starting", server.Version())
 	if err := restoreIfNeeded(ctx, envCfg); err != nil {
 		return err
 	}
+	// Held from before the database is first opened until the last run has
+	// ended, restarts included.
+	lock, err := server.AcquireLock(envCfg.storage)
+	if err != nil {
+		return err
+	}
+	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
 	var previous *server.Server
-	useSaved := true
+	var startupError error // of the saved settings; nil: use them
 	for {
 		cfg, loadError := envCfg, ""
-		if useSaved {
-			saved, err := server.ReadSettings(ctx, envCfg.storage)
-			switch {
-			case err != nil:
-				loadError = "The saved settings cannot be read; the environment settings are used: " + err.Error()
-			case len(saved) > 0:
-				if c, err := settingsFrom(oasasettings.Lookup(saved, os.Getenv)); err != nil {
-					loadError = "The saved settings are invalid; the environment settings are used: " + err.Error()
-				} else {
-					cfg = c
-				}
-			}
+		if startupError == nil {
+			cfg, loadError = withSavedSettings(ctx, envCfg)
 		} else {
-			loadError = "The saved settings failed at startup; the environment settings are used. Check the server log."
+			loadError = "The saved settings failed at startup; the environment settings are used. The reason given: " + startupError.Error()
+		}
+		if loadError != "" {
+			log.Print(loadError)
 		}
 		listener, err := net.Listen("tcp", cfg.listen)
 		if err != nil && cfg.listen != envCfg.listen {
 			loadError = "The saved listen address cannot be used (" + err.Error() + "); the environment settings are used"
+			log.Print(loadError)
 			cfg = envCfg
 			listener, err = net.Listen("tcp", cfg.listen)
 		}
@@ -668,7 +796,7 @@ func serve(ctx context.Context, envCfg config) error {
 		runCtx, cancel := context.WithCancel(ctx)
 		var restarting atomic.Bool
 		started := time.Now()
-		err = run(runCtx, cfg, listener, runHooks{loadError: loadError, previous: &previous,
+		err = run(runCtx, cfg, listener, runHooks{locked: true, loadError: loadError, previous: &previous,
 			restart: func() { restarting.Store(true); cancel() }, restarting: restarting.Load})
 		cancel()
 		listener.Close()
@@ -680,10 +808,17 @@ func serve(ctx context.Context, envCfg config) error {
 				log.Printf("stopping for the settings change: %v", err)
 			}
 			log.Printf("applying the saved settings")
-			useSaved = true
-		case err != nil && useSaved && loadError == "" && time.Since(started) < time.Minute:
-			log.Printf("startup with the saved settings failed: %v; starting with the environment settings", err)
-			useSaved = false
+			startupError = nil
+		case server.DatabaseBusy(err):
+			// The settings are not at fault: start again with the same ones.
+			log.Printf("starting: %v; trying again", err)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(time.Second):
+			}
+		case err != nil && startupError == nil && loadError == "" && time.Since(started) < time.Minute:
+			startupError = err
 		default:
 			return err
 		}
@@ -707,6 +842,8 @@ func migrateUser(cfg config) (result error) {
 
 // runHooks connect one run to the settings loop in main.
 type runHooks struct {
+	// locked means that the caller holds the storage lock.
+	locked bool
 	// restart applies saved settings by ending this run; main starts the
 	// next one.
 	restart   func()
@@ -716,6 +853,44 @@ type runHooks struct {
 	// restarting reports an in-process settings restart, which skips the
 	// shutdown backup.
 	restarting func() bool
+}
+
+// staleTemporaryFiles match, below the storage directory, the temporary
+// copies that only their creator removes, so a killed process leaves them.
+var staleTemporaryFiles = []string{
+	".restore-*.db*", ".restore-*.enc", // a database backup being restored
+	"recordings/*/.hydrate-*", "recordings/*/run-*/.hydrate-*", "recordings/*/offloaded/*/*/*/.hydrate-*", // a segment being downloaded
+	"recordings/*/run-*/.final-*.flac", // a finished FLAC segment being rewritten
+	"exports/daily/*/.tag-*",           // a day file being tagged
+	"exports/.archiver-export-*",       // a clip being made
+	"exports/.archiver-copy-*",         // the parts of a clip in the original format
+	"exports/.tag-*",                   // a clip being tagged
+	"exports/.transcribe-plan/piece-*", // audio being checked for speech
+}
+
+// removeStaleTemporaryFiles removes what a killed process left behind. It
+// must run under the storage lock and before the recorders and workers: a
+// file in use cannot be told by its age, because a download sets the
+// segment's original time on it.
+func removeStaleTemporaryFiles(storage string) {
+	removed := 0
+	for _, pattern := range staleTemporaryFiles {
+		names, _ := fs.Glob(os.DirFS(storage), pattern)
+		for _, name := range names {
+			path := filepath.Join(storage, name)
+			if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() && !info.IsDir() {
+				continue
+			}
+			if err := os.RemoveAll(path); err != nil {
+				log.Printf("removing a temporary file of an interrupted run: %v", err)
+				continue
+			}
+			removed++
+		}
+	}
+	if removed > 0 {
+		log.Printf("removed %d temporary files of an interrupted run", removed)
+	}
 }
 
 func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks) (result error) {
@@ -728,11 +903,13 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			return fmt.Errorf("media tool %q is unavailable: %w", binary, err)
 		}
 	}
-	lock, err := server.AcquireLock(cfg.storage)
-	if err != nil {
-		return err
+	if !hooks.locked {
+		lock, err := server.AcquireLock(cfg.storage)
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
 	}
-	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
 	if to, moved, err := server.MovedTo(cfg.storage); err != nil {
 		return err
 	} else if moved {
@@ -752,6 +929,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 			return err
 		}
 	}
+	removeStaleTemporaryFiles(cfg.storage)
 	workerCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	manager := recorder.NewManager(workerCtx, db, recordings, cfg.ffmpeg, cfg.ffprobe)
@@ -760,6 +938,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	manager.Limits = cfg.limits
 	manager.AllowPrivate = cfg.streamFinderPrivate
 	app := server.New(db, recordings, exports, cfg.secureCookies)
+	cfg.tuning.apply(app, manager)
 	app.FFmpeg, app.FFprobe, app.Recorders = cfg.ffmpeg, cfg.ffprobe, manager
 	app.Storage = cfg.storage
 	configureBackups(app, cfg)
@@ -780,12 +959,16 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 	}
 	app.Settings = &server.SettingsHooks{Restart: hooks.restart, LoadError: hooks.loadError,
+		Running: oasasettings.Lookup(cfg.saved, os.Getenv),
 		Validate: func(get func(string) string) error {
 			if (strings.TrimSpace(get("OASA_WORKERS_AI_ACCOUNT")) == "") != (get("OASA_WORKERS_AI_TOKEN") == "") {
 				return errors.New("OASA_WORKERS_AI_ACCOUNT and OASA_WORKERS_AI_TOKEN must be configured together")
 			}
-			_, err := settingsFrom(get)
-			return err
+			c, err := settingsFrom(get)
+			if err != nil {
+				return err
+			}
+			return checkStartup(c)
 		}}
 	if hooks.previous != nil {
 		app.AdoptSessions(*hooks.previous)
@@ -829,7 +1012,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		// The same per-host bucket as the stream finder.
 		fetcher.Hosts = app.Limits.Hosts()
 		fetcher.OnBytes = app.Usage.InboundCounter("epg")
-		app.EPG = &server.EPGConfig{Fetcher: fetcher, Refresh: cfg.epgRefresh, DaysAhead: cfg.epgDaysAhead, FilesDir: filesDir}
+		app.EPG = &server.EPGConfig{Fetcher: fetcher, Refresh: cfg.epgRefresh, DaysAhead: cfg.epgDaysAhead, RetryMax: cfg.epgRetryMax, FilesDir: filesDir}
 	}
 	if cfg.archiveAccess != "" {
 		client, err := internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
@@ -908,7 +1091,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 		inbox = &telegram.Inbox{DB: db, Secret: cfg.telegramSecret, BotName: cfg.telegramBot,
 			AllowedUsers: users, AllowedChats: chats, Admins: admins, Polling: cfg.telegramMode == "polling", Downloads: cfg.telegramDownloads,
-			LLMUsers: cfg.llm.users}
+			LLMUsers: cfg.llm.users, AdminOnly: cfg.telegramAdminOnly}
 		if err := inbox.Init(ctx); err != nil {
 			return err
 		}
@@ -949,7 +1132,8 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 				Downloads: cfg.telegramDownloads, Limits: app.Limits, LLM: app.LLM, Destinations: destinationNames,
 				Backups: func() bool { return app.Backups != nil }, Offload: func() bool { return app.Offload != nil },
 				Manage: cfg.telegramManage, ArchiveRemoteDelete: cfg.archiveRemoteDelete,
-				App: app, AllowSecrets: cfg.telegramAllowSecrets}, Sender: client}
+				App: app, AllowSecrets: cfg.telegramAllowSecrets, ShareLinkLength: cfg.shareLinkLength,
+				ClipFormat: cfg.clipFormat, ClipPadding: cfg.clipPadding}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {
@@ -961,7 +1145,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	mux := http.NewServeMux()
 	mux.Handle("/", appHandler)
 	if inbox != nil && !inbox.Polling {
-		mux.Handle("/telegram/webhook", inbox)
+		mux.Handle("/telegram/webhook", server.ConfirmBackend(inbox, cfg.backendSecret))
 		if cfg.telegramWorkerSecret != "" {
 			worker, err := telegram.WorkerHandler(inbox, cfg.telegramWorkerSecret)
 			if err != nil {
@@ -983,33 +1167,43 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	if err := app.PrepareUsage(ctx); err != nil {
 		log.Printf("usage caps: %v", err)
 	}
-	if cfg.autoStart {
-		rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
-			WHERE COALESCE(i.desired,s.auto_start)=1 AND s.id NOT IN (SELECT station_id FROM go_station_maintenance) ORDER BY s.id`)
-		if err != nil {
-			return err
-		}
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		if err := rows.Err(); err != nil {
+	// A station with a saved start request is started here too, before the
+	// workers: the daily archive waits for recorders that are recovering.
+	rows, err := db.QueryContext(ctx, `SELECT s.id FROM stations s LEFT JOIN go_station_intents i ON i.station_id=s.id
+		WHERE COALESCE(i.desired,s.auto_start AND ?)=1 AND s.id NOT IN (SELECT station_id FROM go_station_maintenance) ORDER BY s.id`, cfg.autoStart)
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return err
 		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		for _, id := range ids {
-			if err := manager.Start(id); err != nil {
-				log.Printf("station %d could not start: %v", id, err)
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := manager.Start(id); err != nil {
+			log.Printf("station %d could not start: %v", id, err)
+			if errors.Is(err, recorder.ErrCapReached) || errors.Is(err, recorder.ErrCapacity) {
+				// Refused only for now: with a saved start request it
+				// is tried again until there is room.
+				if err := server.KeepRecordingIntent(ctx, db, id); err != nil {
+					log.Printf("station %d: the start request could not be saved: %v", id, err)
+				}
 			}
 		}
+	}
+	if err := app.ResetUnservedJobs(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("interrupted jobs: %v", err)
 	}
 	// The error channel is sized from the list of workers, so a worker
 	// added later can never block shutdown.
@@ -1053,7 +1247,9 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	if app.Backups != nil {
 		workersToRun = append(workersToRun, worker{"backups", func() error { return app.RunBackups(workerCtx, alerts) }})
 	}
-	if app.Offload != nil {
+	// Segments stored only at a destination are downloaded for playback and jobs
+	// as long as it is configured; this worker also removes those copies again.
+	if app.Offload != nil || len(app.Destinations) > 0 {
 		workersToRun = append(workersToRun, worker{"offload", func() error { return app.RunOffload(workerCtx, alerts) }})
 	}
 	workersToRun = append(workersToRun, worker{"usage", func() error { return app.RunUsage(workerCtx, alerts) }})
@@ -1061,19 +1257,13 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	pending := make(map[string]bool, len(workersToRun))
 	for _, w := range workersToRun {
 		pending[w.name] = true
-		go func() { exits <- workerExit{name: w.name, err: w.run()} }()
+		go func() { exits <- workerExit{name: w.name, err: keepRunning(workerCtx, w)} }()
 	}
 	httpServer := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 1 << 20}
 	serveErrors := make(chan error, 1)
 	go func() { serveErrors <- httpServer.Serve(listener) }()
 	select {
 	case <-ctx.Done():
-	case exit := <-exits:
-		delete(pending, exit.name)
-		result = exit.err
-		if result == nil {
-			result = fmt.Errorf("background queue %s stopped unexpectedly", exit.name)
-		}
 	case result = <-serveErrors:
 		if errors.Is(result, http.ErrServerClosed) {
 			result = nil
@@ -1083,7 +1273,16 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer shutdownCancel()
 	stopErr := manager.StopAll(shutdownCtx)
-	result = errors.Join(result, httpServer.Shutdown(shutdownCtx), stopErr)
+	// Unfinished downloads and stalled players must not use up the time of
+	// the workers and of the shutdown backup.
+	httpCtx, httpCancel := context.WithTimeout(shutdownCtx, httpGrace)
+	httpErr := httpServer.Shutdown(httpCtx)
+	httpCancel()
+	if errors.Is(httpErr, context.DeadlineExceeded) {
+		log.Printf("closing the HTTP connections still open after %s", httpGrace)
+		httpErr = httpServer.Close()
+	}
+	result = errors.Join(result, httpErr, stopErr)
 	slow, workerErr := awaitWorkers(shutdownCtx, exits, pending)
 	result = errors.Join(result, workerErr)
 	if (len(slow) > 0 || stopErr != nil) && hooks.restarting != nil && hooks.restarting() {
@@ -1148,6 +1347,7 @@ func configureBackups(app *server.Server, cfg config) {
 		app.Backups = &server.BackupConfig{Store: s, Destination: cfg.backupDestination, Interval: cfg.backupInterval,
 			Keep: cfg.backupKeep, Key: cfg.backupKey, OnShutdown: cfg.backupOnShutdown, Err: err}
 	}
+	app.OffloadCache = cfg.offloadCache
 	if cfg.offloadDestination != "" {
 		s, err := store(cfg.offloadDestination)
 		if err != nil {
@@ -1180,6 +1380,7 @@ func restoreIfNeeded(ctx context.Context, cfg config) (result error) {
 		return err
 	}
 	defer func() { result = errors.Join(result, server.ReleaseLock(lock)) }()
+	server.CleanRestoreStages(cfg.storage)
 	missing, err := backup.DatabaseMissing(cfg.storage)
 	if err != nil {
 		return fmt.Errorf("restore refused: %w", err)
@@ -1215,11 +1416,8 @@ func restoreIfNeeded(ctx context.Context, cfg config) (result error) {
 			}
 		} else {
 			var restored string
-			restored, err = backup.Restore(ctx, store, key, cfg.storage, os.Getenv("OASA_BACKUP_KEY"))
+			restored, err = server.RestoreDatabase(ctx, store, dest, key, cfg.storage, os.Getenv("OASA_BACKUP_KEY"))
 			if err == nil {
-				if err := server.RestoreFixup(ctx, cfg.storage, dest, restored); err != nil {
-					return fmt.Errorf("restore: %w", err)
-				}
 				log.Printf("restore: database restored from %s:%s", dest, restored)
 				return nil
 			}

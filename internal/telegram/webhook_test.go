@@ -44,7 +44,7 @@ func TestWebhookAuthorizationAndDurability(t *testing.T) {
 		strings.Replace(good, `"from":{"id":10}`, `"sender_chat":{"id":20},"from":{"id":10}`, 1),
 		strings.Replace(good, `"id":10`, `"id":11`, 1),
 	} {
-		if code := call(inbox.Secret, invalid); code != http.StatusForbidden {
+		if code, _ := inbox.Accept(context.Background(), []byte(invalid)); code != http.StatusForbidden {
 			t.Fatalf("unauthorized actor=%d", code)
 		}
 	}
@@ -80,11 +80,8 @@ func TestCallbackRequiresAuthorizedRealSender(t *testing.T) {
 	}
 	body := `{"update_id":101,"callback_query":{"id":"callback","from":{"id":10},"message":{"chat":{"id":20,"type":"private"}},"data":"now:2"}}`
 	call := func(payload string) int {
-		r := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(payload))
-		r.Header.Set("X-Telegram-Bot-Api-Secret-Token", inbox.Secret)
-		w := httptest.NewRecorder()
-		inbox.ServeHTTP(w, r)
-		return w.Code
+		status, _ := inbox.Accept(context.Background(), []byte(payload))
+		return status
 	}
 	if code := call(body); code != http.StatusOK {
 		t.Fatalf("callback=%d", code)
@@ -143,11 +140,8 @@ func TestParseClipVariants(t *testing.T) {
 	}
 	call := func(user string) int {
 		body := `{"update_id":` + user + `0,"message":{"from":{"id":` + user + `},"chat":{"id":20,"type":"private"},"text":"/clip_copy 1 ` + start + ` ` + end + `"}}`
-		req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
-		req.Header.Set("X-Telegram-Bot-Api-Secret-Token", inbox.Secret)
-		w := httptest.NewRecorder()
-		inbox.ServeHTTP(w, req)
-		return w.Code
+		status, _ := inbox.Accept(context.Background(), []byte(body))
+		return status
 	}
 	if code := call("11"); code != http.StatusForbidden {
 		t.Fatalf("non-admin clip_copy=%d", code)

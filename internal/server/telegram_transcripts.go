@@ -6,9 +6,9 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/i18n"
+	"onlineaudiostreamarchiver/internal/telegram"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
@@ -64,7 +64,7 @@ func (h *TelegramCommands) showTranscript(ctx context.Context, tx *sql.Tx, id st
 	if status != "completed" {
 		text := i18n.Tf(h.Language, "Transcript %s: %s (%d/%d parts)", id, status, done, total)
 		if message != "" {
-			text += "\n" + i18n.T(h.Language, message)
+			text += "\n" + i18n.Message(h.Language, message)
 		}
 		return text, nil
 	}
@@ -77,12 +77,8 @@ func (h *TelegramCommands) showTranscript(ctx context.Context, tx *sql.Tx, id st
 		return i18n.T(h.Language, "The transcript is finished but contains no recognized speech."), nil
 	}
 	const limit = 3500
-	if len(text) > limit {
-		cut := limit
-		for cut > 0 && !utf8.RuneStart(text[cut]) {
-			cut--
-		}
-		text = text[:cut] + "\n… " + i18n.T(h.Language, "The full transcript can be downloaded in the web interface.")
+	if telegram.Length(text) > limit {
+		text = telegram.Cut(text, limit) + "\n… " + i18n.T(h.Language, "The full transcript can be downloaded in the web interface.")
 	}
 	return text, nil
 }

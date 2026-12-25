@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"onlineaudiostreamarchiver/internal/metadata"
 	"onlineaudiostreamarchiver/internal/telegram"
 )
 
@@ -323,5 +324,73 @@ func TestTrackStatsLongHistoryAndTelegramLimits(t *testing.T) {
 		if reply := telegramReply(t, s, command, argument); !strings.Contains(reply, "take too long") {
 			t.Fatalf("/%s over budget: %q", command, reply)
 		}
+	}
+}
+
+// A play ends at a gap in the title connection: a title seen for 10 seconds
+// before the connection was lost for five hours is no play of five hours.
+func TestTrackStatsPlayEndsAtAGapInTheTitleConnection(t *testing.T) {
+	s, call := trackStatsServer(t)
+	if _, err := s.DB.Exec(`DELETE FROM metadata_logs; INSERT INTO go_settings(key,value,updated_at) VALUES('OASA_TRACK_STATS','true','now')`); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(http.MethodPost, "/api/stations/1/track-stats/settings", "admin", `{"enabled":true}`); w.Code != http.StatusOK {
+		t.Fatal(w.Body)
+	}
+	ctx := context.Background()
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	o := &metadata.Observer{DB: s.DB, Station: 1}
+	connect := func(from, to time.Duration, titles map[time.Duration]string) {
+		t.Helper()
+		id, err := metadata.StartCoverage(ctx, s.DB, 1, start.Add(from))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := o.Begin(ctx, id, start.Add(from)); err != nil {
+			t.Fatal(err)
+		}
+		for at := from; at <= to; at += time.Second {
+			if title := titles[at]; title != "" {
+				if _, _, err := o.Observe(ctx, metadata.Observation{At: start.Add(at), Raw: title, Source: metadata.SourceICY}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := metadata.ExtendCoverage(ctx, s.DB, id, start.Add(to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect(0, 5*time.Minute, map[time.Duration]string{0: "Artist - Whole", 4*time.Minute + 50*time.Second: "Artist - Ten Seconds"})
+	// The next connection brings another title, which then plays on.
+	connect(5*time.Hour, 5*time.Hour+4*time.Minute, map[time.Duration]string{5 * time.Hour: "Artist - After The Gap"})
+
+	var report struct {
+		Plays  int `json:"plays"`
+		Tracks []struct {
+			Title string `json:"title"`
+		} `json:"tracks"`
+	}
+	w := call(http.MethodGet, "/api/stations/1/track-stats?period=all", "viewer", "")
+	if err := json.Unmarshal(w.Body.Bytes(), &report); err != nil {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	if report.Plays != 2 {
+		t.Errorf("%d plays counted, want 2 (a title seen for 10 s is below the 60 s minimum): %+v", report.Plays, report.Tracks)
+	}
+	w = call(http.MethodGet, "/api/stations/1/track-stats/plays?period=all&key=artist+-+ten+seconds", "viewer", "")
+	t.Logf("plays of the 10 s title: %s", w.Body)
+	// The station stopped at the end of the second connection: its last
+	// title does not play on until now (two days later).
+	w = call(http.MethodGet, "/api/stations/1/track-stats/plays?period=all&key=artist+-+after+the+gap", "viewer", "")
+	var last struct {
+		Plays []struct {
+			DurationSec float64 `json:"duration_sec"`
+		} `json:"plays"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &last); err != nil || len(last.Plays) != 1 {
+		t.Fatalf("%v %s", err, w.Body)
+	}
+	if last.Plays[0].DurationSec != 240 {
+		t.Errorf("the last title was verified for 240 s, its play lasts %v s", last.Plays[0].DurationSec)
 	}
 }

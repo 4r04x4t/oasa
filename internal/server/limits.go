@@ -148,8 +148,11 @@ func (s *Server) runQueue(ctx context.Context, poolName string, interval time.Du
 			for {
 				release, err := pool.Acquire(ctx)
 				if err == nil {
-					err = next(ctx)
-					release()
+					func() {
+						defer release()
+						defer logPanic(label)
+						err = next(ctx)
+					}()
 				}
 				if err != nil && ctx.Err() == nil {
 					log.Printf("%s: %v", label, err)
@@ -179,6 +182,7 @@ func parallelEach[T any](n int, items []T, fn func(T)) {
 		sem <- struct{}{}
 		go func() {
 			defer func() { <-sem; done <- struct{}{} }()
+			defer logPanic("parallel background job")
 			fn(item)
 		}()
 	}
@@ -240,8 +244,11 @@ func (s *Server) renderPending(ctx context.Context) error {
 			if err != nil {
 				return
 			}
-			rendered, err := s.renderNextDay(ctx)
-			release()
+			// Deferred: a panic is recovered above and must not keep the slot.
+			rendered, err := func() (bool, error) {
+				defer release()
+				return s.renderNextDay(ctx)
+			}()
 			if err != nil {
 				errs[i] = err
 				return

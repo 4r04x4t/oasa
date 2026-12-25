@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -419,5 +420,53 @@ func TestObserverSparklinesAggregatedAndCached(t *testing.T) {
 	}
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &one) != nil || len(one.Mount.Spark) != 2 || one.Mount.Spark[1][1] != 9 {
 		t.Fatalf("mount: %d %s", w.Code, w.Body)
+	}
+}
+
+// "Collect titles only" works for every mount, also when the identifier that
+// the page derives from the name is taken: names without Latin letters all
+// give "observed-titles", and bitrate variants share one name. The same
+// mount does not get a second station.
+func TestCollectTitlesOnlyForMountsWithTheSameDerivedIdentifier(t *testing.T) {
+	s, db := observerTestServer(t)
+	ctx := context.Background()
+	s.Observer = &ObserverControl{CreateTitleOnlyStation: CreateTitleOnlyStation}
+	id, err := observer.CreateServer(ctx, db, mustSettings(t, "http://radio.example/"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("a", 101)
+	mounts := []struct{ name, slug, want string }{{"Радио Рекорд", "observed-titles", "observed-titles"}, {"Европа Плюс", "observed-titles", "observed-titles-2"},
+		{"Test FM", "test-fm-titles", "test-fm-titles"}, {"Test FM", "test-fm-titles", "test-fm-titles-2"}, {"Test FM", "test-fm-titles", "test-fm-titles-3"},
+		{"Long", long, long}, {"Long", long, long[:99] + "-2"}}
+	var result observer.Result
+	for i, m := range mounts {
+		path := fmt.Sprintf("/%d", i+1)
+		result.Mounts = append(result.Mounts, observer.Mount{Mount: path, ListenURL: "http://radio.example" + path, Name: m.name})
+	}
+	if _, err := observer.RecordResult(ctx, db, id, result, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	collect := func(name, slug string, listen string) *httptest.ResponseRecorder {
+		var mount int64
+		if err := db.QueryRow(`SELECT id FROM go_observed_mounts WHERE listen_url=?`, listen).Scan(&mount); err != nil {
+			t.Fatal(err)
+		}
+		return observerCall(s, "admin", http.MethodPost, fmt.Sprintf("/api/observer/mounts/%d/collect-titles", mount), `{"name":"`+name+`","slug":"`+slug+`"}`)
+	}
+	for i, m := range mounts {
+		w := collect(m.name, m.slug, result.Mounts[i].ListenURL)
+		var created struct{ Slug string }
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &created) != nil || created.Slug != m.want {
+			t.Errorf("mount %d, %s: %d %s, want the identifier %s", i+1, m.name, w.Code, w.Body, m.want)
+		}
+	}
+	if w := collect(mounts[1].name, mounts[1].slug, result.Mounts[1].ListenURL); w.Code != http.StatusConflict ||
+		!strings.Contains(w.Body.String(), "A station already collects the titles of this mount") {
+		t.Errorf("the same mount again: %d %s", w.Code, w.Body)
+	}
+	var stations int
+	if err := db.QueryRow(`SELECT count(*) FROM go_observed_links WHERE title_source='status'`).Scan(&stations); err != nil || stations != len(mounts) {
+		t.Errorf("title-only stations: %d %v, want %d", stations, err, len(mounts))
 	}
 }

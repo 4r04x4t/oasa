@@ -17,13 +17,30 @@ var cp1252 = [32]rune{
 	0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
 }
 
-// DecodeText turns title bytes into clean text. Valid UTF-8 is kept as it
-// is; anything else is read as Windows-1252, with Latin-1 for the bytes
-// Windows-1252 does not define. NULs and other control characters are then
-// removed (see CleanText). A Latin-1 "ő" never becomes U+FFFD this way.
-func DecodeText(b []byte) string {
+// DecodeText turns title bytes into clean text: DecodeBytes, then CleanText,
+// which removes NULs and other control characters.
+func DecodeText(b []byte) string { return CleanText(DecodeBytes(b)) }
+
+// DecodeBytes returns title bytes as UTF-8 without cleaning them. Valid UTF-8
+// is kept as it is, and UTF-8 that a server cut inside its last character
+// loses only that character; anything else is read as Windows-1252, with
+// Latin-1 for the bytes Windows-1252 does not define. An accented letter
+// never becomes U+FFFD this way.
+func DecodeBytes(b []byte) string {
 	if utf8.Valid(b) {
-		return CleanText(string(b))
+		return string(b)
+	}
+	for n := 1; n <= 3 && n < len(b); n++ {
+		head, tail := b[:len(b)-n], b[len(b)-n:]
+		if !utf8.RuneStart(tail[0]) {
+			continue
+		}
+		// Only text with another UTF-8 character counts as cut: a lone byte
+		// at the end is a Windows-1252 letter ("Beyoncé").
+		if !utf8.FullRune(tail) && utf8.Valid(head) && utf8.RuneCount(head) < len(head) {
+			return string(head)
+		}
+		break
 	}
 	var sb strings.Builder
 	sb.Grow(len(b) + len(b)/2)
@@ -37,7 +54,7 @@ func DecodeText(b []byte) string {
 			sb.WriteRune(rune(c)) // Latin-1
 		}
 	}
-	return CleanText(sb.String())
+	return sb.String()
 }
 
 // CleanText makes a title safe for a one-line-per-entry text file: tabs,

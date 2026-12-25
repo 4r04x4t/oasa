@@ -71,8 +71,8 @@ function renderObserverServers() {
   $("observer-form").hidden = !data.can_edit;
   $("observer-state").textContent = data.polling ? "" : t("Observing servers is turned off in the settings; the servers are kept but not polled.");
   const rows = $("observer-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   if (!data.servers.length) {
     const row = document.createElement("tr");
     cell(row, t("No observed servers yet.")).colSpan = 4;
@@ -80,6 +80,7 @@ function renderObserverServers() {
   }
   for (const s of data.servers) {
     const row = document.createElement("tr");
+    row.dataset.key = String(s.id);
     const name = cell(row, s.label || s.base_url);
     const address = document.createElement("small");
     address.setAttribute("translate", "no");
@@ -124,6 +125,7 @@ function renderObserverServers() {
     }
     rows.appendChild(row);
   }
+  refocus();
 }
 
 function mainStations() {
@@ -136,21 +138,14 @@ function slugFrom(text) {
 }
 
 function useMountAsStation(m) {
-  const form = $("station-form");
-  if (form.dataset.edit) resetStationForm();
-  form.elements.stream_url.value = m.listen_url;
-  form.elements.name.value = m.name || m.mount;
-  form.elements.slug.value = slugFrom(m.name || m.mount);
-  if (m.description) form.elements.description.value = m.description.slice(0, 2000);
   observerPending = { mount: m.id, url: m.listen_url };
-  $("station-details").open = true;
-  form.elements.name.focus();
+  openStationPanel(null, { stream_url: m.listen_url, name: m.name || m.mount, slug: slugFrom(m.name || m.mount), description: (m.description || "").slice(0, 2000) });
   notice(t("The station form is filled in; check it and save. The station is then linked to this mount."));
 }
 
 document.addEventListener("oasa:station-saved", (event) => {
   const pending = observerPending;
-  if (!pending || !event.detail.created || $("station-url").value !== pending.url) return;
+  if (!pending || !event.detail.created || event.detail.url !== pending.url) return;
   observerPending = null;
   request(`/api/observer/mounts/${pending.mount}/link`, "POST", { station_id: event.detail.id, title_source: "stream" })
     .then(() => { if (observerSelected) return loadObserverMounts(observerSelected); })
@@ -165,8 +160,8 @@ async function loadObserverMounts(id) {
   $("observer-mounts-heading").textContent = t("Mounts of {name}", { name: data.server.label || data.server.base_url });
   $("observer-mounts-note").textContent = t("Titles come from the status page every {seconds} seconds, so a title change is seen up to that much later.", { seconds: data.server.interval_seconds });
   const rows = $("observer-mount-rows");
-  if (rows.contains(document.activeElement)) return;
-  rows.replaceChildren();
+  const refocus = redrawRows(rows);
+  if (!refocus) return;
   if (!data.mounts.length) {
     const row = document.createElement("tr");
     cell(row, t("No mounts seen yet.")).colSpan = 5;
@@ -191,10 +186,12 @@ async function loadObserverMounts(id) {
       if (m) rows.appendChild(observerMountRow(m, data.spark_hours));
     }
   }
+  refocus();
 }
 
 function observerMountRow(m, hours) {
   const row = document.createElement("tr");
+  row.dataset.key = String(m.id);
   if (!m.online) row.className = "observer-offline";
   const name = cell(row, m.name || m.mount);
   const path = document.createElement("small");
@@ -258,8 +255,8 @@ function observerMountRow(m, hours) {
       actions.appendChild(button(t("Collect titles only"), async () => {
         const name = m.name || m.mount;
         if (!confirm(t("Create a station that only collects the titles of {name} from the status page, without opening the audio?", { name }))) return;
-        await request(`/api/observer/mounts/${m.id}/collect-titles`, "POST", { name, slug: slugFrom(name) + "-titles" });
-        notice(t("Title-only station created."));
+        const created = await request(`/api/observer/mounts/${m.id}/collect-titles`, "POST", { name, slug: slugFrom(name) + "-titles" });
+        notice(t("Title-only station created with the identifier {slug}.", { slug: created.slug }));
         if (typeof loadStations === "function") await loadStations();
         await loadObserverMounts(observerSelected);
       }));
@@ -313,7 +310,7 @@ $("observer-details").addEventListener("toggle", () => {
 });
 
 setInterval(() => {
-  if ($("observer-details").open && !$("app").hidden) loadObserver().catch(() => {});
+  if ($("observer-details").open && !$("app").hidden && document.visibilityState === "visible") loadObserver().catch(() => {});
 }, 30000);
 
 // ---- Stream finder: "Show all mounts on this server" ----
@@ -360,19 +357,10 @@ async function showServerMounts(url) {
       address.textContent = m.listen_url;
       const details = document.createElement("small");
       details.textContent = [observerFormat(m), t("{n} listeners", { n: m.listeners }), m.title].filter(Boolean).join(" · ");
-      item.append(address, details, button(t("Use"), () => {
-        const form = $("station-form");
-        form.elements.stream_url.value = m.listen_url;
-        if (!form.elements.name.value && m.name) form.elements.name.value = m.name;
-        notice(t("Stream address filled in; save the station."));
-        form.elements.stream_url.focus();
-      }));
-      if (!$("extra-stream").hidden) {
-        item.appendChild(button(t("Add as extra stream"), () => {
-          $("extra-url").value = m.listen_url;
-          $("extra-label").value = [m.codec ? m.codec.toUpperCase() : "", m.bitrate ? `${m.bitrate}k` : ""].filter(Boolean).join(" ") || "extra";
-          $("extra-label").focus();
-        }));
+      item.append(address, details, button(t("Use"), () => useStreamAddress(m.listen_url, m.name)));
+      if (extraSourcesPossible()) {
+        item.appendChild(button(t("Add as extra stream"), () => addSource({ stream_url: m.listen_url,
+          label: [m.codec ? m.codec.toUpperCase() : "", m.bitrate ? `${m.bitrate}k` : ""].filter(Boolean).join(" ") || "extra" })));
       }
       list.appendChild(item);
     }

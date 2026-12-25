@@ -57,12 +57,20 @@ func insertShare(ctx context.Context, exec sqlExecer, table, target string, ttl 
 	return id, token, expires, nil
 }
 
-// shareTTL reads a share request's validity: 60 seconds to 7 days.
-func shareTTL(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
+// shareLength is how long a share link works that nobody chose a time for.
+func (s *Server) shareLength() time.Duration { return orDefault(s.ShareLinkLength, 24*time.Hour) }
+
+// shareTTL reads a share request's validity: 60 seconds to 7 days, or 0 or
+// nothing for the time in the settings.
+func (s *Server) shareTTL(w http.ResponseWriter, r *http.Request) (time.Duration, bool) {
 	var payload struct {
 		TTLSeconds int `json:"ttl_seconds"`
 	}
-	if err := decodeJSON(w, r, &payload); err != nil || payload.TTLSeconds < 60 || payload.TTLSeconds > 7*24*3600 {
+	err := decodeJSON(w, r, &payload)
+	if err == nil && payload.TTLSeconds == 0 {
+		return s.shareLength(), true
+	}
+	if err != nil || payload.TTLSeconds < 60 || payload.TTLSeconds > 7*24*3600 {
 		failure(w, http.StatusBadRequest, "Validity must be between 60 seconds and 7 days")
 		return 0, false
 	}
@@ -75,7 +83,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "Invalid export ID")
 		return
 	}
-	ttl, ok := shareTTL(w, r)
+	ttl, ok := s.shareTTL(w, r)
 	if !ok {
 		return
 	}
@@ -87,8 +95,9 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	}
-	// No share link may point at a clip that was moved to a destination.
-	if remote, err := exportStoredRemotely(r.Context(), s.DB, id); err != nil {
+	// No share link may point at a clip that is stored only at a
+	// destination.
+	if remote, err := s.exportNeedsRestore(r.Context(), s.DB, id); err != nil {
 		failure(w, http.StatusInternalServerError, "The export cannot be read")
 		return
 	} else if remote {
@@ -111,7 +120,7 @@ func (s *Server) createDayFileShare(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusNotFound, "File not found")
 		return
 	}
-	ttl, ok := shareTTL(w, r)
+	ttl, ok := s.shareTTL(w, r)
 	if !ok {
 		return
 	}
@@ -207,6 +216,43 @@ func (s *Server) sharedDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.serveDayFile(w, r, id)
+}
+
+// listShares lists the share links that still work, newest first, whichever
+// interface made them. The links themselves are unknown: only the hashes of
+// their tokens are stored, and those are not returned either.
+func (s *Server) listShares(w http.ResponseWriter, r *http.Request, user User) {
+	if user.Role != "admin" {
+		failure(w, http.StatusForbidden, "Administrator rights required")
+		return
+	}
+	rows, err := s.DB.QueryContext(r.Context(), `SELECT t.id,'clip',e.id,COALESCE(NULLIF(e.title,''),NULLIF(e.output_filename,''),e.id),t.created_at,t.expires_at
+		FROM share_tokens t JOIN export_jobs e ON e.id=t.export_id
+		UNION ALL SELECT t.id,'daily',f.id,f.filename,t.created_at,t.expires_at
+		FROM go_daily_share_tokens t JOIN go_daily_archive_files f ON f.id=t.daily_file_id ORDER BY 5 DESC`)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The share cannot be read")
+		return
+	}
+	defer rows.Close()
+	list := []map[string]string{}
+	for rows.Next() {
+		var id, kind, target, name, created, expiresText string
+		if err := rows.Scan(&id, &kind, &target, &name, &created, &expiresText); err != nil {
+			failure(w, http.StatusInternalServerError, "The share cannot be read")
+			return
+		}
+		if expires, err := time.Parse(time.RFC3339Nano, expiresText); err != nil || !time.Now().Before(expires) {
+			continue
+		}
+		list = append(list, map[string]string{"id": id, "kind": kind, "target": target, "name": name,
+			"created_at": created, "expires_at": expiresText})
+	}
+	if rows.Err() != nil {
+		failure(w, http.StatusInternalServerError, "The share cannot be read")
+		return
+	}
+	jsonResponse(w, http.StatusOK, map[string]any{"shares": list})
 }
 
 func (s *Server) revokeShare(w http.ResponseWriter, r *http.Request) {

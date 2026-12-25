@@ -163,7 +163,7 @@ Observed **2026-12-11**, during local reconciliation:
   Their presence is evidence of intended behavior, not independent proof of
   complete correctness. Transcription and language-model features are marked
   experimental. The serverless guide explicitly says the Telegram Serverless
-  template was not run on its platform and retry behavior is unknown.
+  template was not run on its platform.
 - Historical handoff notes described old timing, repair, deployment and
   real-service limitations. Some are superseded by merged work or the PRs
   above; others need fresh inspection and reproduction. Treat them as leads,
@@ -299,7 +299,7 @@ go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./int
 ```
 
 CI fails if `gofmt -l` prints any files. It also runs
-`OASA_BROWSER_TEST=1 go test -count=1 -timeout 5m -run '^TestBrowserArchivePlaybackAndSharing$' -v ./internal/server/...`
+`OASA_BROWSER_TEST=1 go test -count=1 -timeout 15m -run '^TestBrowser' -v ./internal/server/...`
 with its configured Playwright/Chromium environment; see the workflow before
 reproducing it. Run focused tests during development, then the applicable
 full gate. Add focused race, FFmpeg/ffprobe version/codec, local container,

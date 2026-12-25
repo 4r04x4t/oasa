@@ -37,16 +37,20 @@ Cloudflare Workers, free storage) see [../FREE-HOSTING.md](../FREE-HOSTING.md).
    ```
 
    Station fields: `slug`, `name`, `url`, optional `description`,
-   `profile` (default `copy`), `segment_minutes` (default 5), `record`
-   (default true), `user_agent` (optional custom User-Agent for the stream
-   server, at most 256 printable ASCII characters; empty means the defaults;
+   `profile` (default `copy`; with `legacy` also `mode`, `transcode_codec`
+   and `bitrate`), `segment_minutes` (default 5), `record`
+   (default true; `false` does not start the station, but a start or stop
+   requested in the interface counts), `user_agent` (optional custom
+   User-Agent for the stream server, at most 256 printable ASCII
+   characters; empty means the defaults;
    replaced at every start like the other fields), `timezone` (IANA name
    such as `Europe/Budapest`, default `UTC`; display only, daily archive days
    stay UTC; omitted resets it to UTC at every start), `location`
    (`{"name": "Budapest", "country": "HU", "lat": 47.5, "lon": 19.04}`, all
    parts optional, coordinates both or neither; omitted resets it to none).
    Archive fields: `format` (`auto` default, `original`,
-   `flac`), `first_day` (default: the first start), `upload`,
+   `flac`), `first_day` (default: the first start; for an uploading station an
+   earlier day counts only when the value was changed), `upload`,
    `item_prefix` and `rights_confirmed: true` (uploads are **public**),
    `keep_day_files` (default false: day files are removed after Archive.org
    verified them), `delete_recordings` (deletes the day's recordings after a
@@ -98,7 +102,18 @@ private. Details:
 - **Settings saved in the web interface** are stored in the database and are
   lost with it unless database backups are on; use environment attributes for
   anything that must survive.
-- Telegram webhooks through the frontend work when `OASA_TELEGRAM_SECRET` is
-  set and the mode is `webhook`; register them in Settings → Telegram.
+- **Per-IP limits count the platform's proxy** unless
+  `OASA_FRONTEND_TRUSTED_PROXIES` names the addresses it connects from. Without
+  it a stranger's failed logins can keep everyone from logging in for a minute
+  at a time, and `OASA_SHARE_RATE` applies to all visitors together. The right
+  ranges for Cloud Run and App Platform have not been checked, so none are
+  preset; see
+  [Hybrid frontend](../../docs/experimental-go.md#hybrid-frontend-and-telegram).
+- Telegram webhooks through the frontend work for a bot configured in the
+  environment or in Settings → Telegram, in `webhook` mode; register them in
+  Settings → Telegram. A container that starts with `OASA_TELEGRAM_TOKEN`,
+  `OASA_TELEGRAM_SECRET` and webhook mode in its environment keeps checking
+  that secret: after changing the webhook secret in Settings, change the
+  variable too, otherwise Telegram gets 403.
 - Not tested on the real platforms during development: the image was built
   and run locally with Docker.

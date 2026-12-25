@@ -4,7 +4,8 @@
 // uses the helpers of app.js ($, t, request, notice, button, cell, ...),
 // which is loaded first.
 
-let transcriptPane = { station: "", day: "", lines: [], current: -1 };
+// original is the transcript itself; lines are shown, possibly translated.
+let transcriptPane = { station: "", day: "", lines: [], original: [], current: -1 };
 let autoRuleStation = "";
 
 // engineLabel names a transcription engine in the interface.
@@ -14,6 +15,18 @@ function engineLabel(name) {
   if (name === "cloud") return t("External provider (paid)");
   if (name === "auto") return t("Automatic (engine order)");
   return name;
+}
+
+// transcriptLanguages are the codes the transcript forms offer.
+let transcriptLanguages = [];
+
+// offerLanguages lists them in a form, with value, or the code chosen now,
+// even when it is not offered any more.
+function offerLanguages(select, value = select.value) {
+  const codes = ["auto", ...transcriptLanguages];
+  if (!codes.includes(value)) codes.push(value);
+  updateOptions(select, codes.map((code) => [code, code === "auto" ? t("Automatic") : languageName(code) || code]));
+  select.value = value;
 }
 
 function utcDay(ms) {
@@ -27,13 +40,15 @@ async function transcriptPaneLoad(station, day) {
   const params = new URLSearchParams({ station_id: station, date: day });
   const data = await request(`/api/transcription/day?${params}`);
   if ($("station-select").value !== station) return;
-  transcriptPane = { station, day, lines: data.segments || [], current: -1 };
+  const lines = data.segments || [];
+  transcriptPane = { station, day, lines, original: lines, current: -1 };
   renderTranscriptPane();
 }
 
 function renderTranscriptPane() {
   const list = $("transcript-pane-lines");
   list.replaceChildren();
+  transcriptPane.current = -1;
   const zone = displayZone(zoneOf(transcriptPane.station));
   const count = transcriptPane.lines.length;
   $("transcript-pane-status").textContent = count === 0 ? t("No transcript for this day.")
@@ -45,7 +60,7 @@ function renderTranscriptPane() {
   }
   transcriptPane.lines.forEach((line, index) => {
     const item = document.createElement("li");
-    const start = Date.parse(line.start);
+    const start = OasaTime.firstMs(line.start);
     const seek = button(OasaTime.wall(start, zone).slice(11, 19), () => {
       playAt(new Date(start).toISOString()).catch((err) => notice(err.message));
     });
@@ -91,6 +106,8 @@ $("audio").addEventListener("timeupdate", highlightTranscript);
 // The engine status panel.
 async function loadTranscriptionStatus() {
   const data = await request("/api/transcription/status");
+  transcriptLanguages = data.languages;
+  for (const id of ["auto-language", "transcript-language"]) offerLanguages($(id));
   const items = [];
   const configured = data.engines.filter((engine) => engine.configured);
   items.push(t("Automatic engine order: {order}.", { order: data.order.join(", ") }));
@@ -110,7 +127,8 @@ async function loadTranscriptionStatus() {
   }
   const queue = data.queue || {};
   items.push(t("Queue: {pending} waiting, {running} running, {budget} waiting for the daily budget, {busy} waiting for a busy provider.",
-    { pending: queue.pending || 0, running: queue.running || 0, budget: queue.held_daily_budget || 0, busy: queue.held_rate_limited || 0 }));
+    { pending: (queue.pending || 0) + (queue.held_unavailable || 0), running: queue.running || 0, budget: queue.held_daily_budget || 0,
+      busy: queue.held_rate_limited || 0 }));
   if (configured.length === 0) items.push(t("Transcription is not configured."));
   const list = $("transcription-status");
   list.replaceChildren(...items.map((text) => { const li = document.createElement("li"); li.textContent = text; return li; }));
@@ -123,13 +141,13 @@ async function loadAutoRule() {
   if (!station) { $("auto-transcription").hidden = true; return; }
   $("auto-transcription").hidden = false;
   const form = $("auto-form");
-  if (autoRuleStation === station && form.contains(document.activeElement)) return;
   const data = await request(`/api/transcription/auto?station_id=${encodeURIComponent(station)}`);
-  if ($("station-select").value !== station) return;
+  if ($("station-select").value !== station || (autoRuleStation === station && formInUse(form))) return;
   autoRuleStation = station;
+  delete form.dataset.unsaved;
   $("auto-enabled").checked = data.enabled;
   $("auto-mode").value = data.mode;
-  $("auto-language").value = data.language;
+  offerLanguages($("auto-language"), data.language);
   $("auto-window-start").value = data.window_start_local;
   $("auto-window-end").value = data.window_end_local;
   $("auto-titles").value = (data.titles || []).join(", ");
@@ -165,6 +183,8 @@ $("auto-form").addEventListener("submit", async (event) => {
 });
 
 $("station-select").addEventListener("change", () => {
+  transcriptPane = { station: "", day: "", lines: [], original: [], current: -1 };
+  renderTranscriptPane();
   autoRuleStation = "";
   loadAutoRule().catch((err) => notice(err.message));
 });
@@ -211,9 +231,9 @@ async function runSearch() {
       actions.append(button(t("Clip with padding"), async () => {
         try {
           await request("/api/exports/slice", "POST", { station_id: hit.clip.station_id, start_time: hit.clip.start_time,
-            end_time: hit.clip.end_time, format: "mp3", title: t("Search: {text}", { text: hit.snippet }).slice(0, 200) });
+            end_time: hit.clip.end_time, title: t("Search: {text}", { text: hit.snippet }).slice(0, 200) });
           notice(t("The clip has been queued for processing."));
-          await loadClips();
+          await loadClips(1);
         } catch (err) { notice(err.message); }
       }));
     }
@@ -231,10 +251,10 @@ async function openSearchHit(hit, play) {
   }
   $("day").value = utcDay(Date.parse(hit.start_time));
   await loadTimeline();
-  const ms = Date.parse(hit.start_time);
+  const ms = OasaTime.firstMs(hit.start_time);
   setInstantInput($("play-time"), ms);
   if (timeline) timeline.setCursor(ms);
-  $("archive-heading").scrollIntoView({ block: "start" });
+  showPage("listen");
   if (play) await playAt(new Date(ms).toISOString());
 }
 

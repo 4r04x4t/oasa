@@ -335,11 +335,10 @@ func (s *Server) RunTranscripts(ctx context.Context) error {
 
 // resetInterruptedTranscripts handles jobs left running by a crash or kill.
 func (s *Server) resetInterruptedTranscripts(ctx context.Context) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET
+	return s.execRetry(ctx, `UPDATE go_transcript_jobs SET
 		status=CASE WHEN engine IN ('local','workers-ai','auto') THEN 'pending' ELSE 'interrupted' END,
 		error=CASE WHEN engine IN ('local','workers-ai','auto') THEN '' ELSE 'The worker restarted; resuming sends the audio to the provider again' END,
 		updated_at=? WHERE status='running'`, time.Now().UTC().Format(time.RFC3339Nano))
-	return err
 }
 
 // processTranscript claims the oldest pending job whose hold has ended and
@@ -364,35 +363,44 @@ func (s *Server) processTranscript(ctx context.Context) error {
 	}
 	engine := s.Transcribers[job.Engine]
 	if engine == nil {
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_transcript_jobs SET status='failed',error='The engine is not configured',updated_at=?
+		return s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='failed',error='The engine is not configured',updated_at=?
 			WHERE id=?`, now(), job.ID)
-		return err
 	}
 	runErr := s.transcribeChunks(ctx, engine, job)
 	var hold *holdError
 	switch {
 	case runErr == nil:
-		_, err = s.DB.ExecContext(context.Background(), `UPDATE go_transcript_jobs SET status='completed',error='',updated_at=? WHERE id=?`, now(), job.ID)
+		err = s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='completed',error='',updated_at=? WHERE id=?`, now(), job.ID)
 	case errors.As(runErr, &hold):
-		err = s.holdTranscript(context.Background(), job.ID, hold)
+		err = s.holdTranscript(ctx, job.ID, hold)
 	case ctx.Err() != nil:
 		// Shutdown: the chunk in progress was not committed.
 		status, message := "pending", ""
 		if engine.External() && job.Engine != "workers-ai" {
 			status, message = "interrupted", "Interrupted by shutdown; resuming sends the audio to the provider again"
 		}
-		_, err = s.DB.ExecContext(context.Background(), `UPDATE go_transcript_jobs SET status=?,error=?,updated_at=? WHERE id=?`,
+		err = s.execFinal(ctx, `UPDATE go_transcript_jobs SET status=?,error=?,updated_at=? WHERE id=?`,
 			status, message, now(), job.ID)
+	case DatabaseBusy(runErr):
+		// A job meets a locked database before a chunk is sent (the writes
+		// after it wait), so it goes on later without sending audio twice.
+		log.Printf("transcript %s: %v; it is tried again", job.ID, runErr)
+		err = s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='pending',error='',updated_at=? WHERE id=?`, now(), job.ID)
 	default:
 		log.Printf("transcript %s: %v", job.ID, runErr)
 		message := runErr.Error()
 		if len(message) > 300 {
 			message = message[:300]
 		}
-		_, err = s.DB.ExecContext(context.Background(), `UPDATE go_transcript_jobs SET status='failed',error=?,updated_at=? WHERE id=?`,
+		err = s.execFinal(ctx, `UPDATE go_transcript_jobs SET status='failed',error=?,updated_at=? WHERE id=?`,
 			strings.ToValidUTF8(message, ""), now(), job.ID)
 	}
 	return err
+}
+
+// chunkLength is the length of the parts of a job; the last one can be shorter.
+func chunkLength(start, end time.Time, chunks int) time.Duration {
+	return time.Duration(math.Ceil(float64(end.Sub(start)) / float64(chunks)))
 }
 
 func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine, job transcriptJob) error {
@@ -406,7 +414,7 @@ func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine,
 		return err
 	}
 	for chunk := job.ChunksDone; chunk < job.ChunksTotal; chunk++ {
-		size := time.Duration(math.Ceil(float64(end.Sub(start)) / float64(job.ChunksTotal)))
+		size := chunkLength(start, end, job.ChunksTotal)
 		chunkStart := start.Add(time.Duration(chunk) * size)
 		chunkEnd := chunkStart.Add(size)
 		if chunkEnd.After(end) {
@@ -428,9 +436,9 @@ func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine,
 		if err != nil {
 			return err
 		}
-		lines, err := s.transcribeChunk(ctx, engine, workDir, spans, job.Language)
+		lines, sent, err := s.transcribeChunk(ctx, engine, workDir, spans, job.Language)
 		if err != nil {
-			return s.chunkFailure(ctx, reserved, err)
+			return s.chunkFailure(ctx, job, reserved, sent, err)
 		}
 		lines = transcribe.Clamp(lines, chunkEnd.Sub(chunkStart))
 		if err := s.commitChunk(ctx, job.ID, job.StationID, chunk, chunkStart, lines); err != nil {
@@ -440,28 +448,31 @@ func (s *Server) transcribeChunks(ctx context.Context, engine transcribe.Engine,
 	return nil
 }
 
+// transcribeChunk renders the audio of spans and hands it to engine. sent is
+// false when it failed before that.
 func (s *Server) transcribeChunk(ctx context.Context, engine transcribe.Engine, workDir string, spans []archive.Span,
-	language string) ([]transcribe.Line, error) {
+	language string) (lines []transcribe.Line, sent bool, err error) {
 	dir, err := os.MkdirTemp(workDir, "chunk-")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer os.RemoveAll(dir)
 	audio := filepath.Join(dir, "audio."+engine.AudioFormat())
 	release, err := s.materializeSpans(ctx, spans)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	_, err = archive.RenderSpeech(ctx, s.Recordings, audio, engine.AudioFormat(), spans, s.FFmpeg)
 	release()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return engine.Transcribe(ctx, audio, language)
+	lines, err = engine.Transcribe(ctx, audio, language)
+	return lines, true, err
 }
 
 func (s *Server) commitChunk(ctx context.Context, id string, station int64, chunk int, origin time.Time, lines []transcribe.Line) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.beginFinal(ctx)
 	if err != nil {
 		return err
 	}

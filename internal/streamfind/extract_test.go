@@ -130,3 +130,46 @@ func TestNameMatchesTitle(t *testing.T) {
 		t.Fatalf("matching stream should rank first: %+v", list)
 	}
 }
+
+// M3U entries are addresses even when they contain "="; only PLS lines are
+// key=value pairs.
+func TestParsePlaylistKeepsM3UAddressesWithQuery(t *testing.T) {
+	base := mustURL(t, "https://radio.example/listen.m3u")
+	for body, want := range map[string]string{
+		"#EXTM3U\n#EXTINF:-1,Radio\nhttps://ice.example.org/live?sid=1\n":                                       "https://ice.example.org/live?sid=1",
+		"https://ice.example.org/live.mp3?token=abc&x=2\r\n":                                                    "https://ice.example.org/live.mp3?token=abc&x=2",
+		"http://ice.example.org:8000/;stream.mp3?type=http\n":                                                   "http://ice.example.org:8000/;stream.mp3?type=http",
+		"[playlist]\nNumberOfEntries=1\nFile1=https://ice.example.org/a?s=1\nTitle1=x\nLength1=-1\nVersion=2\n": "https://ice.example.org/a?s=1",
+		"[playlist]\rFile1=https://ice.example.org/a?s=1\rTitle1=x\r":                                           "https://ice.example.org/a?s=1",
+		"File1=https://ice.example.org/a?s=1\nTitle1=x\n":                                                       "https://ice.example.org/a?s=1",
+	} {
+		if got := strings.Join(parsePlaylist(base, body), " "); got != want {
+			t.Errorf("%q: entries %q, want %q", body, got, want)
+		}
+	}
+}
+
+// Inline JSON written by server-side frameworks escapes "/" as \u002F and "&"
+// as \u0026; the addresses are still in the page.
+func TestExtractReadsUnicodeEscapedAddresses(t *testing.T) {
+	base := mustURL(t, "https://radio.example/")
+	for page, want := range map[string]string{
+		`<script>window.__NUXT__={player:{stream:"https:\u002F\u002Fice.example.org\u002Flive"}}</script>`:     "https://ice.example.org/live",
+		`<script>window.__NUXT__={player:{stream:"https:\u002f\u002fice.example.org\u002flive"}}</script>`:     "https://ice.example.org/live",
+		`<script id="__NEXT_DATA__">{"streamUrl":"https://ice.example.org/live?sid=1\u0026token=ab"}</script>`: "https://ice.example.org/live?sid=1&token=ab",
+		// An escaped & must not become an HTML entity with the parameter after it.
+		`<script>{"streamUrl":"https://ice.example.org/live.mp3?lang=hu\u0026region=eu"}</script>`:      "https://ice.example.org/live.mp3?lang=hu&region=eu",
+		`<script>{"streamUrl":"https://ice.example.org/live.mp3?token=ab\u0026timestamp=12"}</script>`:  "https://ice.example.org/live.mp3?token=ab&timestamp=12",
+		`<script>{"streamUrl":"https://ice.example.org/live.mp3?lang=hu\u0026amp;region=eu"}</script>`:  "https://ice.example.org/live.mp3?lang=hu&region=eu",
+		`<script>{"streamUrl":"https://ice.example.org/live.mp3?lang=hu\u0026#038;region=eu"}</script>`: "https://ice.example.org/live.mp3?lang=hu&region=eu",
+	} {
+		candidates, _, _ := extract(base, page)
+		ok := false
+		for _, c := range candidates {
+			ok = ok || c.URL == want
+		}
+		if !ok {
+			t.Errorf("%s: %s not found; candidates %+v", page, want, candidates)
+		}
+	}
+}

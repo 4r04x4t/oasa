@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"net/http/httptest"
@@ -28,12 +29,23 @@ func update(id, user int64) string {
 	return fmt.Sprintf(`{"update_id":%d,"message":{"from":{"id":%d,"is_bot":false},"chat":{"id":%d,"type":"private"},"text":"/stations"}}`, id, user, user)
 }
 
-func TestServerlessRelays(t *testing.T) {
+// buildRelays assembles the relay folders and returns their directory.
+func buildRelays(t *testing.T) string {
+	t.Helper()
 	for _, tool := range []string{"node", "bash"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s not installed", tool)
 		}
 	}
+	dist := t.TempDir()
+	if out, err := exec.Command("bash", "../../deploy/serverless/build.sh", dist).CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	return dist
+}
+
+func TestServerlessRelays(t *testing.T) {
+	dist := buildRelays(t)
 	db, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "inbox.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -49,10 +61,6 @@ func TestServerlessRelays(t *testing.T) {
 	}
 	worker := httptest.NewTLSServer(handler)
 	defer worker.Close()
-	dist := t.TempDir()
-	if out, err := exec.Command("bash", "../../deploy/serverless/build.sh", dist).CombinedOutput(); err != nil {
-		t.Fatalf("build: %v %s", err, out)
-	}
 	run := func(secret, body string) map[string]int {
 		t.Helper()
 		cmd := exec.Command("node", "harness.mjs", dist, secret, body)
@@ -93,12 +101,17 @@ func TestServerlessRelays(t *testing.T) {
 			t.Errorf("%s: wrong secret got %d", platform, status)
 		}
 	}
-	// A sender that is not allowed is refused by the worker; the relays pass
-	// the refusal on so Telegram does not retry it.
-	results = run(webhookSecret, update(3, 99))
-	for platform, status := range results {
-		if status != 403 {
-			t.Errorf("%s: unauthorized sender got %d", platform, status)
+	// A sender that is not allowed is refused for good, and so is an update
+	// over 64 KiB. The relays acknowledge both: Telegram would repeat them and
+	// hold back the later messages of the chat.
+	for what, body := range map[string]string{
+		"unauthorized sender": update(3, 99),
+		"oversized update":    strings.Replace(update(4, 10), "/stations", strings.Repeat("a", 70_000), 1),
+	} {
+		for platform, status := range run(webhookSecret, body) {
+			if status != 200 {
+				t.Errorf("%s: %s got %d", platform, what, status)
+			}
 		}
 	}
 	if queued() != 2 {

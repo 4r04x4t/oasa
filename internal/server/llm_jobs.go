@@ -248,7 +248,7 @@ type llmJob struct {
 // Each job takes the slot of the "llm" pool (one job at a time), so the
 // capacity view shows it as busy and the pending jobs as queued.
 func (s *Server) RunLLM(ctx context.Context) error {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='pending',updated_at=? WHERE status='running'`,
+	if err := s.execRetry(ctx, `UPDATE go_llm_jobs SET status='pending',updated_at=? WHERE status='running'`,
 		s.clock().Format(time.RFC3339Nano)); err != nil {
 		return err
 	}
@@ -419,17 +419,16 @@ var errNothingToSummarize = errors.New("There is no transcript, programme or tra
 // (shutdown or a settings restart), or failed. It returns the Telegram
 // notice of the outcome, if any, for the caller to send.
 func (s *Server) finishLLMJob(ctx context.Context, job llmJob, resultID int64, provider string, runErr error) (func(context.Context), error) {
-	// Read before ctx is detached: a job cut short by a stopped worker goes
-	// back to the queue instead of failing.
+	// A job cut short by a stopped worker goes back to the queue instead of
+	// failing.
 	stopped := ctx.Err() != nil
-	ctx = context.WithoutCancel(ctx)
 	now := s.clock()
 	stamp := now.Format(time.RFC3339Nano)
 	var hold *llm.BudgetHoldError
 	var busy *llm.RetryLaterError
 	switch {
 	case runErr == nil:
-		if _, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='completed',result_id=?,provider=?,error='',hold_until='',
+		if err := s.execFinal(ctx, `UPDATE go_llm_jobs SET status='completed',result_id=?,provider=?,error='',hold_until='',
 			hold_reason='',updated_at=? WHERE id=?`, resultID, provider, stamp, job.ID); err != nil {
 			return nil, err
 		}
@@ -439,22 +438,26 @@ func (s *Server) finishLLMJob(ctx context.Context, job llmJob, resultID int64, p
 		if hold != nil {
 			until = hold.Until
 		}
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='pending',hold_until=?,hold_reason='daily_budget',
+		err := s.execFinal(ctx, `UPDATE go_llm_jobs SET status='pending',hold_until=?,hold_reason='daily_budget',
 			error='Waiting for the daily Workers AI budget (resets at 00:00 UTC)',updated_at=? WHERE id=?`, until.UTC().Format(holdLayout), stamp, job.ID)
 		return nil, err
 	case errors.As(runErr, &busy):
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='pending',hold_until=?,hold_reason='rate_limited',
+		err := s.execFinal(ctx, `UPDATE go_llm_jobs SET status='pending',hold_until=?,hold_reason='rate_limited',
 			error='The provider is busy; the work continues later',updated_at=? WHERE id=?`, now.Add(busy.After).UTC().Format(holdLayout), stamp, job.ID)
 		return nil, err
-	case stopped:
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='pending',updated_at=? WHERE id=?`, stamp, job.ID)
+	case stopped, DatabaseBusy(runErr):
+		// A database that another writer held too long is not the job's fault.
+		if !stopped {
+			log.Printf("language model job %s: %v; it is tried again", job.ID, runErr)
+		}
+		err := s.execFinal(ctx, `UPDATE go_llm_jobs SET status='pending',updated_at=? WHERE id=?`, stamp, job.ID)
 		return nil, err
 	}
 	message := runErr.Error()
 	if len(message) > 300 {
 		message = message[:300]
 	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_llm_jobs SET status='failed',provider=?,error=?,updated_at=? WHERE id=?`,
+	if err := s.execFinal(ctx, `UPDATE go_llm_jobs SET status='failed',provider=?,error=?,updated_at=? WHERE id=?`,
 		provider, strings.ToValidUTF8(message, ""), stamp, job.ID); err != nil {
 		return nil, err
 	}
@@ -602,7 +605,7 @@ func providerSource(p llm.Provider) string {
 // storeLLMResult saves a result and indexes it for search.
 func (s *Server) storeLLMResult(ctx context.Context, kind, ref string, scope llmScope, lang string, p llm.Provider, promptVersion, text string,
 	usage llm.Usage, segments []transcribe.TimedLine) (int64, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.beginFinal(ctx)
 	if err != nil {
 		return 0, err
 	}

@@ -205,8 +205,9 @@ func ParsePlaylist(base *url.URL, body []byte) (MediaPlaylist, error) {
 // KiB), parses a packed-audio ID3 tag or the ID3 stream of an MPEG-TS
 // segment, and stores TPE1/TIT2 as track titles when StoreTracks is set.
 // OnFrame receives the configured frame's value when it changes.
-// Observation times are when a segment was first seen (the recording clock;
-// EXT-X-PROGRAM-DATE-TIME is ignored).
+// A title's time is its segment's EXT-X-PROGRAM-DATE-TIME if that is less than
+// 10 minutes old and not in the future. Otherwise, and for OnFrame, it is when
+// the segment was first seen (the recording clock).
 type HLSTracker struct {
 	DB          *sql.DB
 	Station     int64
@@ -221,6 +222,9 @@ type HLSTracker struct {
 	// Store; OnTrack then receives every title seen.
 	Observer *Observer
 	OnTrack  func(Track)
+	// GiveUp, when positive, ends a connection whose segments declare a timed
+	// ID3 stream but have carried no tag within it (see Tracker.GiveUp).
+	GiveUp time.Duration
 	// minGap is the least time between two requests (1 s).
 	minGap      time.Duration
 	lastRequest time.Time
@@ -232,6 +236,17 @@ func (t *HLSTracker) status(state string, err error) {
 	if t.OnStatus != nil {
 		t.OnStatus(state, err)
 	}
+}
+
+// readGuarded is readOnce; a panic fails this connection only.
+func (t *HLSTracker) readGuarded(ctx context.Context) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			LogPanic(t.Station, "HLS title reader", p)
+			err = errPanicked
+		}
+	}()
+	return t.readOnce(ctx)
 }
 
 // Run reads until ctx ends, reconnecting with backoff (1 s up to 30 s, and
@@ -248,11 +263,11 @@ func (t *HLSTracker) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		t.status("connecting", nil)
 		started := time.Now()
-		err := t.readOnce(ctx)
+		err := t.readGuarded(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		t.status("unavailable", err)
+		t.status("unavailable", shownError(err))
 		wait := backoff
 		if errors.Is(err, ErrNoTimedID3) || errors.Is(err, ErrEncrypted) || errors.Is(err, ErrNotPlaylist) {
 			wait = t.longWait
@@ -319,28 +334,30 @@ func (t *HLSTracker) playlist(ctx context.Context) (MediaPlaylist, string, error
 	return MediaPlaylist{}, "", ErrNotPlaylist
 }
 
-// segmentTags downloads the start of a segment and returns its ID3 frames.
-func (t *HLSTracker) segmentTags(ctx context.Context, address string) (map[string]string, bool, error) {
+// segmentTags downloads the start of a segment and returns its ID3 frames,
+// whether it has a tag, and whether it declares a timed ID3 stream (which may
+// carry a tag only in some segments).
+func (t *HLSTracker) segmentTags(ctx context.Context, address string) (map[string]string, bool, bool, error) {
 	head, _, err := t.fetch(ctx, address, 65535)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if len(head) >= 10 && string(head[:3]) == "ID3" {
 		frames, size, err := ParseID3(head)
 		if errors.Is(err, ErrID3Short) && size <= MaxID3Size {
 			if head, _, err = t.fetch(ctx, address, int64(size-1)); err != nil {
-				return nil, false, err
+				return nil, false, false, err
 			}
 			frames, _, err = ParseID3(head)
 		}
 		if err != nil {
-			return nil, false, nil
+			return nil, false, false, nil
 		}
-		return frames, true, nil
+		return frames, true, true, nil
 	}
 	if len(head) >= 188 && bytes.IndexByte(head[:188], 0x47) >= 0 {
 		merged := map[string]string{}
-		tags := TSID3(head)
+		tags, declared := tsID3(head)
 		for _, tag := range tags {
 			if frames, _, err := ParseID3(tag); err == nil {
 				for key, value := range frames {
@@ -348,9 +365,9 @@ func (t *HLSTracker) segmentTags(ctx context.Context, address string) (map[strin
 				}
 			}
 		}
-		return merged, len(tags) > 0, nil
+		return merged, len(tags) > 0, declared, nil
 	}
-	return nil, false, nil
+	return nil, false, false, nil
 }
 
 func epochOf(t time.Time) float64 { return float64(t.Unix()) + float64(t.Nanosecond())/1e9 }
@@ -376,10 +393,13 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 	// Only the newest segment of the first playlist is read; older ones
 	// were played before the tracker started.
 	last := p.Sequence + int64(len(p.Segments)) - 2
+	// restart is the newest number of a playlist that may have started a new
+	// numbering, -1 when there is none.
+	restart := int64(-1)
 	lastFrame, haveFrame := "", false
 	lastTrack := ""
 	var lastRangeAt time.Time
-	withoutTags := 0
+	withoutTags, tagSeen, declared := 0, false, false
 	seenRanges := map[string]bool{}
 	firstPlaylist := true
 	for {
@@ -425,13 +445,26 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 			}
 		}
 		firstPlaylist = false
+		// A newest number well below the last one read is an encoder that
+		// numbers its segments from the start again, or an edge server's
+		// outdated copy. Only a new numbering goes on in the next playlists:
+		// reading then starts at the newest segment of the first one, as at
+		// connect.
+		switch newest := p.Sequence + int64(len(p.Segments)) - 1; {
+		case newest >= last-max(int64(len(p.Segments)), 3):
+			restart = -1
+		case restart < 0 || newest < restart:
+			restart = newest
+		case newest > restart:
+			last, restart = restart-1, -1
+		}
 		for i, segment := range p.Segments {
 			sequence := p.Sequence + int64(i)
 			if sequence <= last {
 				continue
 			}
 			last = sequence
-			frames, tagged, err := t.segmentTags(ctx, segment)
+			frames, tagged, declares, err := t.segmentTags(ctx, segment)
 			if err != nil {
 				return err
 			}
@@ -441,13 +474,22 @@ func (t *HLSTracker) readOnce(ctx context.Context) error {
 				!p.SegmentTimes[i].After(seen) && seen.Sub(p.SegmentTimes[i]) < 10*time.Minute {
 				trackAt = p.SegmentTimes[i].UTC()
 			}
+			declared = declared || declares
 			if !tagged {
-				if withoutTags++; withoutTags >= 5 && len(seenRanges) == 0 {
+				// A station may send its tag only when the title changes: a
+				// connection that has read one, or whose segments declare a
+				// timed ID3 stream, waits for the next.
+				withoutTags++
+				switch {
+				case tagSeen || len(seenRanges) > 0:
+				case !declared && withoutTags >= 5:
 					return ErrNoTimedID3
+				case declared && t.GiveUp > 0 && time.Since(continuityStart) >= t.GiveUp:
+					return ErrNoInStreamTags
 				}
 				continue
 			}
-			withoutTags = 0
+			tagSeen = true
 			if t.StoreTracks {
 				artist, title := frames["TPE1"], frames["TIT2"]
 				raw := title

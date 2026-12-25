@@ -157,6 +157,8 @@ type S3 struct {
 	minPart      int64
 	retryBase    time.Duration
 	abortTimeout time.Duration
+	// idle ends a request on which one wait for the network takes this long.
+	idle time.Duration
 	// shared is the OASA_UPLOAD_KBPS limit shared by all uploads.
 	shared UploadLimit
 	// meter counts requests against the usage caps; nil counts nothing.
@@ -188,7 +190,8 @@ func NewS3(c S3Config) (*S3, error) {
 		singleLimit:  128 << 20,
 		minPart:      64 << 20,
 		retryBase:    time.Second,
-		abortTimeout: 30 * time.Second}, nil
+		abortTimeout: 30 * time.Second,
+		idle:         s3IdleTimeout}, nil
 }
 
 // Info describes the bucket without secrets.
@@ -246,9 +249,9 @@ type s3ErrorBody struct {
 	Message string `xml:"Message"`
 }
 
-// do sends r, retrying 500, 503 and SlowDown up to 3 times. The returned
-// response has a status below 300 (or 404 when allow404 is set); other
-// statuses become operator-safe errors.
+// do sends r, retrying 500, 503, SlowDown and RequestTimeout up to 3 times.
+// The returned response has a status below 300 (or 404 when allow404 is
+// set); other statuses become operator-safe errors.
 func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		class, upload := s3Class(r.method, r.key), int64(0)
@@ -268,8 +271,13 @@ func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response
 			}
 			body = b
 		}
-		req, err := http.NewRequestWithContext(ctx, r.method, c.objectURL(r.key, r.query).String(), body)
+		// A service that stops answering or stops taking data ends the
+		// attempt; the transport has no limit for either.
+		attemptCtx, cancel := context.WithCancelCause(ctx)
+		stall := func() { cancel(errStalled) }
+		req, err := http.NewRequestWithContext(attemptCtx, r.method, c.objectURL(r.key, r.query).String(), body)
 		if err != nil {
+			cancel(nil)
 			return nil, &Error{Permanent: true, Message: "The storage request cannot be built", Err: err}
 		}
 		// Keep the encoded path exactly as signed.
@@ -288,9 +296,25 @@ func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response
 			}
 		}
 		if err := c.signer.Sign(req, r.payload, c.now()); err != nil {
+			cancel(nil)
 			return nil, &Error{Permanent: true, Message: "The storage service rejected the credentials", Err: err}
 		}
+		sending := newIdleTimer(c.idle, stall)
+		if body != nil && r.length > 0 {
+			req.Body = sentBody{req.Body, sending}
+		}
 		resp, err := c.client.Do(req)
+		sending.stop()
+		if err == nil {
+			received := receivedBody{ReadCloser: resp.Body, ctx: attemptCtx, cancel: cancel, idle: newIdleTimer(c.idle, stall)}
+			received.idle.local()
+			resp.Body = received
+		} else {
+			if context.Cause(attemptCtx) == errStalled {
+				err = errStalled
+			}
+			cancel(nil)
+		}
 		if c.meter != nil {
 			var download int64
 			if err == nil && r.method == http.MethodGet && resp.StatusCode < 300 && resp.ContentLength > 0 {
@@ -317,7 +341,8 @@ func (c *S3) do(ctx context.Context, r s3Request, allow404 bool) (*http.Response
 		resp.Body.Close()
 		var e s3ErrorBody
 		_ = xml.Unmarshal(raw, &e)
-		retryable := resp.StatusCode == http.StatusInternalServerError || resp.StatusCode == http.StatusServiceUnavailable || e.Code == "SlowDown"
+		retryable := resp.StatusCode == http.StatusInternalServerError || resp.StatusCode == http.StatusServiceUnavailable ||
+			e.Code == "SlowDown" || e.Code == "RequestTimeout"
 		if retryable && attempt < 3 {
 			if !c.sleep(ctx, attempt, resp.Header.Get("Retry-After")) {
 				return nil, ctx.Err()
@@ -360,6 +385,10 @@ func s3Error(status int, code string) error {
 	switch {
 	case code == "RequestTimeTooSkewed":
 		return &Error{Message: "The server clock differs from the storage service's clock", Err: cause}
+	case code == "RequestTimeout" || code == "NoSuchUpload":
+		// The connection was idle for too long (HTTP 400), or the service
+		// forgot a multipart upload (HTTP 404): sending again can help.
+		return &Error{Message: "The storage service failed; retrying", Err: cause}
 	case code == "InvalidAccessKeyId" || code == "SignatureDoesNotMatch" || status == http.StatusUnauthorized:
 		return &Error{Permanent: true, Message: "The storage service rejected the credentials", Err: cause}
 	case code == "NoSuchBucket":
@@ -443,6 +472,16 @@ func (c *S3) Stat(ctx context.Context, key string) (Object, error) {
 	if err != nil {
 		return Object{}, err
 	}
+	object, err := c.statFull(ctx, full)
+	if err != nil {
+		return Object{}, err
+	}
+	object.Key = key
+	return object, nil
+}
+
+// statFull is Stat for an object name that has the prefix already.
+func (c *S3) statFull(ctx context.Context, full string) (Object, error) {
 	resp, err := c.do(ctx, s3Request{method: http.MethodHead, key: full}, true)
 	if err != nil {
 		return Object{}, err
@@ -456,7 +495,7 @@ func (c *S3) Stat(ctx context.Context, key string) (Object, error) {
 		size, _ = strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
 	}
 	modified, _ := http.ParseTime(resp.Header.Get("Last-Modified"))
-	return Object{Key: key, Size: size, ETag: strings.Trim(resp.Header.Get("ETag"), `"`),
+	return Object{Key: full, Size: size, ETag: strings.Trim(resp.Header.Get("ETag"), `"`),
 		SHA256: resp.Header.Get("X-Amz-Meta-Oasa-Sha256"), Modified: modified}, nil
 }
 

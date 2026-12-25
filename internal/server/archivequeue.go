@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/internetarchive"
@@ -57,6 +59,32 @@ type archiveQueueMemory struct {
 	lastLimitAt     time.Time
 	lastLimitOver   bool
 	lastLimitFailed bool
+	// current is the file being sent now, nil between uploads.
+	current *currentUpload
+}
+
+// currentUpload is the Archive.org upload in progress. The queue sends one
+// file at a time.
+type currentUpload struct {
+	name, item string
+	station    int64
+	size       int64
+	since      time.Time
+	sent       atomic.Int64
+}
+
+// currentArchiveUpload describes the upload in progress for the interface, or
+// nil. The sent bytes are those handed to the network; Archive.org's own check
+// follows after the last one.
+func (s *Server) currentArchiveUpload() any {
+	s.archiveState.mu.Lock()
+	defer s.archiveState.mu.Unlock()
+	c := s.archiveState.current
+	if c == nil {
+		return nil
+	}
+	return map[string]any{"name": c.name, "item_id": c.item, "station_id": c.station, "size_bytes": c.size,
+		"sent_bytes": min(c.sent.Load(), c.size), "since": c.since.UTC().Format(time.RFC3339)}
 }
 
 // manualPause is the paused_reason of a pause requested by an admin; it
@@ -66,6 +94,15 @@ const manualPause = "Paused by an administrator"
 // archiveDeferredMessage explains a file deferred because Archive.org
 // stayed over its upload limit (check_limit) for an hour.
 const archiveDeferredMessage = "Archive.org stayed over its upload limit for an hour; nothing was sent, and the upload is tried again later"
+
+// sourceUnavailableMessage explains a file that waits because its audio
+// could not be prepared, usually a segment stored only at the offload
+// destination.
+const sourceUnavailableMessage = "The audio is not available right now, for example because the offload destination cannot be reached; retrying"
+
+// archiveWithdrawnMessage explains a file that was queued under a rights
+// confirmation that the station's rule no longer has.
+const archiveWithdrawnMessage = "Not uploaded: Archive.org uploading was turned off in the station's rule"
 
 // archiveForbiddenMessage explains a 403 for one item: the keys work, but
 // may not write to it.
@@ -86,7 +123,6 @@ const (
 	checkLimitCap    = time.Hour
 	itemCacheTTL     = 10 * time.Minute
 	searchCacheTTL   = 6 * time.Hour
-	verifyDeadline   = 24 * time.Hour
 	uploadBackoffMin = 30 * time.Second
 	uploadBackoffMax = 30 * time.Minute
 )
@@ -240,8 +276,9 @@ func (s *Server) pauseArchiveQueueRequest(w http.ResponseWriter, r *http.Request
 	jsonResponse(w, http.StatusOK, map[string]string{"status": "paused"})
 }
 
-// archiveJobAction retries a failed or unverified clip upload, or skips a
-// job in conflict: POST /api/archiveorg/jobs/{id}/retry|skip.
+// archiveJobAction retries a failed or unverified clip upload, or skips a job
+// in conflict or, without keys, one that waits: POST
+// /api/archiveorg/jobs/{id}/retry|skip.
 func (s *Server) archiveJobAction(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/archiveorg/jobs/"), "/")
 	if len(parts) != 2 || !safeJobID.MatchString(parts[0]) {
@@ -254,7 +291,8 @@ func (s *Server) archiveJobAction(w http.ResponseWriter, r *http.Request) {
 		statement = `UPDATE %s SET status='pending',attempts=0,next_attempt_at='',next_check_at='',staged_at='',error='',updated_at=?
 			WHERE id=? AND status IN ('failed','conflict')`
 	case "skip":
-		statement = `UPDATE %s SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=? AND status IN ('failed','conflict','pending')`
+		statement = `UPDATE %s SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=? AND status IN (` +
+			s.skippableStates(`'failed','conflict','pending'`) + `)`
 	default:
 		http.NotFound(w, r)
 		return
@@ -277,23 +315,10 @@ func (s *Server) archiveJobAction(w http.ResponseWriter, r *http.Request) {
 }
 
 // RunArchiveUploads must run once on the durable worker, independently of
-// capture. Interrupted uploads are uncertain and are never blindly
-// replayed; interrupted metadata writes are idempotent and go back to
-// pending.
+// capture.
 func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	if s.Archive == nil {
 		return errors.New("Archive.org is not configured")
-	}
-	now := s.clock()
-	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
-			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`,
-			copyStamp(now), now.Format(time.RFC3339Nano)); err != nil {
-			return err
-		}
-	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`); err != nil {
-		return err
 	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -312,11 +337,46 @@ func (s *Server) RunArchiveUploads(ctx context.Context) error {
 	}
 }
 
+// resetInterruptedArchiveWork settles what an earlier pass or process left in
+// progress: after a crash, or when the last status write failed. Interrupted
+// uploads are verified before anything is sent again.
+func (s *Server) resetInterruptedArchiveWork(ctx context.Context) error {
+	now := s.clock()
+	for _, table := range []string{"go_archive_jobs", "go_archive_segment_jobs", "go_daily_archive_files", "go_archive_index_files"} {
+		if err := s.execRetry(ctx, `UPDATE `+table+` SET status='uncertain',staged_at=?,
+			error='The upload was interrupted; waiting for verification',updated_at=? WHERE status='uploading'`,
+			copyStamp(now), now.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	return s.execRetry(ctx, `UPDATE go_daily_archive_metadata SET status='pending' WHERE status='writing'`)
+}
+
+// ResetUnservedJobs handles the interrupted transcripts and Archive.org
+// uploads when no transcription engine or no Archive.org key is configured
+// any more, so that no worker does it. A job left 'running' or 'uploading'
+// could not be deleted, and renaming or deleting its station would wait for
+// it. main calls it at startup.
+func (s *Server) ResetUnservedJobs(ctx context.Context) error {
+	var transcripts, uploads error
+	if len(s.Transcribers) == 0 {
+		transcripts = s.resetInterruptedTranscripts(ctx)
+	}
+	if s.Archive == nil {
+		uploads = s.resetInterruptedArchiveWork(ctx)
+	}
+	return errors.Join(transcripts, uploads)
+}
+
 // processArchiveUpload uploads at most one file, or, when nothing could be
 // uploaded now, verifies staged files.
 func (s *Server) processArchiveUpload(ctx context.Context) error {
 	if s.Archive == nil {
 		return errors.New("Archive.org is not configured")
+	}
+	// One worker does all Archive.org writes, so nothing is in progress now.
+	if err := s.resetInterruptedArchiveWork(ctx); err != nil {
+		return err
 	}
 	worked, err := s.uploadNextArchiveFile(ctx)
 	if err != nil || worked {
@@ -340,6 +400,35 @@ type archiveCandidate struct {
 	start, end                                         time.Time
 }
 
+// archiveUploadAllowed is the SQL predicate that a queued file of the kind
+// may still be published; table is its table or alias. Day files, index
+// files and automatic clips need the rule's current rights confirmation;
+// clips and segments published by hand carry their own.
+func archiveUploadAllowed(kind, table string) string {
+	const confirmed = "r.upload=1 AND r.rights_confirmed_at!=''"
+	switch kind {
+	case "daily", "index":
+		return "EXISTS (SELECT 1 FROM go_daily_archive_rules r WHERE r.station_id=" + table + ".station_id AND " + confirmed + ")"
+	case "export":
+		return "(" + table + ".automatic=0 OR EXISTS (SELECT 1 FROM export_jobs ae JOIN go_daily_archive_rules r ON r.station_id=ae.station_id " +
+			"WHERE ae.id=" + table + ".export_id AND r.upload_clips=1 AND " + confirmed + "))"
+	}
+	return "1"
+}
+
+// skipWithdrawnUploads takes the files that may no longer be published out
+// of the queue, so their days can finish. They are skipped, not "local":
+// they may have no other copy, and skipped files are never deleted.
+func (s *Server) skipWithdrawnUploads(ctx context.Context) error {
+	for kind, table := range map[string]string{"daily": "go_daily_archive_files", "index": "go_archive_index_files", "export": "go_archive_jobs"} {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='skipped',error=?,updated_at=? WHERE status='pending' AND item_id!=''
+			AND NOT `+archiveUploadAllowed(kind, table), archiveWithdrawnMessage, s.clock().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Server) nextArchiveCandidate(ctx context.Context, now time.Time) (archiveCandidate, bool, error) {
 	var c archiveCandidate
 	spacing := ""
@@ -349,24 +438,25 @@ func (s *Server) nextArchiveCandidate(ctx context.Context, now time.Time) (archi
 	stamp := copyStamp(now)
 	var start, end string
 	// Daily rows of one item are ordered so the derive-carrying file (the
-	// notes) goes last; only the latest revision of a name is uploaded.
+	// notes) goes last; only the latest revision of a name is uploaded, and
+	// nothing whose uploading was turned off (see archiveUploadAllowed).
 	err := s.DB.QueryRowContext(ctx, `SELECT kind,id,source_id,item_id,filename,title,description,station_id,day,part,file_kind,revision,derive,
 		start_time,end_time FROM (
 		SELECT 'export' AS kind,j.id,j.export_id AS source_id,j.item_id,j.filename,j.title,j.description,COALESCE(e.station_id,0) AS station_id,
 			'' AS day,'' AS part,'clip' AS file_kind,1 AS revision,1 AS derive,e.start_time,e.end_time,j.created_at,0 AS seq
-			FROM go_archive_jobs j JOIN export_jobs e ON e.id=j.export_id WHERE j.status='pending' AND j.next_attempt_at<=?
+			FROM go_archive_jobs j JOIN export_jobs e ON e.id=j.export_id WHERE j.status='pending' AND j.next_attempt_at<=? AND `+archiveUploadAllowed("export", "j")+`
 		UNION ALL
 		SELECT 'segment',j.id,CAST(j.segment_id AS TEXT),j.item_id,j.filename,j.title,j.description,s.station_id,'','','clip',1,1,
 			s.start_time,COALESCE(s.end_time,''),j.created_at,0 FROM go_archive_segment_jobs j
 			JOIN segments s ON s.id=j.segment_id JOIN go_finalized_segments f ON f.segment_id=s.id WHERE j.status='pending' AND j.next_attempt_at<=?
 		UNION ALL
 		SELECT 'daily',f.id,f.id,f.item_id,f.filename,f.title,f.description,f.station_id,f.day,f.part,f.kind,f.revision,f.derive,
-			'','',f.created_at,f.derive FROM go_daily_archive_files f WHERE f.status='pending' AND f.next_attempt_at<=?
+			'','',f.created_at,f.derive FROM go_daily_archive_files f WHERE f.status='pending' AND f.next_attempt_at<=? AND `+archiveUploadAllowed("daily", "f")+`
 			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day
 				AND n.filename=f.filename AND n.revision>f.revision)
 		UNION ALL
 		SELECT 'index',x.id,x.id,x.item_id,x.filename,x.title,x.description,0,'','','index',x.revision,0,'','',x.created_at,0
-			FROM go_archive_index_files x WHERE x.status='pending' AND x.item_id!='' AND x.next_attempt_at<=?
+			FROM go_archive_index_files x WHERE x.status='pending' AND x.item_id!='' AND x.next_attempt_at<=? AND `+archiveUploadAllowed("index", "x")+`
 			AND NOT EXISTS (SELECT 1 FROM go_archive_index_files n WHERE n.station_id=x.station_id AND n.filename=x.filename AND n.revision>x.revision)
 		) q WHERE (?='' OR q.item_id NOT IN (SELECT item_id FROM go_archive_puts WHERE sent_at>?))
 		AND (q.kind='index' OR `+stationActive("q.station_id")+`)
@@ -520,6 +610,17 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 		"index": "go_archive_index_files"}[c.kind]
 	src, message, err := s.resolveUploadSource(ctx, c.kind, c.sourceID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false, err
+		}
+		// Only this file waits: nothing was sent, so the queue goes on with
+		// the verification and, in the next pass, with the other files.
+		log.Printf("Archive.org job %s: %v", c.id, err)
+		failed := s.clock()
+		var attempts int
+		_ = s.DB.QueryRowContext(ctx, `SELECT attempts FROM `+table+` WHERE id=?`, c.id).Scan(&attempts)
+		_, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET attempts=attempts+1,next_attempt_at=?,error=?,updated_at=? WHERE id=? AND status='pending'`,
+			copyStamp(failed.Add(uploadBackoff(attempts+1, 0))), sourceUnavailableMessage, failed.Format(time.RFC3339Nano), c.id)
 		return false, err
 	}
 	defer src.release()
@@ -552,12 +653,23 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	result, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uploading',md5=?,size_bytes=?,error='',updated_at=? WHERE id=? AND status='pending'`,
-		src.MD5, src.Size, now.Format(time.RFC3339Nano), c.id)
+	// The checks above take time: uploading may have been turned off since,
+	// or the station's files may be on the move (a rename or a deletion).
+	result, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='uploading',md5=?,size_bytes=?,error='',updated_at=? WHERE id=? AND status='pending'
+		AND `+archiveUploadAllowed(c.kind, table)+` AND `+stationActive("?"),
+		src.MD5, src.Size, now.Format(time.RFC3339Nano), c.id, c.station)
 	if err != nil {
 		return false, err
 	}
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return false, err
+	}
+	if !src.unchanged() {
+		// The station was renamed during the checks. Nothing was sent: the
+		// next pass reads the file's new place.
+		log.Printf("Archive.org job %s: the file moved or changed while its upload was prepared; it is prepared again", c.id)
+		_, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET status='pending',updated_at=? WHERE id=? AND status='uploading'`,
+			s.clock().Format(time.RFC3339Nano), c.id)
 		return false, err
 	}
 	if c.kind == "daily" && metaHash != "" {
@@ -574,7 +686,15 @@ func (s *Server) uploadNextArchiveFile(ctx context.Context) (bool, error) {
 	// The queue sends one file at a time; the slot only shows the upload
 	// in the capacity panel (Archive.org's pool always has size 1).
 	release, _ := s.Limits.UploadPool(limits.ArchiveOrg).TryAcquire()
+	current := &currentUpload{name: c.name, item: c.item, station: c.station, size: src.Size, since: s.clock()}
+	opts.Progress = func(sent int64) { current.sent.Store(sent) }
+	s.archiveState.mu.Lock()
+	s.archiveState.current = current
+	s.archiveState.mu.Unlock()
 	err = s.Archive.UploadWith(uploadCtx, c.item, c.name, src.Path, metadata, opts)
+	s.archiveState.mu.Lock()
+	s.archiveState.current = nil
+	s.archiveState.mu.Unlock()
 	release()
 	after, statErr := os.Stat(src.Path)
 	done := context.Background()
@@ -704,13 +824,18 @@ func sourceHash(stream string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// indexFileSent is the SQL predicate for an index file that was sent to
+// Archive.org. A superseded one counts only if it was: files that were
+// refused or never sent are superseded by the next revision too.
+const indexFileSent = `(status IN ('staged','uncertain','verified','removed') OR status='superseded' AND staged_at!='')`
+
 // itemIsOurs reports whether this database already wrote to the item.
 func (s *Server) itemIsOurs(ctx context.Context, item string) bool {
 	var n int
 	_ = s.DB.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM go_daily_archive_files WHERE item_id=? AND status IN ('staged','uncertain','verified','removed','superseded'))
 		+ (SELECT count(*) FROM go_archive_jobs WHERE item_id=? AND status IN ('staged','uncertain','verified'))
 		+ (SELECT count(*) FROM go_archive_segment_jobs WHERE item_id=? AND status IN ('staged','uncertain','verified'))
-		+ (SELECT count(*) FROM go_archive_index_files WHERE item_id=? AND status IN ('staged','uncertain','verified','removed','superseded'))`,
+		+ (SELECT count(*) FROM go_archive_index_files WHERE item_id=? AND `+indexFileSent+`)`,
 		item, item, item, item).Scan(&n)
 	return n > 0
 }
@@ -764,12 +889,14 @@ func (s *Server) checkArchiveDuplicates(ctx context.Context, c archiveCandidate,
 				}
 			}
 			if c.kind == "index" {
-				// An index item holds only OASA's own index files: an
-				// earlier revision of ours is replaced (Archive.org keeps
-				// the old version), anything else is never overwritten.
+				// An index item holds only OASA's own index files: a file
+				// that OASA wrote there before is replaced (Archive.org
+				// keeps the old version), also when its content comes from
+				// a revision made after the backup this server was restored
+				// from. Anything else is never overwritten.
 				var earlier int
 				_ = s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_index_files WHERE item_id=? AND filename=? AND revision<?
-					AND md5=?`, c.item, c.name, c.revision, f.MD5).Scan(&earlier)
+					AND (md5=? OR `+indexFileSent+`)`, c.item, c.name, c.revision, f.MD5).Scan(&earlier)
 				if earlier > 0 {
 					plan.keepOld = true
 					break
@@ -925,7 +1052,9 @@ func unionLength(ranges []timeRange) time.Duration {
 func (s *Server) uploadMetadata(ctx context.Context, c archiveCandidate, source, md5 string, plan uploadPlan) (internetarchive.Metadata, string, error) {
 	metadata := internetarchive.Metadata{Title: c.title, Description: c.description}
 	hash := ""
-	extra := map[string]string{}
+	// What OASA knows about the item replaces a field of the settings.
+	extra := make(map[string]string, len(s.ArchiveExtra))
+	maps.Copy(extra, s.ArchiveExtra)
 	if c.kind == "index" {
 		metadata.Subjects = []string{"radio", "archive index"}
 	}
@@ -934,7 +1063,7 @@ func (s *Server) uploadMetadata(ctx context.Context, c archiveCandidate, source,
 		if err := s.DB.QueryRowContext(ctx, `SELECT name FROM stations WHERE id=?`, c.station).Scan(&name); err != nil {
 			return metadata, "", err
 		}
-		metadata = dailyUploadMetadata(c.title, c.description, c.day, name)
+		metadata = s.dailyUploadMetadata(c.title, c.description, c.day, name)
 		if desired, sum, err := s.desiredDayMetadata(ctx, c.station, c.day); err == nil {
 			metadata, hash = desired, sum
 		}
@@ -982,7 +1111,7 @@ func (s *Server) uploadMetadata(ctx context.Context, c archiveCandidate, source,
 }
 
 // verifyArchiveUpload checks one staged or uncertain file, with a growing
-// interval per file, and gives up after 24 hours.
+// interval per file, and gives up after ArchiveVerifyDeadline.
 func (s *Server) verifyArchiveUpload(ctx context.Context, table string) error {
 	var id, item, name, checksum, staged string
 	var size int64
@@ -1011,8 +1140,8 @@ func (s *Server) verifyArchiveUpload(ctx context.Context, table string) error {
 	if verified && err == nil {
 		return s.archiveJobStatus(ctx, table, id, "verified", "")
 	}
-	if at, parseErr := time.Parse(copyStampLayout, staged); parseErr == nil && now.Sub(at) > verifyDeadline {
-		return s.archiveJobStatus(ctx, table, id, "failed", "Not verified on Archive.org after 24 hours; check the item and retry")
+	if at, parseErr := time.Parse(copyStampLayout, staged); parseErr == nil && now.Sub(at) > orDefault(s.ArchiveVerifyDeadline, 24*time.Hour) {
+		return s.archiveJobStatus(ctx, table, id, "failed", "Not verified on Archive.org in time; check the item and retry")
 	}
 	wait := verifyBackoff(checks + 1)
 	message := ""

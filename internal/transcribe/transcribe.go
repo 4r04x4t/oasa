@@ -260,6 +260,9 @@ func (o OpenAICompatible) Transcribe(ctx context.Context, audioPath, language st
 	}
 	resp, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() == nil && notConnected(err) {
+			return nil, &UnprocessedError{Message: "The transcription API cannot be reached; no audio was sent", After: unreachableWait}
+		}
 		// Do not include the error text: it can contain the endpoint URL.
 		return nil, errors.New("transcription API request failed; the audio may have been received")
 	}

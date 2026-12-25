@@ -7,12 +7,15 @@
 # a loopback address. Run ./install.sh --help for the options.
 set -Eeuo pipefail
 
-PREFIX=/usr/local
-DATA_DIR=/var/lib/oasa
-CONFIG_DIR=/etc/oasa
-SERVICE_USER=oasa
-LISTEN=127.0.0.1:8000
+PREFIX=""
+DATA_DIR=""
+CONFIG_DIR=""
+SERVICE_USER=""
+LISTEN=""
+UNIT_DATA_DIR=""
 LANGUAGE=en
+# The languages of internal/i18n; a test compares the two lists.
+LANGUAGES="en hu cs de es fr it pl ro sk ru uk"
 ENV_FILE_SRC=""
 ROOT=""
 BINARY=""
@@ -35,7 +38,8 @@ Options:
   --config-dir DIR    configuration directory (default /etc/oasa)
   --user NAME         system user the service runs as (default oasa)
   --listen ADDR       loopback address and port (default 127.0.0.1:8000)
-  --language en|hu    default interface language for a new configuration (default en)
+  --language CODE     default interface language for a new configuration: en, hu,
+                      cs, de, es, fr, it, pl, ro, sk, ru or uk (default en)
   --env-file FILE     install FILE as oasa.env when no configuration exists yet
   --binary FILE       install this prebuilt oasa binary instead of building
   --install-deps      install missing FFmpeg/build packages with apt, dnf or pacman
@@ -46,7 +50,8 @@ Options:
   -h, --help          show this help
 
 The data store and configuration are never deleted or overwritten. Upgrading
-is running the installer again.
+is running the installer again: options that are not given keep their installed
+values, and the data store and address come from oasa.env.
 EOF
 }
 
@@ -87,16 +92,86 @@ while [[ $# -gt 0 ]]; do
 	shift
 done
 
-for dir in "$PREFIX" "$DATA_DIR" "$CONFIG_DIR"; do
-	[[ $dir == /* ]] || die "paths must be absolute: $dir"
-	[[ $dir != *[[:space:]]* ]] || die "paths must not contain spaces: $dir"
-done
-[[ $SERVICE_USER =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "invalid user name: $SERVICE_USER"
-[[ $LANGUAGE == en || $LANGUAGE == hu ]] || die "--language must be en or hu"
+STAGED=0
+if [[ -n $ROOT ]]; then
+	[[ $ROOT == /* ]] || die "--root must be absolute"
+	ROOT=${ROOT%/}
+	STAGED=1
+	START=0
+fi
+UNIT_PATH=/etc/systemd/system/oasa.service
+BACKUP_SERVICE=/etc/systemd/system/oasa-backup.service
+BACKUP_TIMER=/etc/systemd/system/oasa-backup.timer
+
+# installed_value prints the last match of a pattern in the installed unit.
+installed_value() { sed -n "s|^$1\$|\\1|p" "$ROOT$UNIT_PATH" | tail -n 1; }
+
+# env_value prints the value systemd reads for a key of an environment file.
+env_value() {
+	local value
+	value=$(sed -n "s|^[[:space:]]*$1[[:space:]]*=[[:space:]]*||p" "$2" | tail -n 1)
+	value=${value%"${value##*[![:space:]]}"}
+	if [[ $value == \"*\" || $value == \'*\' ]]; then
+		value=${value:1:${#value}-2}
+	fi
+	printf '%s' "$value"
+}
+
+# Options that were not given keep their installed values: the paths and user
+# of the unit, and the data store and address of the configuration, because
+# those are the ones the service uses.
+if [[ -r $ROOT$UNIT_PATH ]]; then
+	SERVICE_USER=${SERVICE_USER:-$(installed_value 'User=\(.*\)')}
+	PREFIX=${PREFIX:-$(installed_value 'ExecStart=\(/.*\)/bin/oasa')}
+	CONFIG_DIR=${CONFIG_DIR:-$(installed_value 'EnvironmentFile=\(/.*\)/oasa\.env')}
+	UNIT_DATA_DIR=$(installed_value 'ReadWritePaths=\(/[^[:space:]]*\)')
+fi
+PREFIX=${PREFIX:-/usr/local}
+CONFIG_DIR=${CONFIG_DIR:-/etc/oasa}
+SERVICE_USER=${SERVICE_USER:-oasa}
+BIN_PATH=$PREFIX/bin/oasa
+ENV_FILE=$CONFIG_DIR/oasa.env
+
+env_source=$ROOT$ENV_FILE
+[[ -e $env_source ]] || env_source=$ENV_FILE_SRC
+if [[ -n $env_source && -r $env_source ]]; then
+	configured=$(env_value OASA_STORAGE "$env_source")
+	if [[ $ACTION != uninstall && -n $configured && -n $DATA_DIR && ${DATA_DIR%/} != "${configured%/}" ]]; then
+		die "--data-dir $DATA_DIR differs from OASA_STORAGE=$configured in $env_source, which the service uses; leave the option out or change the file first"
+	fi
+	DATA_DIR=${configured:-$DATA_DIR}
+	configured=$(env_value OASA_LISTEN "$env_source")
+	if [[ $ACTION != uninstall && -n $configured ]]; then
+		[[ -z $LISTEN || $LISTEN == "$configured" ]] ||
+			warn "--listen $LISTEN ignored because $env_source has OASA_LISTEN=$configured"
+		LISTEN=$configured
+	fi
+fi
+DATA_DIR=${DATA_DIR:-${UNIT_DATA_DIR:-/var/lib/oasa}}
+LISTEN=${LISTEN:-127.0.0.1:8000}
+
+check_path() {
+	[[ $1 == /* ]] || die "paths must be absolute: $1"
+	[[ $1 != *[[:space:]]* ]] || die "paths must not contain spaces: $1"
+}
+check_path "$PREFIX"
+check_path "$CONFIG_DIR"
+if [[ $ACTION != uninstall ]]; then
+	check_path "$DATA_DIR"
+	# ProtectHome in the unit hides these directories from the service, even
+	# when ReadWritePaths names them. A drop-in of the operator may allow them.
+	for dir in "$PREFIX" "$DATA_DIR"; do
+		if [[ $dir/ =~ ^/+(home|root|run/user)/ ]] && ! grep -qs '^ProtectHome=' "$ROOT$UNIT_PATH.d"/*.conf; then
+			die "the service cannot use $dir: its unit hides /home, /root and /run/user (ProtectHome); choose another directory, bind-mount this one to a path such as /srv/oasa, or set ProtectHome in your own drop-in (systemctl edit oasa)"
+		fi
+	done
+	[[ $SERVICE_USER =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "invalid user name: $SERVICE_USER"
+fi
+[[ " $LANGUAGES " == *" $LANGUAGE "* && $LANGUAGE != *" "* && -n $LANGUAGE ]] || die "--language must be one of: $LANGUAGES"
 # The archiver itself refuses non-loopback addresses; check early.
 LISTEN_RE='^(127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|localhost|\[::1\]):[0-9]{1,5}$'
 [[ $LISTEN =~ $LISTEN_RE ]] ||
-	die "--listen must be a loopback address such as 127.0.0.1:8000 (put a reverse proxy in front for remote access)"
+	die "the listen address $LISTEN must be a loopback address such as 127.0.0.1:8000 (put a reverse proxy in front for remote access)"
 
 if [[ -n $ENV_FILE_SRC && $ACTION != uninstall ]]; then
 	[[ -f $ENV_FILE_SRC && -r $ENV_FILE_SRC ]] || die "env file not found or unreadable: $ENV_FILE_SRC"
@@ -114,17 +189,6 @@ if [[ -n $ENV_FILE_SRC && $ACTION != uninstall ]]; then
 		fi
 	done <"$ENV_FILE_SRC"
 fi
-
-STAGED=0
-if [[ -n $ROOT ]]; then
-	[[ $ROOT == /* ]] || die "--root must be absolute"
-	ROOT=${ROOT%/}
-	STAGED=1
-	START=0
-fi
-BIN_PATH=$PREFIX/bin/oasa
-ENV_FILE=$CONFIG_DIR/oasa.env
-UNIT_PATH=/etc/systemd/system/oasa.service
 
 confirm() {
 	[[ $ASSUME_YES -eq 1 || $DRY_RUN -eq 1 ]] && return 0
@@ -149,10 +213,15 @@ if [[ $ACTION == uninstall ]]; then
 	confirm "Continue?" || die "cancelled"
 	if [[ $STAGED -eq 0 ]] && command -v systemctl >/dev/null && systemctl list-unit-files oasa.service >/dev/null 2>&1; then
 		run systemctl disable --now oasa.service || true
+		run systemctl disable --now oasa-backup.timer || true
 	fi
 	[[ -e $ROOT$UNIT_PATH ]] && run rm -f "$ROOT$UNIT_PATH"
+	for added in "$BACKUP_SERVICE" "$BACKUP_TIMER"; do
+		[[ -e $ROOT$added ]] && run rm -f "$ROOT$added"
+	done
 	[[ $STAGED -eq 0 ]] && command -v systemctl >/dev/null && run systemctl daemon-reload
 	[[ -e $ROOT$BIN_PATH ]] && run rm -f "$ROOT$BIN_PATH"
+	[[ -e $ROOT$BIN_PATH.previous ]] && run rm -f "$ROOT$BIN_PATH.previous"
 	say "Kept: $DATA_DIR (recordings and database) and $ENV_FILE (configuration)."
 	say "Delete them yourself only if you are sure; this cannot be undone."
 	exit 0
@@ -277,6 +346,10 @@ owner "root:$SERVICE_USER" "$ROOT$CONFIG_DIR"
 
 # Replace the binary atomically; a running service keeps the old file open.
 run install -m 0755 "$BINARY" "$ROOT$BIN_PATH.new"
+# The replaced program is kept for going back to it.
+if [[ -f $ROOT$BIN_PATH ]] && ! cmp -s "$ROOT$BIN_PATH" "$ROOT$BIN_PATH.new"; then
+	run cp -p "$ROOT$BIN_PATH" "$ROOT$BIN_PATH.previous"
+fi
 run mv -f "$ROOT$BIN_PATH.new" "$ROOT$BIN_PATH"
 
 random_text() {
@@ -337,25 +410,37 @@ $admin_lines
 	fi
 fi
 
-# The unit is generated from deploy/oasa.service with this installation's
+# The units are generated from the files in deploy/ with this installation's
 # paths and user.
-template=$SOURCE_DIR/deploy/oasa.service
-[[ -f $template ]] || die "missing $template"
-unit=$(sed -e "s|^User=.*|User=$SERVICE_USER|" -e "s|^Group=.*|Group=$SERVICE_USER|" \
-	-e "s|^EnvironmentFile=.*|EnvironmentFile=$ENV_FILE|" -e "s|^ExecStart=.*|ExecStart=$BIN_PATH|" \
-	-e "s|^ReadWritePaths=.*|ReadWritePaths=$DATA_DIR|" "$template")
-printf '    write %s\n' "$UNIT_PATH"
-if [[ $DRY_RUN -eq 0 ]]; then
-	install -d -m 0755 "$ROOT$(dirname "$UNIT_PATH")"
-	printf '%s\n' "$unit" >"$ROOT$UNIT_PATH.new"
-	chmod 0644 "$ROOT$UNIT_PATH.new"
-	mv -f "$ROOT$UNIT_PATH.new" "$ROOT$UNIT_PATH"
-fi
+write_unit() { # template, target, command
+	[[ -f $1 ]] || die "missing $1"
+	local unit
+	unit=$(sed -e "s|^User=.*|User=$SERVICE_USER|" -e "s|^Group=.*|Group=$SERVICE_USER|" \
+		-e "s|^EnvironmentFile=.*|EnvironmentFile=$ENV_FILE|" -e "s|^ExecStart=.*|ExecStart=$3|" \
+		-e "s|^ReadWritePaths=.*|ReadWritePaths=$DATA_DIR|" "$1")
+	printf '    write %s\n' "$2"
+	if [[ $DRY_RUN -eq 0 ]]; then
+		install -d -m 0755 "$ROOT$(dirname "$2")"
+		printf '%s\n' "$unit" >"$ROOT$2.new"
+		chmod 0644 "$ROOT$2.new"
+		mv -f "$ROOT$2.new" "$ROOT$2"
+	fi
+}
+write_unit "$SOURCE_DIR/deploy/oasa.service" "$UNIT_PATH" "$BIN_PATH"
+write_unit "$SOURCE_DIR/deploy/oasa-backup.service" "$BACKUP_SERVICE" "$BIN_PATH backup $DATA_DIR/local-backups"
+write_unit "$SOURCE_DIR/deploy/oasa-backup.timer" "$BACKUP_TIMER" ""
 
 if [[ $STAGED -eq 0 ]]; then
 	command -v systemctl >/dev/null || die "systemd is required to run the service"
 	run systemctl daemon-reload
+	# The database is copied before the new program changes it.
+	if [[ $EXISTING -eq 1 && -f $DATA_DIR/data.db ]]; then
+		say "Backing up the database to $DATA_DIR/local-backups"
+		run systemctl start oasa-backup.service ||
+			die "the database backup failed (journalctl -u oasa-backup.service); the service was not restarted, and the program before this one is $BIN_PATH.previous"
+	fi
 	if [[ $START -eq 1 ]]; then
+		run systemctl enable --now oasa-backup.timer
 		if [[ $EXISTING -eq 1 ]] && systemctl is-active --quiet oasa.service; then
 			run systemctl restart oasa.service
 		else
@@ -380,6 +465,8 @@ if [[ $START -eq 1 && $DRY_RUN -eq 0 ]]; then
 		say "OASA is running."
 	else
 		warn "the service did not answer within 60 seconds; check: journalctl -u oasa.service"
+		[[ -f $BIN_PATH.previous ]] &&
+			warn "to go back: install -m 0755 $BIN_PATH.previous $BIN_PATH && systemctl restart oasa.service"
 	fi
 fi
 
@@ -391,6 +478,7 @@ echo "    Data:          $DATA_DIR"
 echo "    Configuration: $ENV_FILE"
 echo "    Reverse proxy: see docs/experimental-go.md (HTTPS reverse proxy / Caddy) for remote access and webhooks"
 echo "    Logs:          journalctl -u oasa.service"
+echo "    Backups:       $DATA_DIR/local-backups, daily (oasa-backup.timer)"
 if [[ -n $CREDENTIALS ]]; then
 	read -r admin_id admin_password <<<"$CREDENTIALS"
 	echo

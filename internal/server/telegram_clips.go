@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -18,8 +19,8 @@ func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument s
 	if len(fields) != 3 && len(fields) != 4 || h.Exports == "" {
 		return i18n.T(h.Language, "Clip requests are unavailable or the request is invalid."), nil
 	}
-	// Three fields: /clip and inbox rows from before clip formats (MP3).
-	format := "mp3"
+	// Three fields: /clip and the clip of a search hit name no format.
+	format := cmp.Or(h.ClipFormat, "mp3")
 	if len(fields) == 4 {
 		format = fields[3]
 	}
@@ -55,6 +56,9 @@ func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument s
 		return i18n.T(h.Language, "The selected time range is incomplete or has too many segments."), nil
 	}
 	ext, err := opts.Extension(spans)
+	if err != nil && len(fields) == 3 {
+		opts, ext, err = mp3Clip(spans)
+	}
 	if errors.Is(err, archive.ErrMixedFormats) {
 		return i18n.T(h.Language, "The selected recordings use more than one format; choose MP3, Opus or FLAC"), nil
 	}
@@ -90,7 +94,18 @@ func (h *TelegramCommands) timeError(value, zone string, loc *time.Location, err
 	return i18n.T(h.Language, generic)
 }
 
-// shareClip answers /share JOB with a 24-hour bearer link. Like the links
+// shareLink stores a share link for a file and returns the lines that hand it
+// over. The caller decides who may see it.
+func (h *TelegramCommands) shareLink(ctx context.Context, tx *sql.Tx, table, target string, now time.Time) (string, error) {
+	length := orDefault(h.ShareLinkLength, 24*time.Hour)
+	_, token, _, err := insertShare(ctx, tx, table, target, length, now)
+	if err != nil {
+		return "", err
+	}
+	return i18n.Tf(h.Language, "Link valid for %d h, usable by anyone who has it:", int(length/time.Hour)) + "\n" + h.PublicURL + "/share/" + token, nil
+}
+
+// shareClip answers /share JOB with a bearer link. Like the links
 // of /get and /day it follows the downloads policy and is only given to an
 // admin in a private chat: anyone who sees a link can use it.
 func (h *TelegramCommands) shareClip(ctx context.Context, tx *sql.Tx, u telegram.AcceptedUpdate) (string, error) {
@@ -117,11 +132,7 @@ func (h *TelegramCommands) shareClip(ctx context.Context, tx *sql.Tx, u telegram
 	if err != nil {
 		return "", err
 	}
-	_, token, _, err := insertShare(ctx, tx, "share_tokens", id, 24*time.Hour, time.Now())
-	if err != nil {
-		return "", err
-	}
-	return i18n.T(h.Language, "Link valid for 24 hours, usable by anyone who has it:") + "\n" + h.PublicURL + "/share/" + token, nil
+	return h.shareLink(ctx, tx, "share_tokens", id, time.Now())
 }
 
 // queueSend queues a private copy of a completed, locally stored clip

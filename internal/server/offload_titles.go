@@ -53,53 +53,72 @@ func (s *Server) titleLogSource(ctx context.Context, sourceID string) (string, b
 	return filepath.Join(slug, "metadata", day+".txt"), true, nil
 }
 
-// queueTitleLogOffload queues offload copies of the station's title logs
-// of the finished days between start and end, and returns how many it
-// queued.
-func (s *Server) queueTitleLogOffload(ctx context.Context, station int64, start, end time.Time) (int, error) {
-	c := s.Offload
-	if c == nil || c.Err != nil || c.Store == nil {
-		return 0, nil
-	}
+// titleLog is the plain-text title log of one finished day.
+type titleLog struct {
+	day       time.Time
+	name      string
+	path, key string
+}
+
+// titleLogs lists the station's title logs of the finished days between
+// start and end.
+func (s *Server) titleLogs(ctx context.Context, station int64, start, end time.Time) ([]titleLog, error) {
 	var slug string
 	if err := s.DB.QueryRowContext(ctx, `SELECT slug FROM stations WHERE id=?`, station).Scan(&slug); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if !stationSlug.MatchString(slug) {
-		return 0, nil
+		return nil, nil
 	}
 	today := s.clock().UTC().Format(dayLayout)
-	queued := 0
-	for day := start.UTC().Truncate(24 * time.Hour); day.Before(end) && queued < 50; day = day.AddDate(0, 0, 1) {
+	var logs []titleLog
+	for day := start.UTC().Truncate(24 * time.Hour); day.Before(end); day = day.AddDate(0, 0, 1) {
 		name := day.Format(dayLayout)
 		if name >= today {
 			break
 		}
 		path := filepath.Join(s.Recordings, slug, "metadata", name+".txt")
 		info, err := os.Lstat(path)
-		if errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		if errors.Is(err, fs.ErrNotExist) || err == nil && (!info.Mode().IsRegular() || info.Size() == 0) {
 			continue
 		}
 		if err != nil {
-			return queued, err
+			return nil, err
 		}
-		sum, size, err := fileDigest(path)
+		if key := titleLogRemoteKey(slug, name); destination.ValidKey(key) {
+			logs = append(logs, titleLog{day, name, path, key})
+		}
+	}
+	return logs, nil
+}
+
+// queueTitleLogOffload queues offload copies of the station's title logs
+// of the finished days between start and end. It stops after 50 copies, or
+// with errCopyQueueFull, and returns the day to go on with; that day is not
+// before end when every log was handled.
+func (s *Server) queueTitleLogOffload(ctx context.Context, station int64, start, end time.Time) (time.Time, error) {
+	logs, err := s.titleLogs(ctx, station, start, end)
+	if err != nil {
+		return start, err
+	}
+	queued := 0
+	for _, l := range logs {
+		if queued == 50 {
+			return l.day, nil
+		}
+		sum, size, err := fileDigest(l.path)
 		if err != nil || size == 0 {
 			continue
 		}
-		key := titleLogRemoteKey(slug, name)
-		if !destination.ValidKey(key) {
-			continue
-		}
-		ok, err := s.queueTitleLogCopy(ctx, station, name, key, path, sum)
+		ok, err := s.queueTitleLogCopy(ctx, station, l.name, l.key, l.path, sum)
 		if err != nil {
-			return queued, err
+			return l.day, err
 		}
 		if ok {
 			queued++
 		}
 	}
-	return queued, nil
+	return end.UTC().Add(24*time.Hour - 1).Truncate(24 * time.Hour), nil
 }
 
 func (s *Server) queueTitleLogCopy(ctx context.Context, station int64, day, key, path, sum string) (bool, error) {
@@ -126,7 +145,7 @@ func (s *Server) queueTitleLogCopy(ctx context.Context, station int64, day, key,
 	}
 	if _, err := queueDestinationCopy(ctx, tx, destinationCopy{Destination: s.Offload.Destination, SourceKind: "titlelog",
 		SourceID: strconv.FormatInt(station, 10) + ":" + day, Path: path, RemoteKey: key, Day: day, StationID: station}, s.clock()); err != nil {
-		if errors.Is(err, errDuplicateCopy) || errors.Is(err, errCopyQueueFull) {
+		if errors.Is(err, errDuplicateCopy) {
 			return false, nil
 		}
 		return false, err

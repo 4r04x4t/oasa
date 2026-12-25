@@ -144,3 +144,112 @@ func TestStationRenameMovesTitleLogsAndDayTextFiles(t *testing.T) {
 		t.Fatalf("source %q %v %v", path, ok, err)
 	}
 }
+
+// offloadTitleLogDays writes the plain-text title logs of days days from
+// 1 December 2025 on, moves the whole range to the offload storage and
+// returns how many logs reached it.
+func offloadTitleLogDays(t *testing.T, f *destFixture, days int) int {
+	t.Helper()
+	s := f.s
+	dir := filepath.Join(s.Recordings, "radio", "metadata")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	first := time.Date(2025, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < days; i++ {
+		if err := os.WriteFile(filepath.Join(dir, first.AddDate(0, 0, i).Format(dayLayout)+".txt"), []byte("06:00:00  Artist - Title\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out := epgCall(t, s, "admin", http.MethodPost, "/api/manage/ranges/offload",
+		`{"station_id":1,"start":"2025-12-01T00:00:00Z","end":"2026-03-01T00:00:00Z","free_local":false,"password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("moving the range is refused: %d %v", code, out["detail"])
+	}
+	op := out["op_id"].(string)
+	status, message := "", ""
+	for i := 0; i < 40 && status != "completed" && status != "failed"; i++ {
+		if _, err := s.DB.Exec(`UPDATE go_manage_ops SET not_before=''`); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.managementPass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < 10; j++ {
+			f.pass(t)
+		}
+		status, _, message = opState(t, s, op)
+	}
+	if status != "completed" {
+		t.Fatalf("the operation is %s: %s", status, message)
+	}
+	for j := 0; j < 2*days; j++ {
+		f.pass(t)
+	}
+	return count(t, s, `SELECT count(*) FROM go_destination_uploads WHERE source_kind='titlelog' AND status='verified'`)
+}
+
+// Only titles-only stations have plain-text title logs, and they have no
+// segments: a range with nothing but logs can be moved too.
+func TestRangeOffloadCopiesTitleLogsOfATitlesOnlyStation(t *testing.T) {
+	f := offloadServer(t, "s3")
+	if _, err := f.s.DB.Exec(`INSERT INTO go_station_options(station_id,capture,updated_at) VALUES(1,'metadata','x')`); err != nil {
+		t.Fatal(err)
+	}
+	if n := offloadTitleLogDays(t, f, 3); n != 3 {
+		t.Fatalf("%d of 3 title logs were copied", n)
+	}
+}
+
+func TestRangeOffloadCopiesEveryTitleLogOfALongRange(t *testing.T) {
+	f := offloadServer(t, "s3")
+	addOffloadSegment(t, f.s, time.Date(2026, 2, 28, 10, 0, 0, 0, time.UTC), []byte("audio"), false)
+	passOffload(t, f.s)
+	if n := offloadTitleLogDays(t, f, 60); n != 60 {
+		t.Fatalf("the operation completed, but %d of 60 title logs were copied", n)
+	}
+}
+
+// A full copy queue makes the operation wait; it does not end before every
+// title log has its copy queued.
+func TestRangeOffloadWaitsForTheCopyQueue(t *testing.T) {
+	f := offloadServer(t, "s3")
+	if _, err := f.s.DB.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<199)
+		INSERT INTO go_destination_uploads(id,destination,source_kind,source_id,station_id,remote_key,path,status,next_attempt_at,created_at,updated_at)
+		SELECT 'du-'||i,'s3','export','go-clip1',1,'clips/'||i||'.mp3','x','pending','9999-01-01T00:00:00.000000000Z','x','x' FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(f.s.Recordings, "radio", "metadata")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, day := range []string{"2026-02-01", "2026-02-02", "2026-02-03"} {
+		if err := os.WriteFile(filepath.Join(dir, day+".txt"), []byte("06:00:00  Artist - Title\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, out := epgCall(t, f.s, "admin", http.MethodPost, "/api/manage/ranges/offload",
+		`{"station_id":1,"start":"2026-02-01T00:00:00Z","end":"2026-03-01T00:00:00Z","free_local":false,"password":"`+adminPassword+`"}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("offload: %d %v", code, out)
+	}
+	op := out["op_id"].(string)
+	pass := func() (string, int) {
+		t.Helper()
+		if err := f.s.managementPass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		status, _, _ := opState(t, f.s, op)
+		return status, count(t, f.s, `SELECT count(*) FROM go_destination_uploads WHERE source_kind='titlelog'`)
+	}
+	if status, queued := pass(); status != "pending" || queued != 1 {
+		t.Fatalf("with one free place the operation is %s and %d logs are queued", status, queued)
+	}
+	if _, err := f.s.DB.Exec(`DELETE FROM go_destination_uploads WHERE source_kind='export'`); err != nil {
+		t.Fatal(err)
+	}
+	*f.now = f.now.Add(time.Minute)
+	if status, queued := pass(); status != "completed" || queued != 3 {
+		t.Fatalf("with free places the operation is %s and %d logs are queued", status, queued)
+	}
+}

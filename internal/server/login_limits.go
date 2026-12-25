@@ -12,6 +12,9 @@ import (
 // distributed attack and is deliberately fixed.
 const maxLoginFailureKeys = 2048
 
+// maxSessionsPerUser is how many logins one account holds at a time.
+const maxSessionsPerUser = 20
+
 // loginKeys are the failed-login counters a login attempt is checked
 // against: the client's IP address and, when given, the login identifier,
 // so guesses for one account spread over many addresses are limited too.

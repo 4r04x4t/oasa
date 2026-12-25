@@ -6,6 +6,53 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `oasa backup DIR`, a daily database backup timer, and the previous program
+  kept at upgrades for going back.
+- `/healthz` for an outside monitor, `oasa version`, and the running commit in
+  `/api/health` and the journal.
+- Container images build with a supported Go release (1.27), and CI checks for
+  known vulnerabilities and shell-script mistakes.
+- The service runs with a much tighter systemd sandbox.
+- Ten more languages for the web interface, the Telegram bot and the alerts:
+  Czech, French, German, Italian, Polish, Romanian, Russian, Slovak, Spanish and
+  Ukrainian (`OASA_LANGUAGE`, `install.sh --language`, or the list on the page).
+- Own sound settings for every source of a station: besides the format and a
+  typed bit rate, the bit rate type, mono or stereo, the sample rate and the
+  encoder's effort, for Opus, MP3, AAC and FLAC. The panel says how much space
+  they need. "Save and use now" starts the recording again with them, also with
+  `POST /api/stations/{id}/restart`.
+- 22 more settings for values that were fixed in the program; the defaults keep
+  the earlier behaviour (ranges and details in the operator guide):
+  - logins and access: `OASA_SESSION_HOURS`, `OASA_SHARE_LINK_HOURS`,
+    `OASA_TRUSTED_PROXIES`;
+  - recording and clips: `OASA_DEFAULT_SEGMENT_MINUTES`,
+    `OASA_DEFAULT_RETENTION_DAYS`, `OASA_CLIP_FORMAT`, `OASA_TITLE_TRACKING`,
+    `OASA_STALL_TIMEOUT`;
+  - alerts and Telegram: `OASA_TELEGRAM_ALERTS`, `OASA_TELEGRAM_ADMIN_ONLY`,
+    `OASA_RECORDING_ALERT_GRACE`, `OASA_DISK_WARNING_HOURS`,
+    `OASA_OFFLOAD_BACKLOG_ALERT`;
+  - storage and Archive.org: `OASA_OFFLOAD_CACHE_KEEP`,
+    `OASA_ARCHIVE_SUBJECTS`, `OASA_ARCHIVE_EXTRA_METADATA`,
+    `OASA_ARCHIVE_VERIFY_DEADLINE`;
+  - programme guide, transcripts and local language models:
+    `OASA_EPG_CLIP_PADDING`, `OASA_EPG_RETRY_MAX`, `OASA_TRANSCRIBE_LANGUAGES`,
+    `OASA_LLM_LOCAL_CONTEXT`, `OASA_LLM_LOCAL_TIMEOUT`.
+- A search on the settings page over all groups, with buttons for what is saved
+  here, comes from the environment or is not saved yet, and an address for every
+  setting (`#setup-OASA_KEY`).
+- The browser remembers the colours (automatic, light or dark), the player's
+  speed and its volume, and times can also be shown and typed in the time zone
+  of this device.
+- `GET /api/settings` says for each setting its range, its value without the
+  saved one (`fallback`) and whether it waits for Apply (`pending`). A refused
+  `POST /api/settings` lists every refused value in `errors`.
+- The upload status is in view on every page, with the percentage of the file
+  that is being sent to Archive.org.
+- A part chosen on the timeline, or a recorded file, can be uploaded to
+  Archive.org in one step and in a chosen format.
+- Bars that show what every station recorded today (`GET /api/coverage`).
+- FLAC (lossless) as a recording format of the station settings, 16-bit when the
+  stream is lossy.
 - `install.sh --env-file FILE` option to supply a pre-written `oasa.env`
   configuration (validated for loopback `OASA_LISTEN`) instead of generating a
   random administrator, plus a reverse-proxy hint on completion.
@@ -14,8 +61,98 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Cloudflare dashboard API/R2 tokens, a Caddy HTTPS snippet, and daily TXT
   tracklist locations, plus `docs/vps-verification-2026-12-16.md`.
 
+### Changed
+
+- The web interface has pages (Stations, Listen, Uploads, Search, Settings)
+  instead of one long page, short station rows with **Record** and **Stop**, one
+  panel with a tab for every source of a station, settings in groups with a
+  count of unsaved changes, and a layout for phones. The recording profiles are
+  under "Save recordings as: Automatic".
+- The settings page shows the allowed range and the default at every setting,
+  has fields that fit the value (switches, lists of choices, larger fields for
+  JSON), and folds settings for tuning that nobody changed under "More options".
+  A refused value is shown at its setting with the reason. On a phone the groups
+  are in a list field. The data and storage caps are edited only in the form of
+  the Data and storage panel.
+- "Use default" and "Use environment" on the settings page only fill in the
+  value; like every other change it takes effect after **Save settings**.
+  Before, they removed the saved value at once and also saved every other typed
+  change.
+- Changing `OASA_LOGIN_RATE` needs the current password, because it also limits
+  guesses of that password.
+- One account holds at most 20 logins to the web interface at a time; a new one
+  ends the oldest. Before, one account could fill all 1000 places and lock out
+  everyone else.
+- An imported configuration skips and lists settings that the server locks to
+  its environment instead of being refused as a whole.
+- `OASA_LISTEN` refuses port 0, which chose an unknown port at every start.
+- `POST /api/exports/slice` may leave out `format`, and a share request may leave
+  out `ttl_seconds`; both then use the settings. The help of the bot no longer
+  promises MP3 for `/clip`; `/clip_mp3` always makes MP3.
+- A profile can be changed while the station records; like the other recording
+  settings it is used from the next start.
+- The gate also runs staticcheck (bug and unused-code checks) and tests every
+  package except `internal/server` and the installer for data races, not only
+  the recorder, metadata and Telegram packages.
+
 ### Fixed
 
+- A backup that was already stored and verified is no longer recorded as failed
+  when the program stops while old backups are being removed.
+- Titles read while the database takes no writes are kept and stored later,
+  also when the recording's connection ends meanwhile.
+- A recovery of older recordings that fails is retried while the station runs,
+  and a new recording no longer waits for it.
+- A busy database no longer marks a clip, a day file, a transcript or a
+  language-model job as failed for good; OASA waits longer for the database.
+- A crash in background work (a title reader, a recorder, a job, the stream
+  finder) is logged and no longer ends every recording.
+- An S3 transfer that stands still ends instead of blocking for ever.
+- The progress of a running recording is written about once a second, not twice.
+- A recording no longer ends with "media clock diverged" when the machine or
+  the network pauses for a few seconds and the audio arrives late: it now has 10
+  seconds to catch up. Audio that was really lost still ends the run and never
+  gets a wrong time.
+- Typed settings, ticked "clear" boxes and error messages no longer get lost
+  when the settings page refreshes itself or another setting is saved, and a
+  click right after typing a wrong value is no longer lost.
+- Logging out removes the settings, typed secrets and passwords from the page,
+  so the next user of the tab cannot see them.
+- The save bar of the settings page shows one state at a time, on every group,
+  and rows are no longer wider than the window at some sizes. Another group
+  starts at its first line, and the keyboard focus stays in place after saving.
+- "Apply" is offered only while a saved value differs from the one in use, so
+  setting a value back no longer asks for a restart.
+- Behind a reverse proxy, a stranger's failed logins no longer keep everyone from
+  logging in when `OASA_TRUSTED_PROXIES` names the proxy.
+- Restarting with Apply no longer forgets failed password attempts, which
+  allowed more guesses than `OASA_LOGIN_RATE`.
+- `NaN` is refused as the value of a number setting. As the Workers AI budget it
+  switched the daily limit off.
+- A request that both sets and resets the same setting is refused; before, it
+  stored an empty value without a check or the password.
+- Two saves of settings at the same time can no longer combine into a
+  configuration that startup refuses.
+- A second or newer OASA started on a data directory in use no longer changes
+  the database of the running one before it ends, and a data directory that was
+  moved away no longer gets a new, empty database from reading the settings.
+- `oasa repair-flac` uses the FFmpeg and ffprobe saved on the settings page.
+- An on/off setting saved as empty is shown with the value the program uses, and
+  choices typed in capitals are shown as chosen.
+- When a programme cannot be clipped because part of it was not recorded, the
+  part that is offered lies within the programme, not in the time added around it.
+- A page in a hidden tab no longer keeps asking the server; it refreshes when it
+  is shown again.
+- Deleting a station reports the real database error (for example a full disk)
+  when its clips cannot be removed, instead of "The clip is not marked for
+  deletion".
+- The station form has one "Save recordings as" choice. Before, a chosen
+  transcode format was ignored unless "Recording" was switched to "Transcode"
+  as well.
+- **Play** beside a segment or a title starts playback. It only filled in the
+  playback start before, and **Play back** had to be pressed as well.
+- Playing or clipping from the very start of a recording no longer answers "No
+  audio at this time": the page asked for up to a millisecond before the audio.
 - Station creation and updates in `bypass` mode now fill default legacy
   `transcode_codec` (`mp3`) and `bitrate` (`192k`) values when omitted, and
   station creation defaults omitted `retention_days` to `30`, returning
@@ -26,6 +163,567 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Providing only one of `OASA_WORKERS_AI_ACCOUNT` or `OASA_WORKERS_AI_TOKEN`
   at startup logs a warning and disables Workers AI instead of exiting in a
   restart loop, while `/api/settings` validation still rejects incomplete pairs.
+- Summary bullet points no longer lose a year, time or count at their start.
+- Asking again for a day's translation after more of the day was transcribed now
+  makes a new one, and the published translation file includes transcripts
+  finished later.
+- The published translation of a day no longer contains lines from a transcript
+  that a newer transcript has replaced.
+- With a language model configured, users who are not administrators see the
+  daily archive and uploads sections again instead of a permanent
+  "Administrator rights required" notice.
+- With continuous transcription, new transcripts are translated right away
+  instead of about a day and a half late.
+- Telegram's limits are counted in characters, not bytes, so answers with
+  Cyrillic or accented letters are no longer shortened or refused too early.
+- The Hungarian question before a day is deleted from Telegram names the station
+  and the day again instead of showing `%!d(string=…)`.
+- Automatic transcription in speech mode no longer stops for good at a damaged
+  or missing recording, and it downloads recordings that exist only at the
+  offload destination.
+- Speech detection for automatic transcription tries unreadable audio for an
+  hour (a day when it cannot be downloaded) even when the audio is already old,
+  and the station's form then says for a day which audio was left out.
+- When transcription cannot keep up, all stations with automatic transcription
+  share the queue instead of only the first one being served.
+- Transcript parts that Workers AI never processed (refused token, no
+  connection, unreadable audio) no longer use up the daily Neuron budget.
+- Automatic transcripts no longer fail when Workers AI or the paid
+  transcription API cannot be reached, or when Workers AI refuses the token or
+  model: they use the next engine in the order, or wait with the reason and try
+  again later.
+- When Cloudflare reports the free daily allocation as used up, OASA waits until
+  00:00 UTC or uses the next engine instead of sending the audio again every 10
+  minutes.
+- A transcript that is still running, waiting or failed no longer hides the
+  finished older transcript of the time it has not reached.
+- A binary built without FTS5 now works on a database from the Docker image or
+  `install.sh`: search falls back to FTS4 and backups succeed.
+- Programme guide sources whose document never changes (a recurring calendar, a
+  weekly XMLTV file, an undated schedule page) no longer run out of programmes
+  after one to three days.
+- When a station's undated "today" schedule page is updated only some hours
+  after midnight, the new page now replaces the previous day's programmes that
+  were listed for today instead of being hidden by them.
+- Editing a programme guide source while it is being refreshed no longer loses
+  the edit; the running refresh is discarded and the source is read again with
+  the new settings.
+- On the day the clocks go forward, a show listed in the skipped hour no longer
+  hides the rest of a web page schedule or moves it to the next day, and no
+  longer takes the place of the programme that follows it.
+- XMLTV times with a zone name such as CET, CEST or BST are read correctly
+  whatever the server's own time zone is, and offsets after times without
+  seconds are accepted.
+- Programme pages in ISO-8859-1, ISO-8859-2, windows-1250, windows-1251 or
+  windows-1252 keep their accented and Cyrillic letters.
+- The stream finder reads M3U playlists whose addresses contain a query such as
+  `?sid=1` or `?token=...`.
+- The page scan finds stream addresses written with `\u002F`, `\u0026`, `\u003A`
+  or `\u003D` escapes in a page's inline JSON.
+- Pasting the direct address of a stream sent as `application/ogg` or
+  `application/octet-stream` into Scan web page checks the stream instead of
+  reporting that none was found.
+- M3U playlists served as `audio/mpegurl` are expanded and the streams in them
+  are checked.
+- Titles of an HLS station keep arriving after its encoder restarts and numbers
+  its segments from the beginning again.
+- HLS stations that send a title tag only when the title changes no longer lose
+  most of their titles.
+- Titles from ID3 tags keep their accents and apostrophes when the tag names the
+  wrong text encoding, and a title the server cut in the middle of a letter is
+  no longer garbled.
+- After a jingle or blank of a second or two, the title text file names the
+  right title at midnight, and a track list file no longer lists the jingle.
+- A song that starts while the previous title comes back for a moment (A, B, A,
+  B within seconds) is no longer missing from track lists, downloads and the
+  track list file.
+- Titles carried inside an MP3 or AAC stream are no longer stored seconds to a
+  minute too early when the server also announces its bit rate.
+- Titles read from the status page of an observed SHOUTcast or Icecast server
+  keep their accented letters when the server does not send UTF-8.
+- A SHOUTcast v2 stream that no source is connected to is no longer shown as an
+  online mount, and one whose source leaves is marked offline.
+- Playing a recording from a very large archive no longer keeps the processor
+  busy, and the title and programme shown during playback keep up.
+- During playback the title no longer turns to unknown when one recorded segment
+  ends and the next begins.
+- Behind `oasa-frontend`, slow stream searches, server discovery, destination
+  tests and programme source tests no longer fail with error 502 after 30
+  seconds.
+- With the new `OASA_FRONTEND_TRUSTED_PROXIES` variable, `oasa-frontend` counts
+  each visitor's own address behind an HTTPS proxy, so a stranger's failed
+  logins no longer lock everyone out.
+- "Create clip" on a partly recorded programme, and dragging over the timeline,
+  now always fill in the clip's start and end, and the form holds exactly the
+  first recorded part up to the first gap.
+- Administrators now see all active share links in the web interface, including
+  those made by the Telegram bot, and can revoke each one.
+- Changing the login details now confirms success and returns to the login page,
+  and a mistyped current password no longer throws you out of the session.
+- A daily archive rule can be changed or switched off again after its
+  Archive.org keys or its S3/FTP destination were removed: the ticked target can
+  now be unticked.
+- Lists in the web interface now show the result of a button right away, and
+  unsaved input in the daily archive, cap, transcription and summary forms is no
+  longer wiped by the automatic refresh.
+- Choosing another station in the Archive section now clears the previous
+  station's transcript, downloads and summary, and summaries or translations can
+  no longer be requested for the wrong station.
+- The "Archived days" table shows a completely recorded day as 24:00:00 and
+  names summary and translation files instead of calling them all "Notes".
+- The station form accepts retention periods up to 3650 days and every ignore
+  pattern the server accepts, so stations declared with such values can be
+  edited again.
+- After "Apply now" the page waits for the restarted worker, so it no longer
+  keeps asking to apply changes that are already in effect.
+- "The original language" always shows the original transcript again, and a
+  language without a translation no longer keeps showing the previous one.
+- The stream finder now says that track titles in Ogg comments, HLS playlists
+  and HLS ID3 tags are available, instead of claiming that OASA records ICY
+  titles only.
+- The timeline of the running day goes on reloading every 60 seconds after the
+  tab was in the background or after a reload failed.
+- The settings page shows a setting as on when the environment enables it with
+  `1`, `t`, `TRUE` or `True`, so an enabled deletion or private-network access
+  is no longer shown as off.
+- The caps form in Data and storage shows "S3: count other objects daily" as on
+  when the environment enables it as `yes`, `1` or `TRUE`.
+- Confirmations and error messages stay visible at the top of the window
+  wherever you are on the page, and the same message is shown again when an
+  action is repeated.
+- The day's transcript pane shows the automatic translations of its transcripts,
+  and the summary card opens in the language the station's summaries are written
+  in.
+- A queued summary or translation of a day appears by itself when it is
+  finished, and a failed translation is reported in the pane.
+- The summary and translation controls of a day work even when the language
+  model status arrives after the day was loaded.
+- "Collect titles only" works for every mount, also for several with non-Latin
+  or identical names; a taken identifier gets a number and the page shows the
+  identifier used.
+- Playing, clipping or transcribing from the very start of a recording works in
+  the web interface; it is no longer refused as a time without audio.
+- The Cloudflare Workers relay forwards Telegram updates again; it answered
+  503 to every update. Rebuild and redeploy a relay that is already deployed.
+- Telegram `/start_recording` and `/stop_recording` on a main station now
+  also start and stop its extra streams, like the web interface.
+- Telegram `/day` sends the notes and the audio first, names every file
+  correctly, and no longer reports files beyond the third as not available on
+  this server.
+- A running "Collect titles only" station reads its stream again when its
+  observed server is removed with `/unobserve`, disabled by an import, or its
+  title source is changed to the stream.
+- A search hit of 12 hours or more no longer stops the Telegram bot from
+  answering, and its Clip button works in the bot and in the web interface.
+- The search and Telegram `/search` find programmes of the programme guide
+  again; programmes already stored are indexed at the first start after the
+  update.
+- Deleting a station with many transcripts and the hourly search index
+  cleanup no longer block other database writes for many seconds.
+- Building the search index for an existing archive leaves room for other
+  database writes, so a start no longer falls back to the environment settings
+  because of it.
+- The Telegram Serverless relay template uses the `tgcloud/` project layout
+  that the current `tgcloud` CLI requires.
+- The Telegram Serverless relay tries an update again for about an hour when
+  the OASA worker is unreachable, instead of losing it.
+- The free hosting guide says that a bot on Telegram Serverless cannot use
+  polling mode as well.
+- The Telegram Serverless relay no longer fails with "URL is not defined",
+  and its guide says the worker must answer on the standard HTTPS port.
+- In webhook mode, plain text, a typo or a message from someone who is not
+  allowed no longer stops the Telegram bot in that chat for up to 24 hours.
+- The serverless Telegram relays and the hybrid frontend acknowledge messages
+  that OASA refuses, so Telegram no longer holds back the next commands of that
+  chat.
+- The bot now also deletes an admin's `/ia_keys` message when the Archive.org
+  keys were pasted with labels or other extra words.
+- The Telegram bot answers a mistyped command with its usage and an unknown
+  command with a pointer to `/help`, instead of staying silent.
+- A file requested with a button in the Telegram bot now arrives even when
+  the tap had to wait behind a long upload.
+- In polling mode the Telegram bot keeps receiving commands after you change
+  the bot token or after Telegram restarts its update numbering.
+- Search results for tracks now show and clip the whole track instead of only
+  its first minute.
+- When the Telegram bot refuses a command, the server log now names the user
+  ID, the chat ID and the setting to check, at most once an hour per sender, so
+  a wrong ID in the allowed users, chats or admins can be found.
+- The Telegram Serverless relay template tries an update again for about an
+  hour when the worker answers 400 or 403, so commands sent while a secret is
+  being changed are not lost; copy the new template and deploy it again to get
+  this.
+- Playback no longer stops, and clips and transcripts are no longer refused, at
+  the segment boundaries of an uninterrupted recording.
+- Daily archives and Original clips of AAC stations no longer fail because the
+  length of the finished file was only estimated.
+- After a restore, Retry archives a day whose recordings are partly lost, with
+  the missing part as a gap, and makes lost notes and metadata files again.
+- An Original clip that starts just before a segment boundary, as the segment
+  table's Start button produces, no longer fails.
+- Ogg Opus and Vorbis stations no longer lose the segments that contain a title
+  change with recent FFmpeg versions, and recovery adds most of the segments
+  missed earlier.
+- Recording starts much sooner after a restart, Apply or Start on stations with
+  a large archive.
+- The incoming data usage is no longer counted many times over when local copies
+  are removed while a station records.
+- A station that keeps one connection for more than 30 days is now indexed all
+  the way; before, everything recorded after day 30 stayed off the timeline.
+- Recordings that could not be indexed when a connection ended (a long database
+  lock, a broken ffprobe, a full disk) are now tried again while the station
+  keeps recording, not only at its next start.
+- On Linux, FFmpeg recorders now end when the OASA process is killed or crashes,
+  instead of recording on beside the next start.
+- The stations table and the Telegram `/stations` command now show when
+  recordings could not be fully recovered, and connection attempts that never
+  received audio no longer count as such or leave directories behind.
+- When an HLS source pauses and the recorder has to reconnect, the audio
+  recorded before the pause now stays on the timeline; before, the whole
+  segment, up to an hour, was missing.
+- After a database restore, or with a new database, the last segment of every
+  recording run made since the backup returns to the timeline.
+- Changing a station's identifier no longer stops recording while OASA waits
+  for running work such as a transcript or an upload; the recorder now stops
+  only for the moment the folders are renamed.
+- A queued deletion of an S3 or FTP copy no longer blocks a station identifier
+  change for 6 hours.
+- Changing a station's identifier while an hourly upload is being prepared now
+  waits for that hour instead of leaving it failed.
+- Changing a station's identifier while its recordings are being offloaded no
+  longer marks the rest of the batch as failed; those segments are uploaded
+  from the new folder.
+- A management job, private copy or Archive.org upload whose last status could
+  not be saved, for example because the database was locked or the disk was
+  full, now recovers by itself instead of staying stuck until OASA is
+  restarted.
+- "Move to other storage" now copies every title log of the range, including
+  for titles-only stations, instead of refusing the range or stopping after 50
+  days.
+- "Move to another station" no longer stops early when a range starts with
+  many recordings that exist only in offload storage, and the jobs table now
+  shows how many were skipped.
+- Open pages and the recording check use far less CPU on large archives; the
+  first start after the update builds a database index once.
+- In the Hungarian interface, errors about values typed in All settings are
+  now shown in Hungarian, and the button that starts a deletion or move says
+  "Művelet indítása".
+- Titles moved to another station are now found under that station in the
+  search, also those moved earlier, and titles of a deleted station or range
+  no longer show up.
+- `oasa move-storage` now rewrites every stored path when the old directory
+  has accented characters in its path or is set through a symbolic link, and
+  it fails instead of reporting success if a path still points to the old
+  directory.
+- Retrying a failed identifier change or station deletion now stops the
+  recorder first, so the station no longer silently stops recording afterwards.
+- A station whose deletion is cancelled or fails before anything was deleted
+  keeps recording, and it also records while the deletion waits for running
+  work.
+- Uploads that still wait for Archive.org after its keys were removed can be
+  skipped, and refused or waiting deletions of private copies can be given up,
+  so they no longer block deleting the clip, day or station.
+- The confirmation for deleting a station now lists the recordings, clips,
+  days and titles of each extra stream that is deleted with it.
+- The new commands `oasa add-user` and `oasa remove-user` give somebody else a
+  login without administrator rights and take it back.
+- "Add as extra stream" works for HE-AAC streams, extra stream labels may have
+  accents, parentheses, + and /, and a refused label is explained.
+- A title keeps its real end in exports, the timeline and the title log when a
+  short reconnect in between saw no title.
+- Track statistics end a play at a gap in the title connection instead of
+  counting it until the next title; the statistics are computed again once
+  after the update, and past counts can drop slightly.
+- Searching within one station is fast again in builds without FTS5, and also
+  with FTS5 when an end date is given; it could take half a minute with 20,000
+  titles.
+- A rename, move or deletion that meets a locked database or a full disk tries
+  again by itself for about an hour instead of failing, and an identifier
+  change that fails after its folder has moved no longer lets the station
+  record under the old identifier; Retry finishes it.
+- Deleting a station together with its extra streams keeps the main station
+  recording while the job waits for running work of an extra stream.
+- Telegram `/ia` offers only Skip for uploads that wait for a missing
+  Archive.org account and counts them separately from the failures.
+- Adding an extra stream whose label gives an already used folder name now
+  says so and points to the folder name field, instead of claiming that the
+  label exists.
+- Verified local copies are now removed from the disk even when more than 1000
+  older copies are protected, for example by another station's failed archive
+  day.
+- After a restore into an empty data directory, segments that were uploaded but
+  still stored locally at the time of the backup can be played, clipped and
+  transcribed again.
+- Offloaded recordings can be downloaded and played again when `OASA_STORAGE`
+  is reached through a symbolic link.
+- After you change the offload destination, new segments are uploaded to the
+  new one even if many segments still wait for the old one, and the interface
+  says why those wait.
+- After a restore, the re-index also recovers segments that were uploaded only
+  after the backup was made, instead of leaving them failed and unplayable.
+- A re-index from the offload destination now finishes when it meets a damaged
+  object or one waiting for deletion, shows how many it skipped, and retries
+  after network errors with back-off instead of every 30 seconds.
+- A re-index from the offload destination no longer brings back recordings that
+  an administrator deleted while their remote copies were kept.
+- A re-index requested while another one is running is no longer dropped; it
+  runs as soon as the first one has ended, also when that one fails and waits
+  for its next attempt.
+- Re-indexing from the offload destination no longer slows down with the number
+  of recordings that were deleted in the past.
+- Segments downloaded for playback, clips or daily files are now also removed
+  after an hour, or when they exceed `OASA_OFFLOAD_CACHE`, while segment
+  offload is off.
+- Clips and daily files of offloaded audio now fail with "Not enough free disk
+  space for the remote audio" before downloading anything, instead of filling
+  the disk that recording needs.
+- Playing offloaded audio while its station is renamed or deleted no longer
+  brings the old station folder back or leaves stray audio files on the disk.
+- When the recordings volume was detached for a while, local copies that became
+  due for removal in that time are removed after it returns instead of using
+  the disk for good.
+- The retention preview and the hourly retention pass are much faster on large
+  archives, because recording folders are no longer resolved again for every
+  file.
+- The stored-bytes cap of a destination now counts uploads that finished since
+  the last check, so the uploads of one minute together can no longer pass it.
+- A large S3 copy that fits the stored-bytes cap is no longer stopped partway
+  and restarted every 5 minutes.
+- The Telegram command `/usage` no longer holds up all database writes for up
+  to 5 seconds when several writers are waiting.
+- A station that only had "Start when the server starts" records again after a
+  storage or incoming data cap stopped it and there is room again.
+- A station that a cap or recorder limit refuses at startup is now tried again
+  until there is room, and an alert is sent if it does not record.
+- With a full storage cap and the `delete-oldest` or `offload` action,
+  recorders and the web interface start at once; space is freed right after the
+  start.
+- With the `offload` storage-cap action, recording continues up to 105% of the
+  cap while the queued uploads will free enough space.
+- Segments that a re-index adds, which exist only at the destination, no longer
+  count as local storage and no longer stop the recorders.
+- A storage cap no longer stops a recorder or removes recordings because the
+  segment being recorded was counted twice.
+- A background queue that fails, for example because the database is locked
+  or the disk is full, is now logged and started again after 1 second to 1
+  minute instead of ending OASA and stopping every recording.
+- Background queues now wait for a locked database when OASA starts instead
+  of giving up after 5 seconds.
+- A database that is locked while OASA starts no longer makes it ignore the
+  settings saved in the web interface; OASA waits for the lock, and the reason
+  for any fallback to the environment settings is also in the server log.
+- A paused player or slow download no longer stops all recording for 30
+  seconds after Apply or prevents the backup at shutdown: connections still
+  open are closed after 3 seconds.
+- The settings page now refuses values that would fail at the next start,
+  such as a missing FFmpeg or whisper.cpp path or an `http://` transcription
+  address, and shows the reason when saved settings fail at startup.
+- The settings page refuses a Workers AI model name without the leading `@`,
+  which used to be saved and then made the next start ignore every saved
+  setting.
+- OASA now starts when the environment is valid only together with the
+  settings saved in the web interface.
+- Clearing the bot token on the settings page now turns the Telegram bot
+  off; the other Telegram settings stay stored for when a token is set again.
+- `OASA_STATIONS` and `OASA_SERVERS` can be up to 256 KiB long on the
+  settings page and in an imported configuration, and a value that is too long
+  or has line breaks is refused with the name of the setting.
+- A transcript or Archive.org upload interrupted by a crash no longer blocks
+  deleting it, or renaming and deleting its station, after the transcription
+  engines or Archive.org keys were removed.
+- A database restore that is interrupted at startup starts again at the next
+  start, instead of leaving a database for which recordings made after the
+  backup were never re-indexed.
+- Upgrading with `install.sh` keeps the installed paths, service user, data
+  store and address without repeating the options of the first run, so an
+  installation made with `--data-dir`, `--user` or `--config-dir` no longer
+  stops recording after an upgrade.
+- `install.sh` refuses a data directory or prefix under `/home`, `/root` or
+  `/run/user`, which the hardened service cannot reach, instead of installing
+  a service that never starts.
+- `oasa delete-old-storage` works after the service has run on the new
+  directory, and also when the service user cannot rename or remove the old
+  directory itself.
+- The next steps of `oasa move-storage` and the guides explain how to let
+  the systemd service write to the new data directory, without which it could
+  not start after the move.
+- Resuming an interrupted `oasa move-storage` needs free space only for the
+  files that are not copied yet.
+- In the cloud and Alpine containers, a Telegram webhook that was set up on
+  the Settings page now works instead of always being answered with 502.
+- The Cloud Run example shows build commands that work
+  (`docker build -f Dockerfile.cloud` and `docker push`).
+- A station declared with `"record": false` in `OASA_STATIONS` is no longer
+  started and recorded at startup.
+- The configuration export and import keep a station's recording mode,
+  transcode format and bit rate, so a transcoding station no longer comes back
+  as an unmodified stream copy.
+- The configuration export now carries the links between stations and
+  observed mounts, so an imported "Collect titles only" station takes its
+  titles from the status page again instead of keeping an audio connection
+  open.
+- A configuration export without secrets can be imported again, and restored
+  with `OASA_RESTORE_FROM=s3:config`, when a bot, S3, FTP, backups or a
+  transcription service was set up: settings whose password or key is missing
+  on the server are skipped and listed instead of refusing the whole file.
+- Importing a configuration from another machine leaves out and lists
+  FFmpeg, ffprobe and whisper.cpp paths that do not exist on this server, and
+  imports everything else.
+- OASA imports its own configuration export again when a station has more
+  than 10 programme sources or a long name in a non-Latin script;
+  `OASA_STATIONS` now takes up to 20 programme sources per station.
+- Several guide files without a label on one station no longer overwrite
+  each other when a configuration is imported or declared in `OASA_STATIONS`.
+- Renaming a station accepts names of up to 200 characters in any script, so
+  a station with a long non-Latin name can get a new folder name.
+- The export form, the bot's `/config` answer and the guide now say that an
+  export without passwords and keys still contains stream addresses, programme
+  source addresses and User-Agents, which may hold access tokens, so the file
+  and the backup bucket must be kept private.
+- A private copy is tried again after a stalled S3 upload or a connection
+  lost during the FTP server's TLS handshake, instead of failing at once.
+- A large S3 upload whose last answer is lost is recognised as complete
+  instead of being reported as failed.
+- Deleting a station no longer gets stuck when one of its segments is
+  published meanwhile; Retry also finishes deletions that are already stuck.
+- Turning Archive.org uploading off now also stops day files, index files
+  and automatic clips that are still waiting in the queue, also those that
+  wait for missing Archive.org keys, and neither Retry nor setting the keys
+  later publishes them; their local files are kept.
+- Turning Archive.org uploading off and on again no longer creates public
+  items with only notes, transcripts or metadata for days whose audio was
+  withdrawn; such additions stay local and in the private copies.
+- One segment that cannot be downloaded back from the offload destination no
+  longer stops the Archive.org queue or the private copies; it waits alone
+  and shows the reason.
+- After a restore the public archive index on Archive.org is updated again,
+  and an index item that OASA did not create is never written to, also on
+  later days.
+- Changing a station's identifier while one of its files was being prepared
+  for Archive.org, S3 or FTP no longer marks that file and its day as failed;
+  the file is uploaded from the new folder.
+- After a restore from an older backup, OASA no longer overwrites the more
+  complete day files on S3 or FTP, and no longer replaces the Archive.org
+  description of a day whose audio there is a different version.
+- After restoring an older backup, the description of a day on Archive.org
+  is no longer replaced while the day's audio still waits in the upload queue.
+- Deleting the local files of a day that conflicts with Archive.org no longer
+  lets OASA overwrite the public description, or count the other files there
+  as its own.
+- Retrying a day that conflicts with Archive.org after a restore no longer
+  stores the same file again on S3 or FTP under a new `.rN` name each time.
+- Partial uploads that a lost connection leaves on the FTP server
+  (`.oasa-….part` files) or in the S3 bucket are now removed before the
+  next attempt instead of staying there for good.
+- One private copy, move or clip deletion that keeps failing no longer stops
+  the other S3 and FTP copies, moves and restores.
+- A clip whose local file was lost, for example with the disk, can be brought
+  back with Restore from its verified S3 or FTP copy, even if it was never
+  moved there.
+- Moving a clip to S3 or FTP keeps the local file until the clip's other
+  accepted uploads, such as one to Archive.org, have finished, failed or
+  been cancelled.
+- Restoring a clip that has copies on both S3 and FTP makes it available
+  for download and sharing again, whichever copy it came from, instead of
+  leaving it listed as stored only at the other destination.
+- After a restore, the daily archive waits up to 24 hours for the recordings
+  made after the backup to be found at the offload destination, so days and
+  hours are no longer published without them or marked empty.
+- Settling an Archive.org name conflict with "Upload as revision" or "Skip"
+  now completes the day or hour instead of leaving it failed and blocking
+  retention.
+- A long backlog or an outage of S3 or FTP no longer makes daily archive days
+  fail with "The upload queue is full", and waiting day files no longer block
+  manual copies.
+- Days archived while the Archive.org keys are missing now wait and are
+  uploaded once the keys are set, instead of being closed as finished and
+  losing their day files; Retry also uploads days that an earlier version
+  closed this way.
+- The list of archived days now always shows failed and unfinished days,
+  however old they are, so they can be retried or skipped.
+- "Delete the day files after every selected destination has verified them"
+  no longer deletes metadata files that were never uploaded or copied.
+- Moving a daily archive rule's "First day (UTC)" back now archives the older
+  days too; an earlier date that had no effect until now is reset once for
+  rules that upload to Archive.org, so the update does not publish old days by
+  itself.
+- A `first_day` in `OASA_STATIONS` moves the first day of an uploading
+  station back only when its value was changed, so a restart or an update does
+  not publish older days by itself.
+- The daily archive list, the Archive.org job list and the uploads overview no
+  longer show bucket names, remote keys, host names and upload error messages to
+  users who are not admins.
+- Temporary copies left by a killed process or a power failure (segment
+  downloads, FLAC rewriting, day file tagging, partial clips, database restore)
+  are removed at the next start instead of filling the disk.
+- An hour of an hourly upload whose rendering was interrupted by a restart is
+  rendered again, so the day can finish and retention is no longer blocked.
+- Hourly uploads of stations with long segments now wait for the segment that
+  crosses the end of the hour, so audio is no longer missing from the uploaded
+  hour.
+- Changing a rule from hourly uploads to daily or local archiving no longer
+  leaves the day in progress unfinished: its remaining hours are archived and
+  retention continues.
+- Hourly uploads of all stations continue even when many older days wait for
+  an administrator because of a failed hour.
+- Retry finishes an hourly day that failed only while its notes were being
+  written, for example because the disk was full.
+- The daily archive keeps rendering and uploading days and hours while
+  retention reads offloaded copies back, and storage caps and range deletions
+  no longer wait until the whole retention pass has ended.
+- The transcript published with an archived day no longer loses lines once
+  the station has more than 200 newer transcripts.
+- A day whose files were deleted on Archive.org is no longer published there
+  again by automatic updates, a Refresh or a changed track history; only
+  archiving the day again with Retry does that.
+- Retry archives a day again after its files were deleted on Archive.org,
+  also when the day had later revisions, removed day files or hourly uploads.
+  A day file that is still unchanged on this server is uploaded again instead
+  of being replaced by a new, possibly incomplete rendering.
+- A Refresh or a new title for a day of a station that no longer uploads now
+  updates its Archive.org title and description, and no longer stops the
+  automatic updates of all stations.
+- The clip table now has pages, so clips older than the newest 100 can be
+  downloaded, shared, restored and deleted in the web interface.
+- Clips, archive days and hours, transcripts, language model jobs and private
+  copies that end while the database is locked for long are completed
+  afterwards, instead of staying in progress until a restart and blocking
+  renaming or deleting their station.
+- A day that is rendered again replaces its earlier files only when the new
+  ones are complete; a failed rendering no longer removes them.
+- Retry of a failed upload from the uploads list or from Telegram no longer
+  blocks all database writes while it makes a lost notes or metadata file again
+  or reads a large day file.
+- A day or hour is no longer archived, and the re-index after a restore no
+  longer started, while a recorder still adds recordings that a crash, a power
+  failure or a restored backup left out of the timeline. The day could be
+  published without them, or recordings be listed twice.
+- Importing a configuration no longer moves the first archive day of an
+  uploading station back when the station has archived days. An export of an
+  earlier version could publish older days this way.
+- Playing offloaded audio while an identifier change is under way no longer
+  brings the old station folder back, which made the change fail for good and
+  let the station record under the old identifier, and it no longer keeps the
+  station from recording during the download.
+- Cancelling an archive management job that has already begun to delete
+  something is refused in every case; a half-deleted station could be left
+  behind.
+- A backup that ends while the database is locked for long stores its result
+  afterwards instead of staying "running", which refused "Back up now" until a
+  restart.
+- A file promised in a Telegram reply is also sent when the database was locked
+  right after the reply.
+- Turning a page of the clip table, or making a new clip, no longer changes the
+  clip chosen for publishing or for a private copy.
+- `oasa remove-user` also works after the user changed the login details: users
+  without administrator rights can change their password, but no longer their
+  identifier. A change of login details is recorded in the audit log.
+- While the Archive.org keys are missing, the daily archive rule of a station
+  that uploads can be changed without turning the upload off, and the form asks
+  before turning it off gives up the days that still wait for their upload.
+- A private copy that is given up no longer says that it is tried again.
+- The Hungarian bot shows the message about a refused Workers AI token in
+  Hungarian.
 
 ### Known limitations
 

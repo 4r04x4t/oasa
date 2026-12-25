@@ -5,10 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"onlineaudiostreamarchiver/internal/i18n"
 	"onlineaudiostreamarchiver/internal/limits"
@@ -57,6 +57,12 @@ type TelegramCommands struct {
 	// AllowSecrets lets admins save the Archive.org keys with /ia_keys in
 	// a private chat (OASA_TELEGRAM_ALLOW_SECRETS).
 	AllowSecrets bool
+	// ShareLinkLength is how long a share link works; 0 means 24 hours.
+	ShareLinkLength time.Duration
+	// ClipFormat is the format of clips whose command names none; empty means
+	// MP3. ClipPadding is added before and after a programme clip.
+	ClipFormat  string
+	ClipPadding time.Duration
 	// ApplyDelay is the wait before /apply restarts; 0 means 3 seconds.
 	ApplyDelay time.Duration
 }
@@ -76,15 +82,15 @@ var helpLines = []string{
 	"/days ID [PAGE] - daily archive",
 	"/day ID DATE - a day's notes and audio (DATE: 2026-12-31)",
 	"/metalog ID DATE [tracklist|timestamps] - a day's titles as a TXT file (DATE: 2026-12-31)",
-	"/clip ID START END - MP3 clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset",
+	"/clip ID START END - clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset; /clip_mp3 always makes MP3",
 	"/clip_opus, /clip_flac, /clip_copy ID START END - Opus, FLAC or original-format clip (admin)",
-	"/share JOB - 24-hour link (admin, private chat)",
+	"/share JOB - download link (admin, private chat)",
 	"/start_recording ID and /stop_recording ID - recording (admin)",
 	"/transcribe ID START END - local transcript, at most 4 hours (admin)",
 	"/transcript JOB - transcript",
 	"/search TEXT [ID] - search transcripts, titles and programmes",
 	"/programmes ID [DATE] [PAGE] - programme guide (UTC)",
-	"/programme_clip PROGRAMME - MP3 clip of a programme (admin)",
+	"/programme_clip PROGRAMME - clip of a programme (admin)",
 	"/top ID [24h|7d|30d] - most played tracks",
 	"/plays ID TEXT - when a track was played (last 10 in the past year)",
 	"/limits - work pools and rate limits (admin)",
@@ -93,7 +99,7 @@ var helpLines = []string{
 	"/refresh ID DATE - update the day on Archive.org (admin)",
 	"/backups - backups and offload (admin)",
 	"/backup - back up the database now (admin)",
-	"/config - configuration export without secrets (admin, private chat)",
+	"/config - configuration export without passwords and keys (admin, private chat)",
 	"/ops - archive management jobs (admin)",
 	"/delete_clip JOB, /delete_day ID DAY [remote], /delete_range ID START END - delete after /confirm (admin, when enabled)",
 	"/confirm, /cancel_op - confirm or withdraw the pending deletion (admin)",
@@ -114,6 +120,25 @@ func (h *TelegramCommands) help() string {
 	policy := map[string]string{"off": "File downloads are turned off.", "admins": "File downloads: admins only.",
 		"users": "File downloads: all allowed users."}[telegram.NormalizeDownloads(h.Downloads)]
 	return strings.Join(append(lines, i18n.T(h.Language, policy)), "\n")
+}
+
+// mistypedReply answers a command that could not be read with its /help line.
+func (h *TelegramCommands) mistypedReply(name string) string {
+	switch name {
+	case "start":
+		return h.help()
+	case "clip_mp3":
+		name = "clip" // the same command, and the one /help lists
+	}
+	for _, line := range helpLines {
+		for _, part := range strings.Split(line, "; ") {
+			commands, _, _ := strings.Cut(part, " - ")
+			if slices.Contains(strings.Fields(strings.ReplaceAll(commands, ",", " ")), "/"+name) {
+				return i18n.T(h.Language, "This command could not be read. Usage:") + "\n" + i18n.T(h.Language, line)
+			}
+		}
+	}
+	return i18n.T(h.Language, "Unknown command; /help lists the commands.")
 }
 
 // HandleReply answers a command with text, and for downloads with buttons
@@ -154,6 +179,8 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 	switch update.Command {
 	case "help":
 		return h.help(), nil
+	case "mistyped":
+		return h.mistypedReply(update.Argument), nil
 	case "clip":
 		return h.queueClip(ctx, tx, update.Argument)
 	case "share":
@@ -179,7 +206,7 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 	case "limits":
 		return h.limitsReport(), nil
 	case "usage":
-		return h.usageReport(ctx, tx, update.Admin)
+		return h.usageReport(ctx, update.Admin)
 	case "send":
 		return h.queueSend(ctx, tx, update.Argument)
 	case "refresh":
@@ -204,14 +231,18 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 			if err := rows.Scan(&id, &name, &place, &country); err != nil {
 				return "", err
 			}
-			state := "unavailable"
+			state, recovery := "unavailable", ""
 			if h.Recorders != nil {
-				state, _, _ = h.Recorders.Snapshot(id)
+				state, _, recovery = h.Recorders.Snapshot(id)
 			}
 			if where := (stationLocation{Name: place, Country: country}).coverage(); where != "" {
 				name += " – " + where
 			}
-			lines = append(lines, fmt.Sprintf("%d: %s (%s)", id, name, state))
+			line := fmt.Sprintf("%d: %s (%s)", id, name, state)
+			if recovery != "" {
+				line += " – " + i18n.T(h.Language, recovery)
+			}
+			lines = append(lines, line)
 		}
 		if err := rows.Err(); err != nil {
 			return "", err
@@ -293,7 +324,7 @@ func (h *TelegramCommands) handleText(ctx context.Context, tx *sql.Tx, update te
 			if h.Recorders == nil {
 				return i18n.T(h.Language, "The recorder is not available."), nil
 			}
-			if err := recordIntent(ctx, tx, id, update.Command == "start"); err != nil {
+			if err := recordIntents(ctx, tx, id, update.Command == "start"); err != nil {
 				return "", err
 			}
 			return i18n.T(h.Language, "The recording request has been queued durably."), nil
@@ -401,7 +432,7 @@ func telegramText(lang, heading string, lines []string) string {
 	text := strings.ToValidUTF8(heading, "�")
 	for _, line := range lines {
 		line = strings.ToValidUTF8(line, "�")
-		if len(text)+len(line)+1 > 3900 {
+		if telegram.Length(text)+telegram.Length(line)+1 > 3900 {
 			break
 		}
 		text += "\n" + line
@@ -409,13 +440,7 @@ func telegramText(lang, heading string, lines []string) string {
 	if len(lines) == 0 {
 		text += "\n" + i18n.T(lang, "No data to show.")
 	}
-	if len(text) > 4000 {
-		text = text[:4000]
-		for !utf8.ValidString(text) {
-			text = text[:len(text)-1]
-		}
-	}
-	return text
+	return telegram.Cut(text, 4000)
 }
 
 // formatPlayLength shows how long a title played, as M:SS or H:MM:SS.
@@ -444,6 +469,16 @@ func (h *TelegramCommands) refreshDay(ctx context.Context, tx *sql.Tx, argument 
 	return i18n.T(h.Language, "The update of this day on Archive.org has been queued."), nil
 }
 
+// dayFileLabel is the shown name of a kind of daily archive file.
+func dayFileLabel(language, kind string) string {
+	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles", "summary": "Summary",
+		"translation": "Translation"}
+	if labels[kind] == "" {
+		return kind
+	}
+	return i18n.T(language, labels[kind])
+}
+
 // dayUpdateLines are the /day lines about hourly progress, files by their
 // latest revision and the Archive.org description.
 func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station int64, day, status string) ([]string, error) {
@@ -463,18 +498,13 @@ func dayUpdateLines(ctx context.Context, tx *sql.Tx, language string, station in
 	if err != nil {
 		return nil, err
 	}
-	labels := map[string]string{"audio": "Audio", "notes": "Notes", "transcript": "Transcript", "subtitles": "Subtitles", "summary": "Summary",
-		"translation": "Translation"}
 	for rows.Next() {
 		var kind, part, fileStatus string
 		if err := rows.Scan(&kind, &part, &fileStatus); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		label := i18n.T(language, labels[kind])
-		if labels[kind] == "" {
-			label = kind
-		}
+		label := dayFileLabel(language, kind)
 		if strings.HasPrefix(part, "late") {
 			label = i18n.Tf(language, "Later addition %s", strings.TrimLeft(strings.TrimPrefix(part, "late"), "0"))
 		}

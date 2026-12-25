@@ -77,14 +77,14 @@ func (h *TelegramCommands) listProgrammes(ctx context.Context, tx *sql.Tx, argum
 	return telegramText(h.Language, i18n.Tf(h.Language, "%s - programmes on %s (UTC, page %d)", name, day, page), lines), nil
 }
 
-// queueProgrammeClip answers /programme_clip PROGRAMME_ID: an MP3 clip of
-// the whole programme, queued in tx.
+// queueProgrammeClip answers /programme_clip PROGRAMME_ID: a clip of the
+// whole programme, queued in tx.
 func (h *TelegramCommands) queueProgrammeClip(ctx context.Context, tx *sql.Tx, argument string) (string, error) {
 	id, err := strconv.ParseInt(argument, 10, 64)
 	if err != nil || id <= 0 || h.Exports == "" {
 		return i18n.T(h.Language, "Clip requests are unavailable or the request is invalid."), nil
 	}
-	clipID, title, _, err := queueProgrammeExport(ctx, tx, h.Exports, id, "mp3", 0, 0)
+	clipID, title, _, err := queueProgrammeExport(ctx, tx, h.Exports, id, programmeClipFormat(h.ClipFormat), h.ClipPadding, h.ClipPadding)
 	var incomplete *programmeIncomplete
 	switch {
 	case errors.Is(err, errProgrammeNotFound):

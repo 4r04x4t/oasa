@@ -10,11 +10,8 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/i18n"
+	"onlineaudiostreamarchiver/internal/settings"
 )
-
-// storageWarningHours is the projected time left before free space reaches
-// the configured minimum below which the storage state becomes "warning".
-const storageWarningHours = 72
 
 // MinFree is the free-space threshold below which storage is reported "low".
 // The zero value keeps the built-in default: 1 GiB or 5 % of the volume,
@@ -32,46 +29,23 @@ func ParseMinFree(value string) (MinFree, error) {
 		return MinFree{}, nil
 	}
 	if number, ok := strings.CutSuffix(value, "%"); ok {
-		percent, err := strconv.ParseFloat(strings.TrimSpace(number), 64)
-		if err != nil || math.IsNaN(percent) || percent <= 0 || percent >= 100 {
+		percent, err := settings.ParseNumber(number, 0, 100)
+		if err != nil || percent == 0 || percent == 100 {
 			return MinFree{}, errors.New("OASA_DISK_MIN_FREE percentage must be between 0 and 100")
 		}
 		return MinFree{Percent: percent}, nil
 	}
-	bytes, err := parseByteSize(value)
+	bytes, err := settings.ParseBytes(value)
 	if err != nil || bytes < 1<<20 || bytes > 1<<60 {
 		return MinFree{}, errors.New("OASA_DISK_MIN_FREE must be a size of at least 1 MiB (e.g. 20GiB) or a percentage (e.g. 10%)")
 	}
 	return MinFree{Bytes: uint64(bytes)}, nil
 }
 
-// parseByteSize reads a size such as "20GiB", "500MB" or "1073741824".
-func parseByteSize(value string) (float64, error) {
-	units := []struct {
-		suffix string
-		scale  float64
-	}{{"TiB", 1 << 40}, {"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10},
-		{"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"KB", 1e3}, {"B", 1}}
-	value = strings.TrimSpace(value)
-	scale := 1.0
-	for _, unit := range units {
-		if number, ok := strings.CutSuffix(value, unit.suffix); ok {
-			value, scale = strings.TrimSpace(number), unit.scale
-			break
-		}
-	}
-	amount, err := strconv.ParseFloat(value, 64)
-	bytes := amount * scale
-	if err != nil || math.IsNaN(bytes) || math.IsInf(bytes, 0) {
-		return 0, errors.New("invalid size")
-	}
-	return bytes, nil
-}
-
 // ParseSize reads a size such as "1GiB" or "512MiB" (no percentages) of at
 // least 64 MiB; it is used for OASA_OFFLOAD_CACHE.
 func ParseSize(value string) (int64, error) {
-	bytes, err := parseByteSize(value)
+	bytes, err := settings.ParseBytes(value)
 	if err != nil || bytes < 64<<20 || bytes > 1<<60 {
 		return 0, errors.New("the size must be at least 64MiB, e.g. 1GiB or 512MiB")
 	}
@@ -157,13 +131,15 @@ func (s *Server) recordingRate(ctx context.Context, now time.Time) (float64, err
 }
 
 // classifyStorage applies hysteresis so that a value hovering at a threshold
-// does not alternate between states on every check.
-func classifyStorage(free, minFree uint64, hoursLeft *float64, previous string) string {
+// does not alternate between states on every check. warningHours is the
+// projected time left before free space reaches the minimum below which the
+// state becomes "warning"; 0 means never.
+func classifyStorage(free, minFree uint64, hoursLeft *float64, warningHours int, previous string) string {
 	if free < minFree || previous == "low" && free < minFree+minFree/20 {
 		return "low"
 	}
-	if hoursLeft != nil && (*hoursLeft < storageWarningHours ||
-		(previous == "warning" || previous == "low") && *hoursLeft < storageWarningHours*1.15) {
+	if early := float64(warningHours); hoursLeft != nil && (*hoursLeft < early ||
+		(previous == "warning" || previous == "low") && *hoursLeft < early*1.15) {
 		return "warning"
 	}
 	return "ok"
@@ -171,7 +147,7 @@ func classifyStorage(free, minFree uint64, hoursLeft *float64, previous string) 
 
 // StorageStatus reports free space, the effective minimum and a projection.
 func (s *Server) StorageStatus(ctx context.Context) StorageStatus {
-	status := StorageStatus{State: "unknown", WarningHours: storageWarningHours}
+	status := StorageStatus{State: "unknown", WarningHours: s.StorageWarningHours}
 	statfs := diskSpace
 	if s.statfs != nil {
 		statfs = s.statfs
@@ -202,7 +178,7 @@ func (s *Server) StorageStatus(ctx context.Context) StorageStatus {
 	s.livenessMu.Lock()
 	previous := s.storageState
 	s.livenessMu.Unlock()
-	status.State = classifyStorage(free, status.MinFreeBytes, status.HoursLeft, previous)
+	status.State = classifyStorage(free, status.MinFreeBytes, status.HoursLeft, s.StorageWarningHours, previous)
 	return status
 }
 
@@ -228,6 +204,7 @@ var storageSeverity = map[string]int{"ok": 0, "warning": 1, "low": 2}
 // checkStorage logs and optionally notifies once per storage transition. An
 // unknown state changes nothing, so a transient statfs error does not alert.
 func (s *Server) checkStorage(ctx context.Context, notifier LivenessNotifier) {
+	notifier = s.alerts(alertStorage, notifier)
 	status := s.StorageStatus(ctx)
 	if status.State == "unknown" {
 		return

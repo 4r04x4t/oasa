@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,11 +23,11 @@ import (
 // the observed Icecast and SHOUTcast servers ("observed_servers", in
 // OASA_SERVERS form) and, per station slug, the track statistics options,
 // the automatic transcription rule, the automatic summary and translation
-// rule and the data and storage caps ("station_options"). These are kept
-// outside the stations array, so that array stays usable as OASA_STATIONS as
-// it is. Only options that differ from the defaults (or have a stored rule)
-// are exported; an import creates or updates them and never deletes
-// anything.
+// rule, the data and storage caps and the link to an observed mount
+// ("station_options"). These are kept outside the stations array, so that
+// array stays usable as OASA_STATIONS as it is. Only options that differ
+// from the defaults (or have a stored rule or link) are exported; an import
+// creates or updates them and never deletes anything.
 
 // StationOptionsSpec is a station's exported options beyond OASA_STATIONS.
 type StationOptionsSpec struct {
@@ -34,6 +36,8 @@ type StationOptionsSpec struct {
 	LLM           *LLMAutoSpec       `json:"llm,omitempty"`
 	// Caps are the station's data and storage caps (usage-caps).
 	Caps *StationCapsSpec `json:"caps,omitempty"`
+	// ObservedMount links the station to a mount of an observed server.
+	ObservedMount *ObservedMountSpec `json:"observed_mount,omitempty"`
 }
 
 // TrackStatsSpec is a station's track statistics options.
@@ -62,6 +66,14 @@ type StationCapsSpec struct {
 	StorageCapBytes  int64  `json:"storage_cap_bytes"`
 	StorageCapAction string `json:"storage_cap_action,omitempty"`
 	DataCapInBytes   int64  `json:"data_cap_in_bytes"`
+}
+
+// ObservedMountSpec links a station to a mount (icecast-observer): Server is
+// the base_url of the observed server, TitleSource "stream" or "status".
+type ObservedMountSpec struct {
+	Server      string `json:"server"`
+	Mount       string `json:"mount"`
+	TitleSource string `json:"title_source"`
 }
 
 // LLMAutoSpec is a station's automatic summary and translation rule.
@@ -97,7 +109,7 @@ func exportConfigExtras(ctx context.Context, db rowQuerier, doc *ConfigDocument,
 		if err != nil {
 			return err
 		}
-		if spec.TrackStats != nil || spec.Transcription != nil || spec.LLM != nil || spec.Caps != nil {
+		if spec.TrackStats != nil || spec.Transcription != nil || spec.LLM != nil || spec.Caps != nil || spec.ObservedMount != nil {
 			options[slug] = spec
 		}
 	}
@@ -161,6 +173,16 @@ func exportStationOptions(ctx context.Context, db rowQuerier, id int64) (Station
 	if caps != (StationCapsSpec{}) {
 		spec.Caps = &caps
 	}
+	var link ObservedMountSpec
+	err = db.QueryRowContext(ctx, `SELECT s.base_url,m.mount,l.title_source FROM go_observed_links l
+		JOIN go_observed_mounts m ON m.id=l.mount_id JOIN go_observed_servers s ON s.id=m.server_id WHERE l.station_id=?`, id).
+		Scan(&link.Server, &link.Mount, &link.TitleSource)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return spec, err
+	}
+	if link != (ObservedMountSpec{}) {
+		spec.ObservedMount = &link
+	}
 	return spec, nil
 }
 
@@ -205,6 +227,14 @@ func (o StationOptionsSpec) validate() error {
 			c.DataCapInBytes < 0 || c.DataCapInBytes > 1<<60 || !usage.ValidAction(c.StorageCapAction, true) {
 			return errors.New("invalid caps")
 		}
+	}
+	if m := o.ObservedMount; m != nil {
+		// A status page can list a mount without an address, which has no name.
+		base, _, err := observer.NormalizeBaseURL(m.Server)
+		if err != nil || len(m.Mount) > 300 || m.TitleSource != "stream" && m.TitleSource != "status" {
+			return errors.New("invalid observed mount")
+		}
+		m.Server = base
 	}
 	return nil
 }
@@ -256,6 +286,7 @@ func diffConfigExtras(ctx context.Context, db *sql.DB, doc ConfigDocument, curre
 		case !jsonEqual(old, s):
 			diff.Servers = append(diff.Servers, ConfigChange{Kind: "server", Key: s.BaseURL, Action: "update"})
 		}
+		servers[s.BaseURL] = s
 	}
 	for _, slug := range configKeys(doc.StationOptions) {
 		if !known[slug] {
@@ -274,6 +305,12 @@ func diffConfigExtras(ctx context.Context, db *sql.DB, doc ConfigDocument, curre
 		}
 		if next.Caps != nil && !jsonEqual(next.Caps, capsOrZero(old.Caps)) {
 			fields = append(fields, "caps")
+		}
+		if next.ObservedMount != nil && !jsonEqual(next.ObservedMount, old.ObservedMount) {
+			if _, ok := servers[next.ObservedMount.Server]; !ok {
+				return fmt.Errorf("station_options %s: observed_mount names a server that is not observed", slug)
+			}
+			fields = append(fields, "observed_mount")
 		}
 		if len(fields) > 0 {
 			diff.Options = append(diff.Options, ConfigChange{Kind: "options", Key: slug, Action: "update", Fields: fields})
@@ -367,6 +404,11 @@ func applyStationOptions(ctx context.Context, db *sql.DB, id int64, o StationOpt
 			return err
 		}
 	}
+	if m := o.ObservedMount; m != nil {
+		if err := observer.ImportLink(ctx, tx, id, m.Server, m.Mount, m.TitleSource, now); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -394,4 +436,20 @@ func capsOrZero(c *StationCapsSpec) *StationCapsSpec {
 		return &StationCapsSpec{}
 	}
 	return c
+}
+
+// importedLinks tells running status-sourced stations whose link an import
+// changed to read the stream until their new mount has a title.
+func (s *Server) importedLinks(ctx context.Context, diff ConfigDiff) {
+	for _, change := range diff.Options {
+		if !slices.Contains(change.Fields, "observed_mount") {
+			continue
+		}
+		var id int64
+		if err := s.DB.QueryRowContext(ctx, `SELECT id FROM stations WHERE slug=?`, change.Key).Scan(&id); err != nil {
+			log.Printf("configuration import: station %s: %v", change.Key, err)
+			continue
+		}
+		s.statusTitlesStopped(ctx, []observer.TitleEvent{{StationID: id, TitleSource: "status", Missing: true, At: s.clock()}})
+	}
 }

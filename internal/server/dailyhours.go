@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -27,6 +26,18 @@ func (s *Server) hourGrace() time.Duration {
 	return s.ArchiveUpdates.HourGrace
 }
 
+// segmentIndexMargin is the time a finished segment may take to be
+// finalized and indexed.
+const segmentIndexMargin = 5 * time.Minute
+
+// hourDelay is how long after its end an hour is rendered for a station
+// with this segment length. Segments are not aligned to the clock, so the
+// one that crosses the end of the hour is finished up to one segment
+// length later.
+func (s *Server) hourDelay(segmentMinutes int) time.Duration {
+	return max(s.hourGrace(), time.Duration(segmentMinutes)*time.Minute+segmentIndexMargin)
+}
+
 // scheduleHours creates the days of hourly rules as soon as their first
 // hour can be rendered.
 func (s *Server) scheduleHours(ctx context.Context) error {
@@ -43,16 +54,14 @@ func (s *Server) scheduleHours(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		var latest sql.NullString
-		if err := s.DB.QueryRowContext(ctx, `SELECT max(day) FROM go_daily_archive_days WHERE station_id=?`, rule.StationID).Scan(&latest); err != nil {
-			return err
-		}
-		if latest.Valid {
-			if day, err := time.Parse(dayLayout, latest.String); err == nil && !day.Before(first) {
-				first = day.AddDate(0, 0, 1)
+		for n := 0; n < maxScheduledDays; n++ {
+			day, err := nextUnscheduledDay(ctx, s.DB, rule.StationID, first)
+			if err != nil {
+				return err
 			}
-		}
-		for day, n := first, 0; !day.Add(time.Hour+s.hourGrace()).After(now) && n < maxScheduledDays; day, n = day.AddDate(0, 0, 1), n+1 {
+			if day.Add(time.Hour + s.hourGrace()).After(now) {
+				break
+			}
 			stamp := now.Format(time.RFC3339Nano)
 			item := rule.ItemPrefix + "-" + day.Format("20060102")
 			if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at)
@@ -65,22 +74,35 @@ func (s *Server) scheduleHours(ctx context.Context) error {
 }
 
 // renderNextHour renders the oldest finished hour of an hourly day that
-// has no part yet (or a pending one) and reports whether there was one.
+// has no part yet (or a pending one) and reports whether there was one. A
+// day in progress is finished hour by hour even if its rule has changed to
+// daily or local archiving since.
 func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,d.day FROM go_daily_archive_days d
-		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1 AND r.period='hour'
-		WHERE d.status='hourly' AND `+stationActive("d.station_id")+` ORDER BY d.day,d.station_id LIMIT 50`)
+	recovering, err := s.recoveringStations(ctx)
+	if err != nil {
+		return false, err
+	}
+	// Days whose hours were all handled wait for the end of the day or, with
+	// a failed hour, for an administrator; they may be many and must not
+	// hold up the others.
+	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,d.day,COALESCE(s.segment_minutes,5) FROM go_daily_archive_days d
+		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1 JOIN stations s ON s.id=d.station_id
+		WHERE d.status='hourly' AND (SELECT count(*) FROM go_daily_archive_parts p WHERE p.station_id=d.station_id AND p.day=d.day
+			AND p.part LIKE 'h%' AND p.status!='pending')<24
+		AND `+stationActive("d.station_id")+` AND `+stationSettled("d.station_id", recovering)+` ORDER BY d.day,d.station_id`)
 	if err != nil {
 		return false, err
 	}
 	type candidate struct {
 		station int64
 		day     string
+		// segment is the station's segment length in minutes.
+		segment int
 	}
 	var days []candidate
 	for rows.Next() {
 		var c candidate
-		if err := rows.Scan(&c.station, &c.day); err != nil {
+		if err := rows.Scan(&c.station, &c.day, &c.segment); err != nil {
 			rows.Close()
 			return false, err
 		}
@@ -106,7 +128,7 @@ func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 		for hour := 0; hour < 24; hour++ {
 			name := fmt.Sprintf("h%02d", hour)
 			from := start.Add(time.Duration(hour) * time.Hour)
-			if from.Add(time.Hour + s.hourGrace()).After(now) {
+			if from.Add(time.Hour + s.hourDelay(c.segment)).After(now) {
 				break
 			}
 			if st, ok := status[name]; ok && st != "pending" {
@@ -123,9 +145,14 @@ func (s *Server) renderNextHour(ctx context.Context) (bool, error) {
 					return false, nil
 				}
 				log.Printf("daily archive: station %d day %s hour %02d: %v", c.station, c.day, hour, err)
-				_, err = s.DB.ExecContext(context.Background(), `UPDATE go_daily_archive_parts SET status='failed',error=?,updated_at=?
-					WHERE station_id=? AND day=? AND part=?`, dayFailure(err), s.clock().Format(time.RFC3339Nano), c.station, c.day, name)
-				return true, err
+				// After a database that another writer held too long the hour
+				// stays pending for a later pass.
+				status, message, goOn := "failed", dayFailure(err), true
+				if DatabaseBusy(err) {
+					status, message, goOn = "pending", "", false
+				}
+				return goOn, s.execFinal(ctx, `UPDATE go_daily_archive_parts SET status=?,error=?,updated_at=?
+					WHERE station_id=? AND day=? AND part=?`, status, message, s.clock().Format(time.RFC3339Nano), c.station, c.day, name)
 			}
 			return true, nil
 		}
@@ -150,11 +177,12 @@ func dayTitle(name, day string) string {
 }
 
 func (s *Server) renderHour(ctx context.Context, station int64, day string, hour int) error {
-	var name, slug, destinations string
+	var name, slug, destinations, item string
 	var rule dailyRule
-	if err := s.DB.QueryRowContext(ctx, `SELECT s.name,s.slug,r.upload,r.item_prefix,r.format,r.destinations
-		FROM stations s JOIN go_daily_archive_rules r ON r.station_id=s.id WHERE s.id=?`, station).
-		Scan(&name, &slug, &rule.Upload, &rule.ItemPrefix, &rule.Format, &destinations); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `SELECT s.name,s.slug,r.upload,r.item_prefix,r.format,r.destinations,d.item_id
+		FROM stations s JOIN go_daily_archive_rules r ON r.station_id=s.id JOIN go_daily_archive_days d ON d.station_id=s.id
+		WHERE s.id=? AND d.day=?`, station, day).
+		Scan(&name, &slug, &rule.Upload, &rule.ItemPrefix, &rule.Format, &destinations, &item); err != nil {
 		return err
 	}
 	rule.StationID, rule.Destinations = station, parseDestinationList(destinations)
@@ -169,14 +197,33 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 	if err != nil {
 		return err
 	}
+	segments, lost, err := s.archivableSegments(ctx, segments, start, timeRange{from, to})
+	if err != nil {
+		return err
+	}
+	if lost > 0 {
+		if ok, err := missingAccepted(ctx, s.DB, station, day); err != nil {
+			return err
+		} else if !ok {
+			return errRecordingsMissing
+		}
+		log.Printf("daily archive: station %d day %s hour %02d: %d missing recordings are left out as gaps", station, day, hour, lost)
+	}
 	spans, gaps := archive.DaySpans(segments, from, to)
 	now := s.clock()
 	if len(spans) == 0 {
-		_, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='empty',layout='',updated_at=? WHERE station_id=? AND day=? AND part=?`,
+		return s.execFinal(ctx, `UPDATE go_daily_archive_parts SET status='empty',layout='',updated_at=? WHERE station_id=? AND day=? AND part=?`,
 			now.Format(time.RFC3339Nano), station, day, part)
-		return err
 	}
-	item := rule.ItemPrefix + "-" + start.Format("20060102")
+	// Hours rendered after uploading was turned off stay local, under the names
+	// of the day's item.
+	itemID := ""
+	if rule.Upload {
+		item = rule.ItemPrefix + "-" + start.Format("20060102")
+		itemID = item
+	} else if item == "" {
+		item = slug + "-" + start.Format("20060102")
+	}
 	ext, err := archive.DayExtension(rule.Format, spans)
 	if err != nil {
 		return err
@@ -211,7 +258,7 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 	if err != nil {
 		return err
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.beginFinal(ctx)
 	if err != nil {
 		return err
 	}
@@ -226,10 +273,10 @@ func (s *Server) renderHour(ctx context.Context, station int64, day string, hour
 		return err
 	}
 	status := "local"
-	if rule.Upload && s.Archive != nil {
+	if rule.Upload {
 		status = "pending"
 	}
-	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: item,
+	if err := insertDailyFile(ctx, tx, dailyFileRow{ID: evidence.fileID, StationID: station, Slug: slug, Day: day, Kind: "audio", ItemID: itemID,
 		Filename: filepath.Base(path), Path: path, SHA256: sum, Size: size, Title: dayTitle(name, day), Status: status, Part: part, NoDerive: true},
 		rule, now); err != nil {
 		return err
@@ -274,7 +321,15 @@ func (s *Server) finishHourlyDays(ctx context.Context) error {
 			continue
 		}
 		if err := s.finishHourlyDay(ctx, d.station, d.day, d.item, now); err != nil {
+			if ctx.Err() != nil {
+				// The next start finishes the day.
+				return nil
+			}
 			log.Printf("daily archive: finishing station %d day %s: %v", d.station, d.day, err)
+			if DatabaseBusy(err) {
+				// Nothing is wrong with the day; the next pass goes on.
+				continue
+			}
 			if err := s.setDayStatus(ctx, d.station, d.day, "failed", dayFailure(err)); err != nil {
 				return err
 			}
@@ -323,7 +378,25 @@ func (s *Server) finishHourlyDay(ctx context.Context, station int64, day, item s
 	if err := s.writeDayMetaRevisions(ctx, station, day, item, &info); err != nil {
 		return err
 	}
-	if err := s.setDayStatus(ctx, station, day, "uploading", ""); err != nil {
+	// Uploading may have been turned off during the day. completeDays still
+	// waits for the hours queued before that; a day without any is like
+	// other local days.
+	var rule dailyRule
+	var destinations string
+	var public bool
+	if err := s.DB.QueryRowContext(ctx, `SELECT upload,destinations,EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=r.station_id
+		AND f.day=? AND f.item_id!='') FROM go_daily_archive_rules r WHERE station_id=?`, day, station).
+		Scan(&rule.Upload, &destinations, &public); err != nil {
+		return err
+	}
+	rule.Destinations = parseDestinationList(destinations)
+	status, _ := dayStatuses(rule)
+	if public {
+		status = "uploading"
+	} else if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET item_id='' WHERE station_id=? AND day=?`, station, day); err != nil {
+		return err
+	}
+	if err := s.setDayStatus(ctx, station, day, status, ""); err != nil || !rule.Upload || !public {
 		return err
 	}
 	// The interim description covered only the hours done so far.

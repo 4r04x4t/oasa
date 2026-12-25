@@ -67,7 +67,7 @@ func (c *Client) SetLoopbackBaseURL(baseURL string) error {
 }
 
 func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) error {
-	if chatID == 0 || text == "" || len(text) > 4096 {
+	if chatID == 0 || text == "" || Length(text) > maxTextLength {
 		return errors.New("invalid Telegram message")
 	}
 	if err := c.pace(ctx, chatID); err != nil {
@@ -77,7 +77,7 @@ func (c *Client) SendMessage(ctx context.Context, chatID int64, text string) err
 }
 
 func (c *Client) SendMessageWithButtons(ctx context.Context, chatID int64, text string, buttons [][]InlineButton) error {
-	if chatID == 0 || text == "" || len(text) > 4096 {
+	if chatID == 0 || text == "" || Length(text) > maxTextLength {
 		return errors.New("invalid Telegram message")
 	}
 	if err := validateButtons(buttons); err != nil {
@@ -93,7 +93,7 @@ func (c *Client) SendMessageWithButtons(ctx context.Context, chatID int64, text 
 // SendMessageWithEntities sends a message with formatted parts (no parse
 // mode, so the text is never interpreted as markup).
 func (c *Client) SendMessageWithEntities(ctx context.Context, chatID int64, text string, entities []MessageEntity) error {
-	if chatID == 0 || text == "" || len(text) > 4096 || len(entities) > 10 {
+	if chatID == 0 || text == "" || Length(text) > maxTextLength || len(entities) > 10 {
 		return errors.New("invalid Telegram message")
 	}
 	if err := c.pace(ctx, chatID); err != nil {

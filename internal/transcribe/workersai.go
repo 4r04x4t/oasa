@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -44,6 +45,29 @@ func (e *RetryLaterError) Error() string {
 // the account's free daily allocation is used up. On the Workers Free plan
 // such usage fails and is never billed; it resets at 00:00 UTC.
 var ErrDailyAllocation = errors.New("the provider's free daily allocation is used up")
+
+// UnprocessedError reports a request that the provider certainly did not
+// process: it refused the token or the model, or no connection was made.
+// Nothing was billed. After is how long automatic work leaves the provider
+// alone; a refusal goes away only when a person looks at it.
+type UnprocessedError struct {
+	Message string
+	After   time.Duration
+}
+
+const (
+	unreachableWait = 10 * time.Minute
+	refusalWait     = time.Hour
+)
+
+func (e *UnprocessedError) Error() string { return e.Message }
+
+// notConnected reports whether a request failed before a connection was made,
+// so nothing was sent.
+func notConnected(err error) bool {
+	var dial *net.OpError
+	return errors.As(err, &dial) && dial.Op == "dial"
+}
 
 // NeuronsFor is the estimated Workers AI Neuron cost of transcribing audio
 // of the given length.
@@ -131,6 +155,9 @@ func (w WorkersAI) Transcribe(ctx context.Context, audioPath, language string) (
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if notConnected(err) {
+			return nil, &UnprocessedError{Message: "Workers AI cannot be reached; no audio was sent", After: unreachableWait}
+		}
 		// The error text can contain the URL; never the token, but keep
 		// the message generic anyway.
 		return nil, errors.New("Workers AI request failed; the audio may have been received")
@@ -165,16 +192,21 @@ type workersAIResponse struct {
 
 // Workers AI error codes that mean "busy, try again": capacity temporarily
 // exceeded and rate limited.
-var workersAIBusyCodes = map[int]bool{3040: true, 3041: true, 3036: true, 429: true}
+var workersAIBusyCodes = map[int]bool{3040: true, 429: true}
 
-// workersAIAllocationCode is the "daily free allocation used up" error.
-const workersAIAllocationCode = 4006
+// workersAIAllocationCodes are the "daily free allocation used up" errors: 3036
+// is the published code.
+var workersAIAllocationCodes = map[int]bool{3036: true, 4006: true}
+
+// workersAIModelCode means that the account may not use the model; it does not
+// go away by waiting.
+const workersAIModelCode = 3041
 
 func parseWorkersAI(status int, retryAfter string, data []byte) ([]Line, error) {
 	var response workersAIResponse
 	jsonErr := json.Unmarshal(data, &response)
 	for _, e := range response.Errors {
-		if e.Code == workersAIAllocationCode {
+		if workersAIAllocationCodes[e.Code] {
 			return nil, ErrDailyAllocation
 		}
 	}
@@ -194,8 +226,12 @@ func parseWorkersAI(status int, retryAfter string, data []byte) ([]Line, error) 
 		if len(response.Errors) > 0 {
 			code = response.Errors[0].Code
 		}
+		if code == workersAIModelCode {
+			return nil, &UnprocessedError{Message: "This Workers AI account may not use the speech recognition model", After: refusalWait}
+		}
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
-			return nil, fmt.Errorf("Workers AI refused the token (HTTP %d, code %d); check that it has the Workers AI permission", status, code)
+			return nil, &UnprocessedError{Message: fmt.Sprintf("Workers AI refused the token (HTTP %d, code %d); check that it has the Workers AI permission", status, code),
+				After: refusalWait}
 		}
 		return nil, fmt.Errorf("Workers AI rejected the request (HTTP %d, code %d)", status, code)
 	}

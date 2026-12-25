@@ -107,6 +107,13 @@ func TestWorkersAIErrors(t *testing.T) {
 		"free allocation": {429, "", `{"success":false,"errors":[{"code":4006,"message":"daily free allocation used up"}]}`, func(err error) bool {
 			return errors.Is(err, ErrDailyAllocation)
 		}},
+		"published allocation code": {429, "", `{"success":false,"errors":[{"code":3036,"message":"You have used up your daily free allocation of 10,000 neurons"}]}`, func(err error) bool {
+			return errors.Is(err, ErrDailyAllocation)
+		}},
+		"model not allowed": {403, "", `{"success":false,"errors":[{"code":3041,"message":"Account not allowed for private model"}]}`, func(err error) bool {
+			var busy *RetryLaterError
+			return err != nil && !errors.As(err, &busy) && strings.Contains(err.Error(), "may not use")
+		}},
 		"token": {403, "", `{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}`, func(err error) bool {
 			return err != nil && strings.Contains(err.Error(), "Workers AI permission") && !strings.Contains(err.Error(), "test-token")
 		}},

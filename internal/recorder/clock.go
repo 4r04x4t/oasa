@@ -1,6 +1,9 @@
 package recorder
 
-import "time"
+import (
+	"errors"
+	"time"
+)
 
 // Media-clock tolerance. The recorder maps FFmpeg's media clock to UTC with a
 // run anchor and checks every progress report against it. Continuous sources
@@ -32,10 +35,18 @@ import "time"
 // or audio lost without catch-up) still drifts by more than the tolerance
 // and is detected; only the detection threshold depends on the source.
 const (
-	progressPeriod     = 500 * time.Millisecond
+	progressPeriod = 500 * time.Millisecond
+	// checkpointEvery is how often at most a run's progress is written to
+	// run.json; salvageSlack must stay larger than it and a report together.
+	checkpointEvery    = time.Second
 	baseClockTolerance = 1500 * time.Millisecond
 	maxClockTolerance  = 30 * time.Second
 	granularityWindow  = 16
+	// catchUpTime is how long audio may arrive late before the run ends. When
+	// this machine or the network is held up for a few seconds, the audio waits
+	// in the connection and arrives faster than real time afterwards; the first
+	// reports after the pause are still behind.
+	catchUpTime = 10 * time.Second
 )
 
 type deliveryClock struct {
@@ -94,11 +105,13 @@ type runClock struct {
 	calm        int
 	firstReport time.Time
 	delivery    deliveryClock
+	lateSince   time.Time // first report that is behind; zero when in time
 }
 
 // report checks a progress report and returns the anchor to persist. changed
-// is false when there is nothing new to persist, because the media time has
-// not advanced since the previous report. The caller persists next and then
+// is false when there is nothing new to persist: the media time has
+// not advanced since the previous report, or it is behind and may still catch
+// up, and what is recorded meanwhile is not trusted. The caller persists next and then
 // calls commit.
 func (c *runClock) report(at time.Time, micros int64) (next runAnchor, changed bool, err error) {
 	if !c.delivery.observe(at, micros) {
@@ -127,9 +140,18 @@ func (c *runClock) report(at time.Time, micros int64) (next runAnchor, changed b
 	default:
 		next, err = advanceCheckpointWithin(c.anchor, at, micros, tolerance)
 	}
+	if errors.Is(err, errClockDiverged) && at.After(c.anchor.UTC.Add(time.Duration(micros)*time.Microsecond)) {
+		if c.lateSince.IsZero() {
+			c.lateSince = at
+		}
+		if at.Sub(c.lateSince) < catchUpTime {
+			return c.anchor, false, nil
+		}
+	}
 	if err != nil {
 		return c.anchor, false, err
 	}
+	c.lateSince = time.Time{}
 	return next, true, nil
 }
 

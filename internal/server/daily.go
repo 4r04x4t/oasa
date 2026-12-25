@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,6 +83,9 @@ type dailyRule struct {
 	// UploadClips uploads every finished clip of the station to its
 	// monthly Archive.org item PREFIX-clips-YYYYMM (public).
 	UploadClips bool `json:"upload_clips"`
+	// SegmentMinutes is the station's segment length; it bounds how soon an
+	// hour is complete (see hourDelay).
+	SegmentMinutes int `json:"-"`
 }
 
 // parseDestinationList splits the stored comma-separated destinations,
@@ -113,13 +117,17 @@ func (s *Server) RunDailyArchive(ctx context.Context, interval time.Duration) er
 		interval = 30 * time.Second
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='pending',error='',updated_at=? WHERE status='rendering'`, now); err != nil {
+	if err := s.execRetry(ctx, `UPDATE go_daily_archive_days SET status='pending',error='',updated_at=? WHERE status='rendering'`, now); err != nil {
+		return err
+	}
+	// An interrupted hour is rendered again, like an interrupted day.
+	if err := s.execRetry(ctx, `UPDATE go_daily_archive_parts SET status='pending',error='',updated_at=? WHERE status='rendering'`, now); err != nil {
 		return err
 	}
 	if s.Exports != "" {
 		temps, _ := filepath.Glob(filepath.Join(s.Exports, "daily", "*", ".day-*"))
 		for _, temp := range temps {
-			_ = os.Remove(temp)
+			_ = os.RemoveAll(temp) // .day-cut-* are directories
 		}
 	}
 	ticker := time.NewTicker(interval)
@@ -142,6 +150,14 @@ func (s *Server) dailyPass(ctx context.Context) error {
 		s.clock().Add(-24*time.Hour).Format(time.RFC3339Nano)); err != nil {
 		log.Printf("daily archive: pruning expired share links: %v", err)
 	}
+	if waiting, err := s.awaitsRestoreReindex(ctx); err != nil {
+		return err
+	} else if waiting {
+		s.reindexWaitLog.Do(func() {
+			log.Printf("daily archive: waiting for the re-index of offloaded recordings after the restore, at most %d hours", int(restoreReindexWait.Hours()))
+		})
+		return nil
+	}
 	if err := s.scheduleDays(ctx); err != nil {
 		return err
 	}
@@ -160,7 +176,7 @@ func (s *Server) dailyPass(ctx context.Context) error {
 			break
 		}
 	}
-	for _, step := range []func(context.Context) error{s.finishHourlyDays, s.completeParts, s.completeDays} {
+	for _, step := range []func(context.Context) error{s.skipWithdrawnUploads, s.finishHourlyDays, s.completeParts, s.completeDays} {
 		if err := step(ctx); err != nil {
 			return err
 		}
@@ -174,10 +190,74 @@ func (s *Server) dailyPass(ctx context.Context) error {
 	return s.maybeRunIndexes(ctx)
 }
 
+// restoreReindexWait is how long after a restore the daily archive waits
+// for the re-index of offloaded recordings. The limit matters because an
+// object that cannot be read back keeps the re-index open.
+const restoreReindexWait = 24 * time.Hour
+
+// awaitsRestoreReindex reports whether the recordings made after a restored
+// backup are still to be found at the offload destination. A day rendered
+// before that would lack them and still be published as finished.
+func (s *Server) awaitsRestoreReindex(ctx context.Context) (bool, error) {
+	if s.Offload == nil {
+		return false, nil
+	}
+	if pending, err := getMeta(ctx, s.DB, "reindex_pending"); err != nil || pending != "1" {
+		return false, err
+	}
+	at, err := getMeta(ctx, s.DB, "restored_at")
+	if err != nil {
+		return false, err
+	}
+	restored, ok := parseStamp(at)
+	return ok && s.clock().Sub(restored) < restoreReindexWait, nil
+}
+
+// recoveringStations are the stations whose recorder has just started and
+// still adds what it finds on the disk to the timeline: the end of a run that
+// was cut off, or the recordings made after a restored backup. A day rendered
+// or re-indexed before that would not know them. A recorder leaves this state
+// also when its recovery fails.
+func (s *Server) recoveringStations(ctx context.Context) ([]int64, error) {
+	if s.Recorders == nil {
+		return nil, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM stations ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ids, func(id int64) bool {
+		state, _, _ := s.Recorders.Snapshot(id)
+		return state != "recovering"
+	}), nil
+}
+
+// stationSettled is the SQL predicate that skips recovering stations; alias is
+// the column or alias holding the station id.
+func stationSettled(alias string, recovering []int64) string {
+	ids := make([]string, len(recovering))
+	for i, id := range recovering {
+		ids[i] = strconv.FormatInt(id, 10)
+	}
+	return alias + " NOT IN (" + strings.Join(ids, ",") + ")"
+}
+
 func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, error) {
 	rows, err := q.QueryContext(ctx, `SELECT r.station_id,s.name,r.enabled,r.upload,r.item_prefix,r.format,r.first_day,
 		r.delete_after_verify,r.rights_confirmed_at,r.delete_recordings,r.destinations,r.period,r.update_metadata,r.late_transcripts,r.late_audio,
-		r.skip_partial,r.upload_indexes,r.upload_clips FROM go_daily_archive_rules r JOIN stations s ON s.id=r.station_id ORDER BY s.name,s.id`)
+		r.skip_partial,r.upload_indexes,r.upload_clips,COALESCE(s.segment_minutes,5) FROM go_daily_archive_rules r JOIN stations s ON s.id=r.station_id ORDER BY s.name,s.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +268,7 @@ func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, err
 		var destinations string
 		if err := rows.Scan(&r.StationID, &r.Station, &r.Enabled, &r.Upload, &r.ItemPrefix, &r.Format, &r.FirstDay,
 			&r.DeleteAfterVerify, &r.RightsConfirmedAt, &r.DeleteRecordings, &destinations, &r.Period, &r.UpdateMetadata, &r.LateTranscripts,
-			&r.LateAudio, &r.SkipPartial, &r.UploadIndexes, &r.UploadClips); err != nil {
+			&r.LateAudio, &r.SkipPartial, &r.UploadIndexes, &r.UploadClips, &r.SegmentMinutes); err != nil {
 			return nil, err
 		}
 		r.Destinations = parseDestinationList(destinations)
@@ -202,6 +282,20 @@ func (s *Server) dailyRules(ctx context.Context, q rowQuerier) ([]dailyRule, err
 func (s *Server) lastEligibleDay(now time.Time) time.Time {
 	cutoff := now.Add(-s.dailyGrace())
 	return time.Date(cutoff.Year(), cutoff.Month(), cutoff.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -1)
+}
+
+// nextUnscheduledDay is the earliest day from first on that has no entry
+// yet: the day after the latest one, or a day left out because the rule's
+// first day was moved back later.
+func nextUnscheduledDay(ctx context.Context, q rowQuerier, station int64, first time.Time) (time.Time, error) {
+	var day string
+	if err := q.QueryRowContext(ctx, `SELECT min(n.day) FROM (SELECT ?2 AS day UNION ALL
+		SELECT date(day,'+1 day') FROM go_daily_archive_days WHERE station_id=?1 AND day>=?2) n
+		WHERE NOT EXISTS (SELECT 1 FROM go_daily_archive_days d WHERE d.station_id=?1 AND d.day=n.day)`,
+		station, first.Format(dayLayout)).Scan(&day); err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(dayLayout, day)
 }
 
 func (s *Server) scheduleDays(ctx context.Context) error {
@@ -219,16 +313,14 @@ func (s *Server) scheduleDays(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		var latest sql.NullString
-		if err := s.DB.QueryRowContext(ctx, `SELECT max(day) FROM go_daily_archive_days WHERE station_id=?`, rule.StationID).Scan(&latest); err != nil {
-			return err
-		}
-		if latest.Valid {
-			if day, err := time.Parse(dayLayout, latest.String); err == nil && !day.Before(first) {
-				first = day.AddDate(0, 0, 1)
+		for n := 0; n < maxScheduledDays; n++ {
+			day, err := nextUnscheduledDay(ctx, s.DB, rule.StationID, first)
+			if err != nil {
+				return err
 			}
-		}
-		for day, n := first, 0; !day.After(last) && n < maxScheduledDays; day, n = day.AddDate(0, 0, 1), n+1 {
+			if day.After(last) {
+				break
+			}
 			stamp := now.Format(time.RFC3339Nano)
 			if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_daily_archive_days(station_id,day,status,created_at,updated_at)
 				VALUES(?,?,'pending',?,?) ON CONFLICT(station_id,day) DO NOTHING`, rule.StationID, day.Format(dayLayout), stamp, stamp); err != nil {
@@ -240,19 +332,23 @@ func (s *Server) scheduleDays(ctx context.Context) error {
 }
 
 func (s *Server) setDayStatus(ctx context.Context, station int64, day, status, message string) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET status=?,error=?,updated_at=? WHERE station_id=? AND day=?`,
+	return s.execFinal(ctx, `UPDATE go_daily_archive_days SET status=?,error=?,updated_at=? WHERE station_id=? AND day=?`,
 		status, message, s.clock().Format(time.RFC3339Nano), station, day)
-	return err
 }
 
 // renderNextDay renders the oldest pending day and reports whether there
 // was one.
 func (s *Server) renderNextDay(ctx context.Context) (bool, error) {
+	recovering, err := s.recoveringStations(ctx)
+	if err != nil {
+		return false, err
+	}
 	var station int64
 	var day string
-	err := s.DB.QueryRowContext(ctx, `SELECT d.station_id,d.day FROM go_daily_archive_days d
+	err = s.DB.QueryRowContext(ctx, `SELECT d.station_id,d.day FROM go_daily_archive_days d
 		JOIN go_daily_archive_rules r ON r.station_id=d.station_id AND r.enabled=1
-		WHERE d.status='pending' AND `+stationActive("d.station_id")+` ORDER BY d.day,d.station_id LIMIT 1`).Scan(&station, &day)
+		WHERE d.status='pending' AND `+stationActive("d.station_id")+` AND `+stationSettled("d.station_id", recovering)+`
+		ORDER BY d.day,d.station_id LIMIT 1`).Scan(&station, &day)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -269,9 +365,14 @@ func (s *Server) renderNextDay(ctx context.Context) (bool, error) {
 			return false, nil
 		}
 		log.Printf("daily archive: station %d day %s: %v", station, day, renderErr)
-		return true, s.setDayStatus(context.Background(), station, day, "failed", dayFailure(renderErr))
+		if DatabaseBusy(renderErr) {
+			// Not the day's fault: a later pass renders it. This pass ends, so
+			// that it is not tried again while the database is still held.
+			return false, s.setDayStatus(ctx, station, day, "pending", "")
+		}
+		return true, s.setDayStatus(ctx, station, day, "failed", dayFailure(renderErr))
 	}
-	return true, s.setDayStatus(context.Background(), station, day, status, "")
+	return true, s.setDayStatus(ctx, station, day, status, "")
 }
 
 // dayFailure keeps operator-facing messages short and free of paths.
@@ -282,8 +383,10 @@ func dayFailure(err error) string {
 		return "The day contains recordings in more than one format; use FLAC"
 	case strings.Contains(text, "ffmpeg day rendering failed"):
 		return "Rendering the day failed; details are in the server log"
-	case errors.Is(err, errCopyQueueFull):
-		return "The upload queue is full"
+	case errors.Is(err, errRecordingsMissing):
+		return msgRecordingsMissing
+	case errors.Is(err, errHydrateSpace):
+		return msgHydrateSpace
 	}
 	return "Archiving the day failed; details are in the server log"
 }
@@ -312,6 +415,10 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if err != nil {
 		return "", err
 	}
+	segments, lost, err := s.archivableSegments(ctx, segments, start, timeRange{start, end})
+	if err != nil {
+		return "", err
+	}
 	spans, gaps := archive.DaySpans(segments, start, end)
 	var recorded, missing time.Duration
 	for _, span := range spans {
@@ -321,7 +428,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 		missing += gap.End.Sub(gap.Start)
 	}
 	_ = missing
-	if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_days SET recorded_seconds=?,gap_count=?,gap_seconds=? WHERE station_id=? AND day=?`,
+	if err := s.execFinal(ctx, `UPDATE go_daily_archive_days SET recorded_seconds=?,gap_count=?,gap_seconds=? WHERE station_id=? AND day=?`,
 		recorded.Seconds(), len(gaps), missing.Seconds(), station, day); err != nil {
 		return "", err
 	}
@@ -336,9 +443,16 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 		}
 		return "empty", nil
 	}
+	if lost > 0 {
+		if ok, err := missingAccepted(ctx, s.DB, station, day); err != nil {
+			return "", err
+		} else if !ok {
+			return "", errRecordingsMissing
+		}
+		log.Printf("daily archive: station %d day %s: %d missing recordings are left out as gaps", station, day, lost)
+	}
 	compact := strings.ReplaceAll(day, "-", "")
 	item := slug + "-" + compact
-	upload := rule.Upload && s.Archive != nil
 	if rule.Upload {
 		item = rule.ItemPrefix + "-" + compact
 	}
@@ -352,19 +466,26 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	}
 	audioPath := filepath.Join(dir, item+ext)
 	notesPath := filepath.Join(dir, item+"-notes.txt")
-	// A retried day replaces its earlier, failed output.
-	_ = os.Remove(audioPath)
-	_ = os.Remove(notesPath)
+	// A retried day replaces its earlier output only when the new one is complete:
+	// recordings may have been deleted since, or their volume not be mounted.
+	temp, err := randomID(8)
+	if err != nil {
+		return "", err
+	}
+	audioTemp := filepath.Join(dir, ".day-"+temp+ext)
+	notesTemp := filepath.Join(dir, ".day-"+temp+"-notes.txt")
+	defer os.Remove(audioTemp)
+	defer os.Remove(notesTemp)
 	release, err := s.materializeSpans(ctx, spans)
 	if err != nil {
 		return "", err
 	}
 	defer release()
-	if _, err := archive.RenderDay(ctx, s.Recordings, audioPath, rule.Format, spans, s.FFmpeg, s.FFprobe); err != nil {
+	if _, err := archive.RenderDay(ctx, s.Recordings, audioTemp, rule.Format, spans, s.FFmpeg, s.FFprobe); err != nil {
 		return "", err
 	}
 	// Tags are embedded before the file is fingerprinted.
-	tagKind := s.tagArchiveFile(ctx, station, audioPath, dayTitle(name, day), day)
+	tagKind := s.tagArchiveFile(ctx, station, audioTemp, dayTitle(name, day), day)
 	tracks, err := s.dayTracks(ctx, station, start, end)
 	if err != nil {
 		return "", err
@@ -399,7 +520,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	layout.Tags = tagKind
 	info := dayInfo{station: name, about: description, day: day, start: start, tracks: tracks, notesName: filepath.Base(notesPath),
 		zone: zone, loc: loc, location: location, programmes: programmes, transcript: transcript, summary: summary}.withParts([]storedPart{{Name: "day", Status: "rendered", Layout: layout}})
-	if err := writeSynced(notesPath, []byte(info.notes())); err != nil {
+	if err := writeSynced(notesTemp, []byte(info.notes())); err != nil {
 		return "", err
 	}
 	title := fmt.Sprintf("%s – %s (UTC)", name, day)
@@ -409,7 +530,7 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	if override := dayTitleOverride(ctx, s.DB, station, day); override != "" {
 		title = override
 	}
-	status, fileStatus := dayStatuses(upload, rule)
+	status, fileStatus := dayStatuses(rule)
 	metaFiles, err := s.dayMetaFiles(ctx, station, day, dir, item, &info)
 	if err != nil {
 		return "", err
@@ -417,13 +538,13 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	// Hash the files before the transaction: a whole day's audio can take
 	// longer to read than other writers wait for the write lock.
 	type renderedFile struct {
-		kind, path, id, sum string
-		size                int64
+		kind, temp, path, id, sum string
+		size                      int64
 	}
 	var files []renderedFile
 	var evidence renderedLayoutEvidence
-	for _, file := range []struct{ kind, path string }{{"audio", audioPath}, {"notes", notesPath}} {
-		sum, size, err := fileDigest(file.path)
+	for _, file := range []struct{ kind, temp, path string }{{"audio", audioTemp, audioPath}, {"notes", notesTemp, notesPath}} {
+		sum, size, err := fileDigest(file.temp)
 		if err != nil {
 			return "", err
 		}
@@ -431,12 +552,12 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 		if err != nil {
 			return "", err
 		}
-		files = append(files, renderedFile{kind: file.kind, path: file.path, id: "day-" + random, sum: sum, size: size})
+		files = append(files, renderedFile{kind: file.kind, temp: file.temp, path: file.path, id: "day-" + random, sum: sum, size: size})
 		if file.kind == "audio" {
 			evidence = renderedLayoutEvidence{fileID: "day-" + random, sha256: sum, size: size}
 		}
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
+	tx, err := s.beginFinal(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -466,6 +587,11 @@ func (s *Server) renderDay(ctx context.Context, station int64, day string) (stri
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_days SET item_id=? WHERE station_id=? AND day=?`, itemID, station, day); err != nil {
 		return "", err
+	}
+	for _, file := range files {
+		if err := os.Rename(file.temp, file.path); err != nil {
+			return "", err
+		}
 	}
 	return status, tx.Commit()
 }
@@ -1023,7 +1149,8 @@ func (s *Server) completeDays(ctx context.Context) error {
 		COALESCE((SELECT max(f.error) FROM go_daily_archive_files f WHERE f.station_id=d.station_id AND f.day=d.day AND `+latest+`
 			AND f.status IN ('failed','conflict')),''),
 		(SELECT count(*) FROM go_daily_archive_files f WHERE f.station_id=d.station_id AND f.day=d.day AND `+latest+`
-			AND (f.status='skipped_duplicate' AND f.duplicate_md5=0 OR f.status='skipped')),
+			AND f.status='skipped_duplicate' AND f.duplicate_md5=0),
+		(SELECT count(*) FROM go_daily_archive_files f WHERE f.station_id=d.station_id AND f.day=d.day AND `+latest+` AND f.status='skipped'),
 		(SELECT count(*) FROM go_destination_uploads u JOIN go_daily_archive_files f ON f.id=u.source_id
 			WHERE u.source_kind='daily' AND f.station_id=d.station_id AND f.day=d.day AND u.status NOT IN ('superseded','deleted')),
 		(SELECT count(*) FROM go_destination_uploads u JOIN go_daily_archive_files f ON f.id=u.source_id
@@ -1045,14 +1172,15 @@ func (s *Server) completeDays(ctx context.Context) error {
 		station                                    int64
 		day, status, lateUntil, failure, copyFail  string
 		remove, recordings                         bool
-		total, satisfied, failed, foreignDup       int
+		total, satisfied, failed                   int
+		foreignDup, skipped                        int
 		copies, copiesVerified, copiesFailed, weak int
 	}
 	var results []result
 	for rows.Next() {
 		var r result
 		if err := rows.Scan(&r.station, &r.day, &r.status, &r.lateUntil, &r.remove, &r.recordings, &r.total, &r.satisfied, &r.failed, &r.failure,
-			&r.foreignDup, &r.copies, &r.copiesVerified, &r.copiesFailed, &r.weak, &r.copyFail); err != nil {
+			&r.foreignDup, &r.skipped, &r.copies, &r.copiesVerified, &r.copiesFailed, &r.weak, &r.copyFail); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1083,11 +1211,14 @@ func (s *Server) completeDays(ctx context.Context) error {
 				return err
 			}
 		case r.satisfied == r.total && r.copiesVerified == r.copies:
-			// Older revisions are superseded once the newest is verified.
+			// Older revisions are superseded once the newest is verified. One that is
+			// on Archive.org stays when the newer one was skipped or stayed on this
+			// server: it is still the public file.
 			if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_files SET status='superseded',updated_at=?
 				WHERE station_id=? AND day=? AND status IN ('verified','failed','staged','uncertain','pending','local') AND EXISTS (SELECT 1 FROM go_daily_archive_files n
 				WHERE n.station_id=go_daily_archive_files.station_id AND n.day=go_daily_archive_files.day
-				AND n.filename=go_daily_archive_files.filename AND n.revision>go_daily_archive_files.revision)`,
+				AND n.filename=go_daily_archive_files.filename AND n.revision>go_daily_archive_files.revision
+				AND NOT (go_daily_archive_files.status='verified' AND (n.status='skipped' OR n.item_id='' AND go_daily_archive_files.item_id!='')))`,
 				now.Format(time.RFC3339Nano), r.station, r.day); err != nil {
 				return err
 			}
@@ -1100,10 +1231,14 @@ func (s *Server) completeDays(ctx context.Context) error {
 					return err
 				}
 			}
-			if (r.weak > 0 || r.foreignDup > 0) && (r.remove || r.recordings) {
+			if (r.weak > 0 || r.foreignDup > 0 || r.skipped > 0) && (r.remove || r.recordings) {
 				// Size-only verification, or a duplicate on Archive.org with
-				// different content, never allows deleting anything.
+				// different content or a skipped file, never allows deleting
+				// anything.
 				message := "Not deleted: a copy was verified by size only"
+				if r.skipped > 0 {
+					message = "Not deleted: not every file was uploaded to Archive.org"
+				}
 				if r.foreignDup > 0 {
 					message = "Not deleted: the copy already on Archive.org has different content"
 				}
@@ -1154,8 +1289,13 @@ func (s *Server) verifyDayParts(ctx context.Context, station int64, day string) 
 	return windows, nil
 }
 
+// removeDayFiles removes a day's local files that are stored elsewhere: on
+// Archive.org, or, for files not meant for it, at a private destination with
+// a strongly verified copy. Files that were sent nowhere stay.
 func (s *Server) removeDayFiles(ctx context.Context, station int64, day string) error {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,path FROM go_daily_archive_files WHERE station_id=? AND day=? AND status IN ('verified','local')`, station, day)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,path FROM go_daily_archive_files f WHERE station_id=? AND day=? AND (status='verified'
+		OR status='local' AND item_id='' AND EXISTS (SELECT 1 FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.source_id=f.id
+		AND u.status='verified' AND u.verify_grade IN ('checksum','download')))`, station, day)
 	if err != nil {
 		return err
 	}
@@ -1202,17 +1342,20 @@ func dailyProtectFrom(ctx context.Context, q rowQuerier, station int64) (time.Ti
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	var open, latest sql.NullString
-	if err := q.QueryRowContext(ctx, `SELECT min(CASE WHEN status IN ('pending','rendering','failed','hourly') THEN day END),max(day)
-		FROM go_daily_archive_days WHERE station_id=?`, station).Scan(&open, &latest); err != nil {
-		return time.Time{}, false, err
-	}
-	from, err := time.Parse(dayLayout, first)
+	start, err := time.Parse(dayLayout, first)
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	switch {
-	case open.Valid:
+	from, err := nextUnscheduledDay(ctx, q, station, start)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	var open sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT min(CASE WHEN status IN ('pending','rendering','failed','hourly') THEN day END)
+		FROM go_daily_archive_days WHERE station_id=?`, station).Scan(&open); err != nil {
+		return time.Time{}, false, err
+	}
+	if open.Valid && open.String < from.Format(dayLayout) {
 		from, err = time.Parse(dayLayout, open.String)
 		var status string
 		if err == nil && q.QueryRowContext(ctx, `SELECT status FROM go_daily_archive_days WHERE station_id=? AND day=?`, station, open.String).
@@ -1240,17 +1383,15 @@ func dailyProtectFrom(ctx context.Context, q rowQuerier, station int64) (time.Ti
 			}
 			from = from.Add(time.Duration(hour) * time.Hour)
 		}
-	case latest.Valid:
-		var day time.Time
-		day, err = time.Parse(dayLayout, latest.String)
-		if day.AddDate(0, 0, 1).After(from) {
-			from = day.AddDate(0, 0, 1)
-		}
 	}
 	return from, true, err
 }
 
-func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
+// dailyArchiveState is GET /api/daily-archive. Like /api/destinations and
+// /api/uploads, it keeps the destinations' addresses and the error messages
+// (hosts, paths, provider answers) for admins.
+func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request, user User) {
+	admin := user.Role == "admin"
 	ctx := r.Context()
 	rules, err := s.dailyRules(ctx, s.DB)
 	if err != nil {
@@ -1260,9 +1401,16 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 	if rules == nil {
 		rules = []dailyRule{}
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,s.name,d.day,d.status,d.error,d.item_id,d.recorded_seconds,
+	// Days that need an administrator are listed whatever their age: a failed
+	// or unfinished day keeps its station's recordings until it is settled.
+	// A day whose files were all kept here has no item to link to.
+	rows, err := s.DB.QueryContext(ctx, `SELECT d.station_id,s.name,d.day,d.status,d.error,
+		CASE WHEN EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=d.station_id AND f.day=d.day AND f.item_id!=''
+			AND f.status!='local' AND NOT (f.status='skipped' AND f.error=?)) THEN d.item_id ELSE '' END,d.recorded_seconds,
 		d.gap_count,d.gap_seconds,d.update_error,d.overlaps FROM go_daily_archive_days d JOIN stations s ON s.id=d.station_id
-		ORDER BY d.day DESC,s.name LIMIT 100`)
+		WHERE (d.station_id,d.day) IN (SELECT station_id,day FROM go_daily_archive_days ORDER BY day DESC,station_id LIMIT 100)
+		OR (d.station_id,d.day) IN (SELECT station_id,day FROM go_daily_archive_days WHERE status IN ('failed','hourly') ORDER BY day,station_id LIMIT 400)
+		ORDER BY d.day DESC,s.name`, archiveWithdrawnMessage)
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "The daily archive cannot be read")
 		return
@@ -1315,6 +1463,9 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 		TitleOverride   bool   `json:"title_override"`
 		Uploaded        bool   `json:"uploaded"`
 		RemoteDeletable bool   `json:"remote_deletable"`
+		// Unpublished is true when Retry uploads files that were kept local
+		// because the Archive.org keys were missing (see unsentDayFile).
+		Unpublished bool `json:"unpublished"`
 	}
 	var days []dayRow
 	for rows.Next() {
@@ -1388,6 +1539,27 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 			d.StationID, d.Day).Scan(&onArchive, &deletable)
 		d.Uploaded = onArchive > 0
 		d.RemoteDeletable = deletable > 0 && s.ArchiveRemoteDelete
+		if !admin {
+			d.Error, d.UpdateError = "", ""
+			for i := range d.Files {
+				d.Files[i].Error = ""
+				for j := range d.Files[i].Copies {
+					d.Files[i].Copies[j].Error = ""
+				}
+			}
+			for i := range d.Parts {
+				d.Parts[i].Error = ""
+			}
+			if d.Metadata != nil {
+				d.Metadata.Error = ""
+			}
+		}
+		if s.Archive != nil {
+			_ = s.DB.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE station_id=? AND day=? AND `+unsentDayFile+`)`,
+				d.StationID, d.Day).Scan(&d.Unpublished)
+		} else if d.Error == "" && slices.ContainsFunc(d.Files, func(f dayFile) bool { return f.Status == "pending" }) {
+			d.Error = "Archive.org is not configured"
+		}
 	}
 	if days == nil {
 		days = []dayRow{}
@@ -1395,8 +1567,11 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 	destinations := make([]map[string]any, 0, len(destinationNames))
 	for _, name := range destinationNames {
 		state := s.destinationState(name)
-		destinations = append(destinations, map[string]any{"name": name, "configured": state["configured"], "label": state["label"],
-			"grade": state["grade"]})
+		entry := map[string]any{"name": name, "configured": state["configured"], "grade": state["grade"]}
+		if admin {
+			entry["label"] = state["label"]
+		}
+		destinations = append(destinations, entry)
 	}
 	var writes int
 	_ = s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_archive_metadata_writes WHERE written_at>? AND outcome IN ('ok','nochange')`,
@@ -1405,7 +1580,7 @@ func (s *Server) dailyArchiveState(w http.ResponseWriter, r *http.Request) {
 		"grace_hours": s.dailyGrace().Hours(), "rules": rules, "days": days, "destinations": destinations,
 		"update_days": s.ArchiveUpdates.Days, "metadata_limit": s.ArchiveUpdates.MetadataPerDay, "metadata_writes_24h": writes,
 		"hour_grace_minutes": s.hourGrace().Minutes(), "archive_queue": s.archiveQueueState(ctx), "indexes": s.ArchiveIndexes,
-		"remote_delete_enabled": s.ArchiveRemoteDelete})
+		"remote_delete_enabled": s.ArchiveRemoteDelete, "share_link_hours": int(s.shareLength() / time.Hour)})
 }
 
 func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User) {
@@ -1470,8 +1645,19 @@ func (s *Server) saveDailyRule(w http.ResponseWriter, r *http.Request, user User
 		request.Destinations = []string{}
 	}
 	if request.Upload {
+		// Without keys nothing is sent, but a rule that uploads to the same items
+		// already can still be changed. Otherwise it had to be saved without the
+		// upload, which gives up the days that wait for the keys.
+		usable := s.Archive != nil
+		if !usable {
+			if err := s.DB.QueryRowContext(r.Context(), `SELECT EXISTS (SELECT 1 FROM go_daily_archive_rules WHERE station_id=? AND upload=1 AND item_prefix=?)`,
+				request.StationID, request.ItemPrefix).Scan(&usable); err != nil {
+				failure(w, http.StatusInternalServerError, "The daily archive settings cannot be saved")
+				return
+			}
+		}
 		switch {
-		case s.Archive == nil:
+		case !usable:
 			failure(w, http.StatusServiceUnavailable, "Archive.org is not configured")
 			return
 		case !itemPrefix.MatchString(request.ItemPrefix):
@@ -1655,17 +1841,31 @@ func (s *Server) dailyDayAction(w http.ResponseWriter, r *http.Request, user Use
 	http.NotFound(w, r)
 }
 
+// sentDayFile are the states of day files that may be on Archive.org already.
+const sentDayFile = `'verified','removed','superseded','skipped_duplicate','staged','uncertain'`
+
+// unsentDayFile selects the files f of a rule that uploads to Archive.org
+// which earlier versions kept local because the keys were missing.
+const unsentDayFile = `(f.status='local' AND f.item_id!='' AND EXISTS (SELECT 1 FROM go_daily_archive_rules r
+	WHERE r.station_id=f.station_id AND r.upload=1 AND r.rights_confirmed_at!=''))`
+
 // retryDay resets what failed on a day and returns its new status, or ""
 // when nothing can be retried. Verified files are never uploaded again: a
 // full re-render happens only for days without any file already on
 // Archive.org; otherwise failed files are queued again when their local
 // copy is unchanged, failed parts are rendered again and failed metadata
-// writes are tried again.
+// writes are tried again. The kept day file of a day whose Archive.org files
+// were deleted is uploaded again. Files kept local because the Archive.org keys were
+// missing are queued too, once the keys are set.
 func (s *Server) retryDay(ctx context.Context, station int64, day string, now time.Time) (string, error) {
+	if err := s.prepareDayRetry(ctx, station, day); err != nil {
+		return "", err
+	}
 	return s.retryDayWith(ctx, s.DB, station, day, now)
 }
 
-// retryDayWith is retryDay on db, which may be a transaction.
+// retryDayWith is retryDay on db, which may be a transaction, after
+// prepareDayRetry.
 func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64, day string, now time.Time) (string, error) {
 	var status, period string
 	err := db.QueryRowContext(ctx, `SELECT d.status,COALESCE(r.period,'day') FROM go_daily_archive_days d
@@ -1676,27 +1876,52 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	if err != nil {
 		return "", err
 	}
+	stamp := now.Format(time.RFC3339Nano)
+	deleted, whole := status == "deleted", false
+	if deleted {
+		// Nothing of the day is on Archive.org any more; removed files and older
+		// revisions do not keep it from being archived again.
+		if _, err := db.ExecContext(ctx, `DELETE FROM go_daily_archive_files WHERE station_id=? AND day=? AND status IN ('removed','superseded')`,
+			station, day); err != nil {
+			return "", err
+		}
+		// A day rendered as a whole before the rule changed to hourly uploads is
+		// rendered so again.
+		if err := db.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (SELECT 1 FROM go_daily_archive_parts WHERE station_id=? AND day=? AND part='day')
+			THEN 'day' ELSE ? END`, station, day, period).Scan(&period); err != nil {
+			return "", err
+		}
+		if period != "hour" {
+			if whole, err = s.deletedDayKept(ctx, db, station, day); err != nil {
+				return "", err
+			}
+		}
+	}
 	var kept int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE station_id=? AND day=?
-		AND status IN ('verified','removed','superseded','skipped_duplicate','staged','uncertain')`, station, day).Scan(&kept); err != nil {
+		AND status IN (`+sentDayFile+`)`, station, day).Scan(&kept); err != nil {
 		return "", err
 	}
-	stamp := now.Format(time.RFC3339Nano)
-	if kept == 0 && period != "hour" && (status == "failed" || status == "empty" || status == "skipped" || status == "deleted") {
-		_, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='pending',error='',updated_at=? WHERE station_id=? AND day=?`,
-			stamp, station, day)
+	if kept == 0 && period != "hour" && !whole && (status == "failed" || status == "empty" || status == "skipped" || status == "deleted") {
+		_, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days SET status='pending',accept_missing=max(accept_missing,error=?),error='',updated_at=?
+			WHERE station_id=? AND day=?`,
+			msgRecordingsMissing, stamp, station, day)
 		return "pending", err
 	}
-	if kept == 0 && period == "hour" && (status == "failed" || status == "skipped") {
+	if kept == 0 && whole {
+		status = "uploading"
+	}
+	if kept == 0 && period == "hour" && (status == "failed" || status == "skipped" || deleted) {
 		status = "hourly"
 	}
-	if status != "failed" && status != "verified" && status != "updating" && status != "uploading" && status != "hourly" {
+	if status != "failed" && status != "verified" && status != "updating" && status != "uploading" && status != "hourly" && status != "local" {
 		return "", nil
 	}
 	changed := 0
-	rows, err := db.QueryContext(ctx, `SELECT id,path,sha256,size_bytes,part,kind FROM go_daily_archive_files f WHERE station_id=? AND day=? AND status='failed'
+	rows, err := db.QueryContext(ctx, `SELECT id,path,sha256,size_bytes,part,kind,status='local' FROM go_daily_archive_files f
+		WHERE station_id=? AND day=? AND (status='failed' OR ? AND status='remote_deleted' OR ? AND status='skipped' OR ? AND `+unsentDayFile+`)
 		AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files n WHERE n.station_id=f.station_id AND n.day=f.day AND n.filename=f.filename AND n.revision>f.revision)`,
-		station, day)
+		station, day, deleted, whole, s.Archive != nil)
 	if err != nil {
 		return "", err
 	}
@@ -1705,16 +1930,17 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	for rows.Next() {
 		var f failedFile
 		var size int64
-		if err := rows.Scan(&f.id, &f.path, &f.sum, &size, &f.part, &f.kind); err != nil {
+		var unsent bool
+		if err := rows.Scan(&f.id, &f.path, &f.sum, &size, &f.part, &f.kind, &unsent); err != nil {
 			rows.Close()
 			return "", err
 		}
-		if path, err := archive.SafePath(filepath.Join(s.Exports, "daily"), f.path); err == nil {
-			if sum, actual, err := fileDigest(path); err == nil && sum == f.sum && actual == size {
-				f.path = ""
-			}
+		if s.dayFileUnchanged(f.path, f.sum, size) {
+			f.path = ""
 		}
-		failed = append(failed, f)
+		if !unsent || f.path == "" {
+			failed = append(failed, f)
+		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return "", err
@@ -1729,10 +1955,13 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 			continue
 		}
 		// The local copy is gone or changed: an hour or late part is
-		// rendered again from the recordings.
-		if f.kind == "audio" && f.part != "day" {
-			if _, err := db.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='pending',error='',updated_at=? WHERE station_id=? AND day=? AND part=?`,
-				stamp, station, day, f.part); err != nil {
+		// rendered again from the recordings, and so is any file of a deleted
+		// hourly day. A day that was rendered as a whole goes without a text that
+		// prepareDayRetry could not make again.
+		if f.kind == "audio" && f.part != "day" || deleted {
+			if _, err := db.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='pending',error='',updated_at=? WHERE station_id=? AND day=? AND part=?
+				AND NOT (? AND part='day')`,
+				stamp, station, day, f.part, whole); err != nil {
 				return "", err
 			}
 			if _, err := db.ExecContext(ctx, `DELETE FROM go_daily_archive_files WHERE id=?`, f.id); err != nil {
@@ -1740,6 +1969,20 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 			}
 			changed++
 		}
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days SET accept_missing=1 WHERE station_id=? AND day=? AND EXISTS (
+		SELECT 1 FROM go_daily_archive_parts p WHERE p.station_id=go_daily_archive_days.station_id AND p.day=go_daily_archive_days.day
+		AND p.status='failed' AND p.error=?)`, station, day, msgRecordingsMissing); err != nil {
+		return "", err
+	}
+	if deleted {
+		// An hour without a part is rendered.
+		if _, err := db.ExecContext(ctx, `DELETE FROM go_daily_archive_parts AS p WHERE p.station_id=? AND p.day=? AND p.status!='empty'
+			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=p.station_id AND f.day=p.day AND f.part=p.part
+				AND f.kind='audio')`, station, day); err != nil {
+			return "", err
+		}
+		changed++
 	}
 	result, err := db.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status=CASE WHEN EXISTS (SELECT 1 FROM go_daily_archive_files f
 		WHERE f.station_id=go_daily_archive_parts.station_id AND f.day=go_daily_archive_parts.day AND f.part=go_daily_archive_parts.part
@@ -1758,7 +2001,22 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	n, _ = result.RowsAffected()
 	changed += int(n)
 	if changed == 0 {
-		return "", nil
+		// An hourly day can fail after its hours, while its notes are written:
+		// it is finished again.
+		result, err := db.ExecContext(ctx, `UPDATE go_daily_archive_days AS d SET status='hourly',error='',updated_at=?3
+			WHERE d.station_id=?1 AND d.day=?2 AND d.status='failed'
+			AND (SELECT count(*) FROM go_daily_archive_parts p WHERE p.station_id=?1 AND p.day=?2 AND p.part LIKE 'h%'
+				AND p.status IN ('rendered','verified','empty'))=24
+			AND NOT EXISTS (SELECT 1 FROM go_daily_archive_files f WHERE f.station_id=?1 AND f.day=?2 AND f.status IN ('failed','conflict'))
+			AND NOT EXISTS (SELECT 1 FROM go_destination_uploads u WHERE u.source_kind='daily' AND u.station_id=?1 AND u.day=?2
+				AND u.status='failed')`, station, day, stamp)
+		if err != nil {
+			return "", err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return "", err
+		}
+		return "hourly", nil
 	}
 	var unfinished int
 	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_parts WHERE station_id=? AND day=? AND part LIKE 'h%'
@@ -1767,7 +2025,7 @@ func (s *Server) retryDayWith(ctx context.Context, db queryExecer, station int64
 	_ = db.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE station_id=? AND day=? AND status='pending'`, station, day).Scan(&pendingFiles)
 	next := status
 	switch {
-	case period == "hour" && (unfinished > 0 || status == "hourly"):
+	case unfinished > 0 || status == "hourly":
 		next = "hourly"
 	case status == "verified" || status == "updating":
 		next = "verified"
@@ -1820,16 +2078,21 @@ func (s *Server) serveDayFile(w http.ResponseWriter, r *http.Request, id string)
 }
 
 // dailyUploadMetadata adds the day's date and subjects for Archive.org.
-func dailyUploadMetadata(title, description, day, station string) internetarchive.Metadata {
+func (s *Server) dailyUploadMetadata(title, description, day, station string) internetarchive.Metadata {
+	subjects := s.ArchiveSubjects
+	if subjects == nil {
+		subjects = []string{"radio", "radio recording"}
+	}
 	return internetarchive.Metadata{Title: title, Description: description, Date: day,
-		Subjects: []string{"radio", "radio recording", station}}
+		Subjects: append(slices.Clone(subjects), station)}
 }
 
 // dayStatuses are a rendered day's status and its files' status: a day
-// waits ("uploading") for Archive.org and for every selected destination.
-func dayStatuses(upload bool, rule dailyRule) (string, string) {
+// waits ("uploading") for Archive.org, also while its keys are missing, and
+// for every selected destination.
+func dayStatuses(rule dailyRule) (string, string) {
 	switch {
-	case upload:
+	case rule.Upload:
 		return "uploading", "pending"
 	case len(rule.Destinations) > 0:
 		return "uploading", "local"
@@ -1957,9 +2220,15 @@ func (s *Server) resolveDayFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "The file cannot be changed")
+		return
+	}
+	defer tx.Rollback()
 	var station int64
 	var day, filename, status string
-	if err := s.DB.QueryRowContext(ctx, `SELECT station_id,day,filename,status FROM go_daily_archive_files WHERE id=?`, id).
+	if err := tx.QueryRowContext(ctx, `SELECT station_id,day,filename,status FROM go_daily_archive_files WHERE id=?`, id).
 		Scan(&station, &day, &filename, &status); err != nil {
 		failure(w, http.StatusNotFound, "File not found")
 		return
@@ -1968,14 +2237,25 @@ func (s *Server) resolveDayFile(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusConflict, "The file cannot be changed in its current state")
 		return
 	}
-	stamp := s.clock().Format(time.RFC3339Nano)
-	if request.Action == "skip" {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_files SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=?`,
-			stamp, id); err != nil {
+	now := s.clock()
+	stamp := now.Format(time.RFC3339Nano)
+	settled := func(err error, response map[string]string) {
+		if err == nil {
+			err = reopenDay(ctx, tx, id, now)
+		}
+		if err == nil {
+			err = tx.Commit()
+		}
+		if err != nil {
 			failure(w, http.StatusInternalServerError, "The file cannot be changed")
 			return
 		}
-		jsonResponse(w, http.StatusAccepted, map[string]string{"status": "skipped"})
+		jsonResponse(w, http.StatusAccepted, response)
+	}
+	if request.Action == "skip" {
+		_, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_files SET status='skipped',error='Skipped by an administrator',updated_at=? WHERE id=?`,
+			stamp, id)
+		settled(err, map[string]string{"status": "skipped"})
 		return
 	}
 	ext := filepath.Ext(filename)
@@ -1983,17 +2263,30 @@ func (s *Server) resolveDayFile(w http.ResponseWriter, r *http.Request) {
 	for n := 2; n < 100; n++ {
 		name := fmt.Sprintf("%s.r%d%s", base, n, ext)
 		var used int
-		if err := s.DB.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE station_id=? AND day=? AND filename=?`,
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM go_daily_archive_files WHERE station_id=? AND day=? AND filename=?`,
 			station, day, name).Scan(&used); err != nil || used > 0 {
 			continue
 		}
-		if _, err := s.DB.ExecContext(ctx, `UPDATE go_daily_archive_files SET filename=?,status='pending',attempts=0,next_attempt_at='',error='',
-			updated_at=? WHERE id=? AND status='conflict'`, name, stamp, id); err != nil {
-			failure(w, http.StatusInternalServerError, "The file cannot be changed")
-			return
-		}
-		jsonResponse(w, http.StatusAccepted, map[string]string{"status": "pending", "filename": name})
+		_, err := tx.ExecContext(ctx, `UPDATE go_daily_archive_files SET filename=?,status='pending',attempts=0,next_attempt_at='',error='',
+			updated_at=? WHERE id=? AND status='conflict'`, name, stamp, id)
+		settled(err, map[string]string{"status": "pending", "filename": name})
 		return
 	}
 	failure(w, http.StatusConflict, "The file cannot be changed in its current state")
+}
+
+// reopenDay lets completeDays judge a day again after one of its files was
+// settled by hand: a failed hour or late part of the file goes back to
+// rendered, a failed day to uploading and a verified one, where a later
+// addition had failed, to updating.
+func reopenDay(ctx context.Context, exec sqlExecer, fileID string, now time.Time) error {
+	stamp := now.Format(time.RFC3339Nano)
+	if _, err := exec.ExecContext(ctx, `UPDATE go_daily_archive_parts SET status='rendered',error='',updated_at=? WHERE status='failed'
+		AND (station_id,day,part) IN (SELECT station_id,day,part FROM go_daily_archive_files WHERE id=? AND kind='audio')`, stamp, fileID); err != nil {
+		return err
+	}
+	_, err := exec.ExecContext(ctx, `UPDATE go_daily_archive_days SET status=CASE status WHEN 'verified' THEN 'updating' ELSE 'uploading' END,
+		error='',updated_at=? WHERE status IN ('failed','verified')
+		AND (station_id,day) IN (SELECT station_id,day FROM go_daily_archive_files WHERE id=?)`, stamp, fileID)
+	return err
 }

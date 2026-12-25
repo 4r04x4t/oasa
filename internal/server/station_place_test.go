@@ -65,7 +65,7 @@ func TestStationTimeZoneAndLocationAPI(t *testing.T) {
 		t.Fatalf("rejected stations were created: %d", stations)
 	}
 	// Without the fields: UTC and no location.
-	code, out = roleCall(t, s, "admin", http.MethodPost, "/api/stations", stationBody("plain", ""))
+	code, _ = roleCall(t, s, "admin", http.MethodPost, "/api/stations", stationBody("plain", ""))
 	if code != http.StatusCreated {
 		t.Fatal(code)
 	}

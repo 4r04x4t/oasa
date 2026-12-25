@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +82,9 @@ type change struct {
 	// current is set for entries of this connection, and for the last
 	// entry of an earlier one once this connection confirmed it.
 	current bool
+	// interruption is set once the title before it came back within
+	// flapWindow: such an entry is not a title another one can return to.
+	interruption bool
 }
 
 type pendingRow struct {
@@ -98,7 +102,8 @@ type pendingRow struct {
 //     reconnects while it is still open; the new connection then carries it
 //     (go_metadata_coverage.carried_id);
 //   - A→B→A with B shorter than 3 seconds is stored but B and the second A
-//     are marked as flapping;
+//     are marked as flapping; when B then comes again and stays, it is an
+//     entry of its own;
 //   - an empty or punctuation-only title is a "no title" entry that ends the
 //     previous track;
 //   - the same song again within 5 seconds in another case or order is kept
@@ -125,7 +130,8 @@ type Observer struct {
 	// has to be widened to.
 	widen time.Time
 	// held is the text line of the latest entry while another version of
-	// the same song may still replace it (see mergeSong).
+	// the same song may still replace it (see mergeSong), or while a track
+	// list may still have to leave it out as flapping.
 	held *heldLine
 	// learned is the order "auto" learned from the last pair of versions;
 	// "" until one arrives.
@@ -140,8 +146,8 @@ type heldLine struct {
 	timer  *time.Timer
 }
 
-// holdTime is how long a text line that another version of the same song
-// may still change is kept back: a little longer than sameSongWindow.
+// holdTime is how long a text line that the next title may still change or
+// drop is kept back: a little longer than sameSongWindow (and flapWindow).
 const holdTime = sameSongWindow + time.Second
 
 // Begin starts a connection whose coverage row is coverageID: the latest
@@ -397,9 +403,9 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 		}
 	}
 	flap := false
-	if o.prev != nil && last != nil && o.prev.current && last.current && o.prev.noTitle == noTitle && o.prev.raw == raw &&
+	if o.prev != nil && last != nil && !o.prev.interruption && o.prev.current && last.current && o.prev.noTitle == noTitle && o.prev.raw == raw &&
 		at.Sub(last.at) < flapWindow {
-		flap = true
+		flap, last.interruption = true, true
 		if last.id > 0 {
 			if _, err := o.DB.ExecContext(ctx, `UPDATE metadata_logs SET flap=1 WHERE id=?`, last.id); err != nil {
 				log.Printf("station %d title flapping mark: %v", o.Station, err)
@@ -417,8 +423,9 @@ func (o *Observer) Observe(ctx context.Context, obs Observation) (Track, bool, e
 		// Lines stay in order: a held line is written before the next one.
 		o.flushHeldLocked()
 		line := LogEntry{At: at, Raw: entry.display(), NoTitle: noTitle, Flap: flap, Ignored: ignored}
-		if !noTitle && !ignored && (upperCase(raw) || o.Rules.Order == OrderAuto) {
-			// Another version of this song may still replace it.
+		if !noTitle && !ignored && (upperCase(raw) || o.Rules.Order == OrderAuto || o.Log.tracklist()) {
+			// Another version of this song may still replace it, or the title
+			// before it come back at once: a track list leaves it out then.
 			o.holdLocked(line, entry)
 		} else {
 			o.appendLocked(line)
@@ -588,14 +595,23 @@ func (o *Observer) insert(ctx context.Context, row pendingRow, before *change) e
 // Checkpoint retries queued rows and fsyncs the text log when 10 seconds
 // have passed. Trackers call it regularly.
 func (o *Observer) Checkpoint(ctx context.Context) {
-	o.mu.Lock()
-	o.retryLocked(ctx)
-	o.applyCoverageLocked(ctx)
-	o.mu.Unlock()
+	o.retry(ctx, false)
 	if o.Log != nil {
 		if err := o.Log.Sync(false); err != nil {
 			LogLimited(o.Station, "title log", err)
 		}
+	}
+}
+
+// retry writes what the database did not take yet. The deferred unlock keeps
+// a recovered panic from leaving the Observer locked.
+func (o *Observer) retry(ctx context.Context, last bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.retryLocked(ctx)
+	o.applyCoverageLocked(ctx)
+	if last {
+		o.flushHeldLocked()
 	}
 }
 
@@ -609,14 +625,31 @@ func (o *Observer) Pending() int {
 // Flush retries queued rows once more and fsyncs the text log; for stop and
 // shutdown.
 func (o *Observer) Flush(ctx context.Context) {
-	o.mu.Lock()
-	o.retryLocked(ctx)
-	o.applyCoverageLocked(ctx)
-	o.flushHeldLocked()
-	o.mu.Unlock()
+	o.retry(ctx, true)
 	if o.Log != nil {
 		if err := o.Log.Sync(true); err != nil {
 			LogLimited(o.Station, "title log", err)
+		}
+	}
+}
+
+// drainFor is how long Drain goes on while the database takes no writes.
+const drainFor = 15 * time.Second
+
+// Drain is Flush for the end of a title connection or station: while the
+// database takes no writes (locked during a disk stall) it tries again for
+// about 15 s, so queued titles are not dropped with the Observer.
+func (o *Observer) Drain(ctx context.Context) {
+	deadline := time.Now().Add(drainFor)
+	for delay := 250 * time.Millisecond; ; delay = min(2*delay, 2*time.Second) {
+		o.Flush(ctx)
+		if o.Pending() == 0 || time.Now().After(deadline) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
 		}
 	}
 }
@@ -625,6 +658,13 @@ var limited = struct {
 	sync.Mutex
 	last map[string]time.Time
 }{last: map[string]time.Time{}}
+
+// LogPanic logs a recovered panic of a station with its stack, at most once a
+// minute per station and topic.
+func LogPanic(station int64, topic string, value any) {
+	logLimited(fmt.Sprintf("%d panic %s", station, topic),
+		fmt.Sprintf("station %d %s: recovered from a panic: %v\n%s", station, topic, value, debug.Stack()))
+}
 
 // LogLimited logs a metadata problem of a station at most once a minute per
 // station and topic. Errors passed here must not contain addresses.

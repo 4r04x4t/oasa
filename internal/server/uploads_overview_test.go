@@ -72,6 +72,21 @@ func TestNextScheduledUploadFollowsPeriodGraceAndPacing(t *testing.T) {
 	if got := s.nextScheduledUpload(hour, at("2026-12-10T10:20:00Z"), at("2026-12-10T12:00:00Z")); !got.Equal(at("2026-12-10T12:00:00Z")) {
 		t.Errorf("pacing: %s", got)
 	}
+	// Long segments: the one crossing the end of the hour is finished first.
+	long := hour
+	long.SegmentMinutes = 60
+	for now, want := range map[string]string{
+		"2026-12-10T10:01:00Z": "2026-12-10T10:05:00Z",
+		"2026-12-10T10:20:00Z": "2026-12-10T11:05:00Z",
+	} {
+		if got := s.nextScheduledUpload(long, at(now), time.Time{}); !got.Equal(at(want)) {
+			t.Errorf("60-minute segments at %s: %s, want %s", now, got, want)
+		}
+	}
+	long.FirstDay = "2026-12-20"
+	if got := s.nextScheduledUpload(long, at("2026-12-10T03:00:00Z"), time.Time{}); !got.Equal(at("2026-12-20T02:05:00Z")) {
+		t.Errorf("first hour with 60-minute segments: %s", got)
+	}
 	future := day
 	future.FirstDay = "2026-12-20"
 	if got := s.nextScheduledUpload(future, at("2026-12-10T03:00:00Z"), time.Time{}); !got.Equal(at("2026-12-21T02:00:00Z")) {
@@ -385,6 +400,51 @@ func TestFinishedClipIsUploadedAutomaticallyWhenTheRuleSaysSo(t *testing.T) {
 	}
 }
 
+func TestAutomaticClipIsNotPublishedAfterUploadsAreTurnedOff(t *testing.T) {
+	f := destServer(t)
+	fake := newUpdatingArchive()
+	f.s.Archive = fake
+	ctx := context.Background()
+	rule := dailyRule{StationID: 1, Enabled: true, Upload: true, ItemPrefix: "radio-a", Format: "auto", FirstDay: "2026-12-01",
+		RightsConfirmedAt: "2026-02-01T00:00:00Z", Period: "day", UploadIndexes: true, UploadClips: true}
+	if _, err := saveRule(ctx, f.s.DB, rule, *f.now); err != nil {
+		t.Fatal(err)
+	}
+	f.s.autoUploadClip(ctx, "go-clip1")
+	if queued := count(t, f.s, `SELECT count(*) FROM go_archive_jobs WHERE status='pending'`); queued != 1 {
+		t.Fatalf("fixture: %d automatic clips queued", queued)
+	}
+	rule.UploadClips = false
+	if _, err := saveRule(ctx, f.s.DB, rule, *f.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fake.uploadCount() != 0 {
+		t.Fatalf("an automatic clip was published after clip uploads were turned off: %v", fake.uploads)
+	}
+	if err := f.s.dailyPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var status, message string
+	if err := f.s.DB.QueryRow(`SELECT status,error FROM go_archive_jobs`).Scan(&status, &message); err != nil || status != "skipped" || message == "" {
+		t.Fatalf("withdrawn clip: %s %q %v", status, message, err)
+	}
+	// A clip published by hand carries its own confirmation.
+	code, out := f.call(t, "admin", http.MethodPost, "/api/exports/go-clip1/publish", `{"item_id":"by-hand","title":"t","description":"d","rights_confirmed":true}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("publish: %d %v", code, out)
+	}
+	*f.now = time.Now().UTC().Add(time.Minute)
+	if err := f.s.processArchiveUpload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if fake.uploadCount() != 1 || !strings.HasPrefix(fake.uploads[0], "by-hand/") {
+		t.Fatalf("a clip published by hand: %v", fake.uploads)
+	}
+}
+
 func TestUploadRepliesAreTranslated(t *testing.T) {
 	s := uploadsServer(t)
 	h := &TelegramCommands{Language: "hu", App: s}
@@ -394,5 +454,121 @@ func TestUploadRepliesAreTranslated(t *testing.T) {
 	}
 	if reply := handleReply(t, s.DB, h, as(admin, "ia_set", "1 delete on"), nil); !strings.Contains(reply.Text, "webes felületen") {
 		t.Fatalf("Hungarian /ia_set: %q", reply.Text)
+	}
+}
+
+// Uploads that wait for Archive.org when its keys are removed for good are
+// listed and can be skipped, so that they do not keep the clip, the day and
+// the station from being deleted for ever. With keys the queue settles them.
+func TestWaitingUploadsCanBeSkippedWithoutArchiveKeys(t *testing.T) {
+	for _, state := range []string{"pending", "uploading", "staged", "uncertain"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := context.Background()
+			s := manageServer(t)
+			clipFixture(t, s, "go-c1", "completed")
+			segment, _ := addManagedSegment(t, s, 1, "radio", "run-1", "segment-a.mp3", manageNow.Add(-time.Hour))
+			for _, statement := range []string{
+				`INSERT INTO go_archive_jobs(id,export_id,item_id,filename,title,description,status,md5,size_bytes,created_at,updated_at)
+					VALUES('ia-c1','go-c1','item','c.mp3','t','d',?1,'m',1,'x','x')`,
+				`INSERT INTO go_archive_segment_jobs(id,segment_id,item_id,filename,title,description,status,md5,size_bytes,created_at,updated_at)
+					VALUES('ia-s1',?2,'item','s.mp3','t','d',?1,'m',1,'x','x')`,
+				`INSERT INTO go_daily_archive_rules(station_id,enabled,upload,item_prefix,format,first_day,updated_at) VALUES(1,0,1,'radio-x','flac','2026-12-01','x')`,
+				`INSERT INTO go_daily_archive_days(station_id,day,status,item_id,created_at,updated_at) VALUES(1,'2026-12-01','uploading','radio-x-20261201','x','x')`,
+				`INSERT INTO go_daily_archive_files(id,station_id,day,kind,item_id,filename,path,sha256,size_bytes,status,md5,created_at,updated_at)
+					VALUES('day-1',1,'2026-12-01','audio','radio-x-20261201','a.flac','/x','s',1,?1,'m','x','x')`,
+			} {
+				args := []any{state, segment}
+				if _, err := s.DB.Exec(statement, args[:strings.Count(statement, "?")]...); err != nil {
+					t.Fatalf("%s: %v", statement, err)
+				}
+			}
+			if _, err := s.DB.Exec(`UPDATE go_daily_archive_files SET path=?`, filepath.Join(s.Exports, "daily", "radio", "a.flac")); err != nil {
+				t.Fatal(err)
+			}
+			jobs := []string{"ia-c1", "ia-s1", "day-1"}
+			s.Archive = &recordingArchive{}
+			if state != "pending" {
+				for _, id := range jobs {
+					if code, _ := epgCall(t, s, "admin", http.MethodPost, "/api/uploads/jobs/"+id+"/skip", `{}`); code != http.StatusConflict {
+						t.Errorf("skip of %s while the queue works: %d", id, code)
+					}
+				}
+			}
+			if _, out := epgCall(t, s, "admin", http.MethodGet, "/api/uploads/overview", ""); len(out["failures"].([]any)) != 0 {
+				t.Errorf("waiting uploads are listed as failures while the queue works: %v", out["failures"])
+			}
+			s.Archive = nil
+			_, out := epgCall(t, s, "admin", http.MethodGet, "/api/uploads/overview", "")
+			listed := map[any]bool{}
+			for _, item := range out["failures"].([]any) {
+				f := item.(map[string]any)
+				listed[f["id"]] = f["skip"] == true && f["retry"] == false && f["error"] != ""
+			}
+			for _, id := range jobs {
+				if !listed[id] {
+					t.Errorf("%s is not offered for skipping: %v", id, out["failures"])
+				}
+				if code, out := epgCall(t, s, "admin", http.MethodPost, "/api/uploads/jobs/"+id+"/skip", `{}`); code != http.StatusAccepted {
+					t.Errorf("skip of %s: %d %v", id, code, out)
+				}
+			}
+			if err := s.dailyPass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, request := range [][2]string{
+				{"/api/exports/go-c1/delete", `{"password":"` + adminPassword + `"}`},
+				{"/api/daily-archive/days/1/2026-12-01/delete", `{"password":"` + adminPassword + `","local":true}`},
+				{"/api/stations/1/delete", `{"password":"` + adminPassword + `","confirm_slug":"radio"}`},
+			} {
+				if code, out := epgCall(t, s, "admin", http.MethodPost, request[0], request[1]); code/100 != 2 {
+					t.Errorf("%s: %d %v", request[0], code, out)
+				}
+			}
+			drainOps(t, s)
+			if n := count(t, s, `SELECT count(*) FROM stations WHERE id=1`); n != 0 {
+				t.Error("the station was not deleted")
+			}
+		})
+	}
+}
+
+// /ia offers Retry only for uploads that can be retried, and counts the
+// uploads that wait for a missing Archive.org account apart from the failures.
+func TestTelegramArchiveReportSeparatesWaitingUploads(t *testing.T) {
+	s := uploadsServer(t)
+	h := &TelegramCommands{Language: "en", App: s}
+	add := func(id, status string) {
+		t.Helper()
+		clipFixture(t, s, "go-"+id, "completed")
+		if _, err := s.DB.Exec(`INSERT INTO go_archive_jobs(id,export_id,item_id,filename,title,description,status,error,created_at,updated_at)
+			VALUES('ia-'||?1,'go-'||?1,'item',?1||'.mp3','t','d',?2,'','x',?1)`, id, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := func() string { t.Helper(); return handleReply(t, s.DB, h, as(admin, "ia", ""), nil).Text }
+	add("f1", "failed")
+	for _, id := range []string{"w1", "w2", "w3", "w4", "w5", "w6", "w7"} {
+		add(id, "staged")
+	}
+	text := report()
+	if !strings.Contains(text, "/ia_retry ia-f1 · /ia_skip ia-f1") || strings.Count(text, "/ia_retry ia-") != 1 ||
+		!strings.Contains(text, " – /ia_skip ia-w7") || strings.Count(text, "/ia_skip ia-") != 5 {
+		t.Errorf("offered actions: %q", text)
+	}
+	if !strings.Contains(text, "1 failed.") || !strings.Contains(text, "… and 3 more waiting uploads.") || strings.Contains(text, "more failures") {
+		t.Errorf("counts: %q", text)
+	}
+	if reply := handleReply(t, s.DB, h, as(admin, "ia_skip", "ia-w7"), nil); reply.Text != "Skipped; local files are kept." {
+		t.Errorf("the offered skip: %q", reply.Text)
+	}
+	for _, id := range []string{"f2", "f3", "f4", "f5", "f6", "f7"} {
+		add(id, "failed")
+	}
+	if text := report(); !strings.Contains(text, "… and 2 more failures.") || !strings.Contains(text, "… and 6 more waiting uploads.") {
+		t.Errorf("counts of 7 failures and 6 waiting uploads: %q", text)
+	}
+	h.Language = "hu"
+	if text := report(); !strings.Contains(text, "… és még 2 hiba.") || !strings.Contains(text, "… és még 6 várakozó feltöltés.") {
+		t.Errorf("Hungarian counts: %q", text)
 	}
 }

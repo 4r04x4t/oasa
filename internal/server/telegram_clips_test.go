@@ -55,7 +55,7 @@ func TestTelegramClipAndShareAreDurableAndAdminOnly(t *testing.T) {
 	}
 	command := `/clip 1 2026-01-01T00:00:01Z 2026-01-01T00:00:03Z`
 	viewer := `{"update_id":86,"message":{"from":{"id":11},"chat":{"id":20,"type":"private"},"text":"` + command + `"}}`
-	if code := send(viewer); code != http.StatusForbidden {
+	if code, _ := inbox.Accept(ctx, []byte(viewer)); code != http.StatusForbidden {
 		t.Fatalf("viewer clip=%d", code)
 	}
 	admin := `{"update_id":87,"message":{"from":{"id":10},"chat":{"id":20,"type":"private"},"text":"` + command + `"}}`

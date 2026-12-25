@@ -66,6 +66,22 @@ func deleteSearchDocs(ctx context.Context, q execQuerier, kind, ref string) erro
 	return err
 }
 
+// deleteTitleDocs removes the texts of a station's track titles of [a,b);
+// call it before the titles themselves are deleted.
+func deleteTitleDocs(ctx context.Context, q execQuerier, station int64, a, b float64) error {
+	backend, err := searchBackend(ctx, q)
+	if err != nil {
+		return err
+	}
+	const docs = `SELECT id FROM go_search_docs WHERE kind='track' AND ref IN (SELECT CAST(id AS TEXT)
+		FROM metadata_logs WHERE station_id=? AND timestamp_epoch>=? AND timestamp_epoch<?)`
+	if _, err := q.ExecContext(ctx, `DELETE FROM `+backend+` WHERE rowid IN (`+docs+`)`, station, a, b); err != nil {
+		return err
+	}
+	_, err = q.ExecContext(ctx, `DELETE FROM go_search_docs WHERE id IN (`+docs+`)`, station, a, b)
+	return err
+}
+
 // RunSearchIndex keeps the search index of track and programme titles up to
 // date, adds transcript lines stored before the index existed, and removes
 // entries whose source was deleted.
@@ -115,14 +131,26 @@ func setStateValue(ctx context.Context, q execQuerier, key, value string) error 
 // batches, until it has caught up.
 func (s *Server) indexTitles(ctx context.Context) error {
 	for {
+		begun := time.Now()
 		more, err := s.indexBatch(ctx)
 		if err != nil || !more || ctx.Err() != nil {
 			return err
 		}
+		yieldWriteLock(ctx, time.Since(begun))
 	}
 }
 
 const searchBatch = 1000
+
+// yieldWriteLock pauses a long job after a batch, for as long as the batch
+// took within limits, so that other writers get the database's write lock:
+// SQLite looks for it only every 100 ms and gives up after 5 s.
+func yieldWriteLock(ctx context.Context, took time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(min(max(took, 200*time.Millisecond), 2*time.Second)):
+	}
+}
 
 // indexBatch indexes one batch of new tracks and programmes. The database
 // handle uses _txlock=immediate, so the transaction holds the write lock
@@ -177,6 +205,7 @@ func (s *Server) indexBatch(ctx context.Context) (bool, error) {
 	}
 	// Programmes change in place, so they are tracked by update time, with
 	// the id as a tie-breaker for programmes saved at the same moment.
+	// Earlier versions stored the time with a suffix, "#" and a number.
 	mark, err = stateValue(ctx, tx, "programme")
 	if err != nil {
 		return false, err
@@ -185,9 +214,9 @@ func (s *Server) indexBatch(ctx context.Context) (bool, error) {
 	since, _ := strconv.ParseFloat(sinceText, 64)
 	sinceID, _ := strconv.ParseInt(sinceIDText, 10, 64)
 	docs = docs[:0]
-	rows, err = tx.QueryContext(ctx, `SELECT id,station_id,start_epoch,end_epoch,title,subtitle,category,julianday(updated_at) AS changed
-		FROM go_epg_programmes WHERE julianday(updated_at)>? OR (julianday(updated_at)=? AND id>?) ORDER BY changed,id LIMIT ?`,
-		since, since, sinceID, searchBatch)
+	rows, err = tx.QueryContext(ctx, `SELECT id,station_id,start_epoch,end_epoch,title,subtitle,category,changed FROM
+		(SELECT *,julianday(substr(updated_at,1,instr(updated_at||'#','#')-1)) AS changed FROM go_epg_programmes)
+		WHERE changed>? OR (changed=? AND id>?) ORDER BY changed,id LIMIT ?`, since, since, sinceID, searchBatch)
 	if err != nil {
 		return false, err
 	}
@@ -225,79 +254,185 @@ func (s *Server) indexBatch(ctx context.Context) (bool, error) {
 }
 
 // backfillTranscripts indexes transcript lines that are not in the index
-// (stored before this version, or after the index was rebuilt).
+// (stored before this version, or after the index was rebuilt). It looks for
+// them without the write lock and reads each line again inside the
+// transaction, in case it was deleted meanwhile.
 func (s *Server) backfillTranscripts(ctx context.Context) error {
 	for ctx.Err() == nil {
-		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT l.job_id,l.seq,j.station_id,l.start_epoch,l.end_epoch,l.text
-			FROM go_transcript_lines l JOIN go_transcript_jobs j ON j.id=l.job_id
+		begun := time.Now()
+		rows, err := s.DB.QueryContext(ctx, `SELECT l.rowid FROM go_transcript_lines l JOIN go_transcript_jobs j ON j.id=l.job_id
 			WHERE NOT EXISTS (SELECT 1 FROM go_search_docs d WHERE d.kind='transcript' AND d.ref=l.job_id AND d.seq=l.seq) LIMIT ?`, searchBatch)
 		if err != nil {
-			tx.Rollback()
 			return err
 		}
-		type line struct {
-			job        string
-			seq        int
-			station    int64
-			start, end float64
-			text       string
-		}
-		var lines []line
-		for rows.Next() {
-			var l line
-			if err := rows.Scan(&l.job, &l.seq, &l.station, &l.start, &l.end, &l.text); err != nil {
-				rows.Close()
-				tx.Rollback()
-				return err
-			}
-			lines = append(lines, l)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			tx.Rollback()
+		lines, err := scanIDs(rows)
+		if err != nil {
 			return err
 		}
-		for _, l := range lines {
-			if err := indexSearchDoc(ctx, tx, "transcript", l.job, l.seq, l.station, epochTime(l.start), epochTime(l.end), l.text); err != nil {
-				tx.Rollback()
-				return err
-			}
-		}
-		if err := tx.Commit(); err != nil {
+		if err := s.indexTranscriptLines(ctx, lines); err != nil {
 			return err
 		}
 		if len(lines) < searchBatch {
 			return nil
 		}
+		yieldWriteLock(ctx, time.Since(begun))
 	}
 	return ctx.Err()
 }
 
-// cleanupSearchIndex removes entries whose transcript, track or programme
-// no longer exists (deleted stations, retention, replaced programmes).
-func (s *Server) cleanupSearchIndex(ctx context.Context) error {
-	backend, err := searchBackend(ctx, s.DB)
-	if err != nil {
-		return err
+func scanIDs(rows *sql.Rows) ([]int64, error) {
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
 	}
-	orphans := `SELECT id FROM go_search_docs d WHERE
-		(d.kind='transcript' AND NOT EXISTS (SELECT 1 FROM go_transcript_lines l WHERE l.job_id=d.ref AND l.seq=d.seq)) OR
-		(d.kind='track' AND NOT EXISTS (SELECT 1 FROM metadata_logs m WHERE m.id=CAST(d.ref AS INTEGER) AND m.ignored=0 AND m.flap=0)) OR
-		(d.kind='programme' AND NOT EXISTS (SELECT 1 FROM go_epg_programmes p WHERE p.id=CAST(d.ref AS INTEGER))) OR
-		(d.kind='llm' AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.id=CAST(d.ref AS INTEGER)))`
+	return ids, rows.Err()
+}
+
+// indexTranscriptLines indexes the transcript lines with these row IDs in
+// one transaction.
+func (s *Server) indexTranscriptLines(ctx context.Context, lines []int64) error {
+	if len(lines) == 0 {
+		return nil
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM `+backend+` WHERE rowid IN (`+orphans+`)`); err != nil {
+	for _, id := range lines {
+		var job, text string
+		var seq int
+		var station int64
+		var start, end float64
+		err := tx.QueryRowContext(ctx, `SELECT l.job_id,l.seq,j.station_id,l.start_epoch,l.end_epoch,l.text
+			FROM go_transcript_lines l JOIN go_transcript_jobs j ON j.id=l.job_id WHERE l.rowid=?`, id).
+			Scan(&job, &seq, &station, &start, &end, &text)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := indexSearchDoc(ctx, tx, "transcript", job, seq, station, epochTime(start), epochTime(end), text); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// orphanedSearchDoc is the condition for an entry d of go_search_docs whose
+// source no longer exists.
+const orphanedSearchDoc = `(
+	(d.kind='transcript' AND NOT EXISTS (SELECT 1 FROM go_transcript_lines l WHERE l.job_id=d.ref AND l.seq=d.seq)) OR
+	(d.kind='track' AND NOT EXISTS (SELECT 1 FROM metadata_logs m WHERE m.id=CAST(d.ref AS INTEGER) AND m.ignored=0 AND m.flap=0)) OR
+	(d.kind='programme' AND NOT EXISTS (SELECT 1 FROM go_epg_programmes p WHERE p.id=CAST(d.ref AS INTEGER))) OR
+	(d.kind='llm' AND NOT EXISTS (SELECT 1 FROM go_llm_results r WHERE r.id=CAST(d.ref AS INTEGER))))`
+
+// movedSearchDoc is the condition for an entry d of go_search_docs whose title
+// belongs to another station, because an earlier version moved it without its
+// entry.
+const movedSearchDoc = `d.kind='track' AND EXISTS (SELECT 1 FROM metadata_logs m WHERE m.id=CAST(d.ref AS INTEGER) AND m.station_id<>d.station_id)`
+
+// cleanupSearchIndex removes entries whose transcript, track or programme
+// no longer exists (deleted stations, retention, replaced programmes), and
+// corrects the station of titles that an earlier version moved without it.
+func (s *Server) cleanupSearchIndex(ctx context.Context) error {
+	backend, err := searchBackend(ctx, s.DB)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM go_search_docs WHERE id IN (`+orphans+`)`); err != nil {
+	if err := s.eachSearchDocBatch(ctx, orphanedSearchDoc, func(ids []int64) error {
+		return s.deleteOrphanedDocs(ctx, backend, ids)
+	}); err != nil {
 		return err
+	}
+	return s.eachSearchDocBatch(ctx, movedSearchDoc, func(ids []int64) error {
+		return s.correctDocStations(ctx, ids)
+	})
+}
+
+// eachSearchDocBatch calls work with the entries that meet the condition.
+// There can be millions after a station was deleted: it looks for them without
+// the write lock and hands them over in batches, continuing after the last
+// one.
+func (s *Server) eachSearchDocBatch(ctx context.Context, condition string, work func(ids []int64) error) error {
+	last := int64(0)
+	for ctx.Err() == nil {
+		begun := time.Now()
+		// NOT INDEXED walks the table by id. Otherwise SQLite collects all
+		// matches by kind and sorts them, again for every batch.
+		rows, err := s.DB.QueryContext(ctx, `SELECT d.id FROM go_search_docs d NOT INDEXED WHERE d.id>? AND `+condition+
+			` ORDER BY d.id LIMIT ?`, last, searchBatch)
+		if err != nil {
+			return err
+		}
+		ids, err := scanIDs(rows)
+		if err != nil {
+			return err
+		}
+		if err := work(ids); err != nil {
+			return err
+		}
+		if len(ids) < searchBatch {
+			return nil
+		}
+		last = ids[len(ids)-1]
+		yieldWriteLock(ctx, time.Since(begun))
+	}
+	return ctx.Err()
+}
+
+// correctDocStations gives the entries of these titles the station of their
+// title, in one transaction.
+func (s *Server) correctDocStations(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE go_search_docs SET station_id=m.station_id FROM metadata_logs m
+			WHERE go_search_docs.id=? AND go_search_docs.kind='track' AND m.id=CAST(go_search_docs.ref AS INTEGER)`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// deleteOrphanedDocs deletes those of the given entries that are still
+// orphaned, in one transaction.
+func (s *Server) deleteOrphanedDocs(ctx context.Context, backend string, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		result, err := tx.ExecContext(ctx, `DELETE FROM go_search_docs AS d WHERE d.id=? AND `+orphanedSearchDoc, id)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+backend+` WHERE rowid=?`, id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -361,6 +496,12 @@ func matchExpression(text, backend string) (string, error) {
 	return strings.Join(terms, " "), nil
 }
 
+// searchDocEnd is the end of an entry d of go_search_docs. A track is indexed
+// while it plays, before its length is known, so the length is read from its
+// source.
+const searchDocEnd = `CASE d.kind WHEN 'track' THEN COALESCE((SELECT d.start_epoch+m.duration_sec FROM metadata_logs m
+	WHERE m.id=CAST(d.ref AS INTEGER)),d.end_epoch) ELSE d.end_epoch END`
+
 // searchIndex runs a search, best matches first (BM25), then newest first.
 func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]searchHit, error) {
 	backend, err := searchBackend(ctx, q)
@@ -390,7 +531,7 @@ func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]search
 		args = append(args, query.Station)
 	}
 	if !query.From.IsZero() {
-		where = append(where, "d.end_epoch>=?")
+		where = append(where, searchDocEnd+">=?")
 		args = append(args, epochSeconds(query.From))
 	}
 	if !query.To.IsZero() {
@@ -404,8 +545,12 @@ func searchIndex(ctx context.Context, q rowQuerier, query searchQuery) ([]search
 		order = " ORDER BY " + rank + ",d.start_epoch DESC"
 	}
 	args = append(args, limit)
-	rows, err := q.QueryContext(ctx, `SELECT d.kind,d.ref,d.station_id,COALESCE(s.name,''),d.start_epoch,d.end_epoch,`+snippet+`,`+rank+`
-		FROM `+backend+` JOIN go_search_docs d ON d.id=`+backend+`.rowid LEFT JOIN stations s ON s.id=d.station_id
+	// CROSS JOIN fixes the order of the loops: starting from the station or the
+	// times, SQLite would match the text once for every entry of the station.
+	// The entries of a deleted station stay until the next cleanup; the join
+	// with its row leaves them out at once.
+	rows, err := q.QueryContext(ctx, `SELECT d.kind,d.ref,d.station_id,s.name,d.start_epoch,`+searchDocEnd+`,`+snippet+`,`+rank+`
+		FROM `+backend+` CROSS JOIN go_search_docs d ON d.id=`+backend+`.rowid CROSS JOIN stations s ON s.id=d.station_id
 		WHERE `+strings.Join(where, " AND ")+order+` LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
@@ -468,12 +613,14 @@ func (h *searchHit) fillLinks() {
 		// times), and the timeline opens at the range's start.
 		return
 	}
-	clipEnd := end.Add(clipPadding)
-	if clipEnd.Sub(h.start) > 12*time.Hour {
-		clipEnd = h.start.Add(12 * time.Hour)
+	// A clip has at most 12 hours, counted from its padded start. The bot's
+	// buttons have whole seconds: the start is rounded down, the end up.
+	clipStart, clipEnd := h.start.Add(-clipPadding), end.Add(clipPadding)
+	if longest := clipStart.Truncate(time.Second).Add(12*time.Hour - time.Second); clipEnd.After(longest) {
+		clipEnd = longest
 	}
 	h.Clip.StationID = h.StationID
-	h.Clip.StartTime = h.start.Add(-clipPadding).UTC().Format(time.RFC3339Nano)
+	h.Clip.StartTime = clipStart.UTC().Format(time.RFC3339Nano)
 	h.Clip.EndTime = clipEnd.UTC().Format(time.RFC3339Nano)
 }
 

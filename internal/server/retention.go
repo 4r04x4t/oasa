@@ -410,6 +410,7 @@ func (s *Server) scanCandidates(ctx context.Context, q rowQuerier, stationID int
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
+	folders := map[string]string{}
 	for _, c := range list {
 		switch filter(c) {
 		case "in":
@@ -425,7 +426,7 @@ func (s *Server) scanCandidates(ctx context.Context, q rowQuerier, stationID int
 			plan.ProtectedBy[kind]++
 			continue
 		}
-		c.path, err = archive.SafePath(s.Recordings, c.stored)
+		c.path, err = s.scanPath(folders, c.stored)
 		if errors.Is(err, fs.ErrNotExist) {
 			// A segment whose local copy offload removed is still deleted,
 			// with its remote copy tombstoned.
@@ -459,15 +460,52 @@ func (s *Server) scanCandidates(ctx context.Context, q rowQuerier, stationID int
 	return nil
 }
 
-// withinRoot is a lexical check used before removing a recorded path.
-func withinRoot(root, path string) bool {
-	root, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return false
+// scanPath is archive.SafePath for the many files of one scan: folders keeps
+// the resolved run folders, so that they are resolved once and not again for
+// every file. Whoever removes or moves a file checks its path again.
+func (s *Server) scanPath(folders map[string]string, stored string) (string, error) {
+	dir, name := filepath.Split(stored)
+	folder, known := folders[dir]
+	if !known && filepath.IsAbs(stored) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil && withinRoot(s.Recordings, filepath.Join(resolved, name)) {
+			folder = resolved
+		}
+		folders[dir] = folder
 	}
-	rel, err := filepath.Rel(root, filepath.Clean(path))
-	return err == nil && rel != "." && rel != ".." && !filepath.IsAbs(rel) &&
-		!strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if folder != "" {
+		path := filepath.Join(folder, name)
+		info, err := os.Lstat(path)
+		if err == nil && info.Mode().IsRegular() {
+			return path, nil
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	return archive.SafePath(s.Recordings, stored)
+}
+
+// withinRoot is a lexical check used before removing a recorded path. It
+// accepts root as configured and with its symbolic links resolved.
+func withinRoot(root, path string) bool {
+	_, ok := rootOf(root, path)
+	return ok
+}
+
+// rootOf returns the form of root, as configured or with its symbolic links
+// resolved, that path lies below. Stored paths may use either.
+func rootOf(root, path string) (string, bool) {
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false
+	}
+	path = filepath.Clean(path)
+	for _, prefix := range append(rootPrefixes(root), rootPrefixes(resolved)...) {
+		if strings.HasPrefix(path, prefix) {
+			return filepath.Clean(prefix), true
+		}
+	}
+	return "", false
 }
 
 type tombstone struct {
@@ -724,19 +762,20 @@ func (s *Server) deleteBatch(ctx context.Context, stationID int64, batch []reten
 }
 
 // RetentionPass applies every enabled station's policy once. Without
-// RetentionDelete it only logs what it would remove locally.
+// RetentionDelete it only logs what it would remove locally. Every removal
+// reads the remote copy back, so other deletions get their turn in between.
 func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
-	s.retentionMu.Lock()
-	defer s.retentionMu.Unlock()
 	pass := retentionPass{At: s.clock(), Mode: "report"}
 	if s.RetentionDelete {
 		pass.Mode = "delete"
 	}
 	var failures []error
+	s.retentionMu.Lock()
 	if err := s.finishTombstones(ctx); err != nil {
 		failures = append(failures, fmt.Errorf("unfinished deletions: %w", err))
 	}
 	plan, err := s.RetentionPlan(ctx)
+	s.retentionMu.Unlock()
 	if err != nil {
 		failures = append(failures, err)
 	}
@@ -756,7 +795,9 @@ func (s *Server) RetentionPass(ctx context.Context) (retentionPass, error) {
 		}
 		deleted, freed := 0, int64(0)
 		for _, c := range station.candidates {
+			s.retentionMu.Lock()
 			removed, err := s.startLocalRemoval(ctx, c.id, &automaticRemoval{station: station.StationID, candidate: c, reason: "retention"})
+			s.retentionMu.Unlock()
 			if err != nil {
 				failures = append(failures, fmt.Errorf("station %d: %w", station.StationID, err))
 				continue

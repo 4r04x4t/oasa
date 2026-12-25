@@ -280,3 +280,85 @@ func TestLongBurstDoesNotSettleEarly(t *testing.T) {
 		t.Fatalf("rejected report %d", failed)
 	}
 }
+
+// steady returns reports of a continuous source every 0.5 s until end; media
+// maps the wall time to the media time.
+func steady(end time.Duration, media func(time.Duration) time.Duration) []progressReport {
+	var reports []progressReport
+	for at := time.Duration(0); at <= end; at += progressPeriod {
+		reports = append(reports, progressReport{at: at, micros: media(at).Microseconds()})
+	}
+	return reports
+}
+
+// A pause of this machine or the network delays the audio but does not lose
+// it: the first reports afterwards are behind and the next ones catch up. Such
+// pauses ended every recording of a small server at the same moment.
+func TestLateAudioThatCatchesUpKeepsRecording(t *testing.T) {
+	for _, from := range []time.Duration{time.Second, 60 * time.Second} {
+		late := steady(90*time.Second, func(at time.Duration) time.Duration {
+			switch behind := at - from; {
+			case behind <= 0:
+				return at
+			case behind < 5*time.Second:
+				return from + behind/10 // hardly anything arrives
+			case behind < 8*time.Second:
+				return at - (8*time.Second-behind)*3/2 // catching up
+			}
+			return at
+		})
+		if failed, _ := replay(late); failed >= 0 {
+			t.Errorf("pause at %s: rejected the report at %s", from, late[failed].at)
+		}
+	}
+}
+
+// While the audio is late nothing is trusted, so what was lost in a pause
+// never gets a wrong time on the timeline.
+func TestLateAudioIsNotTrustedUntilItCatchesUp(t *testing.T) {
+	base := time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC)
+	var clock runClock
+	report := func(at, media time.Duration) (bool, error) {
+		next, changed, err := clock.report(base.Add(at), media.Microseconds())
+		if err == nil && changed {
+			clock.commit(next)
+		}
+		return changed, err
+	}
+	for at := time.Duration(0); at <= 20*time.Second; at += progressPeriod {
+		if _, err := report(at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	trusted := clock.anchor
+	if changed, err := report(24*time.Second, 21*time.Second); changed || err != nil {
+		t.Fatalf("late report: changed %v, error %v", changed, err)
+	}
+	if clock.anchor != trusted {
+		t.Fatalf("trusted %+v while the audio was late, want %+v", clock.anchor, trusted)
+	}
+	if changed, err := report(25*time.Second, 25*time.Second); !changed || err != nil {
+		t.Fatalf("after catching up: changed %v, error %v", changed, err)
+	}
+	// Media ahead of real time cannot be waiting audio.
+	if _, err := report(26*time.Second, 30*time.Second); err == nil {
+		t.Fatal("a media clock that jumps ahead was accepted")
+	}
+}
+
+func TestLostAudioStillEndsTheRunAfterTheCatchUpTime(t *testing.T) {
+	const at = 60 * time.Second
+	lost := steady(120*time.Second, func(now time.Duration) time.Duration {
+		if now < at {
+			return now
+		}
+		return max(at, now-3*time.Second)
+	})
+	failed, _ := replay(lost)
+	if failed < 0 {
+		t.Fatal("3 s of lost audio were not detected")
+	}
+	if got := lost[failed].at; got < at+catchUpTime || got > at+catchUpTime+5*time.Second {
+		t.Errorf("detected at %s, want soon after %s", got, at+catchUpTime)
+	}
+}

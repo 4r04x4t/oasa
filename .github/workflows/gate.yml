@@ -48,6 +48,12 @@ jobs:
         run: |
           go build ./...
           go vet ./...
+      - name: Static analysis (bugs and unused code)
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks 'SA*,U1000' ./...
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags sqlite_fts5 ./...
+      - name: Check shell scripts
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
       - name: Test
         run: go test -timeout 45m ./...
       - name: Test and build with FTS5
@@ -60,11 +66,11 @@ jobs:
             node --check "$f"
           done
       - name: Test races
-        run: go test -race -timeout 45m ./internal/recorder/... ./internal/metadata/... ./internal/telegram/...
+        run: go test -race -timeout 45m $(go list ./... | grep -vE '/internal/(server|installer)$')
 
   browser:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     env:
       CGO_ENABLED: "1"
       TMPDIR: ${{ github.workspace }}/.tmp
@@ -100,7 +106,7 @@ jobs:
           const executable = requireGlobal("playwright").chromium.executablePath();
           appendFileSync(process.env.GITHUB_ENV, `PLAYWRIGHT_EXECUTABLE_PATH=${executable}\n`);
           JS
-      - name: Browser smoke in English and Hungarian
+      - name: Browser smoke in English and Hungarian, and interface checks
         env:
           OASA_BROWSER_TEST: "1"
-        run: go test -count=1 -timeout 5m -run '^TestBrowserArchivePlaybackAndSharing$' -v ./internal/server/...
+        run: go test -count=1 -timeout 15m -run '^TestBrowser' -v ./internal/server/...

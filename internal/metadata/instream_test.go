@@ -285,3 +285,73 @@ func TestTrackerReadsHLSDateRangeTitles(t *testing.T) {
 		t.Fatalf("rows %+v sources %v", rows, sources)
 	}
 }
+
+// An in-stream ID3 title that arrives after the connect burst is stored at
+// the time it arrived, also when the server sends icy-br: the length of the
+// burst (4 s here) must not be taken off every title of the connection.
+func TestInStreamID3TitleAfterTheBurstIsNotBackDated(t *testing.T) {
+	r := rand.New(rand.NewSource(3))
+	var sent time.Time
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "audio/mpeg")
+		w.Header().Set("icy-br", "128")
+		_, _ = w.Write(mpegNoise(r, 64000)) // a burst of 4 s, then real time
+		w.(http.Flusher).Flush()
+		start := time.Now()
+		for i := 1; i <= 50; i++ {
+			time.Sleep(time.Until(start.Add(time.Duration(i) * 100 * time.Millisecond)))
+			_, _ = w.Write(mpegNoise(r, 1600))
+			w.(http.Flusher).Flush()
+		}
+		sent = time.Now()
+		_, _ = w.Write(id3Tag(map[string]string{"TPE1": "Artist", "TIT2": "Live"}))
+		_, _ = w.Write(mpegNoise(r, 1600))
+	}))
+	defer server.Close()
+	db := dynamicsDB(t)
+	tracker, err := NewTracker(db, 1, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracker.AllowPrivate = true // the test server is on loopback
+	_ = tracker.readOnce(context.Background())
+	var epoch float64
+	var late bool
+	if err := db.QueryRow(`SELECT timestamp_epoch,late FROM metadata_logs`).Scan(&epoch, &late); err != nil {
+		t.Fatal(err)
+	}
+	if early := sent.Sub(epochTime(epoch)); early > time.Second || late {
+		t.Errorf("a title sent 5 s after connecting is stored %v before it was sent (late=%v)", early.Round(time.Millisecond), late)
+	}
+}
+
+// Ogg titles of the connect burst cannot be placed, so they are marked
+// late whether or not the server sends icy-br.
+func TestOggBurstTitlesAreMarkedLateWithBitrateHeader(t *testing.T) {
+	for _, bitrate := range []string{"", "128"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/ogg")
+			if bitrate != "" {
+				w.Header().Set("icy-br", bitrate)
+			}
+			_, _ = w.Write(chainedOgg())
+		}))
+		db := dynamicsDB(t)
+		tracker, err := NewTracker(db, 1, server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tracker.AllowPrivate = true // the test server is on loopback
+		_ = tracker.readOnce(context.Background())
+		server.Close()
+		// On a slow machine a title may be read after the burst window.
+		var titles, wrong int
+		if err := db.QueryRow(`SELECT count(*),COALESCE(sum(m.late<>(m.timestamp_epoch-c.start_epoch<?)),0)
+			FROM metadata_logs m,go_metadata_coverage c`, burstWindow.Seconds()).Scan(&titles, &wrong); err != nil {
+			t.Fatal(err)
+		}
+		if titles != 3 || wrong != 0 {
+			t.Errorf("icy-br %q: %d of %d titles have the wrong late mark", bitrate, wrong, titles)
+		}
+	}
+}

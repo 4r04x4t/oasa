@@ -33,7 +33,7 @@ Source: https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Alway
 | Option | Free | Notes |
 | --- | --- | --- |
 | Bot API long polling | Yes, permanent | Best fit for OASA. https://core.telegram.org/bots/api#getting-updates |
-| Telegram Serverless (tgcloud) | Not stated | No published pricing, quotas or handler timeout; very new (features added in October and December 2026). Usable as a relay (`deploy/serverless/telegram-serverless`), not for the recorder or frontend. https://core.telegram.org/bots/serverless |
+| Telegram Serverless (tgcloud) | Not stated | No published pricing, quotas or handler timeout; very new (features added in October and December 2026). Usable as a relay (`deploy/serverless/telegram-serverless`), not for the recorder or frontend. It manages the bot's webhook, so the same bot cannot use `OASA_TELEGRAM_MODE=polling`: Telegram answers `getUpdates` only without a webhook, and OASA removes the webhook when it starts polling. https://core.telegram.org/bots/serverless |
 | Local Bot API server | Free software, self-hosted | Only needed to send files above 50 MB through the bot. https://core.telegram.org/bots/api#using-a-local-bot-api-server |
 | Channels as storage | No | The Bot Developer Terms forbid using bots as cloud storage. https://telegram.org/tos/bot-developers |
 

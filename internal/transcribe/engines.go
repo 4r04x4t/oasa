@@ -57,7 +57,8 @@ type Selection struct {
 	// Engine is the chosen engine key, or "" when none can run now.
 	Engine string
 	// WaitBudget is true when no engine can run now but a listed engine
-	// will have budget again after the daily reset.
+	// will have budget again after the daily reset (or budgetLeft left it out
+	// for another reason).
 	WaitBudget bool
 }
 

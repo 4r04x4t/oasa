@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -541,4 +542,131 @@ func (b *buttonRecorder) AnswerCallback(context.Context, string) error     { ret
 func (b *buttonRecorder) SendMessageWithButtons(_ context.Context, _ int64, _ string, buttons [][]InlineButton) error {
 	*b.buttons = buttons
 	return nil
+}
+
+// expiredTapSender delivers messages, but Telegram no longer accepts the
+// answer to the button tap; answering calls back first.
+type expiredTapSender struct {
+	fileSender
+	answering func()
+}
+
+func (s *expiredTapSender) AnswerCallback(context.Context, string) error {
+	s.answering()
+	return errors.New("Telegram request rejected (HTTP 400): Bad Request: query is too old and response timeout expired or query ID is invalid")
+}
+
+// A tap that waited behind a long upload can no longer be answered. The
+// reply was delivered all the same, so its file must follow, also when the
+// worker is stopped at that moment.
+func TestExpiredButtonTapStillSendsThePromisedFile(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		inbox := &Inbox{AllowedUsers: map[int64]bool{10: true}, AllowedChats: map[int64]bool{10: true}, Admins: map[int64]bool{10: true}}
+		db := openInbox(t, inbox)
+		clip := writeFile(t, t.TempDir(), "clip.mp3", "clip content")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		sender := &expiredTapSender{answering: func() {
+			if stopped {
+				cancel()
+			}
+		}}
+		d := &Dispatcher{Inbox: inbox, Handler: &replyHandler{reply: Reply{Text: "Sending as a file (0.0 MB).", Documents: []Document{clip}}}, Sender: sender}
+		if err := inbox.accept(ctx, 1, 10, 10, "get", "go-1", "tap"); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.process(ctx); err != nil {
+			t.Error(err)
+		}
+		// The next start settles what the last run left behind.
+		if err := d.recover(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		drain(t, d, 2)
+		document, _, _ := docStatus(t, db, 1, 1)
+		if got := strings.Join(sender.calls, ","); got != "text,doc:clip.mp3" || document != "sent" || inboxStatus(t, db, 1) != "completed" {
+			t.Errorf("stopped=%v: calls %q, texts %q; update %s, document %s", stopped, got, sender.texts, inboxStatus(t, db, 1), document)
+		}
+	}
+}
+
+// lockingSender holds the database for a second after each message or file it
+// has sent, as a long write of another part of OASA does.
+type lockingSender struct {
+	fileSender
+	t     *testing.T
+	other *sql.DB
+	locks sync.WaitGroup
+}
+
+func (s *lockingSender) lock() {
+	conn, err := s.other.Conn(context.Background())
+	if err != nil {
+		s.t.Error(err)
+		return
+	}
+	if _, err := conn.ExecContext(context.Background(), `BEGIN IMMEDIATE`); err != nil {
+		s.t.Error(err)
+	}
+	s.locks.Add(1)
+	go func() {
+		defer s.locks.Done()
+		defer conn.Close()
+		time.Sleep(time.Second)
+		if _, err := conn.ExecContext(context.Background(), `ROLLBACK`); err != nil {
+			s.t.Error(err)
+		}
+	}()
+}
+
+func (s *lockingSender) SendMessage(ctx context.Context, chat int64, text string) error {
+	defer s.lock()
+	return s.fileSender.SendMessage(ctx, chat, text)
+}
+
+func (s *lockingSender) SendDocument(ctx context.Context, chat int64, u Upload) (SentFile, error) {
+	defer s.lock()
+	return s.fileSender.SendDocument(ctx, chat, u)
+}
+
+// The database is locked for longer than the busy timeout just when a reply or
+// its file has been sent. The file still follows, and nothing is sent twice.
+func TestFileFollowsAReplySentWhileTheDatabaseIsLocked(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "inbox.db")
+	open := func(timeout string) *sql.DB {
+		db, err := sql.Open("sqlite3", path+"?_busy_timeout="+timeout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	db := open("100")
+	inbox := &Inbox{DB: db, Secret: "test-secret-123456", AllowedUsers: map[int64]bool{10: true}, AllowedChats: map[int64]bool{10: true}, Admins: map[int64]bool{10: true}}
+	if err := inbox.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clip := writeFile(t, t.TempDir(), "clip.mp3", "clip content")
+	sender := &lockingSender{t: t, other: open("5000")}
+	d := &Dispatcher{Inbox: inbox, Handler: &replyHandler{reply: Reply{Text: "Sending as a file (0.0 MB).", Documents: []Document{clip}}}, Sender: sender}
+	if err := inbox.accept(ctx, 1, 10, 10, "get", "go-1", ""); err != nil {
+		t.Fatal(err)
+	}
+	drain(t, d, 3)
+	sender.locks.Wait()
+	document, _, _ := docStatus(t, db, 1, 1)
+	if got := strings.Join(sender.calls, ","); got != "text,doc:clip.mp3" || document != "sent" || inboxStatus(t, db, 1) != "completed" {
+		t.Errorf("calls %q; update %s, document %s", got, inboxStatus(t, db, 1), document)
+	}
+	// A stop ends the waiting for the database soon.
+	defer func(grace time.Duration) { finalWriteGrace = grace }(finalWriteGrace)
+	finalWriteGrace = 100 * time.Millisecond
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	sender.lock()
+	if err := d.execFinal(stopped, `UPDATE go_telegram_inbox SET status='completed'`); err == nil {
+		t.Error("the write succeeded while the database was locked")
+	}
+	sender.locks.Wait()
 }

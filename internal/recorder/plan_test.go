@@ -102,3 +102,35 @@ func TestParseProbe(t *testing.T) {
 		}
 	}
 }
+
+// A station whose form says FLAC records in FLAC, whatever its bit rate field
+// holds, and a FLAC source keeps the sample clock of the profiles.
+func TestStationFormFLACRecordsLossless(t *testing.T) {
+	station := Station{Mode: "transcode", Codec: "flac", Bitrate: "96k"}
+	for _, source := range []SourceInfo{{Codec: "mp3", BitRate: 128000, Channels: 2}, {Codec: "flac", Channels: 2}, {}} {
+		plan, err := station.plan(source, DefaultEffort())
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := strings.Join(plan.Args, " ")
+		if plan.Ext != ".flac" || !strings.Contains(args, "-c:a flac") || strings.Contains(args, "-b:a") {
+			t.Errorf("%q source: %q %s", source.Codec, args, plan.Ext)
+		}
+		if got := strings.Contains(args, sampleClock); got != (source.Codec == "flac") {
+			t.Errorf("%q source: sample clock %v", source.Codec, got)
+		}
+		lossy := source.Codec == "mp3"
+		if got := strings.Contains(args, "-sample_fmt s16"); got != lossy {
+			t.Errorf("%q source: 16 bits %v", source.Codec, got)
+		}
+		if plan.Decision == "copy" || !strings.Contains(plan.Decision, "flac") {
+			t.Errorf("%q source: decision %q", source.Codec, plan.Decision)
+		}
+	}
+	if args, ext, err := station.encoding(""); err != nil || ext != ".flac" || len(args) == 0 {
+		t.Errorf("without a probe: %v %q %v", args, ext, err)
+	}
+	if !station.probeUseful() || station.probeRequired() {
+		t.Error("the source should be probed when possible, but recording must not depend on it")
+	}
+}

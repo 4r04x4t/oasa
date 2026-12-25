@@ -38,6 +38,19 @@ func TestDecodeTextKeepsLatin1Accents(t *testing.T) {
 	}
 }
 
+// A UTF-8 title that the server cut inside its last character loses that
+// character only; the rest is not read as Windows-1252.
+func TestTitleCutInsideACharacterStaysUTF8(t *testing.T) {
+	full := "Omega - Gyöngyhajú lány, Ő"
+	if got := DecodeText([]byte(full[:len(full)-1])); got != "Omega - Gyöngyhajú lány," {
+		t.Errorf("cut title: %q", got)
+	}
+	// Text that is Windows-1252 anyway keeps its last letter.
+	if got := DecodeText([]byte("Beyonc\xe9")); got != "Beyoncé" {
+		t.Errorf("Windows-1252 title: %q", got)
+	}
+}
+
 // Legacy defects 2 and 3: the parser keeps only the title, and handles
 // apostrophes, semicolons, a missing closing quote and an empty value.
 func TestICYBlockParsing(t *testing.T) {

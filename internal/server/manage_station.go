@@ -62,10 +62,11 @@ func stationPrefixes(root, slug string) []string {
 }
 
 // rewritePrefix replaces the prefix old with new in table.column for the
-// rows matching where.
+// rows matching where. SQLite measures the prefix itself, because substr()
+// counts characters and len() bytes.
 func rewritePrefix(ctx context.Context, tx *sql.Tx, table, column, where, old, new string, args ...any) (int64, error) {
-	query := fmt.Sprintf(`UPDATE %s SET %s = ? || substr(%s, ?) WHERE substr(%s,1,?)=? AND (%s)`, table, column, column, column, where)
-	result, err := tx.ExecContext(ctx, query, append([]any{new, len(old) + 1, len(old), old}, args...)...)
+	query := fmt.Sprintf(`UPDATE %s SET %s = ? || substr(%s, length(?)+1) WHERE substr(%s,1,length(?))=? AND (%s)`, table, column, column, column, where)
+	result, err := tx.ExecContext(ctx, query, append([]any{new, old, old, old}, args...)...)
 	if err != nil {
 		return 0, err
 	}
@@ -115,8 +116,8 @@ func (s *Server) checkSlugRename(ctx context.Context, q rowQuerier, id int64, ol
 	where := "station_id=?"
 	args := []any{id}
 	for _, prefix := range prefixes {
-		where += " AND substr(filepath,1,?)!=?"
-		args = append(args, len(prefix), prefix)
+		where += " AND substr(filepath,1,length(?))!=?"
+		args = append(args, prefix, prefix)
 	}
 	var outside int
 	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM segments WHERE `+where, args...).Scan(&outside); err != nil {
@@ -157,7 +158,7 @@ func (s *Server) renameStation(w http.ResponseWriter, r *http.Request, id int64,
 	if newSlug == "" {
 		newSlug = slug
 	}
-	if len(newName) > 200 || !utf8.ValidString(newName) || strings.ContainsFunc(newName, unicode.IsControl) {
+	if utf8.RuneCountInString(newName) > 200 || !utf8.ValidString(newName) || strings.ContainsFunc(newName, unicode.IsControl) {
 		failure(w, http.StatusBadRequest, "Invalid station details")
 		return
 	}
@@ -255,6 +256,36 @@ func renameFolder(root, oldName, newName string) error {
 	return syncDirectory(root)
 }
 
+// restartUnprotected sends a rename or deletion that has changed nothing yet
+// back to its first phase when the station is not in this job's maintenance
+// any more. A failure lifts the maintenance and the station records again, so
+// a retried job has to wait and stop the recorder once more.
+func (s *Server) restartUnprotected(ctx context.Context, op *manageOp) error {
+	if op.Phase == "" || !unchangedPhase(op.Phase) {
+		return nil
+	}
+	owner, _, err := underMaintenance(ctx, s.DB, op.StationID)
+	if err != nil || owner == op.ID {
+		return err
+	}
+	return s.setPhase(ctx, op, "")
+}
+
+// keepRecordingIntent makes a recorder that was started without an intent row
+// (autostart) start again after the maintenance.
+func (s *Server) keepRecordingIntent(ctx context.Context, station int64) error {
+	if s.Recorders == nil {
+		return nil
+	}
+	state, _, _ := s.Recorders.Snapshot(station)
+	if state == "stopped" || state == "failed" || state == "unavailable" || state == "" {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO go_station_intents(station_id,desired,last_attempt,error) VALUES(?,1,0,'')
+		ON CONFLICT(station_id) DO NOTHING`, station)
+	return err
+}
+
 // opStationRename changes a station's identifier and folders.
 func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 	var p stationRenameParams
@@ -262,25 +293,21 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 		return failOp("Invalid operation parameters")
 	}
 	station := op.StationID
+	if err := s.restartUnprotected(ctx, op); err != nil {
+		return err
+	}
 	if op.Phase == "" {
 		if err := s.enterMaintenance(ctx, station, op.ID); err != nil {
 			return err
 		}
-		// A recorder started without an intent row (autostart) is
-		// restarted after the rename too.
-		if s.Recorders != nil {
-			if state, _, _ := s.Recorders.Snapshot(station); state != "stopped" && state != "failed" && state != "unavailable" && state != "" {
-				if _, err := s.DB.ExecContext(ctx, `INSERT INTO go_station_intents(station_id,desired,last_attempt,error) VALUES(?,1,0,'')
-					ON CONFLICT(station_id) DO NOTHING`, station); err != nil {
-					return err
-				}
-			}
+		if err := s.keepRecordingIntent(ctx, station); err != nil {
+			return err
 		}
 		if err := s.setPhase(ctx, op, "maintenance"); err != nil {
 			return err
 		}
 	}
-	if op.Phase == "maintenance" {
+	if op.Phase == "maintenance" || op.Phase == "stopping" {
 		if err := s.quiesceStation(ctx, op, station); err != nil {
 			return err
 		}
@@ -288,8 +315,23 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 			return err
 		}
 	}
-	if op.Phase == "wait" {
+	started := op.Phase == "wait"
+	if started {
+		// Saved before the first folder moves: from here on the station may be
+		// half renamed, so it stays in maintenance until the job is done.
+		if err := s.setPhase(ctx, op, "renaming"); err != nil {
+			return err
+		}
+	}
+	if op.Phase == "renaming" {
 		if err := renameFolder(s.Recordings, p.OldSlug, p.NewSlug); err != nil {
+			_, oldErr := os.Lstat(filepath.Join(s.Recordings, p.OldSlug))
+			_, newErr := os.Lstat(filepath.Join(s.Recordings, p.NewSlug))
+			if oldErr == nil && (started || errors.Is(newErr, fs.ErrNotExist)) {
+				// Nothing was moved: the station may record again. With both
+				// folders, an earlier attempt may have moved the recordings.
+				return errors.Join(err, s.setPhase(ctx, op, "wait"))
+			}
 			return err
 		}
 		if err := s.setPhase(ctx, op, "recordings-dir"); err != nil {
@@ -321,7 +363,9 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 		}
 		rewritten := map[string]int64{}
 		if current == p.OldSlug {
-			if _, err := s.checkSlugRename(ctx, tx, station, p.OldSlug, p.NewSlug, false); err != nil {
+			if status, err := s.checkSlugRename(ctx, tx, station, p.OldSlug, p.NewSlug, false); status == http.StatusInternalServerError {
+				return err
+			} else if err != nil {
 				return failOp(err.Error())
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE stations SET slug=? WHERE id=?`, p.NewSlug, station); err != nil {
@@ -382,13 +426,9 @@ func (s *Server) opStationRename(ctx context.Context, op *manageOp) error {
 	return nil
 }
 
-// stationDeletePreview counts what deleting a station removes.
-func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string]any, error) {
-	var name, slug string
-	if err := s.DB.QueryRowContext(ctx, `SELECT name,slug FROM stations WHERE id=?`, id).Scan(&name, &slug); err != nil {
-		return nil, err
-	}
-	var segments, clips, days, dayFiles, transcripts, metadataRows, published, inFlight, copies, offloaded int64
+// stationDeleteCounts counts what is stored for one station.
+func (s *Server) stationDeleteCounts(ctx context.Context, id int64) (map[string]any, error) {
+	var segments, clips, days, dayFiles, transcripts, metadataRows, published, copies, offloaded int64
 	var segmentBytes, clipBytes, dailyBytes int64
 	err := s.DB.QueryRowContext(ctx, `SELECT
 		(SELECT count(*) FROM segments WHERE station_id=?1),
@@ -407,7 +447,19 @@ func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string
 	if err != nil {
 		return nil, err
 	}
-	inFlight, err = s.archiveJobsInFlight(ctx, id)
+	return map[string]any{"segments": segments, "segment_bytes": segmentBytes, "clips": clips, "clip_bytes": clipBytes,
+		"daily_days": days, "daily_files": dayFiles, "daily_bytes": dailyBytes, "transcripts": transcripts,
+		"metadata_rows": metadataRows, "published_segments": published, "remote_copies": copies, "offloaded_segments": offloaded}, nil
+}
+
+// stationDeletePreview counts what deleting a station removes; its extra
+// streams are deleted with it and have their own counts.
+func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string]any, error) {
+	var name, slug string
+	if err := s.DB.QueryRowContext(ctx, `SELECT name,slug FROM stations WHERE id=?`, id).Scan(&name, &slug); err != nil {
+		return nil, err
+	}
+	inFlight, err := s.archiveJobsInFlight(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +467,8 @@ func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string
 	if err != nil {
 		return nil, err
 	}
-	streams := []map[string]any{}
+	var ids []int64
+	var names []string
 	for rows.Next() {
 		var streamID int64
 		var streamName string
@@ -423,16 +476,29 @@ func (s *Server) stationDeletePreview(ctx context.Context, id int64) (map[string
 			rows.Close()
 			return nil, err
 		}
-		streams = append(streams, map[string]any{"id": streamID, "name": streamName})
+		ids, names = append(ids, streamID), append(names, streamName)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	_ = dayFiles
-	return map[string]any{"kind": "station-delete", "station_id": id, "name": name, "slug": slug, "segments": segments, "segment_bytes": segmentBytes,
-		"clips": clips, "clip_bytes": clipBytes, "daily_days": days, "daily_files": dayFiles, "daily_bytes": dailyBytes, "transcripts": transcripts,
-		"metadata_rows": metadataRows, "published_segments": published, "archive_jobs_in_flight": inFlight, "remote_copies": copies,
-		"offloaded_segments": offloaded, "extra_streams": streams, "declared": s.DeclaredSlugs[slug]}, nil
+	streams := []map[string]any{}
+	for i, stream := range ids {
+		counts, err := s.stationDeleteCounts(ctx, stream)
+		if err != nil {
+			return nil, err
+		}
+		counts["id"], counts["name"] = stream, names[i]
+		streams = append(streams, counts)
+	}
+	preview, err := s.stationDeleteCounts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range map[string]any{"kind": "station-delete", "station_id": id, "name": name, "slug": slug,
+		"archive_jobs_in_flight": inFlight, "extra_streams": streams, "declared": s.DeclaredSlugs[slug]} {
+		preview[key] = value
+	}
+	return preview, nil
 }
 
 // archiveJobsInFlight counts unfinished uploads of a station's clips,
@@ -524,6 +590,16 @@ func (s *Server) deleteStation(w http.ResponseWriter, r *http.Request, id int64,
 		failure(w, http.StatusInternalServerError, "The station cannot be deleted")
 		return
 	}
+	counts := map[int64]map[string]any{id: preview}
+	for _, stream := range preview["extra_streams"].([]map[string]any) {
+		counts[stream["id"].(int64)] = stream
+	}
+	// removed is what the audit log says about the deletion of one station.
+	removed := func(station int64, slug string) map[string]any {
+		c := counts[station]
+		return map[string]any{"slug": slug, "segments": c["segments"], "segment_bytes": c["segment_bytes"], "clips": c["clips"],
+			"daily_days": c["daily_days"]}
+	}
 	kind, actor := actorOf(user)
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -538,8 +614,10 @@ func (s *Server) deleteStation(w http.ResponseWriter, r *http.Request, id int64,
 			var childSlug string
 			_ = tx.QueryRowContext(ctx, `SELECT slug FROM stations WHERE id=?`, stream).Scan(&childSlug)
 			params, _ := json.Marshal(stationDeleteParams{Slug: childSlug})
+			details := removed(stream, childSlug)
+			details["parent_station_id"] = id
 			err = s.queueOp(ctx, tx, manageOp{ID: childID, Kind: "station-delete", StationID: stream, Target: childSlug, Params: params,
-				ActorKind: kind, Actor: actor}, map[string]any{"slug": childSlug, "parent_station_id": id})
+				ActorKind: kind, Actor: actor}, details)
 		}
 		if err != nil {
 			log.Printf("station delete: %v", err)
@@ -551,9 +629,10 @@ func (s *Server) deleteStation(w http.ResponseWriter, r *http.Request, id int64,
 	opID, err := newOpID()
 	if err == nil {
 		params, _ := json.Marshal(stationDeleteParams{Slug: slug, Children: children})
+		details := removed(id, slug)
+		details["extra_streams"] = len(streams)
 		err = s.queueOp(ctx, tx, manageOp{ID: opID, Kind: "station-delete", StationID: id, Target: slug, Params: params, ActorKind: kind, Actor: actor},
-			map[string]any{"slug": slug, "segments": preview["segments"], "segment_bytes": preview["segment_bytes"], "clips": preview["clips"],
-				"daily_days": preview["daily_days"], "extra_streams": len(streams)})
+			details)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -586,18 +665,40 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 		return nil
 	}
 	next := func(phase string) error { return s.setPhase(ctx, op, phase) }
+	if err := s.restartUnprotected(ctx, op); err != nil {
+		return err
+	}
 	if op.Phase == "" {
 		if err := s.enterMaintenance(ctx, station, op.ID); err != nil {
 			return err
 		}
-		if err := recordIntent(ctx, s.DB, station, false); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		// The station still wants to record: the job can be cancelled or fail
+		// until the first thing is deleted.
+		if err := s.keepRecordingIntent(ctx, station); err != nil {
 			return err
 		}
 		if err := next("maintenance"); err != nil {
 			return err
 		}
 	}
-	if op.Phase == "maintenance" {
+	if unchangedPhase(op.Phase) {
+		// The extra streams first: their own running work can take hours, and
+		// this station keeps recording until then.
+		for _, child := range p.Children {
+			var status string
+			if err := s.DB.QueryRowContext(ctx, `SELECT status FROM go_manage_ops WHERE id=?`, child).Scan(&status); err != nil {
+				return err
+			}
+			switch status {
+			case "completed":
+			case "failed", "cancelled":
+				return failOp("An extra stream could not be deleted; retry it first")
+			default:
+				return retryIn(5 * time.Second)
+			}
+		}
+	}
+	if op.Phase == "maintenance" || op.Phase == "stopping" {
 		if err := s.quiesceStation(ctx, op, station); err != nil {
 			return err
 		}
@@ -614,18 +715,8 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 		}
 	}
 	if op.Phase == "wait" {
-		for _, child := range p.Children {
-			var status string
-			if err := s.DB.QueryRowContext(ctx, `SELECT status FROM go_manage_ops WHERE id=?`, child).Scan(&status); err != nil {
-				return err
-			}
-			switch status {
-			case "completed":
-			case "failed", "cancelled":
-				return failOp("An extra stream could not be deleted; retry it first")
-			default:
-				return retryIn(5 * time.Second)
-			}
+		if err := recordIntent(ctx, s.DB, station, false); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
 		if err := next("children"); err != nil {
 			return err
@@ -699,6 +790,7 @@ func (s *Server) opStationDelete(ctx context.Context, op *manageOp) error {
 		defer tx.Rollback()
 		for _, statement := range []string{
 			`DELETE FROM go_archive_indexes WHERE station_id=?`,
+			`DELETE FROM go_archive_jobs WHERE export_id IN (SELECT id FROM export_jobs WHERE station_id=?)`,
 			`DELETE FROM stations WHERE id=?`,
 			`DELETE FROM go_station_maintenance WHERE station_id=?`,
 		} {
@@ -739,7 +831,7 @@ func (s *Server) deleteStationClips(ctx context.Context, op *manageOp, station i
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE export_jobs SET status='deleting' WHERE id=? AND status!='deleted'`, id); err == nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE export_jobs SET status='deleting' WHERE id=? AND status!='deleted'`, id); err == nil {
 			for _, statement := range []string{`DELETE FROM share_tokens WHERE export_id=?`, `DELETE FROM go_export_artifacts WHERE job_id=?`} {
 				if _, err = tx.ExecContext(ctx, statement, id); err != nil {
 					break
@@ -818,8 +910,9 @@ func (s *Server) deleteStationHistory(ctx context.Context, op *manageOp, station
 }
 
 // deleteStationIndex deletes the station's segment rows (batches of 500,
-// tombstoning offloaded remote copies first) and track history (batches
-// of 5000), and reports whether more remain.
+// tombstoning offloaded remote copies first), track history and transcript
+// lines (batches of 5000), and reports whether more remain. Left to the
+// cascade of the station row, they would hold the write lock for seconds.
 func (s *Server) deleteStationIndex(ctx context.Context, op *manageOp, station int64) (bool, error) {
 	for i := 0; i < 20; i++ {
 		rows, err := s.DB.QueryContext(ctx, `SELECT id FROM segments WHERE station_id=? ORDER BY id LIMIT 500`, station)
@@ -846,6 +939,11 @@ func (s *Server) deleteStationIndex(ctx context.Context, op *manageOp, station i
 			return false, err
 		}
 		err = s.tombstoneRemoteCopies(ctx, tx, station, ids, "manual")
+		if err == nil {
+			// A segment may have been published since deleteStationHistory; its
+			// job would keep the segment row for good (the key does not cascade).
+			_, err = tx.ExecContext(ctx, `DELETE FROM go_archive_segment_jobs WHERE segment_id IN (SELECT id FROM segments WHERE station_id=?)`, station)
+		}
 		for _, id := range ids {
 			if err != nil {
 				break
@@ -872,6 +970,10 @@ func (s *Server) deleteStationIndex(ctx context.Context, op *manageOp, station i
 	for _, statement := range []string{
 		`DELETE FROM metadata_logs WHERE id IN (SELECT id FROM metadata_logs WHERE station_id=? LIMIT 5000)`,
 		`DELETE FROM go_metadata_coverage WHERE id IN (SELECT id FROM go_metadata_coverage WHERE station_id=? LIMIT 5000)`,
+		`DELETE FROM go_transcript_line_confidence WHERE rowid IN (SELECT c.rowid FROM go_transcript_line_confidence c
+			JOIN go_transcript_jobs j ON j.id=c.job_id WHERE j.station_id=? LIMIT 5000)`,
+		`DELETE FROM go_transcript_lines WHERE rowid IN (SELECT l.rowid FROM go_transcript_lines l
+			JOIN go_transcript_jobs j ON j.id=l.job_id WHERE j.station_id=? LIMIT 5000)`,
 	} {
 		result, err := s.DB.ExecContext(ctx, statement, station)
 		if err != nil {

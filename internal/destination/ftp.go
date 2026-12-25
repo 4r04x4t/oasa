@@ -411,7 +411,7 @@ func (f *FTP) Abort(ctx context.Context, key, partName string) error {
 			return ftpError(err, "The FTP server cannot be reached; retrying")
 		}
 		if code != 250 && code != 550 {
-			return ftpError(&ftpReplyError{code: code}, "The FTP server did not remove the partial upload")
+			return &Error{Permanent: code >= 500, Message: "The FTP server did not remove the partial upload", Err: &ftpReplyError{code: code}}
 		}
 		return nil
 	})

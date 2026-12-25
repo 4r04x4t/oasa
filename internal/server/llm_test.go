@@ -461,3 +461,46 @@ func TestSearchIndexUpgradeAcceptsLLMResults(t *testing.T) {
 		t.Fatalf("backend %q %v", backend, err)
 	}
 }
+
+// The request of the transcript pane for a day's translation also finds the
+// automatic translations, which are stored per transcript. A translation of
+// the whole day wins over them.
+func TestDayResultsIncludeTheTranslationsOfItsTranscripts(t *testing.T) {
+	s, _, origin := llmServer(t)
+	s.Now = func() time.Time { return origin.Add(2 * time.Hour) }
+	if _, err := s.DB.Exec(`UPDATE go_transcript_jobs SET created_at='2026-01-01T13:00:00Z',updated_at='2026-01-01T13:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(s, http.MethodPost, "/api/llm/auto", "admin", `{"station_id":1,"translate_to":["en"]}`); w.Code != http.StatusOK {
+		t.Fatal(w.Body)
+	}
+	if err := s.planLLM(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	runLLMJobs(t, s)
+	results := func(query string) []llmResultJSON {
+		t.Helper()
+		w := call(s, http.MethodGet, "/api/llm/results?station_id=1&"+query, "admin", "")
+		var out struct{ Results []llmResultJSON }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %v", query, w.Code, err)
+		}
+		return out.Results
+	}
+	const day = "date=2026-01-01&kind=translation&lang=en"
+	if got := results(day); len(got) != 1 || got[0].ID != 0 || len(got[0].Segments) != 2 || !strings.HasPrefix(got[0].Segments[0]["text"], "EN ") {
+		t.Fatalf("automatic translations of the day: %+v", got)
+	}
+	for _, query := range []string{"date=2026-01-01&kind=translation&lang=hu", "date=2026-01-02&kind=translation&lang=en", "date=2026-01-01&kind=summary&lang=en"} {
+		if got := results(query); len(got) != 0 {
+			t.Errorf("%s: %+v", query, got)
+		}
+	}
+	if w := call(s, http.MethodPost, "/api/llm/translate", "admin", `{"station_id":1,"date":"2026-01-01","lang":"en"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("translate the day: %d %s", w.Code, w.Body)
+	}
+	runLLMJobs(t, s)
+	if got := results(day); len(got) != 1 || got[0].ID == 0 {
+		t.Errorf("translation of the whole day: %+v", got)
+	}
+}

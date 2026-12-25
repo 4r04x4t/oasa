@@ -58,6 +58,14 @@ func (s *Server) NeuronMeter(ctx context.Context) (aibudget.Status, bool, error)
 	return status, err == nil, err
 }
 
+// transcribeLanguages are the language codes offered in the transcript forms.
+func (s *Server) transcribeLanguages() []string {
+	if s.TranscribeLanguages == nil {
+		return []string{"hu", "en", "de"}
+	}
+	return s.TranscribeLanguages
+}
+
 func (s *Server) transcriptionStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	cfg := s.transcriptionConfig()
@@ -79,7 +87,8 @@ func (s *Server) transcriptionStatus(w http.ResponseWriter, r *http.Request) {
 		engines = append(engines, item)
 	}
 	result := map[string]any{"engines": engines, "order": order, "local_model_present": s.localModelPresent(),
-		"speech_min_score": cfg.MinScore, "speech_silence_db": cfg.Speech.SilenceDB, "parallel": s.Limits.Pool(limits.PoolTranscribe).Workers()}
+		"speech_min_score": cfg.MinScore, "speech_silence_db": cfg.Speech.SilenceDB, "parallel": s.Limits.Pool(limits.PoolTranscribe).Workers(),
+		"languages": s.transcribeLanguages()}
 	if status, ok, err := s.NeuronMeter(ctx); err != nil {
 		failure(w, http.StatusInternalServerError, "The status cannot be read")
 		return
