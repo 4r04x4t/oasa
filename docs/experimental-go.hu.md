@@ -445,9 +445,10 @@ egy másik futó OASA használja, a második példány hibával leáll.
   `min`, `max`, `step`, `choices`, `default`), a `fallback` mezővel (a mentett
   nélkül érvényes érték, titoknál soha) és a `pending` mezővel (alkalmazásra
   vár). A `POST /api/settings` a `values`, a `reset` (kulcsok listája) és a
-  `password` mezőt fogadja. Minden értéket a jelszó előtt ellenőriz; az
-  elutasításban `detail` van, az `errors` pedig minden elutasított érték
-  `setting` és `detail` mezőjét tartalmazza. A `values` és a `reset` mezőben
+  `password` mezőt fogadja. Minden érték alakját és tartományát a jelszó előtt
+  ellenőrzi, a teljes beállítást utána; az elutasításban `detail` van, és ha
+  meghatározott beállításokra vonatkozik, `errors` is, mindegyik `setting` és
+  `detail` mezőjével. A `values` és a `reset` mezőben
   egyszerre szereplő kulcsot elutasítja.
 
 ### Telegram: polling, webhook vagy serverless

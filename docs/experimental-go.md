@@ -419,8 +419,9 @@ an error.
   `max`, `step`, `choices`, `default`), `fallback` (the value without the saved
   one, never for a secret) and `pending` (it waits for Apply).
   `POST /api/settings` takes `values`, `reset` (a list of keys) and `password`.
-  Every value is checked before the password; a refusal has `detail`, and
-  `errors` with the `setting` and `detail` of each refused value. A key in both
+  The form and range of every value are checked before the password, the whole
+  configuration after it; a refusal has `detail`, and, when it concerns certain
+  settings, `errors` with the `setting` and `detail` of each. A key in both
   `values` and `reset` is refused.
 
 ### Telegram: polling, webhook or serverless
