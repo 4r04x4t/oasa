@@ -136,13 +136,31 @@ tokens**) and put them in `/etc/oasa/oasa.env`.
 ### HTTPS reverse proxy (Caddy)
 
 For remote HTTPS access and Telegram webhooks, put a reverse proxy in front of
-`127.0.0.1:8000` and set `OASA_SECURE_COOKIES=true` in `/etc/oasa/oasa.env`:
+`127.0.0.1:8000`:
 
 ```caddyfile
 example.com {
     reverse_proxy 127.0.0.1:8000
 }
 ```
+
+and set in `/etc/oasa/oasa.env` (or on the settings page):
+
+```sh
+OASA_SECURE_COOKIES=true
+OASA_TRUSTED_PROXIES=127.0.0.1
+```
+
+Without `OASA_TRUSTED_PROXIES` every visitor counts with the address of the
+proxy, so a stranger's five failed logins in a minute keep everyone from
+logging in until the minute has passed. With it, OASA takes the visitor's
+address from the `X-Forwarded-For` header, which Caddy sets by itself: from the
+right, the first address that is not a trusted proxy. The setting takes up to
+16 IP addresses or CIDR ranges, separated by commas; a range of all addresses
+(`/0`) is refused, and from any other peer the header is ignored. Name only
+proxies that add the address they see to that header, and never a range that
+visitors can connect from, because they could then choose the address that
+counts. Empty (the default) means that the connecting address counts.
 
 ### Daily title text files
 
@@ -297,26 +315,65 @@ Back button work.
 - **Search** also has the statistics.
 - **Settings** has the settings in groups, the login details and the tools for
   storage, backups, guides, observed servers and the archive. Typed changes
-  are counted until they are saved or undone.
+  are counted until they are saved or undone; see
+  [Settings page](#settings-page).
 
 The upload status stays in view on every page: nothing is uploading (with the
 next automatic upload), waiting, uploading with the percentage sent, paused or
 failed. The percentage counts the bytes handed to the network; Archive.org's
 own processing and the verification follow (see
-[Uploads dashboard](#uploads-dashboard)). The interface loads nothing from
+[Uploads dashboard](#uploads-dashboard)).
+
+These choices are kept in the browser, for this browser only: the language and
+the colours in the header (Automatic, which follows the device, Light or Dark),
+the zone in which times are shown and typed (see
+[Station time zone and location](#station-time-zone-and-location)), and the
+speed (0.75, 1, 1.25, 1.5 or 2 times) and the volume of the player.
+
+The interface loads nothing from
 other servers; its font (Atkinson Hyperlegible Next, SIL Open Font License) is
 part of the program.
 
 ### Settings page
 
-Admins find every runtime setting under **Settings**, grouped,
-with its source: saved here, from the environment, or the default. A value
-saved here overrides the environment (`oasa.env`); "Use default" or "Use
-environment" removes the saved value. Saving checks the whole configuration
+Admins find every runtime setting under **Settings**, in groups. A value
+saved here overrides the environment (`oasa.env`). Each setting shows its
+name and key, the field, the allowed range and the default, and its help. A
+label says when the value is saved here, comes from the environment, can be
+set in the environment only, or waits for Apply; without a label it is the
+default.
+
+**Finding a setting.** The search field above the groups finds settings of all
+groups by name, key, help and group: every word must occur, and accents do not
+matter. The buttons beside it list the settings that are saved here, come from
+the environment or are not saved yet. The settings that are found can be
+changed right there. The key of a setting is a link to it
+(`#setup-OASA_LANGUAGE`), and the links under the open group lead to its parts.
+On a phone a list field replaces the list of groups. Settings for tuning that
+have their default value are folded under "More options"; the browser remembers
+which groups you unfolded.
+
+**Changing and saving.** What you type stays until you save it or press Undo,
+also when the page refreshes itself; a dot marks the groups with unsaved
+changes. "Use default" or "Use environment" fills in the value that applies
+without the saved one. That is a change like any other: only **Save settings**
+removes the saved value. A value that is refused is shown at its setting with
+the reason, several at once, and nothing is saved until all are right. When a
+password is needed, the page asks for it. Logging out removes the settings and
+everything typed into them from the page. The settings of the group "Data and
+storage caps" are changed in the form of the
+[Data and storage](#data-and-storage-caps) panel; the list shows their values
+with a link to it.
+
+Saving checks the whole configuration
 with the same rules as startup, including that the configured programs and
-model files exist; **Apply** then restarts the worker
+model files exist; **Apply now** then restarts the worker
 in-process (recordings pause for a few seconds and resume; you stay logged
-in). The next run starts only after the previous one's recorders and
+in). It is offered only while a saved value differs from the one the running
+program uses, so setting a value back leaves nothing to apply. The caps and
+`OASA_TRACK_STATS` take effect without it.
+
+The next run starts only after the previous one's recorders and
 background workers have stopped: a plain shutdown gives them 30 seconds, a
 restart waits up to 90 seconds and logs which worker or station is slow, so
 old and new workers never overlap. Downloads and players still connected are
@@ -331,10 +388,12 @@ an error.
 
 - Settings marked 🔒 (listen address, secure cookies, program paths,
   deletion, private-network stream finding, external transcription, the limit
-  of failed logins, all credentials and Telegram access lists) need your
+  of failed logins, the length of logins and share links, the trusted proxies,
+  all credentials and Telegram access lists) need your
   current password. Failed attempts stay counted when the changes are applied.
 - Secrets (bot token, Archive.org keys, API keys, shared secrets) are
-  write-only: the page shows whether they are set, never their value.
+  write-only: the page shows whether they are set, never their value. "Show"
+  shows only what you are typing now.
   Saved values, including secrets, are stored in the database in the data
   directory; protect it and its backups accordingly.
 - Clearing the bot token turns the Telegram bot off, also when the token
@@ -342,7 +401,9 @@ an error.
   are ignored until a token is set again.
 - The "Programme guide" group holds `OASA_EPG` (on by default; nothing is
   fetched until a source is added), `OASA_EPG_REFRESH` (default `6h`,
-  `15m`–`168h`), `OASA_EPG_DAYS_AHEAD` (default 2, 0–14) and
+  `15m`–`168h`), `OASA_EPG_DAYS_AHEAD` (default 2, 0–14),
+  `OASA_EPG_RETRY_MAX` (default `24h`, `15m`–`168h`),
+  `OASA_EPG_CLIP_PADDING` (default 0, 0–600 seconds) and
   `OASA_EPG_ALLOW_PRIVATE` (🔒). `OASA_SCRAPER_USER_AGENT` (in "Stream
   finder") is the User-Agent for web pages OASA reads; see
   [Custom User-Agent](#custom-user-agent).
@@ -354,6 +415,13 @@ an error.
 - The environment need not be valid on its own: if it is not, but is together
   with the saved values, the worker starts with both. That configuration is
   then also what it falls back to when values saved later fail at startup.
+- `GET /api/settings` gives each setting with its definition (`kind`, `min`,
+  `max`, `step`, `choices`, `default`), `fallback` (the value without the saved
+  one, never for a secret) and `pending` (it waits for Apply).
+  `POST /api/settings` takes `values`, `reset` (a list of keys) and `password`.
+  Every value is checked before the password; a refusal has `detail`, and
+  `errors` with the `setting` and `detail` of each refused value. A key in both
+  `values` and `reset` is refused.
 
 ### Telegram: polling, webhook or serverless
 
@@ -380,6 +448,14 @@ server log then names the user ID, the chat ID and the setting that does not
 allow them, at most once an hour for the same sender. Look there when the bot
 stays silent: a wrong ID in `OASA_TELEGRAM_USERS`, `OASA_TELEGRAM_CHATS` or
 `OASA_TELEGRAM_ADMINS` does not appear in Settings → Telegram.
+
+`OASA_TELEGRAM_ADMIN_ONLY` keeps more commands for admins, besides those that
+always are, for example `search,uploads,stream`; empty (the default) adds none.
+It takes any of `now`, `history`, `archives`, `timeline`, `jobs`, `clips`,
+`days`, `day`, `metalog`, `transcript`, `search`, `programmes`, `top`, `plays`,
+`usage`, `uploads`, `stream`, `servers`, `server`, `mount` and `stations`. It
+also applies to commands that are still waiting for their answer, and other
+users no longer get the buttons that lead to such a command.
 
 ### Downloads through the bot
 
@@ -414,7 +490,8 @@ How a file is delivered:
 2. Otherwise, the public Archive.org download link, if Archive.org has a
    verified copy (the link is also added to a document's message).
 3. Otherwise, for an admin in a private chat and only when
-   `OASA_PUBLIC_URL` is set, a 24-hour share link. Share links are never
+   `OASA_PUBLIC_URL` is set, a share link that works for
+   `OASA_SHARE_LINK_HOURS` (default 24, 1–168; 🔒). Share links are never
    posted in groups, because anyone who sees one can use it.
 4. Otherwise, a short explanation.
 
@@ -440,9 +517,11 @@ same path is not detected. A file is sent while other bot replies wait, for at
 most 10 minutes per file. The serverless relays and polling need no change.
 
 Share links can now also be made for daily archive files: in the web
-interface, Daily archive → Share (24 hours) (admins), or
+interface, Daily archive → Share (24 h) (admins), or
 `POST /api/daily-archive/files/{fileID}/share` with `{"ttl_seconds": 86400}`
-(60 seconds to 7 days). A link to a file that was removed after a verified
+(60 seconds to 7 days). The button names the hours of `OASA_SHARE_LINK_HOURS`,
+and a request without `ttl_seconds` gets them, too; links made before a change
+keep their end. A link to a file that was removed after a verified
 Archive.org upload redirects to Archive.org. Under "Create an audio clip" the
 page lists the **active share links** to admins, also those made by the bot or
 the API, by file, creation time and end of validity, with a **Revoke** button;
@@ -704,7 +783,8 @@ list's "Stored" column shows local, remote or downloaded) and in the index.
 Playback, clips, daily archives, transcripts and Archive.org or private
 uploads download them back to their original path first, with their
 original checksum and modification time, at most two at a time. The browser
-is never sent to the bucket. Downloaded copies are removed after an hour or
+is never sent to the bucket. Downloaded copies are removed after
+`OASA_OFFLOAD_CACHE_KEEP` (default `1h`, `1m`–`720h`) or
 when they exceed `OASA_OFFLOAD_CACHE`, also after offload was turned off, as
 long as a destination is configured. A clip or day file needs all its
 segments at once, so it may exceed that limit while it runs. It fails with
@@ -724,6 +804,10 @@ If a removal was interrupted while its local file still exists, playback can
 restore its state without an offload destination. Cancellation also attempts
 this recovery immediately. If the local file is gone, recovery needs the
 configured destination and a successful remote check.
+
+When the oldest segment has waited longer than `OASA_OFFLOAD_BACKLOG_ALERT`
+(default `1h`, `5m`–`168h`) for its upload, or an upload has failed, the
+offload state says so and the alert chats get a message.
 
 If the recordings volume is detached for a while, segments that become due
 for removal then turn remote-only although their files are still on the
@@ -851,6 +935,13 @@ before (MP3 or Opus at 192 kbit/s, or FLAC).
 | FLAC (lossless) | – | keep, 16, 22.05, 24, 32, 44.1, 48 kHz | keep, mono, stereo | – |
 | Original (no re-encoding) | – | keep | keep | – |
 
+`OASA_CLIP_FORMAT` (`mp3`, the default, `opus`, `flac` or `copy` for the
+original) is the format that is chosen first in the clip form and used where a
+clip names none: the bot's `/clip` and `/programme_clip`, the clips made from
+search results, and API requests without `format`. Where the
+recordings cannot be cut in the original format, and for programme clips, which
+are always encoded, `copy` gives MP3.
+
 MP3 at 24 kHz or less allows at most 160k, because the encoder would cap a
 higher rate silently. With sample rate "keep" and a 22.05 or 24 kHz source,
 a higher MP3 bit rate is capped by the encoder without an error. A source
@@ -925,8 +1016,9 @@ Budapest station's day runs from 01:00 to 01:00 local time in winter), item
 names (`PREFIX-YYYYMMDD`) and day titles (`… (UTC)`). Notes and descriptions
 of UTC stations are byte-for-byte unchanged.
 
-"Show and enter times in" (Archive section) switches between station time
-and UTC per browser; the choice is remembered in that browser only. A local
+"Show and enter times in" (on the Listen page) switches between station time,
+UTC and the time zone of this device per browser; the choice is remembered in
+that browser only. A local
 time that does not exist (the clocks go forward) or occurs twice (they go
 back) is refused with an explanation instead of guessed: switch to UTC, or in
 Telegram give an RFC3339 time with an offset (the reply lists both choices).
@@ -1041,7 +1133,8 @@ selection that crosses a gap or is longer than 12 hours is allowed on the
 bar but marked: the server refuses such clips.
 
 Times on the bar are shown in the same zone as the rest of the page: the
-station's time zone, or UTC when **Show and enter times in** is set to UTC.
+station's time zone, or UTC or the zone of this device when **Show and enter
+times in** is set to it.
 The day itself is always the UTC day. While the selected day is still
 running and the tab is visible, the bar reloads every 60 seconds (after
 returning to a hidden tab, or after a failed reload, within a minute). Each
@@ -1329,6 +1422,10 @@ DNS answer pointing inward is refused too), otherwise the title status shows
 network gets its titles only with `OASA_STREAM_FINDER_ALLOW_PRIVATE=true`;
 recording itself is not affected.
 
+`OASA_TITLE_TRACKING=false` (default `true`) opens no title connection to
+recorded streams, which saves its traffic: these stations then get no titles.
+Titles-only stations are not affected.
+
 The station list shows where the titles come from ("titles from ICY",
 "titles from in-stream tags (audio discarded)"). For a recording station, a
 stream that carries no title tag at all is given up for 15 minutes at a
@@ -1597,6 +1694,11 @@ chosen encoding are shown in the "…" menu of the station list and in the
 `source` field of `/api/stations`. For live streams the bitrate is often
 unknown; in that case the decision is conservative (copy, or the default
 Opus bitrate).
+The form of a new station starts with segments of
+`OASA_DEFAULT_SEGMENT_MINUTES` (default 30, 1–60) and a retention period of
+`OASA_DEFAULT_RETENTION_DAYS` (default 30, 1–3650). Existing stations, stations
+declared in `OASA_STATIONS` and stations made through the API are not affected.
+
 A new station copies the stream unchanged ("Save recordings as: Original" in
 the station panel, the same as the `copy` profile). "Automatic" offers the other
 profiles of the table below. Opus, MP3 and AAC take any bit rate that is typed
@@ -1771,6 +1873,11 @@ most the segment currently being written, never earlier ones. The recorder:
   recording beside the next start. On other systems, end such an FFmpeg by
   hand.
 
+A recorder whose files have not grown for `OASA_STALL_TIMEOUT` (default `45s`,
+`20s`–`10m`) is ended and connects again. This is for a source that stays
+connected without sending usable audio; one that goes silent is ended after
+about 15 seconds by FFmpeg's own network timeout, whatever is set here.
+
 Salvaged segments are marked `salvaged` on the timeline; they can be played
 and clipped, but they do not count as verified finalized, so they cannot be
 published as original segments. Their timing may extend at most 2 seconds
@@ -1872,7 +1979,8 @@ authorized.
 
 Optional statistics on how often the same track is played. Nothing is
 computed unless the setting `OASA_TRACK_STATS` (Settings → Track statistics,
-default off) is on **and** the station's own switch is on. Admins switch a
+default off, in effect as soon as it is saved) is on **and** the station's own
+switch is on. Admins switch a
 station on in the "Statistics" panel ("Statistics settings for this
 station"); other users see the panel only for stations that are on. The
 statistics work for every station that stores titles, from the stored title
@@ -2026,8 +2134,11 @@ source left without any title shows it as its error.
 **Announced and observed times:** announced programmes are stored as the
 broadcaster published them; observed ones are marked as observed (and the
 interface shows them in italics). Recording times are arrival estimates, often
-10–60 seconds behind the broadcast; nothing is corrected automatically. Use
-the clip API's `pad_before`/`pad_after` (0–600 s) or adjust the clip form.
+10–60 seconds behind the broadcast; nothing is corrected automatically.
+`OASA_EPG_CLIP_PADDING` (default 0, 0–600 seconds) adds time before and after
+every programme that **Create clip** or the bot clips; the added time must be
+recorded too. A request to the clip API can name its own `pad_before` and
+`pad_after` (0–600 s), and the clip form can be adjusted by hand.
 
 **Merging:** each source has a priority (1–1000, lower wins; default 50 for
 observed and 100 for announced sources). Where sources overlap, a programme
@@ -2049,7 +2160,8 @@ the source is read again.
 A refresh replaces only announced programmes that have not started yet and
 lie within the new data's time range; past and started programmes are never
 deleted, and an empty or failed result changes nothing (it shows as the
-source's error). Failures back off from 15 minutes, doubling up to 24 hours.
+source's error). Failures back off from 15 minutes, doubling up to
+`OASA_EPG_RETRY_MAX` (default `24h`, `15m`–`168h`).
 
 An `html` source without `{date}` whose page gives clock times only is read as
 the schedule of the current day. After midnight that may still be yesterday's
@@ -2108,6 +2220,11 @@ pages of about 0.4 s with network jitter. Between two deliveries the media
 clock stands still while real time runs on, so the earlier fixed ±1.5 s made
 HLS and Ogg FLAC reconnect every few segments (live test: about 30 reconnects
 in 20 minutes per HLS stream, 17 for Ogg FLAC).
+
+When this machine or the network pauses for a few seconds, the audio waits in
+the connection and arrives late. A run that is behind therefore has 10 seconds
+to catch up before it is ended. Meanwhile the recorder saves no new time anchor,
+so audio that was really lost still ends the run and never gets a wrong time.
 
 The tolerance now follows the source's observed delivery granularity: for
 each progress report whose media time advanced, the smaller of the media step
@@ -2193,6 +2310,11 @@ in the interface; the bot never uses it. Redirects and non-HTTPS URLs are not
 accepted. After a restart or stop, a job of this paid provider does not resume by itself
 (`interrupted`), because resuming would send the audio again; a local job
 resumes automatically.
+
+`OASA_TRANSCRIBE_LANGUAGES` (default `hu,en,de`) lists the languages that the
+transcript forms offer besides "Automatic": 1 to 30 different codes of two or
+three letters. An automatic transcription that uses a language which is no
+longer listed keeps it.
 
 Limitations: recognition can make mistakes, especially with music,
 overlapping speech, poor quality or rare names; the timestamps are estimates,
@@ -2342,8 +2464,9 @@ music can be misjudged, so tune the thresholds on your stations.
   clip range with 3 seconds of padding. A track is offered whole once its
   length is known, that is, when the next title has started; until then its
   range is one minute. The bot shows the top 10 with buttons
-  to open the moment (a link when `OASA_PUBLIC_URL` is set) and to make an MP3
-  clip (admins). The index is SQLite FTS5 when the binary is built with the
+  to open the moment (a link when `OASA_PUBLIC_URL` is set) and to make a clip
+  in the format of `OASA_CLIP_FORMAT` (admins). The index is SQLite FTS5 when
+  the binary is built with the
   `sqlite_fts5` tag (the Dockerfiles and install.sh do), otherwise FTS4 with
   BM25 computed by OASA over the newest 2000 matches (older matches of very
   common words can be missed); switching rebuilds it at startup. Titles are
@@ -2395,6 +2518,11 @@ Providers are tried in the order of `OASA_LLM_PROVIDERS` (default
    (link-local addresses such as 169.254.169.254, cloud metadata services
    and `.internal` names are refused), checked again on every connection
    (the stream finder's rule, inverted), and redirects are refused.
+   `OASA_LLM_LOCAL_CONTEXT` (default 8000, 2000–1000000 tokens) is the input
+   size that longer material is split to; it must not exceed the context the
+   server runs the model with. `OASA_LLM_LOCAL_TIMEOUT` (default `10m`,
+   `1m`–`2h`) is the longest wait for one answer; a server without a graphics
+   card may need more than the default.
 3. **Claude API** (Anthropic), optional and **paid**.
    `OASA_ANTHROPIC_API_KEY` (write-only) and `OASA_LLM_MODEL_ANTHROPIC`
    (`claude-haiku-5-5`, the default, costs least; `claude-sonnet-5-5` is the
@@ -2576,7 +2704,9 @@ uploading is an extra, per-station choice.
   its UTC time and position in the file (titles during a gap are marked "not
   recorded"). The Archive.org item gets an HTML description with the same
   summary, the first 20 gaps and as many titles as fit in 8000 bytes, the date
-  and the subjects "radio", "radio recording" and the station name. For a
+  and, as subjects, the keywords of `OASA_ARCHIVE_SUBJECTS` (default
+  `radio,radio recording`; 1 to 9 different ones of at most 200 bytes each,
+  without semicolons) and the station name. For a
   station with a non-UTC time zone each gap and title is also listed in
   station time (with its UTC offset, and `+1d`/`-1d` when it falls on another
   calendar day), and the description states the UTC day's span in station
@@ -2684,7 +2814,9 @@ corrected titles, programmes, transcripts and recovered audio added later,
 the station name and description. A change is detected by comparing the
 SHA-256 of the desired title, description, date and subjects with what was
 last published; the published state is read once per day from Archive.org.
-A day whose description is unchanged is never written. Writes go through the
+A day whose description is unchanged is never written. A change of
+`OASA_ARCHIVE_SUBJECTS` is also written to the days that are kept up to date.
+Writes go through the
 Archive.org Metadata Write API with the same S3 keys, at reduced priority
 (`X-Accept-Reduced-Priority`), and are paced: at most one write per minute,
 `OASA_ARCHIVE_METADATA_LIMIT` writes per rolling 24 hours (default 50, `0`
@@ -2798,6 +2930,15 @@ files, clips, segments, revisions and later additions:
   use), sent as the primary collection on the item's first upload. Set
   your own collection once Archive.org has created it for you. Untested
   against the real Archive.org.
+- `OASA_ARCHIVE_EXTRA_METADATA` (default empty) adds up to 4 metadata fields to
+  new items, written as `name=value` and separated by commas, for example
+  `creator=My Radio Archive, language=hun`. A name has at most 64 lowercase
+  letters, digits and single hyphens and starts with a letter; a value has at
+  most 1024 bytes and no comma. `title`, `description`, `date`, `subject`,
+  `mediatype`, `collection` and names that start with `oasa-` or `station-` are
+  refused, and where OASA knows a field itself (`coverage` of a station with a
+  location), its own value wins. The fields are sent only when an item is
+  created; existing items stay as they are.
 - `OASA_ARCHIVE_MIN_INTERVAL` (default `30s`) between uploads,
   `OASA_ARCHIVE_ITEM_SPACING` (default `2m`) between writes to one item, and
   `OASA_ARCHIVE_DAILY_FILE_CAP` (default 1000, at most 4500, below
@@ -2821,7 +2962,8 @@ files, clips, segments, revisions and later additions:
   existing item send no metadata headers. Every request has the User-Agent
   `oasa-archiver/1.0`.
 - Verification checks each staged file after 30 s, then after 1, 2, 5, 15
-  and 30 minutes and hourly; after 24 hours it fails as unverified and can
+  and 30 minutes and hourly; after `OASA_ARCHIVE_VERIFY_DEADLINE` (default
+  `24h`, `1h`–`336h`) it fails as unverified and can
   be retried by hand. The upload queue state (`next_allowed_at`, reason) is
   part of `GET /api/archiveorg/jobs` and `GET /api/daily-archive`.
 - **No duplicates:** before an item's first upload OASA reads it. A file
@@ -2995,7 +3137,8 @@ the error messages in this overview, `GET /api/daily-archive` and
   but not yet verified) are listed as well and can be skipped, because they
   otherwise keep their clip, day and station from being deleted. A file that
   was already sent may still appear on Archive.org. With keys the queue
-  settles them itself: a sent file is verified or fails within 24 hours.
+  settles them itself: a sent file is verified or fails within
+  `OASA_ARCHIVE_VERIFY_DEADLINE` (default `24h`).
 
 The station list shows the same information as a badge, for example
 "Archive.org · daily" or "S3 + Archive.org · hourly", and every station and
@@ -3457,7 +3600,10 @@ proxy. Name only proxies that add the address they see to that header, and
 never a range visitors can connect from, because they could then choose the
 address that counts. From any other peer the header is ignored. The frontend
 does not start with an invalid value. The variable is read from the environment
-only; it is not on the settings page.
+only; it is not on the settings page. The setting `OASA_TRUSTED_PROXIES` does the
+same for a worker that a proxy reaches directly (see
+[HTTPS reverse proxy](#https-reverse-proxy-caddy)); it never changes the address
+of a visitor who comes through the frontend.
 
 Set the Telegram token created with BotFather only on the worker, as
 `OASA_TELEGRAM_TOKEN`. Also required are
@@ -3476,13 +3622,15 @@ current commands: `/help`, `/start`, `/stations`, `/now ID`, `/history ID`,
 `/days ID [PAGE]`, `/day ID YYYY-MM-DD`, `/metalog ID YYYY-MM-DD [tracklist|timestamps]` (see "Downloads through the bot"),
 `/programmes ID [DATE] [PAGE]` (the programme guide of a UTC day, 15 per
 page with each programme's ID and recorded share; observed programmes are
-marked `~`), `/programme_clip PROGRAMME` (admin; an MP3 clip of a completely
+marked `~`), `/programme_clip PROGRAMME` (admin; a clip of a completely
 recorded programme of at most 12 hours, titled after it),
 `/start_recording ID`, `/stop_recording ID`,
-`/clip ID START END` (MP3 192k), `/clip_opus`, `/clip_flac` and `/clip_copy`
-with the same arguments (Opus 96k, FLAC, or the original format without
-re-encoding; `/clip_mp3` is the same as `/clip`), and `/share JOB` for a
-completed clip (a 24-hour bearer link; like the links of `/get` and `/day`
+`/clip ID START END` (in the format of `OASA_CLIP_FORMAT`, by default MP3 192k),
+`/clip_mp3`, `/clip_opus`, `/clip_flac` and `/clip_copy`
+with the same arguments (MP3 192k, Opus 96k, FLAC, or the original format
+without re-encoding), and `/share JOB` for a
+completed clip (a bearer link that works for `OASA_SHARE_LINK_HOURS`, by default
+24 hours; like the links of `/get` and `/day`
 it is only given to an admin in a private chat and only while the downloads
 policy is not `off`). The bot always uses the default bit rate, channels and
 sample rate; use the web interface for other settings. `/clip` and `/transcribe` take START and END either in station
@@ -3502,7 +3650,7 @@ number of salvaged parts and up to 10 gaps (UTC), plus a link to the day in
 the web interface when `OASA_PUBLIC_URL` is set; without a day it shows today
 up to now. It only reads and is open to every allowed user.
 Notifications other than recording monitoring, and Archive.org publishing,
-are not available in the bot; `/share` gives a 24-hour download link.
+are not available in the bot; `/share` gives a download link.
 Creating and sharing are not the same as public Archive.org publishing.
 When message delivery is uncertain, there is no blind automatic retry.
 
@@ -3568,7 +3716,8 @@ encoder load below a quarter of the cores.
 ### Threads and rate limits
 
 Every place where OASA works in parallel, and every place where it sends or
-accepts requests, has a setting. The defaults equal the earlier built-in
+accepts requests, has a setting; those that are fixed on purpose are listed
+below. The defaults equal the earlier built-in
 behaviour; a regression test lists them. They are under Settings in the
 groups "Performance", "Security" and "Network", and take effect with Apply
 (the in-process restart that also restarts the recorders; nothing else
@@ -3597,17 +3746,22 @@ Security (inbound limits). Every limited answer is HTTP 429 with a
 `Retry-After` header. The limits are in-memory token buckets keyed by
 session, user or IP address; the maps are bounded (10,000 keys) and idle
 keys are dropped, so memory stays bounded under attack. They reset on
-restart.
+restart, except that failed logins and password confirmations stay counted when
+you apply settings. The last three settings of the table are not rates; they
+decide how long a login and a share link last and which proxies are believed.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `OASA_LOGIN_RATE` | `5` | Failed logins per IP address and per login identifier (and failed password confirmations per user) within a minute before further attempts are refused until the minute has passed. Counting per identifier stops guesses for one account spread over many addresses; the price is that such guessing also locks the real owner out of that account for the rest of the minute. |
+| `OASA_LOGIN_RATE` | `5` | 1–100; changing it needs your current password (🔒), because it also limits guesses of that password. Failed logins per IP address and per login identifier (and failed password confirmations per user) within a minute before further attempts are refused until the minute has passed. Counting per identifier stops guesses for one account spread over many addresses; the price is that such guessing also locks the real owner out of that account for the rest of the minute. |
 | `OASA_API_RATE`, `OASA_API_BURST` | `600`, `120` | API requests per minute per session, with a burst. `0` turns the rate off. |
 | `OASA_DOWNLOAD_RATE` | `600` | Downloads and playback requests per minute per session (each played segment counts). They are exempt from the API rate. |
 | `OASA_DOWNLOAD_KBPS` | `0` | Bandwidth per download or playback stream, including shared links; `0` is no limit. |
 | `OASA_DOWNLOAD_PARALLEL` | `0` | Downloads at once per user (per IP address for shared links); `0` is no limit. |
 | `OASA_TELEGRAM_RATE` | `0` (off) | Bot commands per user per minute. Over the limit the bot answers once ("too many requests, wait N s") and then ignores that user's commands silently until the limit allows them again. Taps on inline buttons (paging through an answer) are not counted. |
 | `OASA_SHARE_RATE` | `0` (off) | Requests to shared and public links per IP address per minute. |
+| `OASA_SESSION_HOURS` | `12` | 1–720 (🔒). How long a login to the web interface lasts; a change applies to new logins. A restart of the program ends every session; Apply does not. |
+| `OASA_SHARE_LINK_HOURS` | `24` | 1–168 (🔒). How long a new share link from the web interface or the bot works. An API request can ask for another time (60 seconds to 7 days). |
+| `OASA_TRUSTED_PROXIES` | empty | Up to 16 IP addresses or CIDR ranges (🔒). The reverse proxies whose `X-Forwarded-For` header names the visitor; see [HTTPS reverse proxy](#https-reverse-proxy-caddy). |
 
 The API and download limits did not exist before; they are keyed by
 session and generous, so normal use (the interface polls every 10 seconds)
@@ -3615,8 +3769,9 @@ never reaches them. Set them to `0` for the earlier unlimited behaviour. The
 bot command and shared-link limits are off by default, as before they
 existed. Behind a reverse proxy every request comes from the proxy's address,
 so a per-IP limit (`OASA_SHARE_RATE`, `OASA_DOWNLOAD_PARALLEL` for shared
-links, the IP part of `OASA_LOGIN_RATE`) applies to all visitors together;
-keep `OASA_SHARE_RATE` at `0` there. The hybrid frontend (`oasa-frontend`)
+links, the IP part of `OASA_LOGIN_RATE`) applies to all visitors together,
+unless `OASA_TRUSTED_PROXIES` names the proxy; without that keep
+`OASA_SHARE_RATE` at `0` there. The hybrid frontend (`oasa-frontend`)
 passes the address of whoever connects to it to the worker, in a header that
 the worker trusts only together with the backend secret. That is the HTTPS
 proxy in front of it, unless `OASA_FRONTEND_TRUSTED_PROXIES` names that proxy;
@@ -3666,12 +3821,15 @@ Every 30 seconds the worker checks the stations that should be recording:
 those with an active persistent start request, or, without a request (for
 example because of `OASA_AUTOSTART`), whose recorder in the process is not
 stopped. If the time elapsed since the most recently indexed segment exceeds
-twice the segment length plus two minutes (12 minutes for 5-minute segments),
+twice the segment length plus `OASA_RECORDING_ALERT_GRACE` (default `2m`,
+`1m`–`24h`; so 12 minutes for 5-minute segments),
 the station's state is `stale`, the `recording_status` field of `/api/health`
 is `degraded`, and a log line records the transition. During the first such
 period after a start, the state is `waiting`/`starting`. Segments salvaged
 from interrupted runs (`salvaged`) do not count as progress. The monitor does
-not restart, stop or modify any recording or file.
+not restart, stop or modify any recording or file. A titles-only station is
+`stale` when its title connection was not confirmed for two minutes plus the
+same extra time.
 
 For optional Telegram alerts, set `OASA_TELEGRAM_ALERT_CHATS` to
 comma-separated chat IDs; each must also appear in the
@@ -3682,6 +3840,12 @@ the last segment and the recorder state, without URLs or error messages.
 Failed or uncertain delivery is only logged, not retried; alerts are not a
 persistent queue. The same chats get the alerts about title collection, free
 disk space, backups, offload, and data and storage caps.
+
+`OASA_TELEGRAM_ALERTS` chooses the kinds that are sent: any of `recording`,
+`titles` (titles-only stations), `storage`, `backup`, `offload` and `caps`,
+separated by commas; by default all of them. A kind left out is only written to
+the server log. At least one must be chosen, because an empty value means the
+default; to get none, leave `OASA_TELEGRAM_ALERT_CHATS` empty.
 
 Limitations: the signal is based on indexed segments, so it does not detect
 audio quality, silence or short dropouts within segments, and it reacts with
@@ -3714,7 +3878,8 @@ in that period), and approximately how many hours remain until free space
 drops below the minimum. The minimum can be set with the `OASA_DISK_MIN_FREE`
 variable as a size (`20GiB`, `500MB`) or a percentage (`10%`); the default is
 1 GiB or 5% of the volume, whichever is larger.
-The state is `warning` if the estimate is less than 72 hours, and `low` if
+The state is `warning` if the estimate is less than `OASA_DISK_WARNING_HOURS`
+(default 72, 0–720; `0` turns this projected warning off), and `low` if
 free space is already below the minimum; fluctuation around the thresholds
 does not switch the state on every check. The monitor runs every 30 seconds
 together with recording monitoring and, if an alert chat is configured, sends
@@ -3732,7 +3897,8 @@ separate steps:
 1. Per station, when editing the station, with the "Automatically remove older
    local copies" checkbox. The retention period is the existing
    "Retention (days)" field (1 to 3650); in old databases it defaults to 30,
-   so on its own it never deletes anything.
+   and the form of a new station starts with `OASA_DEFAULT_RETENTION_DAYS`
+   (default 30). On its own it never deletes anything.
 2. The operator enables actual deletion with `OASA_RETENTION_DELETE=true`.
    Without it, the worker only logs every hour what it would delete, while
    the "Retention and storage" part of the web interface and the
@@ -3813,9 +3979,10 @@ of the web interface, which shows a meter for each one; a compact meter
 appears in the header when any cap passes 80%. The panel's form (admins)
 saves the caps and applies them at once, without "Apply". Raising a cap needs
 no password; switching `delete-oldest` on, or lowering a cap whose action is
-`delete-oldest`, needs the current password. The settings page follows the
-same rule: the action setting is protected like other sensitive settings,
-and lowering `OASA_STORAGE_CAP` there while the action is `delete-oldest`
+`delete-oldest`, needs the current password. The settings page only shows these
+settings, with a link to the form. For `POST /api/settings` the
+same rule holds: the action setting is protected like other sensitive settings,
+and lowering `OASA_STORAGE_CAP` while the action is `delete-oldest`
 also needs the password; raising or removing the cap does not.
 
 **Local storage.** `OASA_STORAGE_CAP` (e.g. `50GiB`) caps everything under

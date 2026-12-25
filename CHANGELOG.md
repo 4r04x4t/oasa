@@ -14,6 +14,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   encoder's effort, for Opus, MP3, AAC and FLAC. The panel says how much space
   they need. "Save and use now" starts the recording again with them, also with
   `POST /api/stations/{id}/restart`.
+- 22 more settings for values that were fixed in the program; the defaults keep
+  the earlier behaviour (ranges and details in the operator guide):
+  - logins and access: `OASA_SESSION_HOURS`, `OASA_SHARE_LINK_HOURS`,
+    `OASA_TRUSTED_PROXIES`;
+  - recording and clips: `OASA_DEFAULT_SEGMENT_MINUTES`,
+    `OASA_DEFAULT_RETENTION_DAYS`, `OASA_CLIP_FORMAT`, `OASA_TITLE_TRACKING`,
+    `OASA_STALL_TIMEOUT`;
+  - alerts and Telegram: `OASA_TELEGRAM_ALERTS`, `OASA_TELEGRAM_ADMIN_ONLY`,
+    `OASA_RECORDING_ALERT_GRACE`, `OASA_DISK_WARNING_HOURS`,
+    `OASA_OFFLOAD_BACKLOG_ALERT`;
+  - storage and Archive.org: `OASA_OFFLOAD_CACHE_KEEP`,
+    `OASA_ARCHIVE_SUBJECTS`, `OASA_ARCHIVE_EXTRA_METADATA`,
+    `OASA_ARCHIVE_VERIFY_DEADLINE`;
+  - programme guide, transcripts and local language models:
+    `OASA_EPG_CLIP_PADDING`, `OASA_EPG_RETRY_MAX`, `OASA_TRANSCRIBE_LANGUAGES`,
+    `OASA_LLM_LOCAL_CONTEXT`, `OASA_LLM_LOCAL_TIMEOUT`.
+- A search on the settings page over all groups, with buttons for what is saved
+  here, comes from the environment or is not saved yet, and an address for every
+  setting (`#setup-OASA_KEY`).
+- The browser remembers the colours (automatic, light or dark), the player's
+  speed and its volume, and times can also be shown and typed in the time zone
+  of this device.
+- `GET /api/settings` says for each setting its range, its value without the
+  saved one (`fallback`) and whether it waits for Apply (`pending`). A refused
+  `POST /api/settings` lists every refused value in `errors`.
 - The upload status is in view on every page, with the percentage of the file
   that is being sent to Archive.org.
 - A part chosen on the timeline, or a recorded file, can be uploaded to
@@ -36,6 +61,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   panel with a tab for every source of a station, settings in groups with a
   count of unsaved changes, and a layout for phones. The recording profiles are
   under "Save recordings as: Automatic".
+- The settings page shows the allowed range and the default at every setting,
+  has fields that fit the value (switches, lists of choices, larger fields for
+  JSON), and folds settings for tuning that nobody changed under "More options".
+  A refused value is shown at its setting with the reason. On a phone the groups
+  are in a list field. The data and storage caps are edited only in the form of
+  the Data and storage panel.
+- "Use default" and "Use environment" on the settings page only fill in the
+  value; like every other change it takes effect after **Save settings**.
+  Before, they removed the saved value at once and also saved every other typed
+  change.
+- Changing `OASA_LOGIN_RATE` needs the current password, because it also limits
+  guesses of that password.
+- An imported configuration skips and lists settings that the server locks to
+  its environment instead of being refused as a whole.
+- `OASA_LISTEN` refuses port 0, which chose an unknown port at every start.
+- `POST /api/exports/slice` may leave out `format`, and a share request may leave
+  out `ttl_seconds`; both then use the settings. The help of the bot no longer
+  promises MP3 for `/clip`; `/clip_mp3` always makes MP3.
 - A profile can be changed while the station records; like the other recording
   settings it is used from the next start.
 - The gate also runs staticcheck (bug and unused-code checks) and tests every
@@ -48,6 +91,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the network pauses for a few seconds and the audio arrives late: it now has 10
   seconds to catch up. Audio that was really lost still ends the run and never
   gets a wrong time.
+- Typed settings, ticked "clear" boxes and error messages no longer get lost
+  when the settings page refreshes itself or another setting is saved, and a
+  click right after typing a wrong value is no longer lost.
+- Logging out removes the settings, typed secrets and passwords from the page,
+  so the next user of the tab cannot see them.
+- The save bar of the settings page shows one state at a time, on every group,
+  and rows are no longer wider than the window at some sizes. Another group
+  starts at its first line, and the keyboard focus stays in place after saving.
+- "Apply" is offered only while a saved value differs from the one in use, so
+  setting a value back no longer asks for a restart.
+- Behind a reverse proxy, a stranger's failed logins no longer keep everyone from
+  logging in when `OASA_TRUSTED_PROXIES` names the proxy.
+- Restarting with Apply no longer forgets failed password attempts, which
+  allowed more guesses than `OASA_LOGIN_RATE`.
+- `NaN` is refused as the value of a number setting. As the Workers AI budget it
+  switched the daily limit off.
+- A request that both sets and resets the same setting is refused; before, it
+  stored an empty value without a check or the password.
+- Two saves of settings at the same time can no longer combine into a
+  configuration that startup refuses.
+- A second or newer OASA started on a data directory in use no longer changes
+  the database of the running one before it ends, and a data directory that was
+  moved away no longer gets a new, empty database from reading the settings.
+- `oasa repair-flac` uses the FFmpeg and ffprobe saved on the settings page.
+- An on/off setting saved as empty is shown with the value the program uses, and
+  choices typed in capitals are shown as chosen.
+- When a programme cannot be clipped because part of it was not recorded, the
+  part that is offered lies within the programme, not in the time added around it.
+- A page in a hidden tab no longer keeps asking the server; it refreshes when it
+  is shown again.
 - Deleting a station reports the real database error (for example a full disk)
   when its clips cannot be removed, instead of "The clip is not marked for
   deletion".

@@ -146,14 +146,32 @@ tokent (Workers AI read/run) és R2 S3 API kulcspárt a Cloudflare vezérlőpult
 ### HTTPS reverse proxy (Caddy)
 
 Távoli HTTPS-eléréshez és Telegram webhookokhoz tegyen reverse proxyt a
-`127.0.0.1:8000` elé, és állítsa be az `OASA_SECURE_COOKIES=true` értéket az
-`/etc/oasa/oasa.env` fájlban:
+`127.0.0.1:8000` elé:
 
 ```caddyfile
 example.com {
     reverse_proxy 127.0.0.1:8000
 }
 ```
+
+majd állítsa be az `/etc/oasa/oasa.env` fájlban (vagy a beállítások oldalán):
+
+```sh
+OASA_SECURE_COOKIES=true
+OASA_TRUSTED_PROXIES=127.0.0.1
+```
+
+Az `OASA_TRUSTED_PROXIES` nélkül minden látogató a proxy címével számít, így
+egy idegen percenként öt sikertelen belépéssel a perc leteltéig mindenkit
+kizárhat a belépésből. A beállítással az OASA az `X-Forwarded-For` fejlécből
+veszi a látogató címét, amelyet a Caddy magától beállít: jobbról az első olyan
+cím számít, amely nem megbízható proxyé. Legfeljebb 16 IP-cím vagy
+CIDR-tartomány adható meg, vesszővel elválasztva; az összes címet lefedő
+tartományt (`/0`) az OASA elutasítja, és más féltől érkező kérésnél a fejlécet
+figyelmen kívül hagyja. Csak olyan proxyt adjon meg, amely az általa látott
+címet hozzáfűzi ehhez a fejléchez, és soha ne olyan tartományt, ahonnan
+látogatók is csatlakozhatnak, mert ők így megválaszthatnák, melyik cím
+számítson. Üresen (ez az alapértelmezés) a csatlakozó cím számít.
 
 ### Napi cím-szövegfájlok (TXT)
 
@@ -318,27 +336,67 @@ működnek.
 - A **Beállítások** oldalon csoportokban vannak a beállítások, a belépési adatok,
   valamint a tárhely, a mentések, a műsorújságok, a figyelt szerverek és az
   archívum eszközei. A beírt módosításokat az oldal számolja, amíg el nem menti
-  vagy vissza nem vonja őket.
+  vagy vissza nem vonja őket; lásd [Beállítások oldal](#beállítások-oldal).
 
 A feltöltés állapota minden oldalon látható: nincs feltöltés (a következő
 automatikus feltöltéssel), várakozik, folyamatban van az elküldött rész
 százalékával, szünetel vagy sikertelen. A százalék a hálózatnak átadott
 bájtokat számolja; az Archive.org feldolgozása és az ellenőrzés ezután
-következik (lásd [Feltöltési áttekintés](#feltöltési-áttekintés)). A felület
+következik (lásd [Feltöltési áttekintés](#feltöltési-áttekintés)).
+
+Ezeket a választásokat a böngésző őrzi meg, és csak abban a böngészőben
+érvényesek: a fejlécben a nyelvet és a színeket (Automatikus, amely az eszközt
+követi, Világos vagy Sötét), azt, hogy melyik időzónában jelennek meg és
+adhatók meg az idők (lásd
+[Az állomás időzónája és helye](#az-állomás-időzónája-és-helye)), valamint a
+lejátszó sebességét (0,75-, 1-, 1,25-, 1,5- vagy 2-szeres) és hangerejét.
+
+A felület
 semmit sem tölt be más szerverről; a betűtípusa (Atkinson Hyperlegible Next,
 SIL Open Font License) a program része.
 
 ### Beállítások oldal
 
-Az adminok minden futásidejű beállítást a **Beállítások**
-alatt találnak, csoportosítva, a forrásukkal együtt: itt mentve,
-környezetből vagy alapértelmezés. Az itt mentett érték felülírja a környezetet
-(`oasa.env`); az „Alapértelmezés” vagy „Környezeti érték” törli a mentett
-értéket. Mentéskor a teljes beállítást ugyanazokkal a szabályokkal
+Az adminok minden futásidejű beállítást a **Beállítások** alatt találnak,
+csoportokban. Az itt mentett érték felülírja a környezetet (`oasa.env`). Minden
+beállításnál látszik a neve és a kulcsa, a mezője, a megengedett tartomány és
+az alapértelmezés, valamint a súgója. Címke jelzi, ha az értéket itt mentették,
+ha a környezetből származik, ha csak a környezetben adható meg, vagy ha
+alkalmazásra vár; címke nélkül az alapértelmezés érvényes.
+
+**Beállítás keresése.** A csoportok fölötti keresőmező minden csoportban keres,
+a név, a kulcs, a súgó és a csoport szerint: minden szónak szerepelnie kell, az
+ékezetek nem számítanak. A mellette lévő gombok az itt mentett, a környezetből
+származó és a még el nem mentett beállításokat listázzák. A megtalált
+beállítások ott helyben módosíthatók. A beállítás kulcsa egyben a hivatkozása
+(`#setup-OASA_LANGUAGE`), a megnyitott csoport alatti hivatkozások pedig a
+részeihez vezetnek. Telefonon a csoportok listája helyett választómező van. A
+finomhangoló beállítások, amíg alapértéken állnak, a „További lehetőségek” alatt
+vannak összecsukva; a böngésző megjegyzi, mely csoportokban nyitotta ki őket.
+
+**Módosítás és mentés.** Amit beír, megmarad, amíg el nem menti vagy meg nem
+nyomja a Visszavonás gombot, akkor is, ha az oldal közben frissül; a mentetlen
+módosítást tartalmazó csoportokat pont jelöli. Az „Alapértelmezés”, illetve a
+„Környezeti érték” gomb azt az értéket írja be, amely a mentett nélkül érvényes.
+Ez ugyanolyan módosítás, mint a többi: a mentett értéket csak a **Beállítások
+mentése** törli. Az elutasított érték a saját beállításánál jelenik meg az
+okával, egyszerre több is, és semmi sem kerül mentésre, amíg mind meg nem felel.
+Ha jelszó kell, az oldal elkéri. A kijelentkezés eltünteti az oldalról a
+beállításokat és mindazt, amit beléjük írt. Az „Adatforgalmi és
+tárhelykorlátok” csoport beállításai az
+[Adatforgalom és tárhely](#adatforgalmi-és-tárhelykorlátok) panel űrlapján
+módosíthatók; a lista az értéküket és az űrlapra mutató hivatkozást mutatja.
+
+Mentéskor a teljes beállítást ugyanazokkal a szabályokkal
 ellenőrizzük, mint induláskor, azt is, hogy a megadott programok és
-modellfájlok léteznek-e; az **Alkalmazás** ezután folyamaton belül
+modellfájlok léteznek-e; az **Alkalmazás most** ezután folyamaton belül
 újraindítja a workert (a felvételek néhány másodpercre megállnak, majd
-folytatódnak; a bejelentkezés megmarad). A következő futás csak akkor indul,
+folytatódnak; a bejelentkezés megmarad). Ez csak addig látszik, amíg egy mentett
+érték eltér attól, amelyet a futó program használ, így az érték visszaállítása
+után nincs mit alkalmazni. A korlátok és az `OASA_TRACK_STATS` enélkül is
+érvénybe lépnek.
+
+A következő futás csak akkor indul,
 amikor az előző rögzítői és háttérmunkásai leálltak: a sima leállítás 30
 másodpercet ad nekik, az újraindítás legfeljebb 90 másodpercet vár, és
 naplózza, melyik munkás vagy állomás lassú, így a régi és az új munkások
@@ -354,11 +412,13 @@ egy másik futó OASA használja, a második példány hibával leáll.
 
 - A 🔒 jelű beállításokhoz (figyelési cím, biztonságos sütik,
   programútvonalak, törlés, privát hálózati stream-keresés, külső átírás, a
-  sikertelen belépések korlátja, minden hitelesítő adat és a Telegram
+  sikertelen belépések korlátja, a bejelentkezés és a megosztási linkek
+  időtartama, a megbízható proxyk, minden hitelesítő adat és a Telegram
   hozzáférési listák) a jelenlegi jelszó kell. A sikertelen próbálkozások
   számlálása a módosítások alkalmazásakor sem kezdődik újra.
 - A titkok (bot token, Archive.org kulcsok, API kulcsok, közös titkok) csak
-  írhatók: az oldal csak azt mutatja, be vannak-e állítva. A mentett értékek,
+  írhatók: az oldal csak azt mutatja, be vannak-e állítva; a „Megjelenítés” csak
+  az éppen beírt szöveget mutatja meg. A mentett értékek,
   a titkokat is beleértve, az adatkönyvtár adatbázisában vannak; ennek
   megfelelően védje azt és a mentéseit.
 - A bot token törlése kikapcsolja a Telegram-botot, akkor is, ha a token a
@@ -366,7 +426,9 @@ egy másik futó OASA használja, a második példány hibával leáll.
   megadásáig nincs érvényben.
 - A „Műsorújság” csoportban van az `OASA_EPG` (alapból be; amíg nincs forrás,
   semmi sem töltődik le), az `OASA_EPG_REFRESH` (alapból `6h`, `15m`–`168h`),
-  az `OASA_EPG_DAYS_AHEAD` (alapból 2, 0–14) és az `OASA_EPG_ALLOW_PRIVATE`
+  az `OASA_EPG_DAYS_AHEAD` (alapból 2, 0–14), az `OASA_EPG_RETRY_MAX` (alapból
+  `24h`, `15m`–`168h`), az `OASA_EPG_CLIP_PADDING` (alapból 0, 0–600 másodperc)
+  és az `OASA_EPG_ALLOW_PRIVATE`
   (🔒). Az `OASA_SCRAPER_USER_AGENT` (a „Stream-kereső” csoportban) a
   weboldalak olvasásához használt User-Agent; lásd
   [Egyedi User-Agent](#egyedi-user-agent).
@@ -379,6 +441,14 @@ egy másik futó OASA használja, a második példány hibával leáll.
 - A környezetnek önmagában nem kell érvényesnek lennie: ha nem az, de a
   mentett értékekkel együtt igen, a worker a kettővel együtt indul. Később
   mentett, induláskor hibás értékek esetén is erre a beállításra tér vissza.
+- A `GET /api/settings` minden beállítást a leírásával ad vissza (`kind`,
+  `min`, `max`, `step`, `choices`, `default`), a `fallback` mezővel (a mentett
+  nélkül érvényes érték, titoknál soha) és a `pending` mezővel (alkalmazásra
+  vár). A `POST /api/settings` a `values`, a `reset` (kulcsok listája) és a
+  `password` mezőt fogadja. Minden értéket a jelszó előtt ellenőriz; az
+  elutasításban `detail` van, az `errors` pedig minden elutasított érték
+  `setting` és `detail` mezőjét tartalmazza. A `values` és a `reset` mezőben
+  egyszerre szereplő kulcsot elutasítja.
 
 ### Telegram: polling, webhook vagy serverless
 
@@ -407,6 +477,15 @@ amely nem engedélyezi őket, ugyanarra a feladóra óránként legfeljebb egysz
 Ha a bot hallgat, ott nézze meg: a Beállítások → Telegram rész nem mutatja, ha
 az `OASA_TELEGRAM_USERS`, az `OASA_TELEGRAM_CHATS` vagy az
 `OASA_TELEGRAM_ADMINS` hibás azonosítót tartalmaz.
+
+Az `OASA_TELEGRAM_ADMIN_ONLY` további parancsokat tart fenn az adminoknak azokon
+felül, amelyek mindig csak nekik szólnak, például `search,uploads,stream`; üresen
+(ez az alapértelmezés) egyet sem. Ezek közül bármelyik megadható: `now`,
+`history`, `archives`, `timeline`, `jobs`, `clips`, `days`, `day`, `metalog`,
+`transcript`, `search`, `programmes`, `top`, `plays`, `usage`, `uploads`,
+`stream`, `servers`, `server`, `mount` és `stations`. A még válaszra váró
+parancsokra is vonatkozik, és a többi felhasználó nem kapja meg az ilyen
+parancshoz vezető gombokat.
 
 ### Letöltés a boton keresztül
 
@@ -442,7 +521,8 @@ Egy fájl így érkezik:
 2. Különben az Archive.org nyilvános letöltési linkje, ha az Archive.org-on
    ellenőrzött másolat van (a link a dokumentum üzenetébe is bekerül).
 3. Különben egy adminnak privát csevegésben, és csak ha az `OASA_PUBLIC_URL`
-   be van állítva, 24 órás megosztási link. Megosztási link sosem kerül
+   be van állítva, megosztási link, amely `OASA_SHARE_LINK_HOURS` óráig
+   (alapértelmezés 24, 1–168; 🔒) érvényes. Megosztási link sosem kerül
    csoportba, mert aki látja, használhatja.
 4. Különben rövid magyarázat.
 
@@ -473,7 +553,9 @@ serverless továbbítók és a polling változatlanok.
 Megosztási link most napi archívumfájlhoz is készülhet: a webes felületen a
 Napi archívum → Megosztás (24 óra) gombbal (adminoknak), vagy a
 `POST /api/daily-archive/files/{fileID}/share` hívással
-(`{"ttl_seconds": 86400}`, 60 másodperctől 7 napig). Az ellenőrzött
+(`{"ttl_seconds": 86400}`, 60 másodperctől 7 napig). A gomb az
+`OASA_SHARE_LINK_HOURS` óraszámát mutatja, és a `ttl_seconds` nélküli kérés is
+ezt kapja; a módosítás előtt készült linkek lejárata nem változik. Az ellenőrzött
 Archive.org-feltöltés után helyben törölt fájl linkje az Archive.org-ra
 irányít át. A „Hangrészlet készítése” rész az adminoknak felsorolja az **aktív
 megosztási linkeket**, a bottal vagy az API-val készülteket is, a fájllal, a
@@ -751,7 +833,8 @@ oszlopa: helyi, távoli vagy letöltve) és az indexben maradnak. Lejátszás,
 részlet, napi archívum, átirat és Archive.org- vagy privát feltöltés előtt
 az eredeti helyükre töltődnek vissza, eredeti ellenőrzőösszeggel és
 módosítási idővel, egyszerre legfeljebb kettő. A böngészőt sosem irányítja a
-tárolóhoz. A letöltött példányok egy óra után vagy az `OASA_OFFLOAD_CACHE`
+tárolóhoz. A letöltött példányok az `OASA_OFFLOAD_CACHE_KEEP` (alapértelmezés
+`1h`, `1m`–`720h`) letelte után vagy az `OASA_OFFLOAD_CACHE`
 túllépésekor törlődnek, a távoli tárolás kikapcsolása után is, amíg van
 beállított célhely. Egy részletnek vagy napi fájlnak egyszerre kell
 minden szegmense, ezért futás közben túllépheti ezt a korlátot. „Nincs elég
@@ -772,6 +855,11 @@ Ha egy megszakadt eltávolítás helyi fájlja még megvan, a lejátszás távol
 célhely nélkül is helyreállíthatja az állapotát. Megszakításkor a rendszer
 ezt azonnal is megpróbálja. Ha a helyi fájl hiányzik, a helyreállításhoz
 beállított célhely és sikeres távoli ellenőrzés szükséges.
+
+Ha a legrégebbi szegmens az `OASA_OFFLOAD_BACKLOG_ALERT` idejénél
+(alapértelmezés `1h`, `5m`–`168h`) régebben vár a feltöltésre, vagy egy feltöltés
+sikertelen, ezt a távoli tárolás állapota jelzi, és a riasztási chatek üzenetet
+kapnak.
 
 Ha a felvételek kötete egy ideig le van választva, az ezalatt esedékessé váló
 szegmensek csak távoliak lesznek, bár a fájljuk a köteten megvan. Az OASA
@@ -906,6 +994,13 @@ kbit/s-mal, illetve FLAC).
 | FLAC (veszteségmentes) | – | változatlan, 16, 22,05, 24, 32, 44,1, 48 kHz | változatlan, monó, sztereó | – |
 | Eredeti (újrakódolás nélkül) | – | változatlan | változatlan | – |
 
+Az `OASA_CLIP_FORMAT` (`mp3`, ez az alapértelmezés, `opus`, `flac` vagy az
+eredetihez `copy`) az a formátum, amely a részletűrlapon elsőként ki van
+választva, és amelyet a formátumot meg nem nevező részletek kapnak: a bot `/clip`
+és `/programme_clip` parancsa, a keresési találatokból készített részletek és a
+`format` nélküli API-kérések. Ha a felvételek az eredeti formátumban nem
+vághatók, valamint a mindig kódolt adásrészleteknél a `copy` MP3-at ad.
+
 24 kHz-es vagy kisebb mintavételnél az MP3 legfeljebb 160k lehet, mert a
 kódoló a nagyobb értéket csendben lecsökkentené. „Változatlan” mintavétel és
 22,05 vagy 24 kHz-es forrás esetén a nagyobb MP3-bitrátát a kódoló hiba
@@ -984,8 +1079,9 @@ UTC marad: az adatbázis, minden API-időbélyeg, az idővonal napszűrője („
 (`PREFIX-YYYYMMDD`) és a napok címe (`… (UTC)`). Az UTC-s állomások
 jegyzetei és leírásai bájtra azonosak maradnak.
 
-Az Archívum rész „Idők megjelenítése és megadása” választója böngészőnként
-vált az állomásidő és az UTC között; a választást csak az adott böngésző
+A Hallgatás oldal „Idők megjelenítése és megadása” választója böngészőnként
+vált az állomásidő, az UTC és az eszköz időzónája között; a választást csak az
+adott böngésző
 jegyzi meg. A nyári/téli óraátállítás miatt nem létező (az óra előreáll) vagy
 kétszer előforduló (az óra visszaáll) helyi időt a program nem találgatja,
 hanem magyarázattal elutasítja: váltson UTC-re, vagy a Telegramon adjon meg
@@ -1105,8 +1201,9 @@ kijelölést. A kimaradáson átnyúló vagy 12 óránál hosszabb kijelölés a
 megengedett, de jelölve van: ilyen részletet a szerver elutasít.
 
 A sáv idői ugyanabban a zónában látszanak, mint az oldal többi része: az
-állomás időzónájában, vagy UTC-ben, ha **Az idők megjelenítése és megadása**
-UTC-re van állítva. Maga a nap mindig az UTC-nap. Amíg a kiválasztott nap
+állomás időzónájában, vagy UTC-ben, illetve az eszköz időzónájában, ha az **Idők
+megjelenítése és megadása** erre van állítva. Maga a nap mindig az UTC-nap.
+Amíg a kiválasztott nap
 még tart és a lap látható, a sáv 60 másodpercenként újratölt (a háttérből
 visszatérve vagy sikertelen újratöltés után egy percen belül). Minden
 újratöltés az állomás teljes szegmensindexét olvassa (ahogy az **Idővonal
@@ -1405,6 +1502,11 @@ befelé mutató DNS-válasz is elutasított), különben a címek állapota
 címei csak `OASA_STREAM_FINDER_ALLOW_PRIVATE=true` mellett érkeznek; magát a
 rögzítést ez nem érinti.
 
+Az `OASA_TITLE_TRACKING=false` (alapértelmezés `true`) a rögzített streamekhez
+nem nyit címkapcsolatot, ami megtakarítja annak adatforgalmát: ezekhez az
+állomásokhoz ilyenkor nem érkeznek címek. A csak címeket gyűjtő állomásokra nincs
+hatása.
+
 Az állomáslista mutatja, honnan jönnek a címek („címek ICY-ból”, „címek az
 adásba ágyazott címkékből (a hang eldobva)”). Rögzítő állomásnál az olyan
 adást, amelyben egyáltalán nincs címcímke, 15 percenként feladja, hogy ne
@@ -1695,6 +1797,11 @@ eredményt és a választott kódolást az állomáslista „…” menüje és 
 `/api/stations` `source` mezője mutatja. Élő adásnál a bitráta gyakran
 nem ismert; ilyenkor a döntés óvatos (másolás, illetve alapértelmezett
 Opus-bitráta).
+Az új állomás űrlapja `OASA_DEFAULT_SEGMENT_MINUTES` perces szegmensekkel
+(alapértelmezés 30, 1–60) és `OASA_DEFAULT_RETENTION_DAYS` napos megőrzéssel
+(alapértelmezés 30, 1–3650) indul. A meglévő, az `OASA_STATIONS`-ben megadott és
+az API-val létrehozott állomásokat ez nem érinti.
+
 Az új állomás változatlanul másolja a streamet (az állomás ablakában a „Felvételek
 mentési formátuma: Eredeti”, ugyanaz, mint a `copy` profil). Az „Automatikus” a
 lenti táblázat többi profilját kínálja. Az Opus, az MP3 és az AAC bármilyen
@@ -1872,6 +1979,12 @@ A felvétel önálló szegmensfájlokból áll, ezért egy hiba legfeljebb az é
   marad árva folyamat, amely a következő indítás mellett tovább rögzítene. Más
   rendszeren az ilyen FFmpeget kézzel kell leállítani.
 
+Azt a rögzítőt, amelynek a fájljai `OASA_STALL_TIMEOUT` ideje (alapértelmezés
+`45s`, `20s`–`10m`) nem nőnek, az OASA leállítja, és újra csatlakozik. Ez arra a
+forrásra való, amely használható hang nélkül is kapcsolatban marad; az elnémuló
+forrást az FFmpeg saját hálózati időkorlátja ettől függetlenül kb. 15 másodperc
+után lezárja.
+
 A mentett szegmensek az idővonalon `salvaged` jelölést kapnak, lejátszhatók
 és kivághatók, de nem számítanak igazoltan lezártnak, ezért eredeti
 szegmensként nem tehetők közzé. Időzítésük legfeljebb 2 másodperccel
@@ -1977,7 +2090,8 @@ bizalmas tartalomhoz jogosulatlanokkal.
 
 Opcionális statisztika arról, hányszor szól ugyanaz a műsorszám. Semmi sem
 kerül kiszámításra, amíg az `OASA_TRACK_STATS` beállítás (Beállítások →
-Műsorszám-statisztika, alapból kikapcsolva) **és** az állomás saját
+Műsorszám-statisztika, alapból kikapcsolva; mentéskor azonnal érvénybe lép)
+**és** az állomás saját
 kapcsolója nincs bekapcsolva. Az adminisztrátorok a „Statisztika” panelen
 („Az állomás statisztikai beállításai”) kapcsolhatják be egy állomásra; a
 többi felhasználó csak a bekapcsolt állomásokat látja. A statisztika minden
@@ -2144,8 +2258,11 @@ figyelmeztet erre, a cím nélkül maradt forrásnál pedig ez látszik hibakén
 tárolásra, ahogy a műsorszolgáltató közzétette őket; a megfigyelteket
 megfigyeltként jelöli (a felület dőlt betűvel mutatja). A felvételi idők
 érkezési becslések, gyakran 10–60 másodperccel az adás mögött; automatikus
-javítás nincs. Használja a részlet-API `pad_before`/`pad_after` mezőjét
-(0–600 s), vagy igazítsa a részletűrlapot.
+javítás nincs. Az `OASA_EPG_CLIP_PADDING` (alapértelmezés 0, 0–600 másodperc)
+ráhagyást ad minden olyan adás elé és után, amelyből a **Részlet létrehozása**
+gomb vagy a bot készít részletet; a ráhagyásról is kell felvétel. A részlet-API
+kérése saját `pad_before` és `pad_after` értéket is megadhat (0–600 s), a
+részletűrlap pedig kézzel igazítható.
 
 **Összefésülés:** minden forrásnak prioritása van (1–1000, a kisebb nyer;
 alapból 50 a megfigyelt és 100 a meghirdetett forrásoké). Átfedésnél egy adás
@@ -2168,7 +2285,8 @@ beolvasásra kerül. A frissítés
 csak a még el nem kezdődött, az új adatok időtartományába eső meghirdetett
 adásokat cseréli; a múltbeli és elkezdődött adások sosem törlődnek, az üres
 vagy hibás eredmény pedig semmit sem változtat (a forrás hibájaként látszik).
-Hiba után 15 perctől duplázódó, legfeljebb 24 órás várakozás következik.
+Hiba után 15 perctől duplázódó, legfeljebb `OASA_EPG_RETRY_MAX` (alapértelmezés
+`24h`, `15m`–`168h`) hosszúságú várakozás következik.
 
 A `{date}` nélküli, csak órákat megadó `html` forrás oldalát az aznapi
 műsorrendként olvassa be. Éjfél után ez még az előző napi oldal lehet: az
@@ -2230,6 +2348,11 @@ FLAC kb. 0,4 másodperces lapokban, hálózati ingadozással. Két szállítás 
 a médiaóra áll, a valós idő viszont halad, ezért a korábbi rögzített ±1,5 s
 miatt a HLS és az Ogg FLAC néhány szegmensenként újracsatlakozott (élő teszt:
 20 perc alatt HLS-streamenként kb. 30, Ogg FLAC-nál 17 újracsatlakozás).
+
+Ha a gép vagy a hálózat néhány másodpercre megáll, a hang a kapcsolatban várakozik,
+és késve érkezik meg. A lemaradt futásnak ezért 10 másodperce van a
+felzárkózásra, mielőtt véget érne. Addig a rögzítő nem ment új időhorgonyt, így a
+valóban elveszett hang továbbra is lezárja a futást, és soha nem kap hibás időt.
 
 A tűréshatár most a forrás megfigyelt szállítási szemcsézettségét követi:
 minden olyan haladásjelentésnél, amelyben a médiaidő előrelépett, a médialépés
@@ -2317,6 +2440,11 @@ megerősíteni; a bot soha nem használja. Átirányítást és nem HTTPS címet
 nem fogad el. Újraindítás vagy leállítás után e fizetős szolgáltató feladata nem
 folytatódik magától (`interrupted`), mert a folytatás ismét elküldi a
 hangot; a helyi feladat automatikusan folytatódik.
+
+Az `OASA_TRANSCRIBE_LANGUAGES` (alapértelmezés `hu,en,de`) azokat a nyelveket
+sorolja fel, amelyeket az átiratűrlapok az „Automatikus” mellett kínálnak: 1–30
+különböző, két- vagy hárombetűs kódot. Az az automatikus átírás, amely egy már
+nem felsorolt nyelvet használ, megtartja azt.
 
 Korlátok: a felismerés hibázhat, különösen zene, átfedő beszéd, gyenge
 minőség vagy ritka nevek esetén; az időbélyegek a szegmensekéhez hasonlóan
@@ -2475,7 +2603,8 @@ beszédet, a rapet vagy a nagyon dinamikus zenét tévesen ítélheti meg, ezér
   szám teljes hossza akkor választható, ha már ismert, vagyis ha elkezdődött a
   következő cím; addig a tartomány egy perc. A bot
   az első 10 találatot mutatja, gombokkal a pillanat megnyitásához
-  (hivatkozás, ha az `OASA_PUBLIC_URL` be van állítva) és MP3 részlet
+  (hivatkozás, ha az `OASA_PUBLIC_URL` be van állítva) és az `OASA_CLIP_FORMAT`
+  formátumú részlet
   készítéséhez (adminoknak). Az index SQLite FTS5, ha a program a
   `sqlite_fts5` címkével készült (a Dockerfile-ok és az install.sh így
   fordítanak), egyébként FTS4, az OASA által a legújabb 2000 találatra számolt BM25-tel
@@ -2529,7 +2658,12 @@ A szolgáltatókat az `OASA_LLM_PROVIDERS` sorrendjében próbálja (alapértelm
    (a link-local címeket, például a 169.254.169.254-et, a felhős
    metaadat-szolgáltatásokat és a `.internal` neveket elutasítja), ezt
    minden kapcsolódáskor újra ellenőrzi (a streamkereső szabálya, fordítva),
-   átirányítást nem követ.
+   átirányítást nem követ. Az `OASA_LLM_LOCAL_CONTEXT` (alapértelmezés 8000,
+   2000–1000000 token) az a bemenetméret, amelyre a hosszabb anyagot felosztja;
+   nem lehet nagyobb annál a kontextusnál, amellyel a kiszolgáló a modellt
+   futtatja. Az `OASA_LLM_LOCAL_TIMEOUT` (alapértelmezés `10m`, `1m`–`2h`) egy
+   válasz leghosszabb várakozási ideje; videokártya nélküli kiszolgálónak az
+   alapértelmezésnél több kellhet.
 3. **Claude API** (Anthropic), nem kötelező és **fizetős**.
    `OASA_ANTHROPIC_API_KEY` (csak írható) és `OASA_LLM_MODEL_ANTHROPIC`
    (az alapértelmezett `claude-haiku-5-5` a legolcsóbb; a `claude-sonnet-5-5`
@@ -2715,8 +2849,10 @@ feltöltés állomásonként választható többlet.
   minden megfigyelt címet UTC idővel és fájlbeli helyével (a hézag alatti
   címek „not recorded” jelölést kapnak). Az Archive.org elem HTML leírást kap
   ugyanazzal az összefoglalóval, az első 20 hézaggal és annyi címmel, amennyi
-  8000 bájtba fér, valamint a dátumot és a „radio”, „radio recording” és az
-  állomásnév tárgyszavakat. Nem UTC időzónájú állomásnál minden hézag és cím
+  8000 bájtba fér, valamint a dátumot és tárgyszóként az
+  `OASA_ARCHIVE_SUBJECTS` kulcsszavait (alapértelmezés `radio,radio recording`;
+  1–9 különböző, egyenként legfeljebb 200 bájtos, pontosvessző nélkül) és az
+  állomás nevét. Nem UTC időzónájú állomásnál minden hézag és cím
   állomásidőben is szerepel (az UTC-eltolással, és `+1d`/`-1d` jelöléssel, ha
   másik naptári napra esik), a leírás pedig megadja az UTC-nap kezdetét és
   végét állomásidőben. Ha a hely meg van adva, mindkettő `Location:` sort, az
@@ -2834,7 +2970,8 @@ hozzáadott átiratok és előkerült hang, az állomás neve és leírása. A
 változást a kívánt cím, leírás, dátum és tárgyszavak SHA-256 értékének és a
 legutóbb közzétettnek az összevetése jelzi; a közzétett állapotot naponként
 egyszer olvassuk be az Archive.org-ról. Változatlan leírású napot sosem
-írunk. Az írás az Archive.org Metadata Write API-n át, ugyanazokkal az S3
+írunk. Az `OASA_ARCHIVE_SUBJECTS` módosítása a naprakészen tartott napokra is
+felkerül. Az írás az Archive.org Metadata Write API-n át, ugyanazokkal az S3
 kulcsokkal, csökkentett prioritással (`X-Accept-Reduced-Priority`) történik,
 ütemezve: percenként legfeljebb egy írás, gördülő 24 óránként
 `OASA_ARCHIVE_METADATA_LIMIT` írás (alapértelmezés 50; `0` kikapcsolja, az
@@ -2953,6 +3090,16 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   elsődleges gyűjteményként elküldve. Saját gyűjteményt akkor adjon meg, ha
   az Archive.org már létrehozta Önnek. A valódi Archive.org-gal nincs
   kipróbálva.
+- Az `OASA_ARCHIVE_EXTRA_METADATA` (alapértelmezésben üres) legfeljebb 4
+  metaadatmezőt ad az új elemekhez, `név=érték` alakban, vesszővel elválasztva,
+  például `creator=Saját rádióarchívum, language=hun`. A név legfeljebb 64
+  kisbetűből, számjegyből és egyszeres kötőjelből áll, és betűvel kezdődik; az
+  érték legfeljebb 1024 bájtos, és nem lehet benne vessző. A `title`, a
+  `description`, a `date`, a `subject`, a `mediatype`, a `collection`, valamint az
+  `oasa-` vagy `station-` kezdetű név nem adható meg, és amelyik mezőt az OASA
+  maga is ismeri (például a megadott helyű állomás `coverage` mezőjét), ott az ő
+  értéke érvényes. A mezők csak az elem létrehozásakor kerülnek fel; a meglévő
+  elemek nem változnak.
 - `OASA_ARCHIVE_MIN_INTERVAL` (alapértelmezés `30s`) két feltöltés között,
   `OASA_ARCHIVE_ITEM_SPACING` (alapértelmezés `2m`) ugyanannak az elemnek két
   írása között, `OASA_ARCHIVE_DAILY_FILE_CAP` (alapértelmezés 1000,
@@ -2978,7 +3125,8 @@ napi fájlok, részletek, szegmensek, változatok és kiegészítések számára
   töltött fájlok metaadat-fejléc nélkül mennek. Minden kérés User-Agentje
   `oasa-archiver/1.0`.
 - Az igazolás minden fájlt 30 másodperc, majd 1, 2, 5, 15 és 30 perc után,
-  azután óránként ellenőriz; 24 óra után igazolatlanként sikertelen lesz, és
+  azután óránként ellenőriz; az `OASA_ARCHIVE_VERIFY_DEADLINE` (alapértelmezés
+  `24h`, `1h`–`336h`) letelte után igazolatlanként sikertelen lesz, és
   kézzel újrapróbálható. A sor állapota (`next_allowed_at`, ok) a
   `GET /api/archiveorg/jobs` és a `GET /api/daily-archive` válaszában van.
 - **Nincs kettőzés:** egy elem első feltöltése előtt az OASA beolvassa az
@@ -3165,8 +3313,9 @@ válaszának a hibaüzeneteit.
   elküldött, de nem igazolt) feltöltések is megjelennek itt, és kihagyhatók,
   mert különben megakadályozzák a részletük, a napjuk és az állomásuk
   törlését. A már elküldött fájl ettől még megjelenhet az Archive.org-on.
-  Beállított kulcsokkal a sor maga zárja le őket: az elküldött fájl 24 órán
-  belül igazolt vagy sikertelen lesz.
+  Beállított kulcsokkal a sor maga zárja le őket: az elküldött fájl az
+  `OASA_ARCHIVE_VERIFY_DEADLINE` (alapértelmezés `24h`) idején belül igazolt vagy
+  sikertelen lesz.
 
 Az állomáslista ugyanezt jelvényként mutatja, például „Archive.org · naponta”
 vagy „S3 + Archive.org · óránként”, és minden állomásnál és kiegészítő
@@ -3653,7 +3802,10 @@ hozzáfűzi ehhez a fejléchez, és soha ne olyan tartományt, ahonnan látogat�
 csatlakozhatnak, mert ők így megválaszthatnák, melyik cím számítson. Más féltől
 érkező kérésnél a fejléc figyelmen kívül marad. Érvénytelen értékkel az előtér
 nem indul el. A változót csak a környezetből olvassa; a beállítások oldalán nem
-szerepel.
+szerepel. Az `OASA_TRUSTED_PROXIES` beállítás ugyanezt adja annak a workernek,
+amelyet a proxy közvetlenül ér el (lásd
+[HTTPS reverse proxy](#https-reverse-proxy-caddy)); az előtéren át érkező látogató
+címét soha nem változtatja meg.
 
 A Telegram BotFatherrel létrehozott tokenjét csak a workeren állítsa be
 `OASA_TELEGRAM_TOKEN` néven. Szükséges még az
@@ -3672,13 +3824,15 @@ felvételi parancsok adminhoz kötöttek. A jelenlegi parancsok: `/help`,
 `/days ID [OLDAL]`, `/day ID ÉÉÉÉ-HH-NN`, `/metalog ID ÉÉÉÉ-HH-NN [tracklist|timestamps]` (lásd „Letöltés a boton
 keresztül”), `/programmes ID [DÁTUM] [OLDAL]` (egy UTC-nap műsorújsága,
 oldalanként 15 adás az azonosítóval és a rögzített hányaddal; a megfigyelt
-adások `~` jelet kapnak), `/programme_clip ADÁS` (admin; MP3 részlet egy
+adások `~` jelet kapnak), `/programme_clip ADÁS` (admin; részlet egy
 teljesen rögzített, legfeljebb 12 órás adásból, az adás címével),
-`/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG` (MP3
-192k), azonos argumentumokkal a `/clip_opus`, `/clip_flac` és `/clip_copy`
-(Opus 96k, FLAC, illetve az eredeti formátum újrakódolás nélkül; a
-`/clip_mp3` ugyanaz, mint a `/clip`), valamint `/share FELADAT` a kész
-részlethez (24 órás, bárki által használható link; a `/get` és a `/day`
+`/start_recording ID`, `/stop_recording ID`, `/clip ID KEZDET VÉG` (az
+`OASA_CLIP_FORMAT` formátumában, alapértelmezés szerint MP3 192k), azonos
+argumentumokkal a `/clip_mp3`, `/clip_opus`, `/clip_flac` és `/clip_copy` (MP3
+192k, Opus 96k, FLAC, illetve az eredeti formátum újrakódolás nélkül), valamint
+`/share FELADAT` a kész
+részlethez (`OASA_SHARE_LINK_HOURS` óráig, alapértelmezés szerint 24 óráig
+érvényes, bárki által használható link; a `/get` és a `/day`
 linkjeihez hasonlóan csak admin kapja, csak privát csevegésben, és csak ha a
 letöltési szabály nem `off`). A bot mindig az alapértelmezett bitrátát, csatornaszámot és
 mintavételt használja; más beállításhoz a webes felületet használja. A `/clip` és a `/transcribe`
@@ -3701,7 +3855,7 @@ cellasorban (█ rögzítve, ▒ részben, ░ kevés, · semmi), a rögzített
 az `OASA_PUBLIC_URL` beállításakor egy linket a nap webes nézetére; nap
 nélkül a mai napot mutatja mostanáig. Csak olvas, és minden engedélyezett
 felhasználó használhatja. A rögzítésfigyelésen kívüli értesítések és az
-Archive.org-közzététel a botban nem érhető el; a `/share` 24 órás letöltési
+Archive.org-közzététel a botban nem érhető el; a `/share` letöltési
 linket ad. A létrehozás és megosztás nem azonos a nyilvános
 Archive.org-közzététellel.
 Üzenetküldési bizonytalanságnál nincs vak automatikus ismétlés.
@@ -3768,7 +3922,8 @@ függetlenül a magok negyede alatt tartja a tervezett kódolási terhelést.
 ### Szálak és sebességkorlátok
 
 Minden pontnak, ahol az OASA párhuzamosan dolgozik, illetve kéréseket küld
-vagy fogad, van beállítása. Az alapértékek megegyeznek a korábbi beépített
+vagy fogad, van beállítása; a szándékosan rögzített pontok lent olvashatók. Az
+alapértékek megegyeznek a korábbi beépített
 működéssel; ezeket regressziós teszt sorolja fel. A Beállítások
 „Teljesítmény”, „Biztonság” és „Hálózat” csoportjában találhatók, és az
 Alkalmazással lépnek életbe (ez a folyamaton belüli újraindítás, amely a
@@ -3797,17 +3952,23 @@ Biztonság (bejövő korlátok). Minden korlátozott válasz HTTP 429
 `Retry-After` fejléccel. A korlátok memóriában tárolt tokenvödrök
 munkamenet, felhasználó vagy IP-cím szerint; a táblák korlátosak (10 000
 kulcs), a tétlen kulcsok kikerülnek, így támadás alatt is korlátos a
-memóriahasználat. Újraindításkor nullázódnak.
+memóriahasználat. Újraindításkor nullázódnak, de a sikertelen belépések és
+jelszó-megerősítések számlálása a beállítások alkalmazásakor megmarad. A
+táblázat utolsó három beállítása nem sebességkorlát: a bejelentkezés és a
+megosztási link időtartamát, valamint a megbízható proxykat adják meg.
 
 | Beállítás | Alapérték | Hatás |
 | --- | --- | --- |
-| `OASA_LOGIN_RATE` | `5` | Sikertelen belépések IP-címenként és belépési azonosítónként (valamint sikertelen jelszó-megerősítések felhasználónként) egy percen belül; ezután a további kísérletek a perc leteltéig elutasításra kerülnek. Az azonosítónkénti számlálás megállítja az egy fiókra sok címről érkező próbálgatást; ennek ára, hogy ilyenkor a fiók valódi tulajdonosa is kizárul a perc hátralevő részére. |
+| `OASA_LOGIN_RATE` | `5` | 1–100; a módosításához a jelenlegi jelszó kell (🔒), mert ennek a jelszónak a próbálgatását is ez korlátozza. Sikertelen belépések IP-címenként és belépési azonosítónként (valamint sikertelen jelszó-megerősítések felhasználónként) egy percen belül; ezután a további kísérletek a perc leteltéig elutasításra kerülnek. Az azonosítónkénti számlálás megállítja az egy fiókra sok címről érkező próbálgatást; ennek ára, hogy ilyenkor a fiók valódi tulajdonosa is kizárul a perc hátralevő részére. |
 | `OASA_API_RATE`, `OASA_API_BURST` | `600`, `120` | API-kérések percenként munkamenetenként, lökettel. `0` kikapcsolja. |
 | `OASA_DOWNLOAD_RATE` | `600` | Letöltési és lejátszási kérések percenként munkamenetenként (minden lejátszott szegmens számít). Ezek nem számítanak az API-korlátba. |
 | `OASA_DOWNLOAD_KBPS` | `0` | Sávszélesség letöltési vagy lejátszási folyamonként, a megosztott linkeket is beleértve; `0`: nincs korlát. |
 | `OASA_DOWNLOAD_PARALLEL` | `0` | Egyidejű letöltések felhasználónként (megosztott linkeknél IP-címenként); `0`: nincs korlát. |
 | `OASA_TELEGRAM_RATE` | `0` (ki) | Bot-parancsok felhasználónként percenként. A korlát felett a bot egyszer válaszol („túl sok kérés, várjon N másodpercet”), majd a felhasználó parancsait csendben figyelmen kívül hagyja, amíg a korlát ismét engedi. A beágyazott gombok megnyomása (lapozás egy válaszban) nem számít bele. |
 | `OASA_SHARE_RATE` | `0` (ki) | Kérések megosztott és nyilvános linkekre IP-címenként percenként. |
+| `OASA_SESSION_HOURS` | `12` | 1–720 (🔒). Ennyi óráig tart egy bejelentkezés a webes felületen; a módosítás az új bejelentkezésekre érvényes. A program újraindítása minden bejelentkezést megszüntet, az Alkalmazás nem. |
+| `OASA_SHARE_LINK_HOURS` | `24` | 1–168 (🔒). Ennyi óráig működik a webes felületen vagy a bottal készített új megosztási link. Az API-kérés más időt is kérhet (60 másodperctől 7 napig). |
+| `OASA_TRUSTED_PROXIES` | üres | Legfeljebb 16 IP-cím vagy CIDR-tartomány (🔒). Azok a reverse proxyk, amelyek `X-Forwarded-For` fejléce megnevezi a látogatót; lásd [HTTPS reverse proxy](#https-reverse-proxy-caddy). |
 
 Az API- és a letöltési korlát korábban nem létezett; munkamenetenként
 számítanak, és bőkezűek, így a szokásos használat (a felület 10
@@ -3816,7 +3977,8 @@ korlátlan működés. A bot-parancs- és a megosztási korlát alapértelmezés
 szerint ki van kapcsolva, ahogy létezésük előtt. Reverse proxy mögött minden
 kérés a proxy címéről érkezik, így az IP-címenkénti korlátok
 (`OASA_SHARE_RATE`, megosztott linkeknél az `OASA_DOWNLOAD_PARALLEL`, az
-`OASA_LOGIN_RATE` IP-címes része) az összes látogatóra együtt érvényesek; ott
+`OASA_LOGIN_RATE` IP-címes része) az összes látogatóra együtt érvényesek, hacsak
+az `OASA_TRUSTED_PROXIES` meg nem nevezi a proxyt; enélkül ott
 hagyja az `OASA_SHARE_RATE` értékét `0`-n. A hibrid előtér (`oasa-frontend`) a
 hozzá csatlakozó fél címét adja át a workernek, egy fejlécben, amelyet a worker
 csak a háttérkiszolgáló titkával együtt fogad el. Ez az előtte álló
@@ -3870,12 +4032,15 @@ A worker 30 másodpercenként ellenőrzi azokat az állomásokat, amelyeknek
 rögzíteniük kell: ahol a tartós indítási kérés aktív, vagy kérés nélkül
 (például `OASA_AUTOSTART` miatt) a folyamat felvevője nincs leállítva.
 Ha a legutóbb indexelt szegmens óta eltelt idő meghaladja a szegmenshossz
-kétszeresét plusz két percet (5 perces szegmensnél 12 perc), az állomás
+kétszeresét plusz az `OASA_RECORDING_ALERT_GRACE` idejét (alapértelmezés `2m`,
+`1m`–`24h`; így 5 perces szegmensnél 12 perc), az állomás
 `stale` állapotú, a `/api/health` `recording_status` mezője `degraded`, és
 a naplóban egy sor jelzi az átmenetet. Az indítás utáni első ilyen
 időtartam alatt az állapot `waiting`/`starting`. A megszakított futásokból
 mentett (`salvaged`) szegmensek nem számítanak haladásnak. A figyelő nem indít újra,
-nem állít le és nem módosít felvételt vagy fájlt.
+nem állít le és nem módosít felvételt vagy fájlt. A csak címeket gyűjtő állomás
+akkor `stale`, ha a címkapcsolatát két perc plusz ugyanennyi ráhagyás óta nem
+sikerült igazolni.
 
 Opcionális Telegram-riasztáshoz az `OASA_TELEGRAM_ALERT_CHATS` vesszővel
 elválasztott chatazonosítóit kell megadni; mindegyiknek szerepelnie kell az
@@ -3888,6 +4053,14 @@ nem ismétel; a riasztás nem tartós sor. Ugyanezek a chatek kapják a
 címgyűjtésről, a szabad tárhelyről, a biztonsági mentésekről, a távoli
 tárolásról, valamint az adatforgalmi és tárhelykorlátokról szóló
 riasztásokat is.
+
+Az `OASA_TELEGRAM_ALERTS` választja ki az elküldött riasztásfajtákat: `recording`
+(rögzítés), `titles` (csak címeket gyűjtő állomások), `storage` (szabad tárhely),
+`backup` (biztonsági mentés), `offload` (távoli tárolás) és `caps` (korlátok),
+vesszővel elválasztva; alapértelmezés szerint mindegyik. A kihagyott fajta csak a
+szervernaplóba kerül. Legalább egyet ki kell választani, mert az üres érték az
+alapértelmezést jelenti; ha egyet sem kér, hagyja üresen az
+`OASA_TELEGRAM_ALERT_CHATS` beállítást.
 
 Korlátok: a jelzés az indexelt szegmenseken alapul, ezért a hangminőséget,
 a csendet vagy a szegmenseken belüli rövid kimaradásokat nem észleli, és
@@ -3919,7 +4092,9 @@ kötet szabad helyét, a beállított minimumot, az elmúlt 24 órában rögzít
 hány óra múlva csökken a szabad hely a minimum alá. A minimum az
 `OASA_DISK_MIN_FREE` változóval állítható méretként (`20GiB`, `500MB`) vagy
 százalékként (`10%`); alapértéke 1 GiB vagy a kötet 5 %-a, amelyik nagyobb.
-Az állapot `warning`, ha a becslés 72 óránál kevesebb, és `low`, ha a szabad
+Az állapot `warning`, ha a becslés `OASA_DISK_WARNING_HOURS` óránál
+(alapértelmezés 72, 0–720; a `0` kikapcsolja ezt az előrejelzést) kevesebb, és
+`low`, ha a szabad
 hely már a minimum alatt van; a küszöbök körüli ingadozás nem vált
 állapotot minden ellenőrzéskor. A figyelő a rögzítésfigyeléssel együtt
 30 másodpercenként fut, és beállított riasztási chat esetén romlásonként
@@ -3936,8 +4111,9 @@ külön lépéssel kapcsolható be:
 
 1. Az állomás szerkesztésekor a „Régebbi helyi példányok automatikus eltávolítása”
    jelölőnégyzettel állomásonként. A megőrzési idő a meglévő „Megőrzés (nap)”
-   mező (1–3650); ez a régi adatbázisokban alapból 30, ezért önmagában soha nem
-   töröl.
+   mező (1–3650); ez a régi adatbázisokban alapból 30, az új állomás űrlapja pedig
+   az `OASA_DEFAULT_RETENTION_DAYS` értékével (alapértelmezés 30) indul. Önmagában
+   soha nem töröl.
 2. Az üzemeltető az `OASA_RETENTION_DELETE=true` beállítással engedélyezi a
    tényleges törlést. Enélkül a worker óránként csak naplózza, mit törölne, a
    webes felület „Megőrzés és tárhely” része és a hitelesített
@@ -4025,7 +4201,8 @@ jelenik meg, ha bármelyik korlát 80% fölé ér. A panel űrlapja (adminoknak)
 elmenti a korlátokat, és azonnal érvénybe lépteti őket, „Alkalmazás” nélkül.
 Egy korlát emeléséhez nem kell jelszó; a `delete-oldest` bekapcsolásához vagy
 egy `delete-oldest` műveletű korlát csökkentéséhez meg kell adnia a jelenlegi
-jelszavát. A beállítások oldala ugyanezt a szabályt követi: a művelet
+jelszavát. A beállítások oldala ezeket a beállításokat csak mutatja, az űrlapra
+vezető hivatkozással. A `POST /api/settings` ugyanezt a szabályt követi: a művelet
 beállítása a többi védett beállításhoz hasonlóan védett, és az
 `OASA_STORAGE_CAP` csökkentése `delete-oldest` művelet mellett ott is
 jelszót kér; a korlát emeléséhez vagy törléséhez nem kell.
