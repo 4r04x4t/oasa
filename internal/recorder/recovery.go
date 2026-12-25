@@ -65,6 +65,11 @@ func (w *Worker) runDirs(station Station) (root string, dirs []string, err error
 
 // recoverRun recovers one ended run and counts its segments that have no file.
 func (w *Worker) recoverRun(ctx context.Context, root string, stationID int64, path string) (missing int, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("%s: %w", filepath.Base(path), w.panicked(stationID, "recovery", p))
+		}
+	}()
 	name := filepath.Base(path)
 	var failures []error
 	if empty, err := removeEmptyRun(path); err != nil {

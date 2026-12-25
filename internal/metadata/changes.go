@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -657,6 +658,13 @@ var limited = struct {
 	sync.Mutex
 	last map[string]time.Time
 }{last: map[string]time.Time{}}
+
+// LogPanic logs a recovered panic of a station with its stack, at most once a
+// minute per station and topic.
+func LogPanic(station int64, topic string, value any) {
+	logLimited(fmt.Sprintf("%d panic %s", station, topic),
+		fmt.Sprintf("station %d %s: recovered from a panic: %v\n%s", station, topic, value, debug.Stack()))
+}
 
 // LogLimited logs a metadata problem of a station at most once a minute per
 // station and topic. Errors passed here must not contain addresses.

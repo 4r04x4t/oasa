@@ -294,6 +294,9 @@ func (m *Manager) Start(id int64) error {
 	worker.OnProgress = func(bytes int64) {
 		now := time.Now()
 		m.mu.Lock()
+		// Deferred: a panic recovered by the worker must not leave the manager
+		// locked.
+		defer m.mu.Unlock()
 		if m.runs[id] == run {
 			if run.proc.outFirstT.IsZero() || bytes < run.proc.outLast {
 				run.proc.outFirst, run.proc.outFirstT = bytes, now
@@ -302,7 +305,6 @@ func (m *Manager) Start(id int64) error {
 			run.proc.record(bytes, now)
 			m.countProgress(id, run, bytes, now)
 		}
-		m.mu.Unlock()
 	}
 	worker.OnSource = func(info SourceInfo, decision string) {
 		m.mu.Lock()

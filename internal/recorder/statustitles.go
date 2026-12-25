@@ -258,7 +258,15 @@ func (m *Manager) startFallback(id int64, run *runningStation) {
 // here, so the caller stores the title itself. A running station whose
 // titles come from its own stream connection ignores it (true): the stream
 // titles are more precise.
-func (m *Manager) ObserveStatusTitle(ctx context.Context, id int64, title string, at time.Time) (bool, error) {
+func (m *Manager) ObserveStatusTitle(ctx context.Context, id int64, title string, at time.Time) (handled bool, err error) {
+	// The title is untrusted text of another server; a panic over it costs the
+	// title, not the process.
+	defer func() {
+		if p := recover(); p != nil {
+			metadata.LogPanic(id, "status title", p)
+			handled, err = true, nil
+		}
+	}()
 	m.mu.Lock()
 	run := m.runs[id]
 	if run == nil || run.finished() {

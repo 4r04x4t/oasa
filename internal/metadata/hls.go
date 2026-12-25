@@ -238,6 +238,17 @@ func (t *HLSTracker) status(state string, err error) {
 	}
 }
 
+// readGuarded is readOnce; a panic fails this connection only.
+func (t *HLSTracker) readGuarded(ctx context.Context) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			LogPanic(t.Station, "HLS title reader", p)
+			err = errPanicked
+		}
+	}()
+	return t.readOnce(ctx)
+}
+
 // Run reads until ctx ends, reconnecting with backoff (1 s up to 30 s, and
 // 10 minutes after a playlist without timed ID3 or an encrypted one).
 func (t *HLSTracker) Run(ctx context.Context) {
@@ -252,11 +263,11 @@ func (t *HLSTracker) Run(ctx context.Context) {
 	for ctx.Err() == nil {
 		t.status("connecting", nil)
 		started := time.Now()
-		err := t.readOnce(ctx)
+		err := t.readGuarded(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		t.status("unavailable", err)
+		t.status("unavailable", shownError(err))
 		wait := backoff
 		if errors.Is(err, ErrNoTimedID3) || errors.Is(err, ErrEncrypted) || errors.Is(err, ErrNotPlaylist) {
 			wait = t.longWait
