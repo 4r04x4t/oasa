@@ -110,7 +110,8 @@ down, which no alert sent by OASA can. For OASA's own alerts about
 recordings, disk space and backups, set `OASA_TELEGRAM_ALERT_CHATS`.
 
 `oasa version`, the startup line in the journal and `version` in
-`/api/health` name the commit that is running.
+`/api/health` name the commit that is running (a container image, built
+without the Git history, says `unknown`).
 
 ### Credentials and first login
 

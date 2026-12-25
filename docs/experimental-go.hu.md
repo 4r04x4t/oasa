@@ -120,7 +120,8 @@ tud. Az OASA felvételekről, lemezterületről és mentésekről szóló riaszt
 állítsa be az `OASA_TELEGRAM_ALERT_CHATS` értéket.
 
 Az `oasa version` parancs, a napló indulási sora és az `/api/health` `version`
-mezője megadja, melyik commit fut.
+mezője megadja, melyik commit fut (a Git-előzmények nélkül épített
+konténerképnél `unknown`).
 
 ### Hitelesítő adatok és első belépés
 
