@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"onlineaudiostreamarchiver/internal/settings"
 )
 
 // Local storage actions at 100 % of a storage cap.
@@ -83,25 +85,11 @@ func Defaults() Config {
 // ParseBytes reads a size such as "50GiB", "9GB", "500MB" or "1073741824";
 // "" and "0" mean no cap.
 func ParseBytes(value string) (int64, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
+	if strings.TrimSpace(value) == "" {
 		return 0, nil
 	}
-	units := []struct {
-		suffix string
-		scale  float64
-	}{{"TiB", 1 << 40}, {"GiB", 1 << 30}, {"MiB", 1 << 20}, {"KiB", 1 << 10},
-		{"TB", 1e12}, {"GB", 1e9}, {"MB", 1e6}, {"KB", 1e3}, {"B", 1}}
-	scale := 1.0
-	for _, unit := range units {
-		if number, ok := strings.CutSuffix(value, unit.suffix); ok {
-			value, scale = strings.TrimSpace(number), unit.scale
-			break
-		}
-	}
-	amount, err := strconv.ParseFloat(value, 64)
-	bytes := amount * scale
-	if err != nil || math.IsNaN(bytes) || math.IsInf(bytes, 0) || bytes < 0 || bytes > maxCapBytes {
+	bytes, err := settings.ParseBytes(value)
+	if err != nil || bytes < 0 || bytes > maxCapBytes {
 		return 0, errors.New("invalid size")
 	}
 	return int64(bytes), nil

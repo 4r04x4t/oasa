@@ -4,11 +4,11 @@ import (
 	"database/sql"
 	"errors"
 	"log"
-	"strconv"
 	"strings"
 
 	"onlineaudiostreamarchiver/internal/aibudget"
 	"onlineaudiostreamarchiver/internal/server"
+	oasasettings "onlineaudiostreamarchiver/internal/settings"
 	"onlineaudiostreamarchiver/internal/transcribe"
 )
 
@@ -43,19 +43,19 @@ func parseTranscriptionSettings(get func(string) string) (transcriptionSettings,
 	}
 	t.dailyNeurons = aibudget.DefaultDaily
 	if value := strings.TrimSpace(get("OASA_WORKERS_AI_DAILY_NEURONS")); value != "" {
-		if t.dailyNeurons, err = strconv.ParseFloat(value, 64); err != nil || t.dailyNeurons < 0 || t.dailyNeurons > 10000 {
+		if t.dailyNeurons, err = oasasettings.ParseNumber(value, 0, 10000); err != nil {
 			return t, errors.New("OASA_WORKERS_AI_DAILY_NEURONS must be a number from 0 to 10000 (the free daily allocation)")
 		}
 	}
 	t.speechMinScore = 0.5
 	if value := strings.TrimSpace(get("OASA_SPEECH_MIN_SCORE")); value != "" {
-		if t.speechMinScore, err = strconv.ParseFloat(value, 64); err != nil || t.speechMinScore < 0 || t.speechMinScore > 1 {
+		if t.speechMinScore, err = oasasettings.ParseNumber(value, 0, 1); err != nil {
 			return t, errors.New("OASA_SPEECH_MIN_SCORE must be a number from 0 to 1")
 		}
 	}
 	t.speechSilenceDB = -40
 	if value := strings.TrimSpace(get("OASA_SPEECH_SILENCE_DB")); value != "" {
-		if t.speechSilenceDB, err = strconv.ParseFloat(value, 64); err != nil || t.speechSilenceDB < -90 || t.speechSilenceDB > -10 {
+		if t.speechSilenceDB, err = oasasettings.ParseNumber(value, -90, -10); err != nil {
 			return t, errors.New("OASA_SPEECH_SILENCE_DB must be a number from -90 to -10")
 		}
 	}

@@ -372,3 +372,13 @@ func TestDownloadWriterThrottles(t *testing.T) {
 		t.Fatal("writer")
 	}
 }
+
+// The page shows the ranges of the definitions; Parse enforces those of Specs.
+func TestDefinitionsNameTheRangesOfSpecs(t *testing.T) {
+	for _, s := range Specs {
+		d, ok := settings.Find(s.Key)
+		if !ok || d.Kind != settings.Number || d.Min != strconv.Itoa(s.Min) || d.Max != strconv.Itoa(s.Max) || d.Default != strconv.Itoa(s.Default) || d.Step != "" {
+			t.Errorf("%s: %q to %q, default %q; Specs has %d to %d, default %d", s.Key, d.Min, d.Max, d.Default, s.Min, s.Max, s.Default)
+		}
+	}
+}
