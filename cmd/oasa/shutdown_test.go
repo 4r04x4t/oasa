@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -55,6 +57,32 @@ func TestKeepRunningRestartsAWorker(t *testing.T) {
 	}})
 	if runs != 2 || err == nil || err.Error() != "last error" {
 		t.Fatalf("%d runs, error %v", runs, err)
+	}
+}
+
+// A panic would end the process and with it every recording. A worker that
+// panics is logged with its stack and started again instead.
+func TestKeepRunningRestartsAWorkerThatPanics(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	runs := 0
+	err := keepRunning(ctx, worker{name: "test", run: func() error {
+		if runs++; runs == 1 {
+			panic("broken worker")
+		}
+		cancel()
+		return nil
+	}})
+	if runs != 2 || err != nil {
+		t.Fatalf("%d runs, error %v", runs, err)
+	}
+	for _, want := range []string{"background worker test", "broken worker", "shutdown_test.go"} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("the log lacks %q: %s", want, logged.String())
+		}
 	}
 }
 

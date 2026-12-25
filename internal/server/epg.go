@@ -22,6 +22,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -1031,10 +1032,25 @@ func (s *Server) startHLS(ctx context.Context, id int64, want hlsWanted) {
 		}}
 	s.epgTrackers[id] = run
 	s.epgWG.Add(1)
-	go func() {
-		defer s.epgWG.Done()
-		tracker.Run(runCtx)
+	go s.runHLS(runCtx, id, run, tracker)
+}
+
+// runHLS runs one reader until ctx ends. One that panics is forgotten, so
+// that the next pass starts a new one.
+func (s *Server) runHLS(ctx context.Context, id int64, run *hlsRun, reader interface{ Run(context.Context) }) {
+	defer s.epgWG.Done()
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("programme guide: HLS reader of source %d: panic: %v\n%s", id, p, debug.Stack())
+			run.cancel()
+			s.epgMu.Lock()
+			defer s.epgMu.Unlock()
+			if s.epgTrackers[id] == run {
+				delete(s.epgTrackers, id)
+			}
+		}
 	}()
+	reader.Run(ctx)
 }
 
 // recordObservation stores a changed ID3 frame value of an hls_id3 source.

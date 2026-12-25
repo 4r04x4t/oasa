@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"runtime/debug"
 	"sort"
 	"time"
 )
@@ -40,7 +42,7 @@ func keepRunning(ctx context.Context, w worker) error {
 	pause := firstPause
 	for {
 		started := time.Now()
-		err := w.run()
+		err := runWorker(w)
 		if ctx.Err() != nil {
 			return err
 		}
@@ -90,4 +92,16 @@ func awaitWorkers(ctx context.Context, exits <-chan workerExit, pending map[stri
 		}
 	}
 	return nil, err
+}
+
+// runWorker turns a panic of w into its error: it would end the process and
+// with it every recording.
+func runWorker(w worker) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			log.Printf("background worker %s: panic: %v\n%s", w.name, p, debug.Stack())
+			err = fmt.Errorf("panic: %v", p)
+		}
+	}()
+	return w.run()
 }
