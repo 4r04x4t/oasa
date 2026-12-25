@@ -30,6 +30,9 @@ const (
 	maxManifestBytes = 64 << 20
 )
 
+// errClockDiverged ends a run whose media clock no longer follows UTC.
+var errClockDiverged = errors.New("media clock diverged from observed UTC; later segments are unindexed")
+
 type runAnchor struct {
 	Version   int       `json:"version"`
 	UTC       time.Time `json:"observed_utc_anchor"`
@@ -54,7 +57,7 @@ func advanceCheckpointWithin(previous runAnchor, observed time.Time, micros int6
 	}
 	drift := observed.Sub(previous.UTC.Add(time.Duration(micros) * time.Microsecond))
 	if drift < -tolerance || drift > tolerance {
-		return previous, errors.New("media clock diverged from observed UTC; later segments are unindexed")
+		return previous, errClockDiverged
 	}
 	previous.TrustedUS = micros
 	return previous, nil
@@ -92,7 +95,7 @@ func absorbBurstWithin(previous runAnchor, observed time.Time, micros int64, tol
 		drift = 0
 	}
 	if drift > tolerance {
-		return previous, drift, errors.New("media clock diverged from observed UTC; later segments are unindexed")
+		return previous, drift, errClockDiverged
 	}
 	previous.TrustedUS = micros
 	return previous, drift, nil
