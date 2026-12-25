@@ -92,7 +92,7 @@ func (r retryLater) Error() string { return "retry later" }
 func retryIn(d time.Duration) error { return retryLater{d} }
 
 // databaseRetries bounds the attempts of a job while the database cannot be
-// used: an hour, one every 10 seconds.
+// used: an hour or more, one try every 10 seconds plus the busy timeout.
 const databaseRetries = 360
 
 // retryDatabase keeps a job pending after a database lock, a full disk or an

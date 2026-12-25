@@ -154,7 +154,7 @@ type writerFunc func([]byte) (int, error)
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // The environment alone is only for saved settings that do not work. A
-// database that another program keeps locked for longer than the 5 s busy
+// database that another program keeps locked for longer than the 15 s busy
 // timeout says nothing about them: startup waits and uses them.
 func TestLockedDatabaseAtStartupKeepsTheSavedSettings(t *testing.T) {
 	needMediaTools(t)
@@ -173,7 +173,7 @@ func TestLockedDatabaseAtStartupKeepsTheSavedSettings(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				time.AfterFunc(6*time.Second, func() { _ = tx.Rollback() })
+				time.AfterFunc(16*time.Second, func() { _ = tx.Rollback() })
 			})
 			if lockAt == "" {
 				lock()

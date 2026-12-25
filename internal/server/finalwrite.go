@@ -13,7 +13,8 @@ import (
 // marked as running, and its station busy, until the next start.
 
 // finalWriteGrace is how long such a write goes on after its worker was
-// stopped, so that shutdown stays bounded.
+// stopped, so that shutdown stays bounded. A wait for the lock in progress
+// is not interrupted, so the write can end one busyTimeout later.
 var finalWriteGrace = 10 * time.Second
 
 // whileLocked repeats write until it no longer fails because the database

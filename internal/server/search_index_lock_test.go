@@ -117,7 +117,7 @@ func TestStationDeletionRemovesTranscriptLinesInBatches(t *testing.T) {
 }
 
 // Indexing the titles of an existing archive takes minutes. Other writers
-// (segment indexing, logins, job updates) wait at most 5 seconds for the
+// (segment indexing, logins, job updates) wait at most 15 seconds for the
 // write lock, so the catch-up has to let a waiting writer in after a batch or
 // two, however slow the machine is.
 func TestTitleCatchUpLetsAWaitingWriterInBetweenBatches(t *testing.T) {

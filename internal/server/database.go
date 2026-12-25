@@ -19,6 +19,15 @@ import (
 	"onlineaudiostreamarchiver/internal/trackstats"
 )
 
+// Another program on the server can stall the disk for many seconds, and a
+// commit syncs it. A write therefore waits busyTimeout (in milliseconds) for
+// another one, and the recorders, the web interface and the background
+// workers have enough connections not to queue for one behind the writers.
+const (
+	busyTimeout         = "15000"
+	databaseConnections = 10
+)
+
 // OpenDatabase opens an existing legacy database without changing its records,
 // or creates the compatible schema for a new installation.
 func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
@@ -42,12 +51,13 @@ func OpenDatabase(ctx context.Context, storage string) (*sql.DB, error) {
 	// write lock at BEGIN, so a concurrent writer makes them wait for the
 	// busy timeout instead of failing with "database is locked" when they
 	// try to upgrade a read snapshot.
-	dsn := u.String() + "?_busy_timeout=5000&_foreign_keys=on&_journal_mode=WAL&_synchronous=FULL&_txlock=immediate"
+	dsn := u.String() + "?_busy_timeout=" + busyTimeout + "&_foreign_keys=on&_journal_mode=WAL&_synchronous=FULL&_txlock=immediate"
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
+	db.SetMaxOpenConns(databaseConnections)
+	db.SetMaxIdleConns(databaseConnections)
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialize database: %w", err)
