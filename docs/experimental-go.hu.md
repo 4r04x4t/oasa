@@ -71,6 +71,57 @@ alatt van, csatolja egy könyvtárát bind mounttal máshová, például a
 kiegészítő fájl (`systemctl edit oasa`) feloldja a tiltást, és a frissítések
 után is megmarad.
 
+### Frissítés, visszaállás és helyi mentések
+
+Mielőtt a frissítés újraindítaná a szolgáltatást, a telepítő az adatbázist a
+tárhely `local-backups` mappájába másolja, a lecserélt programot pedig
+`/usr/local/bin/oasa.previous` néven megtartja. Ha az új verzió nem működik:
+
+```sh
+sudo install -m 0755 /usr/local/bin/oasa.previous /usr/local/bin/oasa
+sudo systemctl restart oasa.service
+```
+
+Ha a régebbi program ezután nem fogadja el az adatbázist, vagy hibásak az
+adatok, állítsa vissza a frissítés előtt készült másolatot is (lentebb).
+
+Az `oasa-backup.timer` naponta lemásolja az adatbázist az
+`oasa backup MAPPA [--keep N]` paranccsal; a legújabb 14 marad meg. A parancs
+az OASA futása közben is működik, ellenőrzi a másolatot, és úgy írja ki, hogy
+csak a szolgáltatás felhasználója olvashatja, mert jelszó-hasheket és mentett
+kulcsokat tartalmaz. Ezek a másolatok az adatokkal azonos lemezen vannak,
+ezért a lemez elvesztése ellen nem védenek: másolja át őket egy másik gépre,
+vagy állítsa be a titkosított S3/FTP mentést
+([Adatbázis-mentés](#adatbázis-mentés)). A felvételek nem részei a
+mentésnek. Azonnali mentés: `sudo systemctl start oasa-backup.service`.
+
+Egy másolat visszaállítása:
+
+```sh
+sudo systemctl stop oasa.service
+sudo mkdir /var/lib/oasa/before-restore
+sudo sh -c 'mv /var/lib/oasa/data.db* /var/lib/oasa/before-restore/'
+sudo install -o oasa -g oasa -m 0600 \
+  /var/lib/oasa/local-backups/oasa-ÉÉÉÉHHNNTÓÓPPMMZ.db /var/lib/oasa/data.db
+sudo systemctl start oasa.service
+```
+
+A másolat elkészülte után mentett adatok hiányozni fognak az adatbázisból.
+
+### Figyelés
+
+A `GET /healthz` bejelentkezés nélkül, részletek nélkül válaszol: `200 ok`,
+vagy `503 unhealthy`, ha az adatbázis nem olvasható, hiányzik az FFmpeg vagy
+az ffprobe, kevés a szabad lemezterület, vagy egy állomás, amelynek rögzítenie
+kellene, semmit sem ad. A választ 15 másodpercig újra felhasználja. Állítson
+be egy elérhetőségfigyelőt a `https://az-ön-gépe/healthz` címre: az azt is
+észreveszi, ha maga a kiszolgáló állt le, amit az OASA saját riasztása nem
+tud. Az OASA felvételekről, lemezterületről és mentésekről szóló riasztásaihoz
+állítsa be az `OASA_TELEGRAM_ALERT_CHATS` értéket.
+
+Az `oasa version` parancs, a napló indulási sora és az `/api/health` `version`
+mezője megadja, melyik commit fut.
+
 ### Hitelesítő adatok és első belépés
 
 Ha az `install.sh` üres adattárra települ `--env-file` nélkül, egyszeri

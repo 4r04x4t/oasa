@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `oasa backup DIR`, a daily database backup timer, and the previous program
+  kept at upgrades for going back.
+- `/healthz` for an outside monitor, `oasa version`, and the running commit in
+  `/api/health` and the journal.
 - Ten more languages for the web interface, the Telegram bot and the alerts:
   Czech, French, German, Italian, Polish, Romanian, Russian, Slovak, Spanish and
   Ukrainian (`OASA_LANGUAGE`, `install.sh --language`, or the list on the page).

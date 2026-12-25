@@ -100,6 +100,8 @@ if [[ -n $ROOT ]]; then
 	START=0
 fi
 UNIT_PATH=/etc/systemd/system/oasa.service
+BACKUP_SERVICE=/etc/systemd/system/oasa-backup.service
+BACKUP_TIMER=/etc/systemd/system/oasa-backup.timer
 
 # installed_value prints the last match of a pattern in the installed unit.
 installed_value() { sed -n "s|^$1\$|\\1|p" "$ROOT$UNIT_PATH" | tail -n 1; }
@@ -211,10 +213,15 @@ if [[ $ACTION == uninstall ]]; then
 	confirm "Continue?" || die "cancelled"
 	if [[ $STAGED -eq 0 ]] && command -v systemctl >/dev/null && systemctl list-unit-files oasa.service >/dev/null 2>&1; then
 		run systemctl disable --now oasa.service || true
+		run systemctl disable --now oasa-backup.timer || true
 	fi
 	[[ -e $ROOT$UNIT_PATH ]] && run rm -f "$ROOT$UNIT_PATH"
+	for added in "$BACKUP_SERVICE" "$BACKUP_TIMER"; do
+		[[ -e $ROOT$added ]] && run rm -f "$ROOT$added"
+	done
 	[[ $STAGED -eq 0 ]] && command -v systemctl >/dev/null && run systemctl daemon-reload
 	[[ -e $ROOT$BIN_PATH ]] && run rm -f "$ROOT$BIN_PATH"
+	[[ -e $ROOT$BIN_PATH.previous ]] && run rm -f "$ROOT$BIN_PATH.previous"
 	say "Kept: $DATA_DIR (recordings and database) and $ENV_FILE (configuration)."
 	say "Delete them yourself only if you are sure; this cannot be undone."
 	exit 0
@@ -339,6 +346,10 @@ owner "root:$SERVICE_USER" "$ROOT$CONFIG_DIR"
 
 # Replace the binary atomically; a running service keeps the old file open.
 run install -m 0755 "$BINARY" "$ROOT$BIN_PATH.new"
+# The replaced program is kept for going back to it.
+if [[ -f $ROOT$BIN_PATH ]] && ! cmp -s "$ROOT$BIN_PATH" "$ROOT$BIN_PATH.new"; then
+	run cp -p "$ROOT$BIN_PATH" "$ROOT$BIN_PATH.previous"
+fi
 run mv -f "$ROOT$BIN_PATH.new" "$ROOT$BIN_PATH"
 
 random_text() {
@@ -399,25 +410,37 @@ $admin_lines
 	fi
 fi
 
-# The unit is generated from deploy/oasa.service with this installation's
+# The units are generated from the files in deploy/ with this installation's
 # paths and user.
-template=$SOURCE_DIR/deploy/oasa.service
-[[ -f $template ]] || die "missing $template"
-unit=$(sed -e "s|^User=.*|User=$SERVICE_USER|" -e "s|^Group=.*|Group=$SERVICE_USER|" \
-	-e "s|^EnvironmentFile=.*|EnvironmentFile=$ENV_FILE|" -e "s|^ExecStart=.*|ExecStart=$BIN_PATH|" \
-	-e "s|^ReadWritePaths=.*|ReadWritePaths=$DATA_DIR|" "$template")
-printf '    write %s\n' "$UNIT_PATH"
-if [[ $DRY_RUN -eq 0 ]]; then
-	install -d -m 0755 "$ROOT$(dirname "$UNIT_PATH")"
-	printf '%s\n' "$unit" >"$ROOT$UNIT_PATH.new"
-	chmod 0644 "$ROOT$UNIT_PATH.new"
-	mv -f "$ROOT$UNIT_PATH.new" "$ROOT$UNIT_PATH"
-fi
+write_unit() { # template, target, command
+	[[ -f $1 ]] || die "missing $1"
+	local unit
+	unit=$(sed -e "s|^User=.*|User=$SERVICE_USER|" -e "s|^Group=.*|Group=$SERVICE_USER|" \
+		-e "s|^EnvironmentFile=.*|EnvironmentFile=$ENV_FILE|" -e "s|^ExecStart=.*|ExecStart=$3|" \
+		-e "s|^ReadWritePaths=.*|ReadWritePaths=$DATA_DIR|" "$1")
+	printf '    write %s\n' "$2"
+	if [[ $DRY_RUN -eq 0 ]]; then
+		install -d -m 0755 "$ROOT$(dirname "$2")"
+		printf '%s\n' "$unit" >"$ROOT$2.new"
+		chmod 0644 "$ROOT$2.new"
+		mv -f "$ROOT$2.new" "$ROOT$2"
+	fi
+}
+write_unit "$SOURCE_DIR/deploy/oasa.service" "$UNIT_PATH" "$BIN_PATH"
+write_unit "$SOURCE_DIR/deploy/oasa-backup.service" "$BACKUP_SERVICE" "$BIN_PATH backup $DATA_DIR/local-backups"
+write_unit "$SOURCE_DIR/deploy/oasa-backup.timer" "$BACKUP_TIMER" ""
 
 if [[ $STAGED -eq 0 ]]; then
 	command -v systemctl >/dev/null || die "systemd is required to run the service"
 	run systemctl daemon-reload
+	# The database is copied before the new program changes it.
+	if [[ $EXISTING -eq 1 && -f $DATA_DIR/data.db ]]; then
+		say "Backing up the database to $DATA_DIR/local-backups"
+		run systemctl start oasa-backup.service ||
+			die "the database backup failed (journalctl -u oasa-backup.service); the service was not restarted, and the program before this one is $BIN_PATH.previous"
+	fi
 	if [[ $START -eq 1 ]]; then
+		run systemctl enable --now oasa-backup.timer
 		if [[ $EXISTING -eq 1 ]] && systemctl is-active --quiet oasa.service; then
 			run systemctl restart oasa.service
 		else
@@ -442,6 +465,8 @@ if [[ $START -eq 1 && $DRY_RUN -eq 0 ]]; then
 		say "OASA is running."
 	else
 		warn "the service did not answer within 60 seconds; check: journalctl -u oasa.service"
+		[[ -f $BIN_PATH.previous ]] &&
+			warn "to go back: install -m 0755 $BIN_PATH.previous $BIN_PATH && systemctl restart oasa.service"
 	fi
 fi
 
@@ -453,6 +478,7 @@ echo "    Data:          $DATA_DIR"
 echo "    Configuration: $ENV_FILE"
 echo "    Reverse proxy: see docs/experimental-go.md (HTTPS reverse proxy / Caddy) for remote access and webhooks"
 echo "    Logs:          journalctl -u oasa.service"
+echo "    Backups:       $DATA_DIR/local-backups, daily (oasa-backup.timer)"
 if [[ -n $CREDENTIALS ]]; then
 	read -r admin_id admin_password <<<"$CREDENTIALS"
 	echo

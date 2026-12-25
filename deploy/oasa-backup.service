@@ -1,0 +1,17 @@
+[Unit]
+Description=OASA database backup
+
+[Service]
+Type=oneshot
+User=oasa
+Group=oasa
+EnvironmentFile=/etc/oasa/oasa.env
+ExecStart=/usr/local/bin/oasa backup /var/lib/oasa/local-backups
+Nice=19
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/oasa
+UMask=0077

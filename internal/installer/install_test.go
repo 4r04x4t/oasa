@@ -106,6 +106,22 @@ func TestInstallUpgradeAndUninstall(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The daily database backup is installed with the same user and paths.
+	backupUnit := filepath.Join(root, "etc/systemd/system/oasa-backup.service")
+	backupTimer := filepath.Join(root, "etc/systemd/system/oasa-backup.timer")
+	backupText, err := os.ReadFile(backupUnit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"ExecStart=/usr/local/bin/oasa backup /var/lib/oasa/local-backups\n",
+		"EnvironmentFile=/etc/oasa/oasa.env", "ReadWritePaths=/var/lib/oasa", "User=oasa"} {
+		if !strings.Contains(string(backupText), want) {
+			t.Errorf("backup unit lacks %q", want)
+		}
+	}
+	if _, err := os.Stat(backupTimer); err != nil {
+		t.Fatal(err)
+	}
 	before, _ := os.ReadFile(env)
 	out, err = runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v2"), "--language", "hu", "-y")
 	if err != nil || !strings.Contains(out, "Upgrading") || !strings.Contains(out, "Keeping the existing configuration") {
@@ -117,6 +133,17 @@ func TestInstallUpgradeAndUninstall(t *testing.T) {
 	if content, _ := os.ReadFile(bin); !strings.Contains(string(content), "v2") {
 		t.Fatal("upgrade did not replace the binary")
 	}
+	previous := bin + ".previous"
+	if content, _ := os.ReadFile(previous); !strings.Contains(string(content), "v1") {
+		t.Fatal("upgrade did not keep the replaced binary")
+	}
+	// Installing the same program again keeps the one before it.
+	if out, err := runInstaller(t, "--root", root, "--binary", fakeBinary(t, "v2"), "-y"); err != nil {
+		t.Fatalf("reinstall: %v\n%s", err, out)
+	}
+	if content, _ := os.ReadFile(previous); !strings.Contains(string(content), "v1") {
+		t.Fatal("reinstalling lost the replaced binary")
+	}
 	if strings.Contains(out, config["OASA_ADMIN_PASSWORD"]) {
 		t.Fatal("upgrade printed the stored password")
 	}
@@ -125,7 +152,7 @@ func TestInstallUpgradeAndUninstall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uninstall: %v\n%s", err, out)
 	}
-	for _, gone := range []string{bin, unit} {
+	for _, gone := range []string{bin, previous, unit, backupUnit, backupTimer} {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Errorf("%s still exists", gone)
 		}

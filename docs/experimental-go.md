@@ -63,6 +63,55 @@ large disk is mounted on `/home`, bind-mount a directory of it, for example
 Your own drop-in (`systemctl edit oasa`) with another `ProtectHome` value
 lifts the refusal and survives upgrades.
 
+### Upgrading, going back and local backups
+
+Before an upgrade restarts the service, the installer copies the database to
+`local-backups` in the data directory, and it keeps the replaced program as
+`/usr/local/bin/oasa.previous`. If the new version does not work:
+
+```sh
+sudo install -m 0755 /usr/local/bin/oasa.previous /usr/local/bin/oasa
+sudo systemctl restart oasa.service
+```
+
+If the older program then refuses the database, or data is wrong, also
+restore the copy made before the upgrade (below).
+
+The timer `oasa-backup.timer` copies the database every day with
+`oasa backup DIR [--keep N]`; the newest 14 are kept. The command works while
+OASA runs, checks the copy and writes it readable only by the service user,
+because it holds password hashes and saved keys. These copies are on the same
+disk as the data, so they do not protect against losing that disk: copy them
+to another computer, or set up the encrypted S3/FTP backups
+([Database backups](#database-backups)). Recordings are not part of them. To
+make a copy now: `sudo systemctl start oasa-backup.service`.
+
+To restore a copy:
+
+```sh
+sudo systemctl stop oasa.service
+sudo mkdir /var/lib/oasa/before-restore
+sudo sh -c 'mv /var/lib/oasa/data.db* /var/lib/oasa/before-restore/'
+sudo install -o oasa -g oasa -m 0600 \
+  /var/lib/oasa/local-backups/oasa-YYYYMMDDTHHMMSSZ.db /var/lib/oasa/data.db
+sudo systemctl start oasa.service
+```
+
+What was saved after the copy was made is missing from the database.
+
+### Monitoring
+
+`GET /healthz` needs no login and gives no details: `200 ok`, or
+`503 unhealthy` when the database cannot be read, FFmpeg or ffprobe is
+missing, free disk space is low, or a station that should be recording
+delivers nothing. An answer is reused for 15 seconds. Point an uptime monitor
+at `https://your-host/healthz`: it also notices that the server itself is
+down, which no alert sent by OASA can. For OASA's own alerts about
+recordings, disk space and backups, set `OASA_TELEGRAM_ALERT_CHATS`.
+
+`oasa version`, the startup line in the journal and `version` in
+`/api/health` name the commit that is running.
+
 ### Credentials and first login
 
 When `install.sh` installs onto an empty data store without `--env-file`, it
