@@ -235,6 +235,36 @@ func TestBrowserSettingFieldsSaveTheirValues(t *testing.T) {
 	runUICheck(t, uiCheckSettings(t, nil), "settingsFields")
 }
 
+// uiCheckSettingSources is a settings page with values of every origin. The
+// running program does not use the saved OASA_MAX_RECORDERS yet.
+func uiCheckSettingSources(t *testing.T) *Server {
+	t.Helper()
+	app := uiCheckSettings(t, map[string]string{"OASA_MAX_RECORDERS": "7", "OASA_S3_BUCKET": "my-bucket", "OASA_EPG_ALLOW_PRIVATE": "true"})
+	app.Settings.Env = func(key string) string {
+		return map[string]string{"OASA_MAX_RECORDER_CPU": "60", "OASA_STORAGE": "/srv/oasa", "OASA_FFMPEG": "/usr/bin/ffmpeg", "OASA_LOCKED_SETTINGS": "OASA_FFMPEG"}[key]
+	}
+	app.Settings.Running = settings.Lookup(map[string]string{"OASA_S3_BUCKET": "my-bucket", "OASA_EPG_ALLOW_PRIVATE": "true"}, app.Settings.Env)
+	return app
+}
+
+func TestBrowserSettingRowsNameRangeDefaultAndOrigin(t *testing.T) {
+	runUICheck(t, uiCheckSettingSources(t), "settingsRows")
+}
+
+func TestBrowserAddressOpensASetting(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, nil), "settingsAddress")
+}
+
+// Settings for tuning are folded away, but never one that was changed or that
+// Save complains about.
+func TestBrowserTuningSettingsAreFolded(t *testing.T) {
+	runUICheck(t, uiCheckSettingSources(t), "settingsMore")
+}
+
+func TestBrowserSettingRowsFitEveryWidth(t *testing.T) {
+	runUICheck(t, uiCheckSettingSources(t), "settingsWidths")
+}
+
 // A bot token, users and chats alone are refused: webhook mode, the default,
 // also needs a secret.
 func TestBrowserTelegramPanelNamesTheWebhookSecret(t *testing.T) {

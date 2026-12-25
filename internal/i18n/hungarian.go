@@ -2622,6 +2622,7 @@ var hungarian = map[string]string{
 	"Queue, totals and failed uploads":         "Várólista, összesítés és sikertelen feltöltések",
 
 	// The settings page.
-	"Settings saved.": "A beállítások mentve.",
-	"Show":            "Megjelenítés",
+	"Settings saved.":   "A beállítások mentve.",
+	"Show":              "Megjelenítés",
+	"waiting for Apply": "alkalmazásra vár",
 }

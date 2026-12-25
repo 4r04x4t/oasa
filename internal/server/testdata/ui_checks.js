@@ -48,6 +48,8 @@ async function openSettings(page, tab) {
   await loaded;
   await sleep(300);
 }
+// unfold shows the "More options" of a setting group.
+const unfold = (page, group) => page.locator(`.settings-group[data-group="${group}"] .more`).click();
 const settingOf = (page) => (key) => page.locator(".setting", { has: page.locator(`#setting-${key}`) });
 
 // loadDay shows a UTC day of the station chosen on the Listen page.
@@ -165,7 +167,7 @@ const checks = {
     await sleep(1000);
     check("setting on the server before saving", (await onServer()).source, "web");
     await page.locator("#settings-submit").click();
-    await sleep(1000);
+    await page.waitForFunction(() => !settingsSaving);
     const stored = await onServer();
     check("setting on the server", stored.source, "default");
     check("setting after Use default", [await setting.locator("input").inputValue(), await setting.locator(".source").textContent()], [stored.value, "default"]);
@@ -561,6 +563,8 @@ const checks = {
     const where = () => page.evaluate(() => [currentTab, document.activeElement.id, $("notice").textContent]);
     await openSettings(page, "guides");
     await page.locator("#setting-OASA_EPG_REFRESH").fill("1m");
+    // The mark appears above this button, which must get its click all the same.
+    await unfold(page, "Programme guide");
     await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("99");
     check("marked when the field is left", await marks(), [["OASA_EPG_REFRESH", "Default refresh interval must be a duration between 15m and 168h, e.g. 6h"]]);
     await view(page, "setup", "account");
@@ -614,6 +618,7 @@ const checks = {
     await page.locator("#settings-undo").click();
     check("on/off after Undo", [await autostart.isChecked(), await state.textContent()], [true, "on"]);
     await autostart.uncheck();
+    await unfold(page, "Cloud");
     const stations = page.locator("#setting-OASA_STATIONS");
     await stations.fill("[\n  {\"slug\": \"one\"}");
     await stations.blur();
@@ -627,6 +632,7 @@ const checks = {
     check("an empty order is wrong", (await settingOf(page)("OASA_TRANSCRIBE_ENGINES").locator(".setting-error").textContent()), "Automatic engine order must be one of: whisper-local, workers-ai, openai-api");
     for (const name of ["openai-api", "whisper-local"]) await engines.getByText(name).click();
     check("order after", await names(), ["2. whisper-local", "workers-ai", "1. openai-api"]);
+    await unfold(page, "Transcription");
     await page.locator("#setting-OASA_SPEECH_MIN_SCORE").fill("0,75");
     await view(page, "setup", "recording");
     for (const name of ["radio-browser", "rcast", "onlinestream"]) await page.locator("#setting-OASA_STREAM_DIRECTORIES").getByText(name).click();
@@ -638,6 +644,157 @@ const checks = {
     check("everything is saved", await page.locator("#settings-changes").textContent(), "Everything is saved.");
     check("order drawn again", await names(), ["2. whisper-local", "workers-ai", "1. openai-api"]);
     check("on the server", (await get("/api/settings")).settings.filter((item) => item.source === "web").length, 5);
+  },
+
+  // A row says what is allowed, the default, and where another value comes from.
+  async settingsRows({ page }) {
+    const setting = settingOf(page);
+    await openSettings(page, "recording");
+    for (const group of ["Recording", "Performance", "Security", "Transcription", "Backups and offload", "Archive.org"]) await page.evaluate((name) => toggleMore(name), group);
+    const hint = (key) => page.evaluate((id) => $(id)?.textContent ?? null, `setting-${key}-hint`);
+    const hints = { OASA_MAX_RECORDER_CPU: "0 – 100 · default: 80", OASA_SPEECH_SILENCE_DB: "-90 – -10 · default: -40", OASA_WHISPER_THREADS: "1 – 256",
+      OASA_EPG_REFRESH: "15m – 168h · default: 6h", OASA_OFFLOAD_CACHE: "≥ 64MiB · default: 1GiB", OASA_AUTOSTART: "default: on", OASA_LANGUAGE: "default: English",
+      OASA_BACKUP_DESTINATION: null, OASA_LLM_PROVIDERS: "default: workers-ai, local", OASA_S3_BUCKET: "default: empty", OASA_FTP_USER: null,
+      OASA_TELEGRAM_TOKEN: null, OASA_STORAGE_CAP_ACTION: "default: Stop: refuse new recordings and clips" };
+    const shown = {};
+    for (const key of Object.keys(hints)) shown[key] = await hint(key);
+    check("hints", shown, hints);
+    const badges = (key) => setting(key).locator(".badge").evaluateAll((all) => all.filter((badge) => !badge.hidden).map((badge) => badge.textContent));
+    const seen = {};
+    for (const key of ["OASA_MAX_INPUT_KBPS", "OASA_MAX_RECORDERS", "OASA_S3_BUCKET", "OASA_MAX_RECORDER_CPU", "OASA_STORAGE", "OASA_FFMPEG"]) seen[key] = await badges(key);
+    check("badges", seen, { OASA_MAX_INPUT_KBPS: [], OASA_MAX_RECORDERS: ["saved here", "waiting for Apply"], OASA_S3_BUCKET: ["saved here"],
+      OASA_MAX_RECORDER_CPU: ["from environment"], OASA_STORAGE: ["environment only"], OASA_FFMPEG: ["environment only"] });
+    check("fields that are fixed", await page.evaluate(() => ["OASA_FFMPEG", "OASA_STORAGE"].map((key) => $(`setting-${key}`).disabled)), [true, true]);
+    const recorders = page.getByRole("textbox", { name: "Most recorders at once", exact: true });
+    check("the name is without the key", await recorders.count(), 1);
+    check("described by", await recorders.evaluate((field) => field.getAttribute("aria-describedby").split(" ").map((id) => $(id).textContent)),
+      ["0 – 1000000 · default: 0", "0 to 1000000; 0 means no limit. Running recordings are never stopped by a limit."]);
+    check("a setting without a hint and a help", await page.locator("#setting-OASA_FTP_USER").getAttribute("aria-describedby"), null);
+    await recorders.fill("many");
+    await recorders.blur();
+    check("described by when refused", await recorders.getAttribute("aria-describedby"), "setting-OASA_MAX_RECORDERS-error setting-OASA_MAX_RECORDERS-hint setting-OASA_MAX_RECORDERS-help");
+    await page.locator("#settings-undo").click();
+    check("described by after Undo", await recorders.getAttribute("aria-describedby"), "setting-OASA_MAX_RECORDERS-hint setting-OASA_MAX_RECORDERS-help");
+    // The word at a switch belongs to it.
+    await view(page, "setup", "general");
+    await setting("OASA_AUTOSTART").locator(".state").click();
+    check("after a click on the word", await page.locator("#setting-OASA_AUTOSTART").isChecked(), false);
+    await page.locator("#settings-undo").click();
+    check("references without an element, ids twice", await page.evaluate(() => {
+      const all = Array.from(document.querySelectorAll("[id]"), (el) => el.id);
+      const missing = Array.from($("settings-groups").querySelectorAll("[aria-describedby], [aria-labelledby], [for]"))
+        .flatMap((el) => ["aria-describedby", "aria-labelledby", "for"].flatMap((name) => (el.getAttribute(name) || "").split(" "))).filter((id) => id && !$(id));
+      return [missing, all.filter((id, i) => all.indexOf(id) !== i)];
+    }), [[], []]);
+  },
+
+  // The key is the address of its setting: from a row, after the login, with
+  // Back, and for a setting that is folded away.
+  async settingsAddress({ page }) {
+    const where = () => page.evaluate(() => {
+      const box = document.activeElement.getBoundingClientRect();
+      return [location.hash, currentTab, document.activeElement.id, box.height > 0 && box.top >= 0 && box.bottom <= innerHeight];
+    });
+    await openSettings(page, "recording");
+    await page.locator(".setting-key", { hasText: "OASA_MAX_INPUT_KBPS" }).click();
+    await sleep(300);
+    const first = ["#setup-OASA_MAX_INPUT_KBPS", "recording", "setting-OASA_MAX_INPUT_KBPS", true];
+    check("after the link", await where(), first);
+    await page.evaluate(() => { location.hash = "#setup-OASA_EPG_DAYS_AHEAD"; });
+    await sleep(500);
+    check("a folded setting of another group", await where(), ["#setup-OASA_EPG_DAYS_AHEAD", "guides", "setting-OASA_EPG_DAYS_AHEAD", true]);
+    await page.goBack();
+    await sleep(500);
+    check("after Back", await where(), first);
+    await page.evaluate(() => { location.hash = "#setup-OASA_STORAGE_CAP"; });
+    await sleep(500);
+    check("a setting of the caps form", await where(), ["#setup-OASA_STORAGE_CAP", "storage", "setting-OASA_STORAGE_CAP", true]);
+    await page.evaluate(() => { location.hash = "#setup-OASA_NO_SUCH_SETTING"; });
+    await sleep(500);
+    check("an unknown setting", (await where()).slice(0, 2), ["#setup-storage", "storage"]);
+    await page.evaluate(() => { location.hash = "#setup-OASA_LLM_TARGETS"; });
+    await sleep(500);
+    await page.locator("#logout").click();
+    await page.locator("#login-form").waitFor({ state: "visible" });
+    await page.evaluate(() => { location.hash = "#setup-OASA_LLM_TARGETS"; });
+    await page.locator("#identifier").fill("TEST-IDENTITY-01");
+    await page.locator("#password").fill(password);
+    await page.locator("#login-form button").click();
+    await page.locator("#settings-groups .setting").first().waitFor({ state: "attached" });
+    await sleep(1000);
+    check("after the login", await where(), ["#setup-OASA_LLM_TARGETS", "speech", "setting-OASA_LLM_TARGETS", true]);
+    // Leaving before the settings are there must not bring the page back.
+    await page.route("**/api/settings", async (route) => { await sleep(1000); return route.continue(); });
+    await page.reload();
+    await page.waitForFunction(() => currentPage === "setup" && wantedSetting);
+    await view(page, "listen");
+    await sleep(2000);
+    check("after leaving at once", await page.evaluate(() => [currentPage, location.hash]), ["listen", "#listen"]);
+  },
+
+  // Settings for tuning wait under "More options" while nobody changed them.
+  async settingsMore({ page }) {
+    await openSettings(page, "guides");
+    const more = page.locator(".settings-group[data-group='Programme guide'] .more");
+    const shown = () => page.locator(".settings-group[data-group='Programme guide'] .setting").evaluateAll((rows) => rows.filter((row) => row.getClientRects().length > 0).map((row) => row.dataset.setting));
+    const state = async () => [await more.textContent(), await more.getAttribute("aria-expanded")];
+    const basic = ["OASA_EPG", "OASA_EPG_REFRESH", "OASA_EPG_ALLOW_PRIVATE"]; // the last one is saved
+    check("folded", [await shown(), await state()], [basic, ["More options (1)", "false"]]);
+    await more.focus();
+    await page.keyboard.press("Enter");
+    check("unfolded with the keyboard", [await shown(), await state()], [[...basic, "OASA_EPG_DAYS_AHEAD"], ["More options (1)", "true"]]);
+    check("focus stays", await page.evaluate(() => document.activeElement.className), "more");
+    await page.reload();
+    await page.waitForFunction(() => $("settings-groups").children.length > 0);
+    await sleep(500);
+    check("remembered", await state(), ["More options (1)", "true"]);
+    await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("3");
+    await more.click();
+    check("folded with a change", [await shown(), (await state())[1]], [[...basic, "OASA_EPG_DAYS_AHEAD"], "false"]);
+    await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("2");
+    check("set back while it is used", (await shown()).length, 4);
+    await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("3");
+    await page.locator("#settings-undo").focus();
+    await page.keyboard.press("Enter");
+    check("after Undo: [rows, focus is on the page]", [await shown(), await page.evaluate(() => document.activeElement !== document.body)], [basic, true]);
+    await more.click();
+    await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("99");
+    await more.click();
+    await page.locator("#settings-submit").click();
+    await sleep(300);
+    check("a refused value is shown", await page.evaluate(() => document.activeElement.id), "setting-OASA_EPG_DAYS_AHEAD");
+    await page.locator("#setting-OASA_EPG_DAYS_AHEAD").fill("5");
+    await page.keyboard.press("Enter");
+    await sleep(1000);
+    check("a saved one is among the others", [await shown(), await more.count()], [["OASA_EPG", "OASA_EPG_REFRESH", "OASA_EPG_DAYS_AHEAD", "OASA_EPG_ALLOW_PRIVATE"], 0]);
+    check("focus after saving", await page.evaluate(() => document.activeElement.id), "setting-OASA_EPG_DAYS_AHEAD");
+    check("nothing from the environment only is folded", await page.evaluate(() => [...settingItems.values()].filter((item) => item.advanced && item.bootstrap).map((item) => item.key)), []);
+  },
+
+  // No row is wider than its place, whatever is in it.
+  async settingsWidths({ page }) {
+    await openSettings(page, "general");
+    await page.evaluate(() => {
+      for (const more of document.querySelectorAll(".more")) toggleMore(more.closest("fieldset").dataset.group);
+      for (const row of settingRows()) markSetting(row, "OASA_A_VERY_LONG_NAME_WITHOUT_ANY_SPACE_THAT_WOULD_NOT_FIT must be a whole number from 0 to 1000000");
+      for (const el of document.querySelectorAll(".setting button, .setting .badge")) el.hidden = false;
+      drawSettingChanges = () => {}; // everything a row can have stays visible
+    });
+    for (const width of [320, 360, 390, 480, 640, 768, 927, 929, 1000, 1024, 1100, 1280, 1440, 1600]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const tab of ["archiveorg", "telegram", "recording", "storage", "copies", "guides", "speech", "servers", "general"]) {
+        await view(page, "setup", tab);
+        check(`${tab} at ${width}`, await page.evaluate(() => {
+          const place = $("settings-groups").getBoundingClientRect();
+          const wide = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+          const out = Array.from(document.querySelectorAll("#settings-groups *")).filter((el) => {
+            const box = el.getBoundingClientRect();
+            return box.width > 0 && el.tagName !== "OPTION" && (box.right > place.right + 1 || box.left < place.left - 1);
+          });
+          return [Math.max(0, wide), out.slice(0, 5).map((el) => `${el.tagName} ${el.className} ${el.closest(".setting")?.dataset.setting}`)];
+        }), [0, []]);
+      }
+    }
   },
 
   // The panel names everything the bot needs in the mode it starts with.

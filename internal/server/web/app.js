@@ -2079,10 +2079,15 @@ function forgetSettings() {
   drawSettingChanges();
 }
 
-function settingSourceText(item, reset) {
-  if (item.bootstrap || item.locked) return t("environment only");
-  const source = reset ? (item.environment_set ? "environment" : "default") : item.source;
-  return { web: t("saved here"), environment: t("from environment"), default: t("default") }[source] || source;
+// drawSettingBadges says where the value of a row comes from, unless it is the
+// default, and whether it waits for Apply.
+function drawSettingBadges(row) {
+  const item = settingItems.get(row.dataset.setting);
+  const origin = item.bootstrap || item.locked ? "fixed" : !row.dataset.reset ? item.source : item.environment_set ? "environment" : "default";
+  const source = row.querySelector(".source");
+  source.textContent = { fixed: t("environment only"), web: t("saved here"), environment: t("from environment"), default: t("default") }[origin];
+  source.hidden = origin === "default";
+  row.querySelector(".waiting").hidden = !item.pending;
 }
 
 // selects reports whether the value of a setting is several of its choices.
@@ -2092,6 +2097,28 @@ function selects(item) { return Boolean(item.choices) && (item.kind === "order" 
 // form is the only editor of its settings: it applies them without a restart.
 function capsField(key) { return $("usage-form").querySelector(`[data-usage-key="${key}"]`); }
 
+// settingText is a value of a setting in the words of the interface.
+function settingText(item, value) {
+  if (item.kind === "bool") return value === "true" ? t("on") : t("off");
+  if (item.kind === "choice") {
+    const option = Array.from(capsField(item.key)?.options || []).find((other) => other.value === value);
+    return option ? option.textContent : (item.key === "OASA_LANGUAGE" && languageName(value)) || value || t("off");
+  }
+  return (selects(item) ? value.split(",").join(", ") : value) || t("empty");
+}
+
+// settingHint is the line at a field: what is allowed, and the default.
+function settingHint(item) {
+  if (item.kind === "secret") return "";
+  const { min, max } = item;
+  const parts = [];
+  // The largest size only keeps numbers in range; it says nothing to a person.
+  if (max && (item.kind !== "size" || sizeBytes(max) < 2 ** 60)) parts.push(`${min} – ${max}`);
+  else if (min && min !== "0") parts.push(`≥ ${min}`);
+  if (item.default || item.value) parts.push(`${t("default")}: ${settingText(item, item.default)}`);
+  return parts.join(" · ");
+}
+
 function settingField(item) {
   const field = document.createElement(item.kind === "choice" ? "select" : item.multiline ? "textarea" : selects(item) ? "div" : "input");
   field.id = `setting-${item.key}`;
@@ -2099,7 +2126,7 @@ function settingField(item) {
   if (item.kind === "bool") {
     field.type = "checkbox";
   } else if (item.kind === "choice") {
-    for (const choice of item.choices) field.add(new Option((item.key === "OASA_LANGUAGE" && languageName(choice)) || choice || t("off"), choice));
+    for (const choice of item.choices) field.add(new Option(settingText(item, choice), choice));
   } else if (selects(item)) {
     field.className = "choices";
     field.setAttribute("role", "group");
@@ -2124,16 +2151,14 @@ function settingField(item) {
     field.autocapitalize = "none";
     field.spellcheck = false;
     if (item.multiline) field.rows = 8;
-    if (item.kind === "number") {
-      field.className = "short";
-      // The number keypads of phones have no minus sign.
-      if (!String(item.min || "").startsWith("-")) field.inputMode = item.step ? "decimal" : "numeric";
-    }
+    if (["number", "duration", "size"].includes(item.kind)) field.className = "short";
+    // The number keypads of phones have no minus sign.
+    if (item.kind === "number" && !String(item.min || "").startsWith("-")) field.inputMode = item.step ? "decimal" : "numeric";
     if (item.kind === "secret") {
       field.type = "password";
       field.placeholder = item.is_set ? t("set; type to replace") : t("not set");
       for (const name of ["data-1p-ignore", "data-lpignore", "data-bwignore"]) field.setAttribute(name, "true");
-    } else if (item.default) field.placeholder = item.default;
+    } else field.placeholder = item.default || item.example || "";
   }
   return field;
 }
@@ -2216,97 +2241,97 @@ function settingProblem(item, value) {
   return "";
 }
 
-// settingRow draws one setting: its name, field, source and help.
+// settingRow draws one setting: its name with the key and the badges, the
+// field with its hint and buttons, and the help.
 function settingRow(item) {
   const id = `setting-${item.key}`;
   const caps = capsField(item.key);
   const fixed = item.bootstrap || item.locked;
+  const add = (parent, tag, className, text = "") => {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    el.textContent = text;
+    parent.appendChild(el);
+    return el;
+  };
   const row = document.createElement("div");
   row.className = "setting";
   row.dataset.setting = item.key;
   if (item.sensitive) row.dataset.sensitive = "1";
-  const label = document.createElement(caps || selects(item) ? "div" : "label");
-  label.className = "label";
+  const name = add(row, "div", "setting-name");
+  const label = add(name, caps || selects(item) ? "div" : "label", "label", (item.sensitive ? "🔒 " : "") + t(item.label));
   label.id = `${id}-label`;
   if (label.tagName === "LABEL") label.htmlFor = id;
-  label.textContent = (item.sensitive ? "🔒 " : "") + t(item.label);
-  const code = document.createElement("code");
-  code.textContent = item.key;
-  label.append(document.createElement("br"), code);
-  const side = document.createElement("div");
-  const source = document.createElement("span");
-  source.className = "source";
-  source.textContent = settingSourceText(item);
-  side.appendChild(source);
+  const facts = add(name, "p", "setting-facts");
+  const link = add(facts, "a", "setting-key");
+  link.href = `#setup-${item.key}`;
+  add(link, "code", "", item.key);
+  add(facts, "span", "badge source");
+  add(facts, "span", "badge waiting", t("waiting for Apply"));
+  drawSettingBadges(row);
+  const control = add(row, "div", "setting-control");
+  let field;
   if (caps) {
-    const value = document.createElement("div");
-    const shown = document.createElement("p");
-    shown.id = id;
-    shown.tabIndex = -1;
-    shown.className = "setting-value";
-    shown.textContent = item.kind === "bool" ? (item.value === "true" ? t("on") : t("off"))
-      : (caps.options && Array.from(caps.options).find((option) => option.value === (item.value || ""))?.textContent) || item.value || "–";
-    const link = document.createElement("a");
-    link.href = "#setup-storage";
-    link.textContent = t("Change the caps");
-    link.setAttribute("aria-label", `${t("Change the caps")}: ${t(item.label)}`);
-    link.addEventListener("click", (event) => { event.preventDefault(); openCaps(item.key); });
-    value.append(shown, link);
-    row.append(label, value, side);
+    field = add(control, "p", "setting-value", item.value || item.kind === "choice" ? settingText(item, item.value || "") : "–");
+    field.id = id;
+    field.tabIndex = -1;
+    const form = add(control, "a", "", t("Change the caps"));
+    form.href = "#setup-storage";
+    form.setAttribute("aria-label", `${t("Change the caps")}: ${t(item.label)}`);
+    form.addEventListener("click", (event) => { event.preventDefault(); openCaps(item.key); });
   } else {
-    const field = settingField(item);
-    let place = field;
-    if (item.kind === "bool" || item.kind === "secret") {
-      place = document.createElement("div");
-      place.className = item.kind === "bool" ? "switch" : "with-button";
+    field = settingField(item);
+    if (item.kind === "bool") {
+      // The word is a part of the switch: a tap on it counts, too.
+      const place = add(control, "label", "switch");
       place.appendChild(field);
-      if (item.kind === "bool") {
-        const state = document.createElement("span");
-        state.className = "state";
-        state.setAttribute("aria-hidden", "true");
-        place.appendChild(state);
-      }
-    }
+      add(place, "span", "state").setAttribute("aria-hidden", "true");
+    } else if (item.kind === "secret") add(control, "div", "with-button").appendChild(field);
+    else control.appendChild(field);
     setFieldValue(field, item.kind === "secret" ? "" : item.kind === "choice" ? item.value || item.default : item.value || "");
     field.dataset.initial = fieldValue(field);
-    row.append(label, place, side);
-    if (fixed) {
-      for (const input of selects(item) ? field.querySelectorAll("input") : [field]) input.disabled = true;
-    } else {
-      row.dataset.editable = "1";
-      if (item.kind === "secret") {
-        // Only what was typed now can be shown; a saved secret never gets here.
-        const show = button(t("Show"), () => {
-          field.type = field.type === "password" ? "text" : "password";
-          show.setAttribute("aria-pressed", String(field.type === "text"));
-        });
-        show.className = "show";
-        show.setAttribute("aria-pressed", "false");
-        place.appendChild(show);
-        if (item.is_set) {
-          const clear = document.createElement("label");
-          const box = document.createElement("input");
-          box.type = "checkbox";
-          box.dataset.clear = item.key;
-          box.setAttribute("aria-label", `${t("clear")}: ${t(item.label)}`);
-          clear.append(box, " " + t("clear"));
-          side.appendChild(clear);
-        }
+    if (item.multiline) row.classList.add("tall");
+  }
+  const hint = settingHint(item);
+  if (hint) add(control, "span", "setting-hint", hint).id = `${id}-hint`;
+  if (fixed && !caps) {
+    for (const input of selects(item) ? field.querySelectorAll("input") : [field]) input.disabled = true;
+  } else if (!caps) {
+    row.dataset.editable = "1";
+    if (item.kind === "secret") {
+      // Only what was typed now can be shown; a saved secret never gets here.
+      const show = button(t("Show"), () => {
+        field.type = field.type === "password" ? "text" : "password";
+        show.setAttribute("aria-pressed", String(field.type === "text"));
+      });
+      show.className = "show";
+      show.setAttribute("aria-pressed", "false");
+      show.setAttribute("aria-label", `${t("Show")}: ${t(item.label)}`);
+      field.after(show);
+      if (item.is_set) {
+        const clear = add(control, "label", "setting-clear");
+        const box = add(clear, "input");
+        box.type = "checkbox";
+        box.dataset.clear = item.key;
+        box.setAttribute("aria-label", `${t("clear")}: ${t(item.label)}`);
+        clear.append(t("clear"));
       }
-      const reset = button(item.environment_set ? t("Use environment") : t("Use default"), () => useFallback(row));
-      reset.classList.add("use-fallback");
-      side.appendChild(reset);
     }
+    const text = item.environment_set ? t("Use environment") : t("Use default");
+    const reset = button(text, () => useFallback(row));
+    reset.classList.add("use-fallback");
+    reset.setAttribute("aria-label", `${text}: ${t(item.label)}`);
+    control.appendChild(reset);
   }
-  if (item.help) {
-    const help = document.createElement("small");
-    help.id = `${id}-help`;
-    help.textContent = t(item.help);
-    row.appendChild(help);
-    row.querySelector(`#${id}`).setAttribute("aria-describedby", help.id);
-  }
+  if (item.help) add(row, "small", "", t(item.help)).id = `${id}-help`;
+  const described = [hint && `${id}-hint`, item.help && `${id}-help`].filter(Boolean);
+  if (described.length) field.setAttribute("aria-describedby", described.join(" "));
   return row;
 }
+
+// foldable tells whether a setting may wait under "More options": it is for
+// tuning, and nobody has changed it.
+function foldable(item) { return Boolean(item.advanced) && item.source === "default" && !item.pending; }
 
 // renderSettings draws the settings. While one of them is in use only a save
 // draws them again; the focus then stays on the same setting. What is typed
@@ -2343,6 +2368,14 @@ function renderSettings(data, sent) {
     }
     fieldset.appendChild(settingRow(item));
   }
+  for (const fieldset of drawn.values()) {
+    const rows = Array.from(fieldset.querySelectorAll(".setting")).filter((row) => foldable(settingItems.get(row.dataset.setting)));
+    if (!rows.length) continue;
+    const more = button(`${t("More options")} (${rows.length})`, () => toggleMore(fieldset.dataset.group));
+    more.className = "more";
+    for (const row of rows) row.dataset.more = "1";
+    fieldset.append(more, ...rows);
+  }
   groups.replaceChildren(...drawn.values());
   loadTelegramPanel().catch(() => {});
   loadDestinationsPanel().catch(() => {});
@@ -2350,6 +2383,7 @@ function renderSettings(data, sent) {
   showSettingGroups();
   drawSettingChanges();
   if (inUse) focusSetting(inUse);
+  if (wantedSetting) showPage("setup", settingItems.has(wantedSetting) ? wantedSetting : currentTab);
 }
 
 async function loadDestinationsPanel() {

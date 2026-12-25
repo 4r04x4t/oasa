@@ -31,20 +31,27 @@ function visibleTabs() { return setupTabs.filter((tab) => tab.all || isAdmin());
 
 function tabOfGroup(group) { return (setupTabs.find((tab) => tab.groups.includes(group)) || setupTabs.find((tab) => tab.id === "general")).id; }
 
-// showPage shows a page, or a group of the settings page.
+// showPage shows a page, or a group of the settings page. The key of a setting
+// in place of the group shows that setting; before the settings are there it
+// is kept in wantedSetting.
+let wantedSetting = "";
 function showPage(name, tab) {
   if (!pageNames.includes(name)) name = "stations";
+  const key = name === "setup" && isAdmin() && /^OASA_[A-Z0-9_]+$/.test(tab || "") ? tab : "";
+  const item = settingItems.get(key);
+  wantedSetting = settingItems.size ? "" : key;
   const changed = name !== currentPage;
   currentPage = name;
   for (const page of document.querySelectorAll(".page")) page.hidden = page.dataset.page !== name;
   for (const link of $("menu").children) {
     if (link.dataset.page === name) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
   }
-  if (name === "setup") showTab(tab || currentTab);
+  if (name === "setup") showTab(item ? tabOfGroup(item.group) : key ? currentTab : tab || currentTab);
   else for (const details of setupDetails()) details.open = false;
-  const address = "#" + (name === "setup" ? `setup-${currentTab}` : name);
+  const address = "#" + (name === "setup" ? `setup-${item || wantedSetting ? key : currentTab}` : name);
   if (location.hash !== address) history.pushState(null, "", location.pathname + location.search + address);
   if (changed) window.scrollTo(0, 0);
+  if (item) showSetting(key);
   markScrollable();
   if (name === "listen" && authenticated && $("station-select").value && !lastTimeline) loadTimeline().catch((err) => notice(err.message));
 }
@@ -186,6 +193,7 @@ function useFallback(row) {
 function focusSetting(key) {
   const field = $(`setting-${key}`);
   if (!field) return;
+  field.closest(".setting").hidden = false;
   const target = field.querySelector("input:not(:disabled)") || (field.disabled ? field.closest(".setting") : field);
   if (target.matches(".setting")) target.tabIndex = -1;
   target.focus({ preventScroll: true });
@@ -205,7 +213,7 @@ function markSetting(row, text) {
     error.id = id;
     error.className = "setting-error";
     error.textContent = text;
-    row.insertBefore(error, row.querySelector("small"));
+    row.querySelector(".setting-control").appendChild(error);
     described.unshift(id);
   }
   if (described.length) field.setAttribute("aria-describedby", described.join(" ")); else field.removeAttribute("aria-describedby");
@@ -232,8 +240,40 @@ function showSettingErrors(list) {
 // revealSetting opens the group of a setting and puts the focus into it.
 function revealSetting(key) {
   showPage("setup", tabOfGroup(settingItems.get(key).group));
-  rowOfSetting(key).scrollIntoView({ block: "center" });
+  showSetting(key);
+}
+
+// showSetting scrolls to a setting of the open group and puts the focus into it.
+function showSetting(key) {
+  const row = rowOfSetting(key);
+  if (row.dataset.more) moreOpen.add(row.closest("fieldset").dataset.group);
+  foldSettings();
+  row.scrollIntoView({ block: "center" });
   focusSetting(key);
+}
+
+// moreOpen are the groups whose "More options" are shown; the browser
+// remembers them.
+let moreOpen = new Set();
+try { moreOpen = new Set(JSON.parse(localStorage.getItem("oasa-settings-more"))); } catch { /* storage unavailable */ }
+
+function toggleMore(group) {
+  if (!moreOpen.delete(group)) moreOpen.add(group);
+  try { localStorage.setItem("oasa-settings-more", JSON.stringify([...moreOpen])); } catch { /* storage unavailable */ }
+  foldSettings();
+}
+
+// foldSettings hides the settings for tuning in the groups that are not
+// unfolded, but never a changed or refused one or the one in use.
+function foldSettings() {
+  for (const more of $("settings-groups").querySelectorAll(".more")) {
+    const fieldset = more.closest("fieldset");
+    const open = moreOpen.has(fieldset.dataset.group);
+    more.setAttribute("aria-expanded", String(open));
+    for (const row of fieldset.querySelectorAll("[data-more]")) {
+      row.hidden = !open && !row.classList.contains("changed") && !row.querySelector(".setting-error") && !row.contains(document.activeElement);
+    }
+  }
 }
 
 // openCaps goes to the form that edits a cap.
@@ -268,12 +308,13 @@ function drawSettingChanges() {
     const item = settingItems.get(row.dataset.setting);
     const field = settingFieldOf(row);
     row.classList.toggle("changed", changed.has(row));
-    row.querySelector(".source").textContent = settingSourceText(item, row.dataset.reset);
+    drawSettingBadges(row);
     row.querySelector(".use-fallback").hidden = Boolean(row.dataset.reset) || (item.source !== "web" && (item.kind === "secret" || !changed.has(row)));
     const show = row.querySelector(".show");
     if (show && !field.value) { field.type = "password"; show.setAttribute("aria-pressed", "false"); }
     if (show) show.hidden = !field.value;
   }
+  foldSettings();
   const count = (number) => t(number === 1 ? "1 change is not saved yet." : "{n} changes are not saved yet.", { n: number });
   const places = changes.map((change) => tabOfGroup(settingItems.get(change.key).group));
   for (const el of [...$("setup-tabs").children, ...$("menu").children]) {
@@ -333,13 +374,27 @@ $("settings-groups").addEventListener("input", (event) => {
 });
 // Browsers scroll only the caret of a tall field into view.
 $("settings-groups").addEventListener("focusin", (event) => { if (event.target.matches("textarea")) event.target.scrollIntoView({ block: "nearest" }); });
-// A value is checked when its field is left.
+// A value is checked when its field is left. When a press of the mouse leaves
+// it, the mark waits for the release: it moves the rows below, and the control
+// under the mouse would not get its click.
+let pointerDown = false;
+let leftRow = null;
+window.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+for (const name of ["pointerup", "pointercancel"]) window.addEventListener(name, () => {
+  pointerDown = false;
+  if (leftRow) setTimeout(checkRow, 0, leftRow);
+  leftRow = null;
+}, true);
 $("settings-groups").addEventListener("change", (event) => {
   const row = event.target.closest(".setting");
-  const change = row?.dataset.editable && settingChange(row);
+  if (pointerDown) leftRow = row; else checkRow(row);
+});
+
+function checkRow(row) {
+  const change = row.dataset.editable && row.isConnected && settingChange(row);
   const problem = change && !change.reset && settingProblem(settingItems.get(change.key), change.value);
   if (problem) markSetting(row, settingErrorText(settingItems.get(change.key), problem));
-});
+}
 $("settings-undo").addEventListener("click", () => {
   for (const change of settingChanges()) undoRow(change.row);
   drawSettingChanges();
