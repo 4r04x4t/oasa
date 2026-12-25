@@ -54,7 +54,9 @@ func (run *runningStation) finished() bool {
 
 // runStatusTitles runs a status-sourced metadata-only station until ctx
 // ends. current is the mount's title known at the start ("" when none).
-func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningStation, textLog *metadata.TextLog, current string) {
+// recovered waits for the recovery of the station's older runs.
+func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningStation, textLog *metadata.TextLog, current string,
+	recovered func()) {
 	titles := run.titles
 	m.beginStatus(ctx, id, run, time.Now().UTC())
 	if current == "" {
@@ -104,6 +106,7 @@ func (m *Manager) runStatusTitles(ctx context.Context, id int64, run *runningSta
 	m.mu.Unlock()
 	run.metaWG.Wait()
 	titles.observer.Drain(context.Background())
+	recovered()
 	if coverage > 0 {
 		if err := metadata.ExtendCoverage(context.Background(), m.DB, coverage, time.Now().UTC()); err != nil {
 			metadata.LogLimited(id, "coverage", err)

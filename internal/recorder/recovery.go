@@ -9,64 +9,131 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // Recover indexes trusted completed segments from Go recording manifests and
 // salvages the readable end of runs interrupted by a crash, kill or power
 // loss. Call only while no recorder for this station is running.
 func (w *Worker) Recover(ctx context.Context, station Station) error {
-	if w.DB == nil || station.ID <= 0 || !safeSlug.MatchString(station.Slug) {
-		return errors.New("invalid worker or station")
+	root, dirs, listErr := w.runDirs(station)
+	var failures []error
+	missing := 0
+	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			break
+		}
+		gone, err := w.recoverRun(ctx, root, station.ID, dir)
+		missing += gone
+		failures = append(failures, err)
 	}
-	root, err := filepath.Abs(w.Root)
+	w.logMissing(station.ID, missing)
+	return errors.Join(append(failures, listErr, ctx.Err())...)
+}
+
+// runDirs lists the directories of the station's runs.
+func (w *Worker) runDirs(station Station) (root string, dirs []string, err error) {
+	if w.DB == nil || station.ID <= 0 || !safeSlug.MatchString(station.Slug) {
+		return "", nil, errors.New("invalid worker or station")
+	}
+	root, err = filepath.Abs(w.Root)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 	if _, err := os.Stat(filepath.Join(root, station.Slug)); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return root, nil, nil
 	} else if err != nil {
-		return err
+		return "", nil, err
 	}
 	dir, err := archiveRoot(root, station.Slug)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	var failures []error
-	missing := 0
 	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		if entry.IsDir() && path != dir && strings.HasPrefix(entry.Name(), "run-") {
-			if empty, err := removeEmptyRun(path); err != nil {
-				failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
-			} else if empty {
-				return filepath.SkipDir
-			}
-			if indexed, err := onlyIndexedAudio(ctx, w.DB, path); err != nil {
-				failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
-			} else if indexed {
-				return filepath.SkipDir
-			}
-			gone, err := withoutMissing(indexManifest(ctx, w.DB, root, station.ID, path, w.ffprobe(), nil, w.finalizer(nil)))
-			missing += gone
-			if err != nil {
-				failures = append(failures, fmt.Errorf("%s: %w", entry.Name(), err))
-			}
-			if err := salvageRun(ctx, w.DB, root, station.ID, path, w.ffmpeg(), w.ffprobe()); err != nil {
-				failures = append(failures, fmt.Errorf("%s salvage: %w", entry.Name(), err))
-			}
+			dirs = append(dirs, path)
 			return filepath.SkipDir
 		}
 		return nil
 	})
-	if missing > 0 {
-		w.logf("station %d recovery: %d recorded segments no longer have a file; there is nothing to index for them", station.ID, missing)
+	return root, dirs, err
+}
+
+// recoverRun recovers one ended run and counts its segments that have no file.
+func (w *Worker) recoverRun(ctx context.Context, root string, stationID int64, path string) (missing int, err error) {
+	name := filepath.Base(path)
+	var failures []error
+	if empty, err := removeEmptyRun(path); err != nil {
+		failures = append(failures, fmt.Errorf("%s: %w", name, err))
+	} else if empty {
+		return 0, nil
 	}
-	return errors.Join(append(failures, err)...)
+	if indexed, err := onlyIndexedAudio(ctx, w.DB, path); err != nil {
+		failures = append(failures, fmt.Errorf("%s: %w", name, err))
+	} else if indexed {
+		return 0, errors.Join(failures...)
+	}
+	missing, err = withoutMissing(indexManifest(ctx, w.DB, root, stationID, path, w.ffprobe(), nil, w.finalizer(nil)))
+	if err != nil {
+		failures = append(failures, fmt.Errorf("%s: %w", name, err))
+	}
+	if err := salvageRun(ctx, w.DB, root, stationID, path, w.ffmpeg(), w.ffprobe()); err != nil {
+		failures = append(failures, fmt.Errorf("%s salvage: %w", name, err))
+	}
+	return missing, errors.Join(failures...)
+}
+
+func (w *Worker) logMissing(stationID int64, missing int) {
+	if missing > 0 {
+		w.logf("station %d recovery: %d recorded segments no longer have a file; there is nothing to index for them", stationID, missing)
+	}
+}
+
+// recoverListed recovers the runs runDirs listed, beside a capture that may
+// run meanwhile in a newer directory. report is told the outcome of the first
+// pass. Runs that failed and have a time anchor are then retried like ended
+// runs until they are indexed or retries ends; report(nil) follows when that
+// leaves no failure.
+func (w *Worker) recoverListed(ctx, retries context.Context, station Station, root string, dirs []string,
+	listErr error, report func(error)) {
+	var failures []error
+	var again []string
+	missing := 0
+	for _, dir := range dirs {
+		if ctx.Err() != nil {
+			break
+		}
+		gone, err := w.recoverRun(ctx, root, station.ID, dir)
+		missing += gone
+		if err == nil {
+			continue
+		}
+		failures = append(failures, err)
+		if _, err := os.Lstat(filepath.Join(dir, "run.json")); err == nil {
+			again = append(again, dir)
+		}
+	}
+	w.logMissing(station.ID, missing)
+	allRetried := listErr == nil && len(again) == len(failures)
+	report(errors.Join(append(failures, listErr, ctx.Err())...))
+	var wait sync.WaitGroup
+	var left atomic.Int64
+	left.Store(int64(len(again)))
+	slot := make(chan struct{}, 1)
+	for _, dir := range again {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			if w.retryEndedRun(retries, slot, root, station.ID, dir) && left.Add(-1) == 0 && allRetried {
+				report(nil)
+			}
+		}()
+	}
+	wait.Wait()
 }
 
 // withoutMissing takes the segments that have no file out of an error of

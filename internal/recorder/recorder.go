@@ -630,8 +630,9 @@ func (w *Worker) capture(ctx context.Context, root string, station Station, bina
 // long database lock, a broken ffprobe, a full disk) while the station goes on
 // recording. It waits 5 s before the first attempt and up to 10 minutes
 // between later ones, until one succeeds or the station is stopped; Recover
-// tries again at the next start. slot allows one attempt at a time.
-func (w *Worker) retryEndedRun(ctx context.Context, slot chan struct{}, root string, stationID int64, dir string) {
+// tries again at the next start. slot allows one attempt at a time. It reports
+// whether the run was indexed.
+func (w *Worker) retryEndedRun(ctx context.Context, slot chan struct{}, root string, stationID int64, dir string) (indexed bool) {
 	attempt := func() error {
 		select {
 		case slot <- struct{}{}:
@@ -648,19 +649,19 @@ func (w *Worker) retryEndedRun(ctx context.Context, slot chan struct{}, root str
 	for delay := 5 * time.Second; ; delay = min(2*delay, 10*time.Minute) {
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-time.After(delay):
 		}
 		err := attempt()
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		if w.OnIndexed != nil {
 			w.OnIndexed(stationID)
 		}
 		if err == nil {
 			w.logf("station %d indexed the ended run %s", stationID, filepath.Base(dir))
-			return
+			return true
 		}
 		if err.Error() != logged {
 			logged = err.Error()
