@@ -47,7 +47,7 @@ type Metadata struct {
 	// Subjects are optional keywords (at most 10).
 	Subjects []string
 	// Extra are optional further metadata fields such as coverage or
-	// station-location (at most 10; lowercase names of letters, digits and
+	// station-location (at most 16; lowercase names of letters, digits and
 	// single hyphens; values of 1 to 1024 bytes).
 	Extra map[string]string
 }

@@ -353,9 +353,10 @@ hiba: a worker megvárja, amíg felszabadul. Ha viszont az adatkönyvtárat
 egy másik futó OASA használja, a második példány hibával leáll.
 
 - A 🔒 jelű beállításokhoz (figyelési cím, biztonságos sütik,
-  programútvonalak, törlés, privát hálózati stream-keresés, külső átírás,
-  minden hitelesítő adat és a Telegram hozzáférési listák) a jelenlegi jelszó
-  kell.
+  programútvonalak, törlés, privát hálózati stream-keresés, külső átírás, a
+  sikertelen belépések korlátja, minden hitelesítő adat és a Telegram
+  hozzáférési listák) a jelenlegi jelszó kell. A sikertelen próbálkozások
+  számlálása a módosítások alkalmazásakor sem kezdődik újra.
 - A titkok (bot token, Archive.org kulcsok, API kulcsok, közös titkok) csak
   írhatók: az oldal csak azt mutatja, be vannak-e állítva. A mentett értékek,
   a titkokat is beleértve, az adatkönyvtár adatbázisában vannak; ennek
@@ -854,6 +855,11 @@ mentett `OASA_STATIONS` is, amely ilyen S3- vagy FTP-célhelyre másol napokat (
 állomásai úgyis benne vannak a dokumentumban). Az előnézet az értékükkel együtt
 felsorolja őket, így a jelszóval vagy kulccsal együtt megadhatók a beállítások
 oldalon; az `s3:config` visszaállítás a kiszolgálónaplóban nevezi meg őket.
+
+Kimaradnak és megjelennek a listában azok a beállítások is, amelyeket az
+importáló kiszolgáló csak a környezetből vesz át (`OASA_LOCKED_SETTINGS`; a
+felhős és az Alpine lemezkép a figyelési címet, a biztonságos sütiket és két
+belső titkot köti a környezethez).
 
 Ugyanígy kimaradnak és megjelennek a listában azok a programok és fájlok,
 amelyek az importáló kiszolgálón nem léteznek (`OASA_FFMPEG`, `OASA_FFPROBE`,
@@ -1917,8 +1923,9 @@ próba: a beállított adattárban felsorolja azokat a lezárt, indexelt `.flac`
 szegmenseket, amelyek a `recordings/` könyvtáron belül vannak, még nincsenek
 véglegesítve vagy mentve, és nincs feltöltési vagy távoli tárolási előzményük.
 A szokásos OASA-folyamatzárat használja, és nem fut, ha a szolgáltatás már
-használja az adattárat. Kihagyja a hiányzó védelmi táblákat, a bizonytalan
-időbélyegeket, a felvételi gyökéren kívüli útvonalakat, a szimbolikus
+használja az adattárat. Az FFmpeg és az ffprobe útvonala ugyanaz, mint a
+workernél, a beállítások oldalon mentett is. Kihagyja a hiányzó védelmi
+táblákat, a bizonytalan időbélyegeket, a felvételi gyökéren kívüli útvonalakat, a szimbolikus
 hivatkozásokat, valamint a feltöltési, ellenőrzési, mentési vagy indexelési
 hibaelőzményeket. Az egyes vizsgálatok legfeljebb két percig tartanak; az
 időtúllépést a parancs hibaként jelzi.
@@ -2146,8 +2153,9 @@ kimarad az összefésült nézetből, ha több mint fele jobb források adásaiv
 fedi egymást. A `GET /api/epg/programmes?all=1` minden sort visszaad.
 
 **Frissítés:** a weboldal-, iCalendar- és XMLTV-források `OASA_EPG_REFRESH`
-szerint (alapból 6 óra, 15m–168h) vagy a forrás saját időközével töltődnek le,
-percenként legfeljebb 4 forrás, egyszerre egy kérés. A kérések feltételesek
+szerint (alapból 6 óra, 15m–168h) vagy a forrás saját időközével töltődnek le;
+alapból percenként legfeljebb 4 forrás, egyszerre egy kérés (az
+`OASA_EPG_PARALLEL` mindkettőt legfeljebb 8-ra emeli). A kérések feltételesek
 (ETag, Last-Modified), a változatlan tartalmat a SHA-256 hash alapján
 átugorja, de csak ugyanazon a napon (a forrás időzónájában): az éjfél vagy az
 `OASA_EPG_DAYS_AHEAD` módosítása utáni első frissítés a teljes dokumentumot
@@ -3876,7 +3884,10 @@ chatben a felhasználónak előbb el kell indítania a botot). Átmenetenként
 (`stale`, illetve helyreállás) egy üzenet megy, az állomás azonosítójával,
 nevével, az utolsó szegmens idejével és a felvevő állapotával, URL és
 hibaüzenet nélkül. Sikertelen vagy bizonytalan kézbesítést csak naplóz,
-nem ismétel; a riasztás nem tartós sor.
+nem ismétel; a riasztás nem tartós sor. Ugyanezek a chatek kapják a
+címgyűjtésről, a szabad tárhelyről, a biztonsági mentésekről, a távoli
+tárolásról, valamint az adatforgalmi és tárhelykorlátokról szóló
+riasztásokat is.
 
 Korlátok: a jelzés az indexelt szegmenseken alapul, ezért a hangminőséget,
 a csendet vagy a szegmenseken belüli rövid kimaradásokat nem észleli, és

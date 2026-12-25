@@ -330,8 +330,9 @@ directory that another running OASA uses is different: the second one ends with
 an error.
 
 - Settings marked 🔒 (listen address, secure cookies, program paths,
-  deletion, private-network stream finding, external transcription, all
-  credentials and Telegram access lists) need your current password.
+  deletion, private-network stream finding, external transcription, the limit
+  of failed logins, all credentials and Telegram access lists) need your
+  current password. Failed attempts stay counted when the changes are applied.
 - Secrets (bot token, Archive.org keys, API keys, shared secrets) are
   write-only: the page shows whether they are set, never their value.
   Saved values, including secrets, are stored in the database in the data
@@ -802,6 +803,10 @@ saved `OASA_STATIONS` that copies days to such an S3 or FTP destination (its
 stations are in the document anyway). The preview lists them with their values,
 so they can be entered on the settings page together with the password or key;
 a restore with `s3:config` names them in the server log.
+
+Settings that the importing server takes from the environment only
+(`OASA_LOCKED_SETTINGS`; the cloud and Alpine images lock the listen address,
+the secure cookies and two internal secrets) are skipped and listed as well.
 
 Programs and files that the importing server does not have (`OASA_FFMPEG`,
 `OASA_FFPROBE`, and `OASA_WHISPER_CLI` with `OASA_WHISPER_MODEL`), as in a
@@ -1815,6 +1820,8 @@ Older FLAC segments may have an incomplete header and report no duration.
 indexed `.flac` segments that are closed, inside `recordings/`, not already
 finalized or salvaged, and have no upload or offload history. It takes the
 normal OASA process lock and refuses to run while the service owns the store.
+It uses the FFmpeg and ffprobe paths of the worker, also those saved on the
+settings page.
 Missing protection tables, uncertain timestamps, paths outside the recording
 root, symlinks, and any upload, verification, salvage or indexing-failure
 history are skipped. Each inspection is bounded to two minutes and reports
@@ -2029,9 +2036,9 @@ programmes of better sources. `GET /api/epg/programmes?all=1` lists every row.
 
 **Refresh rules:** web, iCalendar and XMLTV sources are fetched every
 `OASA_EPG_REFRESH` (default 6 hours, 15m–168h) or at the source's own
-interval, at most 4 sources a minute, one request at a time. Requests are
-conditional (ETag, Last-Modified) and an unchanged body is skipped by its
-SHA-256 hash, but only within the same day (in the source's time zone): the
+interval; by default at most 4 sources a minute, one request at a time
+(`OASA_EPG_PARALLEL` raises both to at most 8). Requests are conditional
+(ETag, Last-Modified) and an unchanged body is skipped by its SHA-256 hash, but only within the same day (in the source's time zone): the
 first refresh after midnight, or after `OASA_EPG_DAYS_AHEAD` changed, reads
 the document in full, so a calendar, weekly guide or daily page that never
 changes keeps filling the days ahead. When such a document has no programme
@@ -3673,7 +3680,8 @@ private chat the user must first start the bot). One message is sent per
 transition (`stale`, or recovery), with the station's ID, name, the time of
 the last segment and the recorder state, without URLs or error messages.
 Failed or uncertain delivery is only logged, not retried; alerts are not a
-persistent queue.
+persistent queue. The same chats get the alerts about title collection, free
+disk space, backups, offload, and data and storage caps.
 
 Limitations: the signal is based on indexed segments, so it does not detect
 audio quality, silence or short dropouts within segments, and it reacts with
