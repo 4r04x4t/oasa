@@ -196,11 +196,27 @@ function redrawRows(rows) {
 }
 
 // The poll does not refill a form that is in use or has unsaved input.
-// Choosing the station whose settings a form shows is not input.
+// Choosing the station whose settings a form shows is not input, and a value
+// that is typed back leaves nothing to save.
+const stationChoices = ["daily-station", "usage-station"];
+// What a form held when it was last entered without unsaved input.
+const cleanForms = new WeakMap();
+// formState is what the fields of a form hold; of a password only whether one
+// is typed.
+function formState(form) {
+  return JSON.stringify([...form.elements].filter((field) => !stationChoices.includes(field.id)).map((field) =>
+    field.type === "checkbox" || field.type === "radio" ? field.checked : field.type === "password" ? Boolean(field.value) : field.value));
+}
 for (const id of ["daily-form", "usage-form", "auto-form", "llm-auto-form"]) {
+  const form = $(id);
+  for (const type of ["focusin", "pointerdown"]) form.addEventListener(type, () => { if (!form.dataset.unsaved) cleanForms.set(form, formState(form)); });
+  // A save changes what is stored, so the state from before it says nothing.
+  form.addEventListener("submit", () => cleanForms.delete(form));
   for (const type of ["input", "change"]) {
-    $(id).addEventListener(type, (event) => {
-      if (!["daily-station", "usage-station"].includes(event.target.id)) $(id).dataset.unsaved = "1";
+    form.addEventListener(type, (event) => {
+      if (stationChoices.includes(event.target.id)) return;
+      if (formState(form) === cleanForms.get(form)) delete form.dataset.unsaved;
+      else form.dataset.unsaved = "1";
     });
   }
 }

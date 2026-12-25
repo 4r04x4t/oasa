@@ -290,6 +290,9 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 		u.Host == r.Host && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
 }
 
+// sessionLength is how long a login lasts.
+func (s *Server) sessionLength() time.Duration { return orDefault(s.SessionLength, 12*time.Hour) }
+
 // orDefault is d, or fallback when d was not set.
 func orDefault(d, fallback time.Duration) time.Duration {
 	if d <= 0 {
@@ -551,7 +554,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(random)
-	length := orDefault(s.SessionLength, 12*time.Hour)
+	length := s.sessionLength()
 	expires := time.Now().Add(length)
 	s.mu.Lock()
 	// One account must not fill the table and lock out the others, so a login

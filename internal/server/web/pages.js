@@ -607,7 +607,9 @@ $("settings-groups").addEventListener("change", (event) => {
 });
 
 function checkRow(row) {
-  const change = row.dataset.editable && row.isConnected && settingChange(row);
+  // Emptying the page sends a last "change" from a field that had the focus,
+  // after the settings have been forgotten.
+  const change = row.dataset.editable && row.isConnected && settingItems.has(row.dataset.setting) && settingChange(row);
   const problem = change && !change.reset && settingProblem(settingItems.get(change.key), change.value);
   if (problem) markSetting(row, settingErrorText(settingItems.get(change.key), problem));
 }

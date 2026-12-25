@@ -25,6 +25,15 @@ function check(name, got, want) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// An error of the page fails a check, also one that looks fine otherwise. A
+// check that takes a script away on purpose names the error that this causes.
+const expectedErrors = new Set();
+const failOnPageErrors = (page) => page.on("pageerror", (error) => {
+  if (expectedErrors.has(error.message)) return;
+  failed = true;
+  console.log(`FAIL error in the page: ${error.message}`);
+});
+
 // A configured language model; summaries and translations are answered by
 // the check itself.
 const llmStatus = { targets: ["en", "hu"], queue: {}, providers: [{ name: "local", model: "test", configured: true, listed: true }] };
@@ -443,10 +452,14 @@ const checks = {
   // After the logout nothing of the administrator is left in the page.
   async settingsLogout({ page }) {
     await openSettings(page, "telegram");
+    // A changed token shows the password field.
     await page.locator("#setting-OASA_TELEGRAM_TOKEN").fill("123456:typed-token");
     await page.locator("#settings-password").fill(password);
     await page.locator("#usage-password").evaluate((input) => { input.value = "typed"; });
-    await page.locator("#logout").click();
+    // The field keeps the focus while the page is emptied, as when a session
+    // ends while somebody types.
+    await page.locator("#setting-OASA_TELEGRAM_TOKEN").fill("123456:typed-again");
+    await page.evaluate(() => $("logout").click());
     await page.locator("#login-form").waitFor({ state: "visible" });
     const left = () => page.evaluate(() => ({ settings: $("settings-groups").children.length, data: settingsData,
       passwords: Array.from(document.querySelectorAll("input[type=password]")).filter((input) => input.value).map((input) => input.id),
@@ -891,8 +904,13 @@ const checks = {
     await openSettings(page, "storage");
     await settingOf(page)("OASA_DATA_CAP_IN").getByRole("link", { name: "Change the caps" }).click();
     const cap = page.locator("#usage-storage-cap");
+    const stored = await cap.inputValue();
+    const questioned = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
     await cap.fill("40GiB");
-    check("leaving the page is questioned", await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }))), true);
+    await cap.fill(stored);
+    check("typed back: leaving is not questioned", await questioned(), false);
+    await cap.fill("40GiB");
+    check("leaving the page is questioned", await questioned(), true);
     await page.evaluate(() => { window.sameDocument = true; });
     await page.locator("#settings-apply").click();
     restarted = true;
@@ -1119,12 +1137,15 @@ const checks = {
     await page.locator("#theme").selectOption("dark");
     check("dark on a light device", await colours(), dark);
     // The other scripts are not needed for the colours of the first picture.
+    // Those after app.js fail without it.
+    expectedErrors.add("$ is not defined");
     await page.route("**/assets/app.js", (route) => route.abort());
     await page.reload();
     check("dark before the page works", await colours(), dark);
     await page.unroute("**/assets/app.js");
     await page.reload();
     await page.locator("#app").waitFor({ state: "visible" });
+    expectedErrors.delete("$ is not defined");
     check("the choice after a reload", await page.locator("#theme").inputValue(), "dark");
     await page.setViewportSize({ width: 360, height: 740 });
     check("the choice on a phone", await page.locator("#theme").evaluate((el) => { const box = el.getBoundingClientRect(); return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === el; }), true);
@@ -1136,6 +1157,7 @@ const checks = {
     // A device in India: UTC+05:30.
     const context = await page.context().browser().newContext({ viewport: { width: 1280, height: 720 }, timezoneId: "Asia/Kolkata", storageState: await page.context().storageState() });
     const abroad = await context.newPage();
+    failOnPageErrors(abroad);
     const sound = Buffer.alloc(44 + 8000 * 60, 128); // a minute of silence
     sound.write("RIFF", 0); sound.writeUInt32LE(sound.length - 8, 4); sound.write("WAVEfmt ", 8); sound.writeUInt32LE(16, 16); sound.writeUInt16LE(1, 20); sound.writeUInt16LE(1, 22);
     sound.writeUInt32LE(8000, 24); sound.writeUInt32LE(8000, 28); sound.writeUInt16LE(1, 32); sound.writeUInt16LE(8, 34); sound.write("data", 36); sound.writeUInt32LE(sound.length - 44, 40);
@@ -1957,6 +1979,7 @@ async function prepare(page) {
     page.setDefaultTimeout(30000);
     await page.route("**/*", (route) => (new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort()));
     page.on("dialog", (dialog) => dialog.accept());
+    failOnPageErrors(page);
     await page.addInitScript(() => localStorage.setItem("oasa-language", "en"));
     await page.clock.install();
     await prepare(page);

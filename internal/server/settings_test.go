@@ -315,7 +315,7 @@ func TestAdoptSessionsDoesNotDeadlockAgainstALogin(t *testing.T) {
 	locked := make(chan struct{})
 	go func() {
 		previous.mu.Lock()
-		previous.mu.Unlock()
+		defer previous.mu.Unlock()
 		close(locked)
 	}()
 	select {

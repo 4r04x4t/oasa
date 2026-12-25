@@ -99,7 +99,7 @@ func (s *Server) AdoptSessions(previous *Server) {
 	previous.mu.Lock()
 	s.mu.Lock()
 	// A shorter session length counts for the logins that already exist.
-	limit := time.Now().Add(orDefault(s.SessionLength, 12*time.Hour))
+	limit := time.Now().Add(s.sessionLength())
 	for token, value := range previous.sessions {
 		if value.expires.After(limit) {
 			value.expires = limit
