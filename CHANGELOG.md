@@ -97,6 +97,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A backup that was already stored and verified is no longer recorded as failed
+  when the program stops while old backups are being removed.
 - Titles read while the database takes no writes are kept and stored later,
   also when the recording's connection ends meanwhile.
 - A recovery of older recordings that fails is retried while the station runs,

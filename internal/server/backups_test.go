@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"onlineaudiostreamarchiver/internal/backup"
+	"onlineaudiostreamarchiver/internal/destination"
 	"onlineaudiostreamarchiver/internal/telegram"
 )
 
@@ -269,5 +270,36 @@ func TestRestoreFixup(t *testing.T) {
 	s := New(db, filepath.Join(dir, "recordings"), "", false)
 	if protect, _ := s.protectedBackup(context.Background()); protect != key {
 		t.Fatalf("restored key not protected: %q", protect)
+	}
+}
+
+// cancelAfterStat cancels once an object with the suffix was looked up.
+type cancelAfterStat struct {
+	destination.Store
+	suffix string
+	cancel context.CancelFunc
+}
+
+func (c cancelAfterStat) Stat(ctx context.Context, key string) (destination.Object, error) {
+	object, err := c.Store.Stat(ctx, key)
+	if strings.HasSuffix(key, c.suffix) {
+		c.cancel()
+	}
+	return object, err
+}
+
+// A backup that is stored and verified stays verified when the program stops
+// during the pruning that follows.
+func TestStopWhilePruningKeepsTheBackupVerified(t *testing.T) {
+	f := backupServer(t, "s3")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Looking up the configuration export is the last step before "verified".
+	f.s.Backups.Store = cancelAfterStat{Store: f.s.Backups.Store, suffix: ".json", cancel: cancel}
+	id, err := f.s.BackupNow(ctx, "schedule")
+	var status, message string
+	f.s.DB.QueryRow(`SELECT status,error FROM go_backups WHERE id=?`, id).Scan(&status, &message)
+	if err != nil || status != "verified" || message != "" {
+		t.Fatalf("status %q error %q: %v", status, message, err)
 	}
 }

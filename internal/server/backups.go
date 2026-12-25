@@ -315,15 +315,18 @@ func (s *Server) backupOnce(ctx context.Context, id int64, key string, finish fu
 	if err := finish("verified", ",size_bytes=?,db_bytes=?,db_sha256=?,error=''", info.Size(), dbBytes, digest); err != nil {
 		return err
 	}
+	// The backup is stored and verified: a problem from here on is logged, never
+	// returned, or this backup would be recorded as failed.
 	protect, err := s.protectedBackup(ctx)
 	if err != nil {
-		return err
+		log.Printf("backups: pruning old backups: %v", err)
+		return nil
 	}
 	deleted, pruneErr := backup.Prune(ctx, c.Store, c.Keep, protect)
 	for _, k := range deleted {
 		if err := s.execFinal(ctx, `UPDATE go_backups SET status='pruned',updated_at=? WHERE object_key=? AND status='verified'`,
 			s.clock().UTC().Format(time.RFC3339Nano), k); err != nil {
-			return err
+			log.Printf("backups: recording a pruned backup: %v", err)
 		}
 	}
 	if pruneErr != nil {
