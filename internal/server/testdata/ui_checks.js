@@ -797,6 +797,209 @@ const checks = {
     }
   },
 
+  // The search and the buttons beside it show settings of all groups, which
+  // can be changed and saved right there.
+  async settingsSearch({ page, get }) {
+    const setting = settingOf(page);
+    const search = page.locator("#settings-search");
+    // In one step: the rows may be drawn again at any time.
+    const shown = () => page.evaluate(() => Array.from($("settings-groups").querySelectorAll(".setting")).filter((row) => row.getClientRects().length > 0).map((row) => row.dataset.setting));
+    const place = () => page.evaluate(() => [$("settings-section").hidden, Array.from(document.querySelectorAll("#setup-panels > .panel")).filter((panel) => !panel.hidden).length,
+      $("setup-tabs").querySelector("[aria-current=true]")?.dataset.tab ?? null]);
+    const found = () => page.locator("#settings-found").textContent();
+    const total = (await get("/api/settings")).settings.length;
+    // From a group without settings, by words of the name, the key and the group.
+    await view(page, "setup", "account");
+    await search.fill("TRANSCRIPTION  threads");
+    await sleep(500);
+    check("both words", await shown(), ["OASA_WHISPER_THREADS", "OASA_TRANSCRIBE_PARALLEL"]);
+    check("one place while searching", await place(), [false, 1, null]);
+    check("how many", await found(), `2 of ${total} settings`);
+    check("headings", await page.locator(".settings-group legend").evaluateAll((all) => all.filter((legend) => legend.getClientRects().length > 0).map((legend) => legend.textContent)), ["Speech and AI › Transcription", "Recording and server load › Performance"]);
+    await search.fill("max recorders");
+    check("a key with spaces", await shown(), ["OASA_MAX_RECORDERS"]);
+    await search.fill("oasa_max_recorders");
+    check("a key", await shown(), ["OASA_MAX_RECORDERS"]);
+    await search.fill("6 hours, or longer");
+    check("words of the help", await shown(), ["OASA_ARCHIVE_MIN_KBPS"]);
+    await search.fill("nothing has this name");
+    check("nothing found", [await shown(), await found()], [[], "No results."]);
+    // The caps keep their one editor.
+    await search.fill("storage_cap_action");
+    check("a cap", [await shown(), await setting("OASA_STORAGE_CAP_ACTION").locator("input, select").count(), await setting("OASA_STORAGE_CAP_ACTION").getByRole("link", { name: "Change the caps" }).isVisible()],
+      [["OASA_STORAGE_CAP_ACTION"], 0, true]);
+    // A change made among the results; a refused one does not end the search.
+    await search.fill("days ahead");
+    await search.press("Enter");
+    check("Enter goes to the first one", await page.evaluate(() => document.activeElement.id), "setting-OASA_EPG_DAYS_AHEAD");
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("99");
+    await page.locator("#settings-submit").click();
+    await sleep(300);
+    check("after the refusal", [await shown(), await search.inputValue(), await page.evaluate(() => document.activeElement.id), await setting("OASA_EPG_DAYS_AHEAD").locator(".setting-error").count()],
+      [["OASA_EPG_DAYS_AHEAD"], "days ahead", "setting-OASA_EPG_DAYS_AHEAD", 1]);
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("5");
+    await page.locator("#settings-submit").click();
+    await page.locator("#settings-pending").waitFor({ state: "visible" });
+    check("after saving", [await shown(), (await get("/api/settings")).settings.find((item) => item.key === "OASA_EPG_DAYS_AHEAD").value], [["OASA_EPG_DAYS_AHEAD"], "5"]);
+    await search.press("Escape");
+    check("after Escape", [await search.inputValue(), await found(), await place()], ["", "", [true, 1, "account"]]);
+    // The buttons with the origins.
+    const filter = (name) => page.locator("#settings-filters").getByRole("button", { name });
+    check("buttons", await page.locator("#settings-filters button").evaluateAll((all) => all.filter((el) => !el.hidden).map((el) => el.textContent)), ["saved here 4", "from environment 4"]);
+    await filter(/^from environment/).click();
+    check("from the environment", [(await shown()).sort(), await filter(/^from environment/).getAttribute("aria-pressed")], [["OASA_FFMPEG", "OASA_LOCKED_SETTINGS", "OASA_MAX_RECORDER_CPU", "OASA_STORAGE"], "true"]);
+    await filter(/^from environment/).click();
+    check("pressed again", [await place(), await filter(/^from environment/).getAttribute("aria-pressed")], [[true, 1, "account"], "false"]);
+    await filter(/^from environment/).click();
+    await search.fill("recorder");
+    check("with a word", await shown(), ["OASA_MAX_RECORDER_CPU"]);
+    await search.fill("");
+    await filter(/^saved here/).click();
+    check("saved here", (await shown()).sort(), ["OASA_EPG_ALLOW_PRIVATE", "OASA_EPG_DAYS_AHEAD", "OASA_MAX_RECORDERS", "OASA_S3_BUCKET"]);
+    await page.locator("#setting-OASA_MAX_RECORDERS").fill("9");
+    await page.locator("#setting-OASA_S3_BUCKET").fill("other-bucket");
+    await filter(/^not saved 2$/).click();
+    check("not saved", (await shown()).sort(), ["OASA_MAX_RECORDERS", "OASA_S3_BUCKET"]);
+    await page.locator("#settings-undo").focus();
+    await page.keyboard.press("Enter");
+    check("the list of what is not saved ends with Undo", [await place(), await filter(/^not saved/).count(), await page.evaluate(() => document.activeElement !== document.body)], [[true, 1, "account"], 0, true]);
+    // The key leads to the place of a setting that was found.
+    await search.fill("days ahead");
+    await page.locator(".setting-key", { hasText: "OASA_EPG_DAYS_AHEAD" }).click();
+    await sleep(300);
+    const there = [["", "guides"], "#setup-OASA_EPG_DAYS_AHEAD", "setting-OASA_EPG_DAYS_AHEAD"];
+    const where = () => page.evaluate(() => [[$("settings-search").value, currentTab], location.hash, document.activeElement.id]);
+    check("the link of a result", await where(), there);
+    await search.fill("days ahead");
+    await page.locator(".setting-key", { hasText: "OASA_EPG_DAYS_AHEAD" }).click();
+    await sleep(300);
+    check("the link that the address has already", await where(), there);
+    // The search does not lose the place on the page.
+    await view(page, "setup", "recording");
+    await sleep(500);
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await search.fill("telegram token");
+    check("the results are on the screen", await setting("OASA_TELEGRAM_TOKEN").evaluate((row) => row.getBoundingClientRect().top >= 0 && row.getBoundingClientRect().bottom <= innerHeight), true);
+    await search.fill("");
+    check("scroll position afterwards", await page.evaluate(() => [currentTab, Math.round(scrollY)]), ["recording", 900]);
+    // In another language, without its accents.
+    await page.addInitScript(() => localStorage.setItem("oasa-language", "hu"));
+    await page.reload();
+    await page.waitForFunction(() => $("settings-groups").children.length > 0);
+    await sleep(500);
+    const label = await page.evaluate(() => t("Most recorders at once"));
+    check("the label has accents", label !== label.normalize("NFD").replace(/\p{M}/gu, ""), true);
+    await search.fill(label.normalize("NFD").replace(/\p{M}/gu, "").toUpperCase());
+    check("without accents", await shown(), ["OASA_MAX_RECORDERS"]);
+    check("letters that are not a letter with an accent", await page.evaluate(() => plain("Łódź, Straße")), "lodz, strasse");
+    await page.locator("#logout").click();
+    await page.locator("#login-form").waitFor({ state: "visible" });
+    check("the search after the logout", await search.inputValue(), "");
+  },
+
+  // The parts of a group are one click away, the arrow keys move in the list
+  // of the groups, and a group starts at its first line.
+  async settingsNavigation({ page }) {
+    const parts = page.locator("#setup-parts a");
+    const inView = (selector) => page.locator(selector).first().evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const list = $("setup-select").getBoundingClientRect();
+      return box.height > 0 && box.top >= list.bottom && box.bottom <= innerHeight;
+    });
+    await openSettings(page, "recording");
+    check("parts of Recording", await parts.allTextContents(), ["Recording", "Stream finder", "Track statistics", "Performance", "Capacity and load"]);
+    for (const [name, selector] of [["Capacity and load", "#capacity-details > summary"], ["Track statistics", "[data-group='Track statistics'] > legend"]]) {
+      await parts.getByText(name, { exact: true }).click();
+      check(`${name}: [on the screen, focus]`, [await inView(selector), await page.locator(selector).evaluate((el) => el === document.activeElement)], [true, true]);
+    }
+    check("the address stays", await page.evaluate(() => location.hash), "#setup-recording");
+    const all = {};
+    for (const tab of await page.evaluate(() => visibleTabs().map((other) => other.id))) {
+      await view(page, "setup", tab);
+      all[tab] = (await parts.allTextContents()).join(", ");
+    }
+    check("parts of every group", all, { archiveorg: "", telegram: "", recording: "Recording, Stream finder, Track statistics, Performance, Capacity and load",
+      storage: "Storage, Data and storage caps, Retention and storage, Data and storage", copies: "Storage destinations, Backups and offload, Recent backups",
+      guides: "Programme guide, Programme guide sources", speech: "Transcription, AI", servers: "Observed servers, Servers and mounts",
+      general: all.general, manage: "", config: "", account: "" });
+    check("General has its groups", all.general.split(", ").sort(), ["Cloud", "General", "Hybrid frontend", "Network", "Security"]);
+
+    // Keys in the list of the groups.
+    const focus = () => page.evaluate(() => document.activeElement.dataset.tab || document.activeElement.textContent);
+    await view(page, "setup", "telegram");
+    await page.locator("#setup-tabs button[data-tab=telegram]").focus();
+    for (const [key, want] of [["ArrowDown", "recording"], ["ArrowUp", "telegram"], ["ArrowUp", "archiveorg"], ["ArrowUp", "account"], ["ArrowDown", "archiveorg"], ["End", "account"], ["Home", "archiveorg"], ["ArrowDown", "telegram"], ["ArrowDown", "recording"]]) {
+      await page.keyboard.press(key);
+      check(`focus after ${key}`, await focus(), want);
+    }
+    check("the arrow keys open nothing", await page.evaluate(() => currentTab), "telegram");
+    await page.keyboard.press("Enter");
+    check("Enter opens the group", [await page.evaluate(() => currentTab), await focus()], ["recording", "recording"]);
+    await page.keyboard.press("Tab");
+    check("the next stop is the first part", await focus(), "Recording");
+    await page.keyboard.press("Shift+Tab");
+    check("one stop for the list", await focus(), "recording");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Tab");
+    check("the stop is the open group again", await page.evaluate(() => tabButtons().filter((el) => el.tabIndex === 0).map((el) => el.dataset.tab)), ["recording"]);
+
+    // Another group starts at its first line, also on a phone, where one list
+    // field stays on the screen.
+    const first = () => page.evaluate(() => {
+      const legend = Array.from(document.querySelectorAll("#settings-groups legend")).find((el) => el.getClientRects().length > 0);
+      const box = legend.getBoundingClientRect();
+      return [currentTab, box.top >= $("setup-select").getBoundingClientRect().bottom && box.top < innerHeight / 2];
+    });
+    await page.evaluate(() => window.scrollTo(0, 1500));
+    await page.locator("#setup-tabs button[data-tab=speech]").click();
+    check("start of the group on a computer", await first(), ["speech", true]);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await view(page, "setup", "recording");
+    await sleep(300);
+    check("the strip of buttons on a phone", await page.locator("#setup-tabs button").first().isVisible(), false);
+    await page.evaluate(() => { notice(""); window.scrollTo(0, 2500); }); // the test's recorder has no load to show
+    const select = page.locator("#setup-select");
+    check("the list while scrolling", await select.evaluate((el) => [el.selectedOptions[0].textContent, Math.round(el.getBoundingClientRect().top) <= 10, el.getBoundingClientRect().top >= 0]), ["Recording and server load", true, true]);
+    await select.selectOption("speech");
+    await sleep(300);
+    check("start of the group on a phone", await first(), ["speech", true]);
+    check("address", await page.evaluate(() => location.hash), "#setup-speech");
+    await parts.getByText("AI", { exact: true }).click();
+    check("a part on a phone", await inView("[data-group=AI] > legend"), true);
+    await page.evaluate(() => { location.hash = "#setup-account"; });
+    await sleep(300);
+    check("the list follows the address", await select.inputValue(), "account");
+    // Its entries carry the dots, and a message does not cover it.
+    await view(page, "setup", "recording");
+    await page.locator("#setting-OASA_MAX_INPUT_KBPS").fill("320");
+    check("dots in the list", await select.locator("option").evaluateAll((options) => options.filter((option) => option.textContent.endsWith("•")).map((option) => option.value)), ["recording"]);
+    await page.evaluate(() => { window.scrollTo(0, 2000); notice("A message that needs more than one line on the narrow screen of a phone, because it is long."); });
+    check("the list below a message", await select.evaluate((el) => el.getBoundingClientRect().top >= $("notice").getBoundingClientRect().bottom), true);
+    await page.locator("#settings-undo").click();
+    check("the list after the message", await select.evaluate((el) => el.getBoundingClientRect().top <= 10), true);
+    check("dots after Undo", await select.locator("option", { hasText: "•" }).count(), 0);
+
+    // The help has two lines until its setting is used.
+    const help = settingOf(page)("OASA_FFMPEG_THREADS").locator("small");
+    await view(page, "setup", "telegram");
+    const long = settingOf(page)("OASA_TELEGRAM_DOWNLOADS").locator("small");
+    const cut = () => long.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
+    check("the help is folded", await cut(), true);
+    await long.click();
+    check("the help after a tap", await cut(), false);
+    await long.click();
+    check("the help after another tap", await cut(), true);
+    await page.locator("#setting-OASA_TELEGRAM_DOWNLOADS").focus();
+    check("the help of the field in use", await cut(), false);
+    await page.locator("#setting-OASA_TELEGRAM_USERS").focus();
+    check("the help does not fold under the finger", await cut(), false);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await view(page, "setup", "recording");
+    check("the help on a computer", await help.evaluate((el) => el.scrollHeight > el.clientHeight + 1), false);
+  },
+
   // The panel names everything the bot needs in the mode it starts with.
   async telegramHint({ page }) {
     await openSettings(page, "telegram");
@@ -1057,7 +1260,11 @@ const checks = {
     // The test's recorder has no load to show, so its message is not checked.
     await view(page, "setup");
     check("groups for users who are not administrators", await page.locator("#setup-tabs button").allTextContents(), ["Recording and server load", "Storage and limits", "Observed servers", "Login"]);
-    check("settings are not shown", await shown("#settings-section"), false);
+    check("settings are not shown", [await shown("#settings-section"), await shown("#settings-find")], [false, false]);
+    check("parts of a group", await page.locator("#setup-parts").count(), 0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    check("groups in the list of a phone", await page.locator("#setup-select option").evaluateAll((options) => options.filter((option) => !option.hidden).map((option) => option.textContent)), ["Recording and server load", "Storage and limits", "Observed servers", "Login"]);
+    await page.setViewportSize({ width: 1280, height: 720 });
     await view(page, "stations");
     await page.locator("#station-rows details.menu > summary").first().click();
     check("Delete in the menu", await page.locator("#station-rows").getByRole("button", { name: "Delete", exact: true }).count(), 0);

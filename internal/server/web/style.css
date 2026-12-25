@@ -78,7 +78,7 @@ main { width: 100%; max-width: 82rem; padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 8
 #notice { margin: 0; min-height: 0; }
 /* The answer to an action is visible wherever on the page it was started. */
 #notice:not(:empty) { position: sticky; top: .75rem; z-index: 10; width: fit-content; max-width: 100%; margin: 0 0 1rem; padding: .75rem 1rem; border-radius: .6rem; background: var(--ink); color: var(--bg); box-shadow: 0 .4rem 1.5rem rgba(0, 0, 0, .3); }
-:root:has(#notice:not(:empty)) { scroll-padding-top: 5rem; }
+:root:has(#notice:not(:empty)) { scroll-padding-top: calc(1rem + var(--notice, 4rem)); }
 #login-section { max-width: 26rem; margin: 8vh auto; }
 #login-section label { margin-top: .9rem; }
 #login-section button { margin-top: 1.1rem; width: 100%; background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; }
@@ -186,9 +186,22 @@ details.menu[open] > div { position: absolute; right: 0; top: 3rem; z-index: 6; 
 .upload-now .progress { height: .8rem; }
 
 /* Settings. */
-.setup { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 0 2.5rem; align-items: start; }
-.setup-tabs { display: grid; gap: .2rem; position: sticky; top: 1rem; }
-.setup-tabs button { border: 0; margin: 0; text-align: left; }
+.setup { display: grid; grid-template-columns: 16rem minmax(0, 1fr); gap: 0 2.5rem; align-items: start; }
+/* The padding is room for the focus rings, which a scrolling box cuts off. */
+.setup-nav { position: sticky; top: calc(1rem + var(--notice, 0px)); max-height: calc(100vh - 2rem); overflow-y: auto; margin: -.4rem; padding: .4rem; }
+:root:has(#player:not([hidden])) .setup-nav { max-height: calc(100vh - 7rem); }
+.settings-find { margin-bottom: .6rem; }
+.settings-find .chips { margin: .4rem 0 0; }
+.settings-find .chips button { min-height: 2.25rem; padding: .2rem .5rem; font-size: .88rem; }
+.setup-select { display: none; }
+#settings-found { margin: 0 0 .8rem; }
+#settings-found:empty { margin: 0; }
+.setup-tabs { display: grid; gap: .1rem; }
+.setup-tabs button { border: 0; margin: 0; min-height: 2.2rem; padding-block: .25rem; text-align: left; }
+.parts { display: grid; margin: 0 0 .4rem .9rem; border-left: 2px solid var(--line); }
+.parts a { padding: .15rem .8rem; }
+.finding #telegram-panel, .finding #destinations-panel { display: none; }
+.place { font-weight: 400; color: var(--soft); }
 .setup-tabs button[aria-current=true] { background: var(--tint); font-weight: 600; }
 #settings-details > summary { display: none; }
 .panel > div > section, .panel > section { margin-bottom: 1rem; }
@@ -225,7 +238,7 @@ fieldset.settings-group > legend { font-size: 1.25rem; padding-bottom: .4rem; }
 .setting small { grid-column: 1 / -1; }
 .savebar { position: sticky; bottom: .75rem; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .5rem 1rem; padding: .75rem 1rem; border-radius: .8rem; background: var(--bg); border: 1px solid var(--line); box-shadow: 0 .3rem 1.2rem rgba(0, 0, 0, .18); }
 .savebar.dirty { border-color: var(--warn-line); background: var(--warn); }
-.savebar p { margin: 0 auto 0 0; font-weight: 600; }
+.savebar p { flex: 1 1 10rem; margin: 0; font-weight: 600; }
 .savebar label { font-weight: 400; font-size: .92rem; }
 .savebar button { margin: 0; }
 :root:has(#player:not([hidden])) .savebar { bottom: 5rem; }
@@ -276,8 +289,14 @@ dialog.drawer { scroll-padding: 8rem 0 7rem; margin: 0 0 0 auto; height: 100vh; 
   .player { left: 0; bottom: 4rem; padding-block: .4rem; flex-wrap: wrap; gap: .2rem 1rem; }
   .player-text, .player audio { flex: 1 1 100%; }
   .setup { display: block; }
-  .setup-tabs { display: flex; overflow-x: auto; position: static; margin: 0 -1rem 1rem; padding: 0 1rem .4rem; }
-  .setup-tabs button { flex: none; }
+  .setup-nav { display: contents; }
+  .setup-tabs button { display: none; }
+  .setup-tabs { margin-bottom: 1rem; }
+  .setup-select { display: block; position: sticky; top: calc(.4rem + var(--notice, 0px)); z-index: 4; font-weight: 600; box-shadow: 0 0 0 .4rem var(--bg); }
+  :root:has(#main .page[data-page=setup]:not([hidden])) { scroll-padding-top: calc(4rem + var(--notice, 0px)); }
+  .parts { display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin: .6rem 0 0; border: 0; }
+  .parts a { padding: .4rem 0; }
+  .setting:not(.open) small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .savebar, :root:has(#player:not([hidden])) .savebar { bottom: 4.5rem; }
   .pickers { grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); justify-content: stretch; }
 }
@@ -410,7 +429,11 @@ td meter { width: 8rem; vertical-align: middle; margin-right: .5rem; }
 #segment-rows td, #track-rows td, #programme-rows td { vertical-align: middle; }
 #segment-rows .acts, #track-rows .acts { position: relative; justify-content: flex-end; }
 #tl-help-details, #play-details { border-top: 1px solid var(--line); }
-@media (max-width: 58rem) { .savebar:not(.dirty) { padding: .4rem .8rem; } }
+@media (max-width: 58rem) {
+  .savebar { padding: .4rem .8rem; gap: .4rem .6rem; }
+  .savebar p { flex: 1 1 7rem; line-height: 1.25; }
+  .savebar button { padding-inline: .7rem; }
+}
 #segment-rows td:last-child, #track-rows td:last-child { width: 1%; }
 #track-rows td:first-child { width: 11rem; }
 #track-rows .acts { flex-wrap: nowrap; }

@@ -265,6 +265,14 @@ func TestBrowserSettingRowsFitEveryWidth(t *testing.T) {
 	runUICheck(t, uiCheckSettingSources(t), "settingsWidths")
 }
 
+func TestBrowserSearchFindsSettingsOfAllGroups(t *testing.T) {
+	runUICheck(t, uiCheckSettingSources(t), "settingsSearch")
+}
+
+func TestBrowserSettingGroupsAreEasyToMoveIn(t *testing.T) {
+	runUICheck(t, uiCheckSettings(t, nil), "settingsNavigation")
+}
+
 // A bot token, users and chats alone are refused: webhook mode, the default,
 // also needs a secret.
 func TestBrowserTelegramPanelNamesTheWebhookSecret(t *testing.T) {

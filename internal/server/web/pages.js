@@ -41,6 +41,8 @@ function showPage(name, tab) {
   const item = settingItems.get(key);
   wantedSetting = settingItems.size ? "" : key;
   const changed = name !== currentPage;
+  const from = finding() ? "" : currentTab;
+  stopFinding();
   currentPage = name;
   for (const page of document.querySelectorAll(".page")) page.hidden = page.dataset.page !== name;
   for (const link of $("menu").children) {
@@ -50,7 +52,7 @@ function showPage(name, tab) {
   else for (const details of setupDetails()) details.open = false;
   const address = "#" + (name === "setup" ? `setup-${item || wantedSetting ? key : currentTab}` : name);
   if (location.hash !== address) history.pushState(null, "", location.pathname + location.search + address);
-  if (changed) window.scrollTo(0, 0);
+  if (changed) window.scrollTo(0, 0); else if (name === "setup" && currentTab !== from) startOfGroup();
   if (item) showSetting(key);
   markScrollable();
   if (name === "listen" && authenticated && $("station-select").value && !lastTimeline) loadTimeline().catch((err) => notice(err.message));
@@ -64,20 +66,25 @@ function showTab(id) {
   const tabs = visibleTabs();
   const tab = tabs.find((other) => other.id === id) || tabs[0];
   currentTab = tab.id;
-  for (const el of $("setup-tabs").children) el.setAttribute("aria-current", String(el.dataset.tab === currentTab));
+  const search = finding();
+  for (const el of tabButtons()) {
+    el.setAttribute("aria-current", String(!search && el.dataset.tab === currentTab));
+    el.tabIndex = el.dataset.tab === currentTab ? 0 : -1;
+  }
+  $("setup-select").value = search ? "" : currentTab;
   for (const panel of document.querySelectorAll("#setup-panels > .panel")) {
     const settings = panel.id === "settings-section";
-    panel.hidden = settings ? !isAdmin() || tab.groups.length === 0 : panel.dataset.tabs !== currentTab;
+    panel.hidden = settings ? !isAdmin() || (!search && tab.groups.length === 0) : search || panel.dataset.tabs !== currentTab;
   }
-  showSettingGroups();
+  drawSettingRows();
   keepClearOfBar();
   // Opening a part loads it, and only open parts are refreshed.
   for (const details of setupDetails()) details.open = Boolean(details.closest(".panel") && !details.closest(".panel").hidden && !details.hidden);
+  drawParts();
+  showTabButton();
 }
 
-function showSettingGroups() {
-  for (const group of $("settings-groups").children) group.hidden = tabOfGroup(group.dataset.group) !== currentTab;
-}
+function tabButtons() { return Array.from($("setup-tabs").querySelectorAll("button")); }
 
 function drawSetupTabs() {
   $("setup-tabs").replaceChildren(...visibleTabs().map((tab) => {
@@ -85,7 +92,212 @@ function drawSetupTabs() {
     el.dataset.tab = tab.id;
     return el;
   }));
+  // A search shows no group; the phone's list then says "Search".
+  const search = new Option(t("Search"), "");
+  search.hidden = true;
+  $("setup-select").replaceChildren(search, ...visibleTabs().map((tab) => new Option(t(tab.label), tab.id)));
 }
+$("setup-select").addEventListener("change", () => { notice(""); showPage("setup", $("setup-select").value); });
+
+// The list of the groups is one stop of the Tab key; the arrow keys move in it.
+$("setup-tabs").addEventListener("keydown", (event) => {
+  const tabs = tabButtons();
+  const at = tabs.indexOf(event.target);
+  if (at < 0 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  const el = tabs[(next + tabs.length) % tabs.length];
+  for (const other of tabs) other.tabIndex = other === el ? 0 : -1;
+  el.focus();
+});
+$("setup-tabs").addEventListener("focusout", (event) => {
+  if (!$("setup-tabs").contains(event.relatedTarget)) for (const el of tabButtons()) el.tabIndex = el.dataset.tab === currentTab ? 0 : -1;
+});
+
+// showTabButton keeps the current group in view when the window is too low for
+// the whole list.
+function showTabButton() {
+  const nav = $("setup-nav");
+  const el = nav.querySelector("[aria-current=true]");
+  if (!el || nav.scrollHeight <= nav.clientHeight) return;
+  const box = el.getBoundingClientRect(), frame = nav.getBoundingClientRect();
+  if (box.top < frame.top || box.bottom > frame.bottom) nav.scrollTop += box.top - frame.top - (frame.height - box.height) / 2;
+}
+
+// startOfGroup goes to the first line of the group that was opened, unless it
+// is on the screen already.
+function startOfGroup() {
+  const start = $("setup-select").getClientRects().length ? $("setup-tabs") : $("setup-panels");
+  if (start.getBoundingClientRect().top < parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)) start.scrollIntoView();
+}
+
+// drawParts lists the parts of the open group, its setting groups and status
+// panels, as links to them.
+function drawParts() {
+  const old = $("setup-parts");
+  const seen = (el) => el && el.getClientRects().length > 0;
+  const parts = finding() ? [] : [
+    ...Array.from($("settings-groups").children, (group) => [t(group.dataset.group), () => groupBox(group.dataset.group).querySelector("legend")]),
+    ...Array.from(document.querySelectorAll("#setup-panels > .panel:not(#settings-section)"), (panel) => {
+      const head = Array.from(panel.querySelectorAll("summary, h2, h3")).find(seen);
+      return [panel.dataset.part ? t(panel.dataset.part) : head?.textContent, () => head];
+    }),
+  ].filter(([, target]) => seen(target()));
+  if (parts.length < 2) { old?.remove(); return; }
+  const names = JSON.stringify(parts.map(([name]) => name));
+  const current = tabButtons().find((el) => el.dataset.tab === currentTab);
+  if (old?.dataset.names === names && old.previousElementSibling === current) return;
+  old?.remove();
+  const list = document.createElement("div");
+  list.id = "setup-parts";
+  list.className = "parts";
+  list.dataset.names = names;
+  list.setAttribute("role", "group");
+  list.setAttribute("aria-label", current.textContent);
+  for (const [name, target] of parts) {
+    const link = document.createElement("a");
+    link.href = `#setup-${currentTab}`;
+    link.textContent = name;
+    link.addEventListener("click", (event) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      const el = target();
+      if (!el.matches("summary")) el.tabIndex = -1;
+      el.scrollIntoView();
+      el.focus({ preventScroll: true });
+    });
+    list.appendChild(link);
+  }
+  current.after(list);
+}
+
+function groupBox(group) { return Array.from($("settings-groups").children).find((el) => el.dataset.group === group); }
+
+// ---- Search in the settings ----
+
+// settingFilter is "", "web" (saved here), "environment" or "changed" (not
+// saved); together with the words of the search field it chooses settings of
+// all groups.
+let settingFilter = "";
+let scrollBeforeFinding = 0;
+
+function finding() { return Boolean(settingFilter || $("settings-search").value.trim()); }
+
+// plain drops case and accents, so that "allomas" finds "Állomás".
+function plain(text) { return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replaceAll("ł", "l").replaceAll("ß", "ss"); }
+
+let settingTexts = new Map(); // key to what the search looks at
+function settingTextOf(item) {
+  if (!settingTexts.has(item.key)) {
+    const tab = setupTabs.find((other) => other.id === tabOfGroup(item.group));
+    settingTexts.set(item.key, plain([t(item.label), item.key, item.key.replaceAll("_", " "), t(item.help || ""), t(item.group), t(tab.label)].join("\n")));
+  }
+  return settingTexts.get(item.key);
+}
+
+function foundSetting(row, words) {
+  const item = settingItems.get(row.dataset.setting);
+  if (settingFilter === "changed" ? !row.classList.contains("changed") : settingFilter && item.source !== settingFilter) return false;
+  return words.every((word) => settingTextOf(item).includes(word));
+}
+
+// stopFinding empties the search; the caller shows a group.
+function stopFinding() {
+  settingFilter = "";
+  $("settings-search").value = "";
+}
+
+// find shows the settings that match, or the group again when nothing is
+// looked for any more.
+function find(before) {
+  const now = finding();
+  if (now && !before) scrollBeforeFinding = scrollY;
+  showTab(currentTab);
+  if (now) startOfGroup(); else if (before) window.scrollTo(0, scrollBeforeFinding);
+}
+
+let foundBefore = false;
+$("settings-search").addEventListener("input", () => { find(foundBefore); });
+$("settings-search").addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && finding()) {
+    event.preventDefault();
+    stopFinding();
+    find(true);
+  } else if (event.key === "Enter") {
+    const row = Array.from($("settings-groups").querySelectorAll(".setting")).find((el) => el.getClientRects().length > 0);
+    if (row && finding()) showSetting(row.dataset.setting);
+  }
+});
+
+function chooseFilter(name) {
+  const before = finding();
+  settingFilter = settingFilter === name ? "" : name;
+  find(before);
+}
+
+// drawFilters draws the buttons beside the search with their numbers.
+function drawFilters() {
+  const box = $("settings-filters");
+  if (!box.children.length) {
+    for (const [name, label] of [["web", t("saved here")], ["environment", t("from environment")], ["changed", t("not saved")]]) {
+      const el = button("", () => chooseFilter(name));
+      el.dataset.filter = name;
+      el.dataset.label = label;
+      box.appendChild(el);
+    }
+  }
+  const items = Array.from(settingItems.values());
+  const changed = $("settings-groups").querySelectorAll(".setting.changed").length;
+  for (const el of box.children) {
+    const name = el.dataset.filter;
+    const n = name === "changed" ? changed : items.filter((item) => item.source === name).length;
+    const text = `${el.dataset.label} ${n}`;
+    if (el.textContent !== text) el.textContent = text;
+    el.setAttribute("aria-pressed", String(settingFilter === name));
+    el.hidden = !n && settingFilter !== name;
+  }
+}
+
+// drawSettingRows shows the settings of the open group, or those that were
+// found. The settings for tuning stay folded, but never a changed or refused
+// one or the one in use.
+function drawSettingRows() {
+  const search = finding();
+  foundBefore = search;
+  const words = plain($("settings-search").value).split(/\s+/).filter(Boolean);
+  let found = 0;
+  $("settings-groups").classList.toggle("finding", search);
+  for (const group of $("settings-groups").children) {
+    const open = moreOpen.has(group.dataset.group);
+    let shown = 0;
+    for (const row of group.querySelectorAll(".setting")) {
+      const inUse = row.contains(document.activeElement);
+      const match = search && foundSetting(row, words);
+      if (match) found++;
+      row.hidden = search ? !match && !inUse
+        : Boolean(row.dataset.more) && !open && !inUse && !row.classList.contains("changed") && !row.querySelector(".setting-error");
+      if (!row.hidden) shown++;
+    }
+    group.hidden = search ? !shown : tabOfGroup(group.dataset.group) !== currentTab;
+    const place = group.querySelector(".place");
+    if (place) place.hidden = !search;
+    const more = group.querySelector(".more");
+    if (more) { more.hidden = search; more.setAttribute("aria-expanded", String(open)); }
+  }
+  const text = !search || !settingItems.size ? "" : found ? t("{n} of {total} settings", { n: found, total: settingItems.size }) : t("No results.");
+  if ($("settings-found").textContent !== text) $("settings-found").textContent = text;
+  drawFilters();
+}
+
+// The link of a setting that was found leads to its place, also when the
+// address names it already.
+$("settings-groups").addEventListener("click", (event) => {
+  const link = event.target.closest(".setting-key");
+  if (!link || link.hash !== location.hash || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  event.preventDefault();
+  showPage("setup", link.hash.slice("#setup-".length));
+});
 
 function pageFromAddress() {
   const [name, ...rest] = location.hash.slice(1).split("-");
@@ -237,17 +449,18 @@ function showSettingErrors(list) {
   revealSetting(known[0].item.key);
 }
 
-// revealSetting opens the group of a setting and puts the focus into it.
+// revealSetting opens the group of a setting and puts the focus into it. One
+// that a search shows is there already.
 function revealSetting(key) {
-  showPage("setup", tabOfGroup(settingItems.get(key).group));
+  if (currentPage !== "setup" || !finding() || rowOfSetting(key).getClientRects().length === 0) showPage("setup", tabOfGroup(settingItems.get(key).group));
   showSetting(key);
 }
 
 // showSetting scrolls to a setting of the open group and puts the focus into it.
 function showSetting(key) {
   const row = rowOfSetting(key);
-  if (row.dataset.more) moreOpen.add(row.closest("fieldset").dataset.group);
-  foldSettings();
+  if (row.dataset.more && !finding()) moreOpen.add(row.closest("fieldset").dataset.group);
+  drawSettingRows();
   row.scrollIntoView({ block: "center" });
   focusSetting(key);
 }
@@ -260,20 +473,7 @@ try { moreOpen = new Set(JSON.parse(localStorage.getItem("oasa-settings-more")))
 function toggleMore(group) {
   if (!moreOpen.delete(group)) moreOpen.add(group);
   try { localStorage.setItem("oasa-settings-more", JSON.stringify([...moreOpen])); } catch { /* storage unavailable */ }
-  foldSettings();
-}
-
-// foldSettings hides the settings for tuning in the groups that are not
-// unfolded, but never a changed or refused one or the one in use.
-function foldSettings() {
-  for (const more of $("settings-groups").querySelectorAll(".more")) {
-    const fieldset = more.closest("fieldset");
-    const open = moreOpen.has(fieldset.dataset.group);
-    more.setAttribute("aria-expanded", String(open));
-    for (const row of fieldset.querySelectorAll("[data-more]")) {
-      row.hidden = !open && !row.classList.contains("changed") && !row.querySelector(".setting-error") && !row.contains(document.activeElement);
-    }
-  }
+  drawSettingRows();
 }
 
 // openCaps goes to the form that edits a cap.
@@ -314,10 +514,15 @@ function drawSettingChanges() {
     if (show && !field.value) { field.type = "password"; show.setAttribute("aria-pressed", "false"); }
     if (show) show.hidden = !field.value;
   }
-  foldSettings();
+  // The list of what is not saved ends with the last change.
+  if (settingFilter === "changed" && !n && !$("settings-groups").contains(document.activeElement)) { settingFilter = ""; find(true); } else drawSettingRows();
   const count = (number) => t(number === 1 ? "1 change is not saved yet." : "{n} changes are not saved yet.", { n: number });
   const places = changes.map((change) => tabOfGroup(settingItems.get(change.key).group));
-  for (const el of [...$("setup-tabs").children, ...$("menu").children]) {
+  for (const option of $("setup-select").options) {
+    const text = t(setupTabs.find((tab) => tab.id === option.value)?.label || "Search") + (places.includes(option.value) ? " •" : "");
+    if (option.textContent !== text) option.textContent = text;
+  }
+  for (const el of [...tabButtons(), ...$("menu").children]) {
     const here = el.dataset.tab ? places.filter((tab) => tab === el.dataset.tab).length : el.dataset.page === "setup" ? n : 0;
     el.classList.toggle("changed", here > 0);
     if (here) el.setAttribute("aria-description", count(here)); else el.removeAttribute("aria-description");
@@ -344,7 +549,7 @@ function drawSettingChanges() {
   if (!inBar || (bar.contains(document.activeElement) && usable(document.activeElement))) return;
   // The control that was used is gone: go on where the work goes on.
   const next = [$("settings-apply"), settingsApplying && $("settings-changes"), ...lastChanged.map((key) => $(`setting-${key}`)),
-    $("setup-tabs").querySelector("[aria-current=true]"), $("main")].find((el) => el && usable(el));
+    finding() && $("settings-search"), $("setup-tabs").querySelector("[aria-current=true]"), $("setup-select"), $("main")].find((el) => el && usable(el));
   if (next.dataset.key) focusSetting(next.dataset.key); else next.focus({ preventScroll: true });
 }
 
@@ -372,6 +577,11 @@ $("settings-groups").addEventListener("input", (event) => {
   }
   drawSettingChanges();
 });
+// On a phone the help is folded to two lines. Using the field of a setting
+// unfolds it for good: folding it again would move the next field away from
+// under the finger. A tap on the text does both.
+$("settings-groups").addEventListener("focusin", (event) => event.target.closest(".setting")?.classList.add("open"));
+$("settings-groups").addEventListener("click", (event) => { if (event.target.matches(".setting > small")) event.target.parentElement.classList.toggle("open"); });
 // Browsers scroll only the caret of a tall field into view.
 $("settings-groups").addEventListener("focusin", (event) => { if (event.target.matches("textarea")) event.target.scrollIntoView({ block: "nearest" }); });
 // A value is checked when its field is left. When a press of the mouse leaves

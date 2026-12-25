@@ -2488,6 +2488,8 @@ var hungarian = map[string]string{
 	"1 change is not saved yet.":     "1 módosítás még nincs elmentve.",
 	"{n} changes are not saved yet.": "{n} módosítás még nincs elmentve.",
 	"Undo":                           "Visszavonás",
+	"not saved":                      "nincs elmentve",
+	"{n} of {total} settings":        "{n} / {total} beállítás",
 	"Name of this source":            "A forrás neve",
 	"Folder name":                    "Mappa neve",
 	"An extra source (another format or a backup server of this station) is recorded as its own track with its own timeline. It starts and stops with the station.": "A további forrás (az állomás másik formátuma vagy tartalékkiszolgálója) külön sávként, saját idővonallal készül. Az állomással együtt indul és áll le.",

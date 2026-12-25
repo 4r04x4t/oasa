@@ -461,8 +461,16 @@
   <div class="page" data-page="setup" hidden>
     <h2 id="setup-heading" class="page-title">Settings</h2>
     <div class="setup">
-      <div id="setup-tabs" class="setup-tabs" role="group" aria-label="Settings groups"></div>
+      <div id="setup-nav" class="setup-nav">
+        <div id="settings-find" class="settings-find" role="search" hidden>
+          <input id="settings-search" type="search" placeholder="Search" aria-label="Search" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <div id="settings-filters" class="chips" role="group" aria-label="Settings"></div>
+        </div>
+        <select id="setup-select" class="setup-select" aria-label="Settings groups"></select>
+        <div id="setup-tabs" class="setup-tabs" role="group" aria-label="Settings groups"></div>
+      </div>
       <div id="setup-panels">
+        <p id="settings-found" class="muted" role="status"></p>
         <section class="panel" data-tabs="account" aria-labelledby="account-heading">
           <h3 id="account-heading">Login</h3>
       <form id="credentials-form" class="grid">
@@ -577,7 +585,7 @@
       </details>
     </section>
         </div>
-        <section class="panel" data-tabs="copies" aria-label="Backups and offload">
+        <section class="panel" data-tabs="copies" data-part="Recent backups" aria-label="Backups and offload">
       <details id="backup-details" hidden>
         <summary>Backups and offload</summary>
         <p id="backup-state"></p>
@@ -650,7 +658,7 @@
         <div id="epg-test-result" aria-live="polite"></div>
       </details>
         </section>
-        <div class="panel" data-tabs="servers">
+        <div class="panel" data-tabs="servers" data-part="Servers and mounts">
     <section id="observer-section" aria-labelledby="observer-heading">
       <h2 id="observer-heading">Observed servers</h2>
       <p>Other Icecast and SHOUTcast servers, read from their public status pages: mounts, listeners and current titles. Admin pages and audio are never read.</p>

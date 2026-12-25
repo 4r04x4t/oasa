@@ -104,6 +104,8 @@ function notice(text) {
   const inDialog = document.querySelector("dialog[open] .dialog-message");
   const box = inDialog || $("notice");
   if (box.textContent !== text) box.textContent = text;
+  // What stays at the top of the page keeps clear of the message.
+  document.documentElement.style.setProperty("--notice", `${$("notice").offsetHeight && $("notice").offsetHeight + 12}px`);
 }
 
 // A message belongs to the last action. Pressing a button starts a new one
@@ -214,7 +216,7 @@ function zoneOf(stationId) {
 }
 
 // displayZone is the zone times are shown and typed in: UTC in UTC mode or
-// when the browser does not know the station's zone.
+// when the browser does not know the station's zone or its own.
 function displayZone(stationZone) {
   if (timeMode === "utc" || !stationZone || stationZone === "UTC") return "UTC";
   if (OasaTime.supported(stationZone)) return stationZone;
@@ -2038,6 +2040,7 @@ $("finder-input").addEventListener("keydown", (event) => {
 function showSettingsFor(user) {
   const admin = user && user.role === "admin";
   $("settings-section").hidden = !admin;
+  $("settings-find").hidden = !admin;
   $("epg-details").hidden = !admin;
   $("backup-details").hidden = !admin;
   $("manage-section").hidden = !admin;
@@ -2064,6 +2067,8 @@ function forgetSettings() {
   settingsLogin++;
   settingsData = null;
   settingItems = new Map();
+  settingTexts.clear();
+  stopFinding();
   settingsSaving = settingsApplying = false;
   $("settings-groups").replaceChildren();
   $("settings-load-error").hidden = true;
@@ -2348,6 +2353,7 @@ function renderSettings(data, sent) {
   const inUse = active && active.closest(".setting")?.dataset.setting;
   const typed = settingRows().map(rowState).filter((state) => (sent ? !sameState(state, sent.get(state.key)) : state.edited));
   settingItems = new Map(data.settings.map((item) => [item.key, item]));
+  settingTexts.clear();
   const drawn = new Map();
   for (const item of data.settings) {
     let fieldset = drawn.get(item.group);
@@ -2356,7 +2362,16 @@ function renderSettings(data, sent) {
       fieldset.className = "settings-group";
       fieldset.dataset.group = item.group;
       const legend = document.createElement("legend");
-      legend.textContent = t(item.group);
+      // A search shows the groups of all pages together.
+      const page = setupTabs.find((tab) => tab.id === tabOfGroup(item.group));
+      if (page.label !== item.group) {
+        const place = document.createElement("span");
+        place.className = "place";
+        place.textContent = `${t(page.label)} › `;
+        place.hidden = true;
+        legend.appendChild(place);
+      }
+      legend.append(t(item.group));
       fieldset.appendChild(legend);
       const panelName = { Telegram: "telegram-panel", "Storage destinations": "destinations-panel" }[item.group];
       if (panelName) {
@@ -2380,8 +2395,8 @@ function renderSettings(data, sent) {
   loadTelegramPanel().catch(() => {});
   loadDestinationsPanel().catch(() => {});
   for (const state of typed) restoreRow(state);
-  showSettingGroups();
   drawSettingChanges();
+  drawParts();
   if (inUse) focusSetting(inUse);
   if (wantedSetting) showPage("setup", settingItems.has(wantedSetting) ? wantedSetting : currentTab);
 }
