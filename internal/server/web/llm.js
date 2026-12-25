@@ -11,10 +11,15 @@ let llmAutoStation = "";
 // summaries.
 let llmSummary = { station: "", language: "" };
 
-function languageLabel(code) {
+// languageName is "" for a code that the browser does not know.
+function languageName(code) {
   const names = { en: t("English"), hu: t("Hungarian"), de: t("German") };
-  let name = names[code];
-  if (!name) try { name = new Intl.DisplayNames([locale], { type: "language", fallback: "none" }).of(code); } catch { /* the code alone */ }
+  if (names[code]) return names[code];
+  try { return new Intl.DisplayNames([locale], { type: "language", fallback: "none" }).of(code) || ""; } catch { return ""; }
+}
+
+function languageLabel(code) {
+  const name = languageName(code);
   return name ? `${name} (${code})` : code;
 }
 

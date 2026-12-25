@@ -924,6 +924,37 @@ const checks = {
     check("translation button of the loaded day", await page.locator("#llm-translate").isEnabled(), true);
     check("summary of the loaded day", await page.locator("#llm-summary-text").textContent(), "Stored summary");
   },
+
+  // formDefaults looks at what the forms start with; expected is what the
+  // server has.
+  async formDefaults({ page, poll, get }) {
+    const languages = async (id) => page.locator(`#${id} option`).allTextContents();
+    const custom = (await get("/api/stations")).defaults.segment_minutes !== 30;
+    await poll(); // the rule is read once a station is chosen
+    await view(page, "stations");
+    await page.locator("#station-add").click();
+    check("segment length and retention of a new station", [await page.locator("#segment-minutes").inputValue(), await page.locator("#retention-days").inputValue()],
+      custom ? ["5", "365"] : ["30", "30"]);
+    await page.evaluate(() => $("station-dialog").close());
+    await page.evaluate(() => openStationPanel(1));
+    check("an existing station", [await page.locator("#segment-minutes").inputValue(), await page.locator("#retention-days").inputValue()], ["20", "40"]);
+    await page.evaluate(() => $("station-dialog").close());
+    check("clip format", await page.locator("#clip-format").inputValue(), custom ? "opus" : "mp3");
+    check("bit rate of the clip", await page.locator("#clip-bitrate").inputValue(), custom ? "96k" : "192k");
+    const names = custom ? ["Automatic", "Polish", "Hungarian"] : ["Automatic", "Hungarian", "English", "German"];
+    check("languages of a request", await languages("transcript-language"), names);
+    // The rule of Alpha has a language that is not offered any more.
+    check("languages of the rule", await languages("auto-language"), custom ? [...names, "German"] : names);
+    check("language of the rule", await page.locator("#auto-language").inputValue(), "de");
+    await view(page, "listen", "", "auto-transcription");
+    await page.locator("#transcript-language").selectOption("hu");
+    await page.locator("#clip-format").selectOption("flac");
+    await poll();
+    check("chosen values after a refresh", [await page.locator("#transcript-language").inputValue(), await page.locator("#clip-format").inputValue()], ["hu", "flac"]);
+    const sent = page.waitForRequest("**/api/transcription/auto");
+    await page.locator("#auto-form button").click();
+    check("language sent with the unchanged rule", (await sent).postDataJSON().language, "de");
+  },
 };
 
 // clipProgramme presses "Create clip" of the programme "Morning show".

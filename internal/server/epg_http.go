@@ -606,8 +606,8 @@ func queueProgrammeExport(ctx context.Context, tx *sql.Tx, exportsDir string, id
 	if err != nil {
 		return "", "", "", err
 	}
-	programmeStart := epochTime(startEpoch)
-	start, end := programmeStart.Add(-padBefore), epochTime(endEpoch).Add(padAfter)
+	programmeStart, programmeEnd := epochTime(startEpoch), epochTime(endEpoch)
+	start, end := programmeStart.Add(-padBefore), programmeEnd.Add(padAfter)
 	if end.Sub(start) > 12*time.Hour {
 		return "", "", "", errProgrammeTooLong
 	}
@@ -617,10 +617,11 @@ func queueProgrammeExport(ctx context.Context, tx *sql.Tx, exportsDir string, id
 	}
 	spans, err := archive.Resolve(segments, start, end)
 	if err != nil || len(spans) > 256 {
-		recorded, first := recordedCoverage(segments, start, end)
+		// Of the programme itself: recorded padding alone is no part to offer.
+		recorded, first := recordedCoverage(segments, programmeStart, programmeEnd)
 		incomplete := &programmeIncomplete{recorded: recorded, firstAudio: first}
 		if !first.IsZero() {
-			incomplete.firstEnd = firstRecordedPart(segments, first, end)
+			incomplete.firstEnd = firstRecordedPart(segments, first, programmeEnd)
 		}
 		return "", "", "", incomplete
 	}
@@ -633,6 +634,15 @@ func queueProgrammeExport(ctx context.Context, tx *sql.Tx, exportsDir string, id
 	return clipID, clipTitle, ext, err
 }
 
+// programmeClipFormat is the format of a programme clip whose request names
+// none. Programmes are always encoded: MP3 instead of the original.
+func programmeClipFormat(format string) string {
+	if format == "" || format == "copy" {
+		return "mp3"
+	}
+	return format
+}
+
 // clipProgramme queues an export of a programme, titled after it.
 func (s *Server) clipProgramme(w http.ResponseWriter, r *http.Request) {
 	idText := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/epg/programmes/"), "/clip")
@@ -643,15 +653,31 @@ func (s *Server) clipProgramme(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Format    string `json:"format"`
-		PadBefore int    `json:"pad_before"`
-		PadAfter  int    `json:"pad_after"`
+		PadBefore *int   `json:"pad_before"`
+		PadAfter  *int   `json:"pad_after"`
 	}
-	if decodeJSON(w, r, &req) != nil || req.PadBefore < 0 || req.PadBefore > 600 || req.PadAfter < 0 || req.PadAfter > 600 {
+	if decodeJSON(w, r, &req) != nil {
 		failure(w, http.StatusBadRequest, "Invalid export request")
 		return
 	}
+	// A request that names no padding gets that of the settings.
+	padBefore, padAfter := s.ClipPadding, s.ClipPadding
+	if req.PadBefore != nil || req.PadAfter != nil {
+		var before, after int
+		if req.PadBefore != nil {
+			before = *req.PadBefore
+		}
+		if req.PadAfter != nil {
+			after = *req.PadAfter
+		}
+		if before < 0 || before > 600 || after < 0 || after > 600 {
+			failure(w, http.StatusBadRequest, "Invalid export request")
+			return
+		}
+		padBefore, padAfter = time.Duration(before)*time.Second, time.Duration(after)*time.Second
+	}
 	if req.Format == "" {
-		req.Format = "mp3"
+		req.Format = programmeClipFormat(s.ClipFormat)
 	}
 	if req.Format != "mp3" && req.Format != "opus" && req.Format != "flac" {
 		failure(w, http.StatusBadRequest, "Invalid time range or format")
@@ -663,8 +689,7 @@ func (s *Server) clipProgramme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	clipID, title, ext, err := queueProgrammeExport(r.Context(), tx, s.Exports, id, req.Format,
-		time.Duration(req.PadBefore)*time.Second, time.Duration(req.PadAfter)*time.Second)
+	clipID, title, ext, err := queueProgrammeExport(r.Context(), tx, s.Exports, id, req.Format, padBefore, padAfter)
 	var incomplete *programmeIncomplete
 	switch {
 	case errors.Is(err, errProgrammeNotFound):

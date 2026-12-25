@@ -1002,7 +1002,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		// The same per-host bucket as the stream finder.
 		fetcher.Hosts = app.Limits.Hosts()
 		fetcher.OnBytes = app.Usage.InboundCounter("epg")
-		app.EPG = &server.EPGConfig{Fetcher: fetcher, Refresh: cfg.epgRefresh, DaysAhead: cfg.epgDaysAhead, FilesDir: filesDir}
+		app.EPG = &server.EPGConfig{Fetcher: fetcher, Refresh: cfg.epgRefresh, DaysAhead: cfg.epgDaysAhead, RetryMax: cfg.epgRetryMax, FilesDir: filesDir}
 	}
 	if cfg.archiveAccess != "" {
 		client, err := internetarchive.New(cfg.archiveAccess, cfg.archiveSecret)
@@ -1122,7 +1122,8 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 				Downloads: cfg.telegramDownloads, Limits: app.Limits, LLM: app.LLM, Destinations: destinationNames,
 				Backups: func() bool { return app.Backups != nil }, Offload: func() bool { return app.Offload != nil },
 				Manage: cfg.telegramManage, ArchiveRemoteDelete: cfg.archiveRemoteDelete,
-				App: app, AllowSecrets: cfg.telegramAllowSecrets, ShareLinkLength: cfg.shareLinkLength}, Sender: client}
+				App: app, AllowSecrets: cfg.telegramAllowSecrets, ShareLinkLength: cfg.shareLinkLength,
+				ClipFormat: cfg.clipFormat, ClipPadding: cfg.clipPadding}, Sender: client}
 	}
 	var appHandler http.Handler = app
 	if cfg.backendSecret != "" {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -110,7 +111,8 @@ func (s *Server) stations(w http.ResponseWriter, r *http.Request, user User) {
 		failure(w, http.StatusInternalServerError, "The stations cannot be read")
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"stations": stations})
+	jsonResponse(w, http.StatusOK, map[string]any{"stations": stations,
+		"defaults": map[string]int{"segment_minutes": cmp.Or(s.DefaultSegmentMinutes, 30), "retention_days": cmp.Or(s.DefaultRetentionDays, 30)}})
 }
 
 func stationID(r *http.Request) (int64, error) {

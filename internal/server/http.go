@@ -141,6 +141,26 @@ type Server struct {
 	// TelegramAlerts are the kinds of alerts sent to the alert chats; nil
 	// means all of them.
 	TelegramAlerts []string
+	// DefaultSegmentMinutes and DefaultRetentionDays are what the form of a new
+	// station starts with; 0 means 30 for both.
+	DefaultSegmentMinutes, DefaultRetentionDays int
+	// ClipFormat is the format of clips whose request names none; empty means
+	// MP3.
+	ClipFormat string
+	// ClipPadding is added before and after a programme clip whose request
+	// names no padding.
+	ClipPadding time.Duration
+	// ArchiveSubjects are the Archive.org subjects of a day besides the station
+	// name; nil means radio and radio recording. ArchiveExtra are further
+	// metadata fields of new items.
+	ArchiveSubjects []string
+	ArchiveExtra    map[string]string
+	// ArchiveVerifyDeadline is how long Archive.org may take to list an upload;
+	// 0 means 24 hours.
+	ArchiveVerifyDeadline time.Duration
+	// TranscribeLanguages are the codes offered in the transcript forms; nil
+	// means Hungarian, English and German.
+	TranscribeLanguages []string
 	// started tells the page after "Apply" whether this is still the old
 	// program.
 	started time.Time

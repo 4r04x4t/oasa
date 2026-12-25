@@ -535,9 +535,13 @@ function copyStreamButton(station) {
   return el;
 }
 
+// stationDefaults are the values that the form of a new station starts with.
+let stationDefaults = { segment_minutes: 30, retention_days: 30 };
+
 async function loadStations() {
   const data = await request("/api/stations");
   stationList = data.stations;
+  stationDefaults = data.defaults;
   const first = !$("station-select").options.length;
   updateOptions($("station-select"), data.stations.map((station) => [String(station.id), station.name]));
   // The Listen page begins with a station that records.
@@ -773,6 +777,8 @@ async function loadClipOptions() {
   const data = await request("/api/exports/options");
   clipOptions = {};
   for (const format of data.formats || []) clipOptions[format.id] = format;
+  // The default does not replace a format that was chosen before it came.
+  for (const option of $("clip-format").options) option.defaultSelected = option.value === data.default_format;
   updateClipFields();
 }
 
@@ -2692,7 +2698,7 @@ async function clipProgramme(p) {
   const format = ["mp3", "opus", "flac"].includes($("clip-format").value) ? $("clip-format").value : "mp3";
   const response = await fetch(`/api/epg/programmes/${encodeURIComponent(p.id)}/clip`, {
     method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ format, pad_before: 0, pad_after: 0 }) });
+    body: JSON.stringify({ format }) });
   let data;
   try { data = await response.json(); } catch { data = {}; }
   if (response.ok) {

@@ -17,6 +17,18 @@ function engineLabel(name) {
   return name;
 }
 
+// transcriptLanguages are the codes the transcript forms offer.
+let transcriptLanguages = [];
+
+// offerLanguages lists them in a form, with value, or the code chosen now,
+// even when it is not offered any more.
+function offerLanguages(select, value = select.value) {
+  const codes = ["auto", ...transcriptLanguages];
+  if (!codes.includes(value)) codes.push(value);
+  updateOptions(select, codes.map((code) => [code, code === "auto" ? t("Automatic") : languageName(code) || code]));
+  select.value = value;
+}
+
 function utcDay(ms) {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -94,6 +106,8 @@ $("audio").addEventListener("timeupdate", highlightTranscript);
 // The engine status panel.
 async function loadTranscriptionStatus() {
   const data = await request("/api/transcription/status");
+  transcriptLanguages = data.languages;
+  for (const id of ["auto-language", "transcript-language"]) offerLanguages($(id));
   const items = [];
   const configured = data.engines.filter((engine) => engine.configured);
   items.push(t("Automatic engine order: {order}.", { order: data.order.join(", ") }));
@@ -133,7 +147,7 @@ async function loadAutoRule() {
   delete form.dataset.unsaved;
   $("auto-enabled").checked = data.enabled;
   $("auto-mode").value = data.mode;
-  $("auto-language").value = data.language;
+  offerLanguages($("auto-language"), data.language);
   $("auto-window-start").value = data.window_start_local;
   $("auto-window-end").value = data.window_end_local;
   $("auto-titles").value = (data.titles || []).join(", ");
@@ -217,7 +231,7 @@ async function runSearch() {
       actions.append(button(t("Clip with padding"), async () => {
         try {
           await request("/api/exports/slice", "POST", { station_id: hit.clip.station_id, start_time: hit.clip.start_time,
-            end_time: hit.clip.end_time, format: "mp3", title: t("Search: {text}", { text: hit.snippet }).slice(0, 200) });
+            end_time: hit.clip.end_time, title: t("Search: {text}", { text: hit.snippet }).slice(0, 200) });
           notice(t("The clip has been queued for processing."));
           await loadClips(1);
         } catch (err) { notice(err.message); }

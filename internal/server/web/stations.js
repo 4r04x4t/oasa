@@ -340,7 +340,7 @@ const mp3Steps = { high: [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 2
 
 function newSource() {
   return { name: "", slug: "", stream_url: "", description: "", format: "original", profile: "efficient", bitrate: "96", rate_mode: "", channels: "", sample_rate: "0",
-    effort: "", segment_minutes: "30", retention_days: "30", retention_enabled: false, title_order: "artist-title", metadata_log: "timestamps", title_ignore: "",
+    effort: "", segment_minutes: String(stationDefaults.segment_minutes), retention_days: String(stationDefaults.retention_days), retention_enabled: false, title_order: "artist-title", metadata_log: "timestamps", title_ignore: "",
     user_agent: "", timezone: "", location: "", country: "", latitude: "", longitude: "", auto_start: false, label: "", source_slug: "" };
 }
 

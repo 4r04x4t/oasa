@@ -367,12 +367,12 @@ func TestEPGFileSourcesAndSymlinks(t *testing.T) {
 func TestEPGBackoff(t *testing.T) {
 	now := epgDay
 	for failures, want := range map[int]time.Duration{1: 15 * time.Minute, 2: 30 * time.Minute, 4: 2 * time.Hour, 7: 16 * time.Hour, 9: 24 * time.Hour, 30: 24 * time.Hour} {
-		got := scheduleNext(epgSource{Failures: failures}, false, now, 6*time.Hour).Sub(now)
+		got := scheduleNext(epgSource{Failures: failures}, false, now, 6*time.Hour, 24*time.Hour).Sub(now)
 		if got < want*9/10 || got > want*11/10 {
 			t.Errorf("%d failures: %s, want about %s", failures, got, want)
 		}
 	}
-	if got := scheduleNext(epgSource{RefreshSeconds: 3600}, true, now, 6*time.Hour).Sub(now); got < 54*time.Minute || got > 66*time.Minute {
+	if got := scheduleNext(epgSource{RefreshSeconds: 3600}, true, now, 6*time.Hour, 24*time.Hour).Sub(now); got < 54*time.Minute || got > 66*time.Minute {
 		t.Errorf("own interval: %s", got)
 	}
 }

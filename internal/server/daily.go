@@ -2073,9 +2073,13 @@ func (s *Server) serveDayFile(w http.ResponseWriter, r *http.Request, id string)
 }
 
 // dailyUploadMetadata adds the day's date and subjects for Archive.org.
-func dailyUploadMetadata(title, description, day, station string) internetarchive.Metadata {
+func (s *Server) dailyUploadMetadata(title, description, day, station string) internetarchive.Metadata {
+	subjects := s.ArchiveSubjects
+	if subjects == nil {
+		subjects = []string{"radio", "radio recording"}
+	}
 	return internetarchive.Metadata{Title: title, Description: description, Date: day,
-		Subjects: []string{"radio", "radio recording", station}}
+		Subjects: append(slices.Clone(subjects), station)}
 }
 
 // dayStatuses are a rendered day's status and its files' status: a day

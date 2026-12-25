@@ -59,6 +59,10 @@ type TelegramCommands struct {
 	AllowSecrets bool
 	// ShareLinkLength is how long a share link works; 0 means 24 hours.
 	ShareLinkLength time.Duration
+	// ClipFormat is the format of clips whose command names none; empty means
+	// MP3. ClipPadding is added before and after a programme clip.
+	ClipFormat  string
+	ClipPadding time.Duration
 	// ApplyDelay is the wait before /apply restarts; 0 means 3 seconds.
 	ApplyDelay time.Duration
 }
@@ -78,7 +82,7 @@ var helpLines = []string{
 	"/days ID [PAGE] - daily archive",
 	"/day ID DATE - a day's notes and audio (DATE: 2026-12-31)",
 	"/metalog ID DATE [tracklist|timestamps] - a day's titles as a TXT file (DATE: 2026-12-31)",
-	"/clip ID START END - MP3 clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset",
+	"/clip ID START END - clip, at most 12 hours (admin); times in station time like 2026-03-01T14:00 or RFC3339 with offset; /clip_mp3 always makes MP3",
 	"/clip_opus, /clip_flac, /clip_copy ID START END - Opus, FLAC or original-format clip (admin)",
 	"/share JOB - download link (admin, private chat)",
 	"/start_recording ID and /stop_recording ID - recording (admin)",
@@ -86,7 +90,7 @@ var helpLines = []string{
 	"/transcript JOB - transcript",
 	"/search TEXT [ID] - search transcripts, titles and programmes",
 	"/programmes ID [DATE] [PAGE] - programme guide (UTC)",
-	"/programme_clip PROGRAMME - MP3 clip of a programme (admin)",
+	"/programme_clip PROGRAMME - clip of a programme (admin)",
 	"/top ID [24h|7d|30d] - most played tracks",
 	"/plays ID TEXT - when a track was played (last 10 in the past year)",
 	"/limits - work pools and rate limits (admin)",

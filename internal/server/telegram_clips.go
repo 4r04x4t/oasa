@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -18,8 +19,8 @@ func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument s
 	if len(fields) != 3 && len(fields) != 4 || h.Exports == "" {
 		return i18n.T(h.Language, "Clip requests are unavailable or the request is invalid."), nil
 	}
-	// Three fields: /clip and inbox rows from before clip formats (MP3).
-	format := "mp3"
+	// Three fields: /clip and the clip of a search hit name no format.
+	format := cmp.Or(h.ClipFormat, "mp3")
 	if len(fields) == 4 {
 		format = fields[3]
 	}
@@ -55,6 +56,9 @@ func (h *TelegramCommands) queueClip(ctx context.Context, tx *sql.Tx, argument s
 		return i18n.T(h.Language, "The selected time range is incomplete or has too many segments."), nil
 	}
 	ext, err := opts.Extension(spans)
+	if err != nil && len(fields) == 3 {
+		opts, ext, err = mp3Clip(spans)
+	}
 	if errors.Is(err, archive.ErrMixedFormats) {
 		return i18n.T(h.Language, "The selected recordings use more than one format; choose MP3, Opus or FLAC"), nil
 	}

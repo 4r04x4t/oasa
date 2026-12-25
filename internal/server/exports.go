@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -105,6 +106,17 @@ func queueExportJob(ctx context.Context, tx *sql.Tx, exportsDir string, stationI
 	return id, nil
 }
 
+// mp3Clip replaces the original format, when a clip has it only by default and
+// the recordings cannot be cut without re-encoding.
+func mp3Clip(spans []archive.Span) (archive.ExportOptions, string, error) {
+	opts, err := archive.ExportOptions{Format: "mp3"}.Normalize()
+	if err != nil {
+		return opts, "", err
+	}
+	ext, err := opts.Extension(spans)
+	return opts, ext, err
+}
+
 func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		StationID  int64  `json:"station_id"`
@@ -124,9 +136,14 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 	}
 	start, e1 := time.Parse(time.RFC3339Nano, request.StartTime)
 	end, e2 := time.Parse(time.RFC3339Nano, request.EndTime)
-	if e1 != nil || e2 != nil || !end.After(start) || end.Sub(start) > 12*time.Hour || !slices.Contains(archive.ExportFormats, request.Format) {
+	if e1 != nil || e2 != nil || !end.After(start) || end.Sub(start) > 12*time.Hour ||
+		request.Format != "" && !slices.Contains(archive.ExportFormats, request.Format) {
 		failure(w, http.StatusBadRequest, "Invalid time range or format")
 		return
+	}
+	wanted := request.Format
+	if wanted == "" {
+		request.Format = cmp.Or(s.ClipFormat, "mp3")
 	}
 	bitrate, err := archive.ParseBitrate(request.Bitrate)
 	if err != nil {
@@ -152,6 +169,9 @@ func (s *Server) createExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ext, err := opts.Extension(spans)
+	if err != nil && wanted == "" {
+		opts, ext, err = mp3Clip(spans)
+	}
 	if err != nil {
 		failure(w, http.StatusBadRequest, exportOptionMessage(err))
 		return
@@ -208,7 +228,7 @@ func (s *Server) exportOptions(w http.ResponseWriter, _ *http.Request) {
 		}
 		formats = append(formats, entry)
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"formats": formats})
+	jsonResponse(w, http.StatusOK, map[string]any{"formats": formats, "default_format": cmp.Or(s.ClipFormat, "mp3")})
 }
 
 const (

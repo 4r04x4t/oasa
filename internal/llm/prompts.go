@@ -392,9 +392,11 @@ func TranslateMany(ctx context.Context, p Provider, texts []string, from, to str
 		}
 		return out, total, nil
 	}
+	// A batch and its answer, which may be twice as long, must fit the model.
+	batch := min(6000, max(p.ContextTokens()-500, 1000))
 	for start := 0; start < len(texts); {
 		end, size := start, 0
-		for end < len(texts) && end-start < 30 && (size == 0 || size+len(texts[end]) < 6000) {
+		for end < len(texts) && end-start < 30 && (size == 0 || size+len(texts[end]) < batch) {
 			size += len(texts[end]) + 8
 			end++
 		}

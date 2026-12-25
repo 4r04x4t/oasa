@@ -55,6 +55,20 @@ func TestCheck(t *testing.T) {
 		{"OASA_TELEGRAM_ALERTS", []string{"caps,recording"}, map[string]string{"none": "", "caps,caps": "", "caps,": "",
 			"email": "OASA_TELEGRAM_ALERTS must be one of: recording, titles, storage, backup, offload, caps"}},
 		{"OASA_TELEGRAM_ADMIN_ONLY", []string{"stream, Search"}, map[string]string{"/stream": "", "help": "", "clip": ""}},
+		{"OASA_ARCHIVE_SUBJECTS", []string{"radio", "rádió, Budapest", strings.Repeat("a", 200), "1,2,3,4,5,6,7,8,9"}, map[string]string{
+			"a;b": "OASA_ARCHIVE_SUBJECTS must list 1 to 9 different keywords of at most 200 bytes each, without semicolons",
+			",":   "", "a,,b": "", "a,a": "", "a,b,": "", "a\tb": "", "a\nb": "", "\xff": "", strings.Repeat("a", 201): "", "1,2,3,4,5,6,7,8,9,10": ""}},
+		{"OASA_ARCHIVE_EXTRA_METADATA", []string{"creator=My Radio Archive, language=hun", "licenseurl=https://example.org/?a=b", "a-b=1,b=2,c=3,d=4",
+			strings.Repeat("a", 64) + "=" + strings.Repeat("b", 1024)}, map[string]string{
+			"title=x": "OASA_ARCHIVE_EXTRA_METADATA must list at most 4 different fields such as language=hun; a name has lowercase letters, digits and " +
+				"single hyphens and is not one that OASA sets itself",
+			"a=1,b=2,c=3,d=4,e=5": "", "creator": "", "creator=": "", "=x": "", "a=1,a=2": "", "a=1, a =1": "", "Creator=x": "", "a--b=x": "", "-a=x": "", "a b=x": "",
+			"description=x": "", "date=x": "", "subject=x": "", "mediatype=x": "", "collection=x": "", "oasa-md5=x": "", "station-name=x": "", "a=1;b\n=2": "",
+			"a=1\n2": "", strings.Repeat("a", 65) + "=x": "", "a=" + strings.Repeat("b", 1025): ""}},
+		{"OASA_TRANSCRIBE_LANGUAGES", []string{"hu", "HU, en ,yue"}, map[string]string{
+			"auto":  "OASA_TRANSCRIBE_LANGUAGES must list 1 to 30 different language codes of two or three letters, such as hu,en,de",
+			"hu,hu": "", "hu,HU": "", "h": "", "hu en": "", "hu,": "", "h1": "", "aa,ab,ac,ad,ae,af,ag,ah,ai,aj,ak,al,am,an,ao,ap,aq,ar,as,at,au,av,aw,ax,ay,az,ba,bb,bc,bd,be": ""}},
+		{"OASA_CLIP_FORMAT", []string{"copy", "FLAC"}, map[string]string{"wav": "OASA_CLIP_FORMAT must be one of: mp3, opus, flac, copy"}},
 		{"OASA_PUBLIC_URL", []string{"anything"}, nil},
 	} {
 		d := find(t, c.key)
@@ -130,6 +144,11 @@ func TestDefinitionsAreCompleteForThePage(t *testing.T) {
 	for _, key := range []string{"OASA_MAX_RECORDERS", "OASA_PUBLIC_URL", "OASA_TELEGRAM_TOKEN", "OASA_TELEGRAM_SECRET", "OASA_STORAGE_CAP"} {
 		if find(t, key).Advanced {
 			t.Errorf("%s is folded away", key)
+		}
+	}
+	for _, key := range []string{"OASA_ARCHIVE_VERIFY_DEADLINE", "OASA_EPG_RETRY_MAX", "OASA_LLM_LOCAL_CONTEXT", "OASA_LLM_LOCAL_TIMEOUT"} {
+		if !find(t, key).Advanced {
+			t.Errorf("%s is not folded away", key)
 		}
 	}
 	if !find(t, "OASA_SCRAPE_RATE").Advanced || !find(t, "OASA_TRACK_STATS").Live || !find(t, "OASA_STATIONS").Multiline ||

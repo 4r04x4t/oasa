@@ -117,7 +117,7 @@ func TestLanguageDefaultAndDictionaryAreServed(t *testing.T) {
 }
 
 func TestTelegramRepliesFollowConfiguredLanguage(t *testing.T) {
-	for language, want := range map[string]string{"": "/help - help", "en": "/clip ID START END", "hu": "/clip ID KEZDET VÉG - MP3 részlet"} {
+	for language, want := range map[string]string{"": "/help - help", "en": "/clip ID START END", "hu": "/clip ID KEZDET VÉG - részlet, legfeljebb 12 óra"} {
 		h := &TelegramCommands{Language: language}
 		reply, err := h.Handle(t.Context(), nil, telegram.AcceptedUpdate{Command: "help"})
 		if err != nil || !strings.Contains(reply, want) {

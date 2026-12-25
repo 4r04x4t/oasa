@@ -81,6 +81,8 @@ func setupLLM(app *server.Server, cfg config) error {
 		if err != nil {
 			return err
 		}
+		provider.Context = cfg.llmContext
+		provider.SetTimeout(cfg.llmTimeout)
 		conf.Providers[llm.Local] = provider
 		log.Printf("local language model %s is configured", provider.Model())
 	}

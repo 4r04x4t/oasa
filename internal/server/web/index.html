@@ -229,7 +229,7 @@
         <form id="auto-form" class="grid">
           <div class="wide"><input id="auto-enabled" type="checkbox"> <label for="auto-enabled">Transcribe new recordings of this station automatically</label></div>
           <div><label for="auto-mode">What to transcribe</label><select id="auto-mode"><option value="speech">Only parts detected as speech</option><option value="programmes">Only matching programmes</option><option value="all">Everything</option></select></div>
-          <div><label for="auto-language">Language</label><select id="auto-language"><option value="auto">Automatic</option><option value="hu">Hungarian</option><option value="en">English</option><option value="de">German</option></select></div>
+          <div><label for="auto-language">Language</label><select id="auto-language"><option value="auto">Automatic</option></select></div>
           <div><label for="auto-window-start">Daily window from (station time)</label><input id="auto-window-start" type="time" required value="00:00"></div>
           <div><label for="auto-window-end">until (equal times: all day)</label><input id="auto-window-end" type="time" required value="00:00"></div>
           <div class="wide"><label for="auto-titles">Programme titles (comma-separated)</label><input id="auto-titles" maxlength="2000"></div>
@@ -242,7 +242,7 @@
       <form id="transcript-form" class="grid">
         <div><label for="transcript-start">Start</label><input id="transcript-start" type="datetime-local" step="1" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
         <div><label for="transcript-end">End (at most 4 hours)</label><input id="transcript-end" type="datetime-local" step="1" required aria-describedby="time-zone-note"><small class="zone-hint" translate="no"></small></div>
-        <div><label for="transcript-language">Language</label><select id="transcript-language"><option value="auto">Automatic</option><option value="hu">Hungarian</option><option value="en">English</option><option value="de">German</option></select></div>
+        <div><label for="transcript-language">Language</label><select id="transcript-language"><option value="auto">Automatic</option></select></div>
         <div><label for="transcript-engine">Engine</label><select id="transcript-engine"></select></div>
         <p id="transcript-warning" class="wide" hidden>Note: the external provider receives the selected audio.</p>
         <div class="wide"><button>Request transcript</button></div>

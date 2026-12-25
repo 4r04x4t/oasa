@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // maxSize is the largest Size that startup accepts, 1<<60 bytes.
@@ -24,6 +27,10 @@ var refusals = map[string]string{
 	"OASA_TELEGRAM_ADMINS":      "OASA_TELEGRAM_ADMINS must be numeric user IDs",
 	"OASA_TELEGRAM_ALERT_CHATS": "OASA_TELEGRAM_ALERT_CHATS must be numeric chat IDs",
 	"OASA_TRUSTED_PROXIES":      "OASA_TRUSTED_PROXIES must list at most 16 IP addresses or CIDR ranges, none of them /0",
+	"OASA_ARCHIVE_SUBJECTS":     "OASA_ARCHIVE_SUBJECTS must list 1 to 9 different keywords of at most 200 bytes each, without semicolons",
+	"OASA_ARCHIVE_EXTRA_METADATA": "OASA_ARCHIVE_EXTRA_METADATA must list at most 4 different fields such as language=hun; a name has lowercase letters, digits and " +
+		"single hyphens and is not one that OASA sets itself",
+	"OASA_TRANSCRIBE_LANGUAGES": "OASA_TRANSCRIBE_LANGUAGES must list 1 to 30 different language codes of two or three letters, such as hu,en,de",
 }
 
 // Check tells why value cannot be a value of d, looking at nothing but its
@@ -56,11 +63,20 @@ func Check(d Definition, value string) error {
 			}
 			return nil
 		}
-		if d.Key == "OASA_TRUSTED_PROXIES" {
-			_, err := ParseTrustedProxies(value)
-			return err
+		var err error
+		switch d.Key {
+		case "OASA_TRUSTED_PROXIES":
+			_, err = ParseTrustedProxies(value)
+		case "OASA_ARCHIVE_SUBJECTS":
+			_, err = ParseArchiveSubjects(value)
+		case "OASA_ARCHIVE_EXTRA_METADATA":
+			_, err = ParseArchiveExtraMetadata(value)
+		case "OASA_TRANSCRIBE_LANGUAGES":
+			_, err = ParseTranscribeLanguages(value)
+		default:
+			err = checkIDs(d, value)
 		}
-		return checkIDs(d, value)
+		return err
 	}
 	return nil
 }
@@ -140,6 +156,74 @@ func checkIDs(d Definition, value string) error {
 		}
 	}
 	return nil
+}
+
+// ParseArchiveSubjects reads OASA_ARCHIVE_SUBJECTS. Archive.org takes at most
+// 10 subjects from OASA, one of them the station name, and splits a subject
+// at semicolons.
+func ParseArchiveSubjects(value string) ([]string, error) {
+	return listed("OASA_ARCHIVE_SUBJECTS", value, 9, func(subject string) bool { return validText(subject, 200) && !strings.Contains(subject, ";") })
+}
+
+// extraFieldName is the form of an Archive.org metadata field name.
+var extraFieldName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+
+// ownFields are the item fields that OASA sets itself, besides those that
+// start with oasa- or station-.
+var ownFields = []string{"title", "description", "date", "subject", "mediatype", "collection"}
+
+// ParseArchiveExtraMetadata reads the name=value entries of
+// OASA_ARCHIVE_EXTRA_METADATA. OASA uses up to 12 of the 16 extra fields of
+// an upload, hence at most 4.
+func ParseArchiveExtraMetadata(value string) (map[string]string, error) {
+	fields := map[string]string{}
+	_, err := listed("OASA_ARCHIVE_EXTRA_METADATA", value, 4, func(entry string) bool {
+		name, text, _ := strings.Cut(entry, "=")
+		name, text = strings.TrimSpace(name), strings.TrimSpace(text)
+		if _, twice := fields[name]; twice || len(name) > 64 || !extraFieldName.MatchString(name) || slices.Contains(ownFields, name) ||
+			strings.HasPrefix(name, "oasa-") || strings.HasPrefix(name, "station-") || !validText(text, 1024) {
+			return false
+		}
+		fields[name] = text
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return fields, nil
+}
+
+var languageCode = regexp.MustCompile(`^[a-z]{2,3}$`)
+
+// ParseTranscribeLanguages reads OASA_TRANSCRIBE_LANGUAGES.
+func ParseTranscribeLanguages(value string) ([]string, error) {
+	return listed("OASA_TRANSCRIBE_LANGUAGES", strings.ToLower(value), 30, languageCode.MatchString)
+}
+
+// listed splits value, or the default of key when it is empty, at its commas.
+// It refuses more than most entries, repeated ones and those that valid
+// refuses.
+func listed(key, value string, most int, valid func(string) bool) ([]string, error) {
+	if value = strings.TrimSpace(value); value == "" {
+		d, _ := Find(key)
+		if value = d.Default; value == "" {
+			return nil, nil
+		}
+	}
+	var entries []string
+	for _, entry := range strings.Split(value, ",") {
+		entry = strings.TrimSpace(entry)
+		if len(entries) == most || slices.Contains(entries, entry) || !valid(entry) {
+			return nil, errors.New(refusals[key])
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// validText accepts 1 to most bytes of text without control characters.
+func validText(text string, most int) bool {
+	return text != "" && len(text) <= most && utf8.ValidString(text) && !strings.ContainsFunc(text, unicode.IsControl)
 }
 
 // maxTrustedProxies bounds OASA_TRUSTED_PROXIES.

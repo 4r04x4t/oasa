@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -122,7 +123,6 @@ const (
 	checkLimitCap    = time.Hour
 	itemCacheTTL     = 10 * time.Minute
 	searchCacheTTL   = 6 * time.Hour
-	verifyDeadline   = 24 * time.Hour
 	uploadBackoffMin = 30 * time.Second
 	uploadBackoffMax = 30 * time.Minute
 )
@@ -1052,7 +1052,9 @@ func unionLength(ranges []timeRange) time.Duration {
 func (s *Server) uploadMetadata(ctx context.Context, c archiveCandidate, source, md5 string, plan uploadPlan) (internetarchive.Metadata, string, error) {
 	metadata := internetarchive.Metadata{Title: c.title, Description: c.description}
 	hash := ""
-	extra := map[string]string{}
+	// What OASA knows about the item replaces a field of the settings.
+	extra := make(map[string]string, len(s.ArchiveExtra))
+	maps.Copy(extra, s.ArchiveExtra)
 	if c.kind == "index" {
 		metadata.Subjects = []string{"radio", "archive index"}
 	}
@@ -1061,7 +1063,7 @@ func (s *Server) uploadMetadata(ctx context.Context, c archiveCandidate, source,
 		if err := s.DB.QueryRowContext(ctx, `SELECT name FROM stations WHERE id=?`, c.station).Scan(&name); err != nil {
 			return metadata, "", err
 		}
-		metadata = dailyUploadMetadata(c.title, c.description, c.day, name)
+		metadata = s.dailyUploadMetadata(c.title, c.description, c.day, name)
 		if desired, sum, err := s.desiredDayMetadata(ctx, c.station, c.day); err == nil {
 			metadata, hash = desired, sum
 		}
@@ -1109,7 +1111,7 @@ func (s *Server) uploadMetadata(ctx context.Context, c archiveCandidate, source,
 }
 
 // verifyArchiveUpload checks one staged or uncertain file, with a growing
-// interval per file, and gives up after 24 hours.
+// interval per file, and gives up after ArchiveVerifyDeadline.
 func (s *Server) verifyArchiveUpload(ctx context.Context, table string) error {
 	var id, item, name, checksum, staged string
 	var size int64
@@ -1138,8 +1140,8 @@ func (s *Server) verifyArchiveUpload(ctx context.Context, table string) error {
 	if verified && err == nil {
 		return s.archiveJobStatus(ctx, table, id, "verified", "")
 	}
-	if at, parseErr := time.Parse(copyStampLayout, staged); parseErr == nil && now.Sub(at) > verifyDeadline {
-		return s.archiveJobStatus(ctx, table, id, "failed", "Not verified on Archive.org after 24 hours; check the item and retry")
+	if at, parseErr := time.Parse(copyStampLayout, staged); parseErr == nil && now.Sub(at) > orDefault(s.ArchiveVerifyDeadline, 24*time.Hour) {
+		return s.archiveJobStatus(ctx, table, id, "failed", "Not verified on Archive.org in time; check the item and retry")
 	}
 	wait := verifyBackoff(checks + 1)
 	message := ""

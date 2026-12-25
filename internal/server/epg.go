@@ -42,7 +42,9 @@ type EPGConfig struct {
 	Fetcher   *streamfind.Fetcher
 	Refresh   time.Duration
 	DaysAhead int
-	FilesDir  string
+	// RetryMax is the longest wait after failed fetches; 0 means 24 hours.
+	RetryMax time.Duration
+	FilesDir string
 }
 
 // epgRefreshPerPass is how many web sources one worker pass refreshes.
@@ -167,20 +169,24 @@ func (s *Server) epgDefaultRefresh() time.Duration {
 	return 6 * time.Hour
 }
 
+func (s *Server) epgRetryMax() time.Duration {
+	if s.EPG == nil {
+		return 24 * time.Hour
+	}
+	return orDefault(s.EPG.RetryMax, 24*time.Hour)
+}
+
 // scheduleNext is the next refresh time: the source's interval (or def)
-// after a success, 15 minutes doubling per failure up to 24 hours after a
+// after a success, 15 minutes doubling per failure up to longest after a
 // failure, each with ±10% jitter.
-func scheduleNext(src epgSource, ok bool, now time.Time, def time.Duration) time.Time {
+func scheduleNext(src epgSource, ok bool, now time.Time, def, longest time.Duration) time.Time {
 	interval := def
 	if src.RefreshSeconds > 0 {
 		interval = time.Duration(src.RefreshSeconds) * time.Second
 	}
 	if !ok {
 		failures := max(src.Failures, 1)
-		interval = 15 * time.Minute << min(failures-1, 10)
-		if interval > 24*time.Hour {
-			interval = 24 * time.Hour
-		}
+		interval = min(15*time.Minute<<min(failures-1, 10), longest)
 	}
 	jitter := time.Duration((rand.Float64()*0.2 - 0.1) * float64(interval))
 	return now.Add(interval + jitter)
@@ -250,7 +256,7 @@ func (s *Server) recordRefresh(ctx context.Context, src epgSource, result refres
 	if cause != nil {
 		src.Failures++
 		_, err := s.DB.ExecContext(ctx, `UPDATE go_epg_sources SET failures=?,last_error=?,last_attempt=?,next_due=? WHERE id=? AND updated_at=?`,
-			src.Failures, shortEPGError(cause), epgStamp(now), epgStamp(scheduleNext(src, false, now, s.epgDefaultRefresh())), src.ID, src.UpdatedAt)
+			src.Failures, shortEPGError(cause), epgStamp(now), epgStamp(scheduleNext(src, false, now, s.epgDefaultRefresh(), s.epgRetryMax())), src.ID, src.UpdatedAt)
 		return err
 	}
 	src.Failures = 0
@@ -272,7 +278,7 @@ func (s *Server) recordRefresh(ctx context.Context, src epgSource, result refres
 	}
 	_, err := s.DB.ExecContext(ctx, `UPDATE go_epg_sources SET failures=0,last_error='',last_attempt=?,last_success=?,last_count=?,
 		etag=?,last_modified=?,content_sha256=?,next_due=? WHERE id=? AND updated_at=?`, epgStamp(now), epgStamp(now), count, etag, modified, sha,
-		epgStamp(scheduleNext(src, true, now, s.epgDefaultRefresh())), src.ID, src.UpdatedAt)
+		epgStamp(scheduleNext(src, true, now, s.epgDefaultRefresh(), s.epgRetryMax())), src.ID, src.UpdatedAt)
 	return err
 }
 
