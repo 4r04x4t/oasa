@@ -15,3 +15,6 @@ func SetS3TestLimits(c *S3, singleLimit, minPart int64, retryBase time.Duration)
 		c.retryBase = retryBase
 	}
 }
+
+// SetS3TestIdle lowers the time one wait for the network may take.
+func SetS3TestIdle(c *S3, idle time.Duration) { c.idle = idle }
