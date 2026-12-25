@@ -138,7 +138,7 @@ async function request(path, method = "GET", body) {
     // A mistyped current password is a 401 too, but the session goes on.
     if (response.status === 401 && data.detail !== "Wrong current password") showLogin();
     const detail = data.detail ? t(data.detail) : t("Request failed ({status}).", { status: response.status });
-    throw new Error(data.setting ? `${data.setting}: ${detail}` : detail);
+    throw new Error(data.setting && !detail.includes(data.setting) ? `${data.setting}: ${detail}` : detail);
   }
   return data;
 }
@@ -2232,6 +2232,7 @@ async function saveSettings(extra) {
     if (box.checked) values[box.dataset.clear] = "";
   }
   const body = { values, reset: (extra && extra.reset) || [], password: $("settings-password").value };
+  for (const key of body.reset) delete values[key];
   if (!Object.keys(values).length && !body.reset.length) throw new Error(t("Nothing was changed."));
   needSettingsPassword([...Object.keys(values), ...body.reset]);
   await request("/api/settings", "POST", body);
@@ -2244,14 +2245,15 @@ async function saveSettings(extra) {
 async function applySettings() {
   if (!confirm(t("Applying restarts the worker: recordings pause for a few seconds and resume by themselves. Continue?"))) return;
   const listen = settingsData && settingsData.settings.find((item) => item.key === "OASA_LISTEN");
+  const before = (await request("/api/settings")).started_at;
   await request("/api/settings/apply", "POST", {});
   notice(t("Applying the settings…"));
   // A restart may take 90 seconds. The old worker answers until it has stopped
-  // its recorders and still reports the waiting change; the new one does not.
+  // its recorders; the new one has another start time.
   for (let i = 0; i < 100; i++) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     try {
-      if ((await request("/api/settings")).restart_pending) continue;
+      if ((await request("/api/settings")).started_at === before) continue;
       location.reload();
       return;
     } catch { /* still restarting, or the address changed */ }

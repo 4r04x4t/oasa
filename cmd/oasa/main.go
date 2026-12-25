@@ -99,6 +99,9 @@ type config struct {
 	telegramAllowSecrets                bool
 	// usage holds the data and storage caps (usage-caps).
 	usage usage.Config
+	// saved are the settings of the web interface that this configuration
+	// was made with, besides the environment; nil: none.
+	saved map[string]string
 }
 
 func settings() (config, error) {
@@ -130,13 +133,11 @@ func settingsFrom(get func(string) string) (config, error) {
 		c.listen = "127.0.0.1:8000"
 	}
 	host, portText, err := net.SplitHostPort(c.listen)
-	if err != nil {
-		return c, errors.New("invalid OASA_LISTEN")
-	}
 	ip := net.ParseIP(host)
-	port, err := strconv.Atoi(portText)
-	if err != nil || port < 0 || port > 65535 || (host != "localhost" && (ip == nil || !ip.IsLoopback())) {
-		return c, errors.New("experimental server only listens on a loopback address")
+	port, portErr := strconv.Atoi(portText)
+	// Port 0 would be a new one, unknown to everybody, at every start.
+	if err != nil || portErr != nil || port < 1 || port > 65535 || (host != "localhost" && (ip == nil || !ip.IsLoopback())) {
+		return c, errors.New("OASA_LISTEN must be a loopback address with a port from 1 to 65535, e.g. 127.0.0.1:8000")
 	}
 	if c.ffmpeg == "" {
 		c.ffmpeg = "ffmpeg"
@@ -215,8 +216,8 @@ func settingsFrom(get func(string) string) (config, error) {
 		}
 	}
 	if value := get("OASA_MAX_RECORDER_CPU"); value != "" {
-		percent, err := strconv.ParseFloat(value, 64)
-		if err != nil || percent < 0 || percent > 100 {
+		percent, err := oasasettings.ParseNumber(value, 0, 100)
+		if err != nil {
 			return c, errors.New("OASA_MAX_RECORDER_CPU must be a percentage from 0 (no limit) to 100")
 		}
 		c.limits.MaxCPUPercent = percent
@@ -662,6 +663,7 @@ func startupSettings() (config, error) {
 	if err != nil {
 		return cfg, envErr
 	}
+	effective.saved = saved
 	log.Printf("the environment alone is not a valid configuration (%v); starting with the saved settings", envErr)
 	return effective, nil
 }
@@ -741,6 +743,7 @@ func serve(ctx context.Context, envCfg config) error {
 					loadError = "The saved settings are invalid; the environment settings are used: " + err.Error()
 				} else {
 					cfg = c
+					cfg.saved = saved
 				}
 			}
 		} else {
@@ -922,6 +925,7 @@ func run(ctx context.Context, cfg config, listener net.Listener, hooks runHooks)
 		}
 	}
 	app.Settings = &server.SettingsHooks{Restart: hooks.restart, LoadError: hooks.loadError,
+		Running: oasasettings.Lookup(cfg.saved, os.Getenv),
 		Validate: func(get func(string) string) error {
 			if (strings.TrimSpace(get("OASA_WORKERS_AI_ACCOUNT")) == "") != (get("OASA_WORKERS_AI_TOKEN") == "") {
 				return errors.New("OASA_WORKERS_AI_ACCOUNT and OASA_WORKERS_AI_TOKEN must be configured together")

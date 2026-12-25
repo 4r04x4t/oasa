@@ -511,8 +511,12 @@ func (s *Server) uploadsOverview(ctx context.Context, q rowQuerier, admin bool) 
 		"stations": stations, "bytes": bytes, "failures": failures, "recent": recent, "destinations": destinations,
 		"grace_hours": s.dailyGrace().Hours(), "hour_grace_minutes": s.hourGrace().Minutes(), "account": nil}
 	if admin {
+		pending, err := s.settingsPending(ctx, q)
+		if err != nil {
+			return nil, err
+		}
 		account := map[string]any{"keys_set": s.Archive != nil, "paused_reason": pausedReason,
-			"restart_pending": s.settingsChanged.Load(), "last_check": nil}
+			"restart_pending": pending, "last_check": nil}
 		s.archiveState.mu.Lock()
 		if !s.archiveState.lastLimitAt.IsZero() {
 			account["last_check"] = map[string]any{"at": s.archiveState.lastLimitAt.UTC().Format(time.RFC3339),

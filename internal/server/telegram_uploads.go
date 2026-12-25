@@ -70,7 +70,7 @@ func (h *TelegramCommands) uploadsCommand(ctx context.Context, tx *sql.Tx, updat
 	case "ia_keys":
 		return text(h.saveArchiveKeys(ctx, tx, update))
 	case "apply":
-		return text(h.applySettings(), nil)
+		return text(h.applySettings(ctx, tx))
 	}
 	return text(i18n.T(h.Language, "Upload information is not available."), nil)
 }
@@ -577,19 +577,14 @@ func (h *TelegramCommands) saveArchiveKeys(ctx context.Context, tx *sql.Tx, upda
 		if !ok {
 			return i18n.T(lang, "Your message was deleted. Usage: /ia_keys ACCESS SECRET"), nil
 		}
-		next[key] = cleaned
+		next[key], values[key] = cleaned, cleaned
 	}
 	if err := h.App.Settings.Validate(settings.Effective(next, env)); err != nil {
 		return i18n.T(lang, "The keys were not saved: the settings are not valid."), nil
 	}
-	stamp := h.now().Format(time.RFC3339Nano)
-	for key := range values {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO go_settings(key,value,updated_at) VALUES(?,?,?)
-			ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, next[key], stamp); err != nil {
-			return "", err
-		}
+	if err := writeSettings(ctx, tx, values, h.now()); err != nil {
+		return "", err
 	}
-	h.App.settingsChanged.Store(true)
 	log.Printf("settings changed by Telegram user %d: Archive.org keys saved", update.UserID)
 	return i18n.T(lang, "Your message was deleted. The keys are saved; send /apply to use them."), nil
 }
@@ -597,12 +592,14 @@ func (h *TelegramCommands) saveArchiveKeys(ctx context.Context, tx *sql.Tx, upda
 // applySettings answers /apply: the worker restarts shortly after, like
 // the Apply button. The reply is stored first and sent by the restarted
 // dispatcher if needed.
-func (h *TelegramCommands) applySettings() string {
+func (h *TelegramCommands) applySettings(ctx context.Context, tx *sql.Tx) (string, error) {
 	if h.App.Settings == nil || h.App.Settings.Restart == nil {
-		return i18n.T(h.Language, "Settings cannot be changed in this mode")
+		return i18n.T(h.Language, "Settings cannot be changed in this mode"), nil
 	}
-	if !h.App.settingsChanged.Load() {
-		return i18n.T(h.Language, "No saved changes wait to be applied.")
+	if pending, err := h.App.settingsPending(ctx, tx); err != nil {
+		return "", err
+	} else if !pending {
+		return i18n.T(h.Language, "No saved changes wait to be applied."), nil
 	}
 	restart := h.App.Settings.Restart
 	delay := h.ApplyDelay
@@ -614,5 +611,5 @@ func (h *TelegramCommands) applySettings() string {
 		log.Printf("settings applied from Telegram")
 		restart()
 	}()
-	return i18n.T(h.Language, "Applying the settings: the worker restarts in a few seconds.")
+	return i18n.T(h.Language, "Applying the settings: the worker restarts in a few seconds."), nil
 }

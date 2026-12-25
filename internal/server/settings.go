@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"os"
+	"regexp"
 	"time"
 
 	"onlineaudiostreamarchiver/internal/settings"
@@ -17,6 +20,9 @@ import (
 type SettingsHooks struct {
 	Validate func(get func(string) string) error
 	Restart  func()
+	// Running returns the effective settings that the running program was
+	// started with; nil means the environment and the defaults.
+	Running func(string) string
 	// LoadError explains why saved settings were not used at this start.
 	LoadError string
 	// Env reads the process environment; nil means os.Getenv.
@@ -76,7 +82,11 @@ func (s *Server) AdoptSessions(previous *Server) {
 
 type settingView struct {
 	settings.Definition
-	Value       string `json:"value,omitempty"`
+	Value string `json:"value,omitempty"`
+	// Fallback is the value without a saved entry; missing for a secret.
+	Fallback *string `json:"fallback,omitempty"`
+	// Pending is true while the running program uses another value.
+	Pending     bool   `json:"pending"`
 	IsSet       bool   `json:"is_set"`
 	Source      string `json:"source"`
 	Environment bool   `json:"environment_set"`
@@ -94,27 +104,37 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request, user User)
 		return
 	}
 	env := s.Settings.env()
-	get := settings.Lookup(saved, env)
+	get, fallback := settings.Lookup(saved, env), settings.Lookup(nil, env)
+	pending := s.pendingSettings(saved)
 	views := make([]settingView, 0, len(settings.Definitions))
 	for _, d := range settings.Definitions {
 		value := get(d.Key)
 		view := settingView{Definition: d, IsSet: value != "", Source: settings.Source(saved, env, d.Key), Environment: env(d.Key) != "",
-			Locked: settings.Locked(env, d.Key)}
+			Locked: settings.Locked(env, d.Key), Pending: pending[d.Key]}
 		if d.Kind != settings.Secret {
-			view.Value = value
-			if d.Kind == settings.Bool {
-				view.Value = settings.BoolText(value)
-			}
+			without := d.Shown(fallback(d.Key))
+			view.Value, view.Fallback = d.Shown(value), &without
 		}
 		views = append(views, view)
 	}
-	pending := s.settingsChanged.Load()
 	loadError := ""
 	if s.Settings != nil {
 		loadError = s.Settings.LoadError
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"settings": views, "restart_pending": pending,
-		"load_error": loadError, "can_apply": s.Settings != nil && s.Settings.Restart != nil})
+	jsonResponse(w, http.StatusOK, map[string]any{"settings": views, "restart_pending": len(pending) > 0,
+		"started_at": s.started.UTC().Format(time.RFC3339Nano), "load_error": loadError, "can_apply": s.Settings != nil && s.Settings.Restart != nil})
+}
+
+// settingError is one refused value in the answer to a save.
+type settingError struct {
+	Setting string `json:"setting"`
+	Detail  string `json:"detail"`
+}
+
+// refuseSettings answers a save with every refused value; the first one is
+// also the answer's own detail.
+func refuseSettings(w http.ResponseWriter, refused []settingError) {
+	jsonResponse(w, http.StatusBadRequest, map[string]any{"detail": refused[0].Detail, "setting": refused[0].Setting, "errors": refused})
 }
 
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, user User) {
@@ -132,83 +152,185 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, user User)
 		failure(w, http.StatusServiceUnavailable, "Settings cannot be changed in this mode")
 		return
 	}
-	saved, err := storedSettings(r.Context(), s.DB)
-	if err != nil {
-		failure(w, http.StatusInternalServerError, "The settings cannot be read")
-		return
-	}
 	env := s.Settings.env()
-	before := settings.Lookup(saved, env)
-	next := make(map[string]string, len(saved))
-	for key, value := range saved {
-		next[key] = value
-	}
-	for key, value := range request.Values {
-		d, ok := settings.Find(key)
-		cleaned, valid := settings.CleanFor(key, value)
-		if !ok || d.Bootstrap || settings.Locked(env, key) {
-			failure(w, http.StatusBadRequest, "Invalid settings")
-			return
-		}
-		if !valid {
-			jsonResponse(w, http.StatusBadRequest, map[string]string{"detail": "The value is too long or contains line breaks", "setting": key})
-			return
-		}
-		next[key] = cleaned
-	}
-	for _, key := range request.Reset {
+	for _, key := range append(configKeys(request.Values), request.Reset...) {
 		if d, ok := settings.Find(key); !ok || d.Bootstrap || settings.Locked(env, key) {
 			failure(w, http.StatusBadRequest, "Invalid settings")
 			return
 		}
-		delete(next, key)
 	}
-	after := settings.Lookup(next, env)
-	sensitive := false
-	for _, d := range settings.Definitions {
-		if d.Sensitive && before(d.Key) != after(d.Key) {
-			sensitive = true
+	for _, key := range request.Reset {
+		if _, ok := request.Values[key]; ok {
+			failure(w, http.StatusBadRequest, "Invalid settings")
+			return
 		}
 	}
-	// Lowering the storage cap while the cap deletes the oldest recordings
-	// widens deletion, exactly as through /api/usage/caps.
-	if after("OASA_STORAGE_CAP_ACTION") == usage.ActionDeleteOldest && storageCapLowered(before("OASA_STORAGE_CAP"), after("OASA_STORAGE_CAP")) {
-		sensitive = true
+	// The form of the values is checked before the password; what looks at
+	// this machine is checked after it.
+	var refused []settingError
+	values := make(map[string]string, len(request.Values))
+	for _, d := range settings.Definitions {
+		value, ok := request.Values[d.Key]
+		if !ok {
+			continue
+		}
+		cleaned, valid := settings.CleanFor(d.Key, value)
+		if !valid {
+			refused = append(refused, settingError{d.Key, "The value is too long or contains line breaks"})
+		} else if err := settings.Check(d, cleaned); err != nil {
+			refused = append(refused, settingError{d.Key, err.Error()})
+		}
+		values[d.Key] = cleaned
 	}
-	if sensitive && !s.requireConfirmation(w, r, user, request.Password, "Enter your current password to change protected settings") {
+	if len(refused) > 0 {
+		refuseSettings(w, refused)
 		return
 	}
-	if err := s.Settings.Validate(settings.Effective(next, env)); err != nil {
-		failure(w, http.StatusBadRequest, err.Error())
-		return
+	saved, err := s.storeSettings(r.Context(), values, request.Reset, false)
+	if errors.Is(err, errSettingsProtected) {
+		if !s.requireConfirmation(w, r, user, request.Password, "Enter your current password to change protected settings") {
+			return
+		}
+		saved, err = s.storeSettings(r.Context(), values, request.Reset, true)
 	}
-	tx, err := s.DB.BeginTx(r.Context(), nil)
-	if err != nil {
+	var invalid invalidSettings
+	switch {
+	case errors.As(err, &invalid):
+		detail := invalid.Error()
+		if key := settingNamed(detail, values); key != "" {
+			refuseSettings(w, []settingError{{key, detail}})
+			return
+		}
+		failure(w, http.StatusBadRequest, detail)
+		return
+	case errors.Is(err, errSettingsUnreadable):
+		failure(w, http.StatusInternalServerError, "The settings cannot be read")
+		return
+	case err != nil:
 		failure(w, http.StatusInternalServerError, "The settings cannot be saved")
 		return
+	}
+	log.Printf("settings changed by user %d: %d saved, %d reset", user.ID, len(request.Values), len(request.Reset))
+	jsonResponse(w, http.StatusOK, map[string]any{"status": "saved", "restart_required": len(s.pendingSettings(saved)) > 0})
+}
+
+var (
+	errSettingsUnreadable = errors.New("the saved settings cannot be read")
+	// errSettingsProtected asks for the password and a second attempt.
+	errSettingsProtected = errors.New("a protected setting changes")
+)
+
+// invalidSettings is the reason why a configuration is refused.
+type invalidSettings struct{ error }
+
+// storeSettings saves values, removes the entries of reset and returns all
+// saved settings. The configuration is read, checked and written in one
+// transaction, which keeps out every other writer: two saves at the same time
+// cannot store a combination that neither of them checked. Without confirmed
+// it returns errSettingsProtected instead of changing a protected setting.
+func (s *Server) storeSettings(ctx context.Context, values map[string]string, reset []string, confirmed bool) (map[string]string, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
 	}
 	defer tx.Rollback()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	for _, key := range request.Reset {
-		if _, err := tx.ExecContext(r.Context(), `DELETE FROM go_settings WHERE key=?`, key); err != nil {
-			failure(w, http.StatusInternalServerError, "The settings cannot be saved")
-			return
+	saved, err := storedSettings(ctx, tx)
+	if err != nil {
+		return nil, errors.Join(errSettingsUnreadable, err)
+	}
+	env := s.Settings.env()
+	next := maps.Clone(saved)
+	maps.Copy(next, values)
+	for _, key := range reset {
+		delete(next, key)
+	}
+	before, after := settings.Lookup(saved, env), settings.Lookup(next, env)
+	if !confirmed {
+		for _, d := range settings.Definitions {
+			if d.Sensitive && before(d.Key) != after(d.Key) {
+				return nil, errSettingsProtected
+			}
+		}
+		// Lowering the storage cap while the cap deletes the oldest recordings
+		// widens deletion, exactly as through /api/usage/caps.
+		if after("OASA_STORAGE_CAP_ACTION") == usage.ActionDeleteOldest && storageCapLowered(before("OASA_STORAGE_CAP"), after("OASA_STORAGE_CAP")) {
+			return nil, errSettingsProtected
 		}
 	}
-	for key := range request.Values {
-		if _, err := tx.ExecContext(r.Context(), `INSERT INTO go_settings(key,value,updated_at) VALUES(?,?,?)
-			ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, next[key], now); err != nil {
-			failure(w, http.StatusInternalServerError, "The settings cannot be saved")
-			return
+	if err := s.Settings.Validate(settings.Effective(next, env)); err != nil {
+		return nil, invalidSettings{err}
+	}
+	for _, key := range reset {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM go_settings WHERE key=?`, key); err != nil {
+			return nil, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		failure(w, http.StatusInternalServerError, "The settings cannot be saved")
-		return
+	if err := writeSettings(ctx, tx, values, time.Now()); err != nil {
+		return nil, err
 	}
-	s.settingsChanged.Store(true)
-	log.Printf("settings changed by user %d: %d saved, %d reset", user.ID, len(request.Values), len(request.Reset))
-	jsonResponse(w, http.StatusOK, map[string]any{"status": "saved", "restart_required": true})
+	return next, tx.Commit()
+}
+
+// writeSettings saves values, which have been checked, in go_settings.
+func writeSettings(ctx context.Context, exec sqlExecer, values map[string]string, now time.Time) error {
+	for _, key := range configKeys(values) {
+		if _, err := exec.ExecContext(ctx, `INSERT INTO go_settings(key,value,updated_at) VALUES(?,?,?)
+			ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, values[key],
+			now.UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var settingKey = regexp.MustCompile(`OASA_[A-Z0-9_]+`)
+
+// settingNamed is the setting that a message is about: one of the submitted
+// ones that it names, otherwise the first setting in it, or "".
+func settingNamed(message string, submitted map[string]string) string {
+	first := ""
+	for _, key := range settingKey.FindAllString(message, -1) {
+		if _, ok := submitted[key]; ok {
+			return key
+		}
+		if _, ok := settings.Find(key); ok && first == "" {
+			first = key
+		}
+	}
+	return first
+}
+
+// pendingSettings are the settings whose value, with what is saved now, is
+// not the one that the running program uses: they wait for "Apply".
+func (s *Server) pendingSettings(saved map[string]string) map[string]bool {
+	env := s.Settings.env()
+	next, running := settings.Lookup(saved, env), settings.Lookup(nil, env)
+	if s.Settings != nil && s.Settings.Running != nil {
+		running = s.Settings.Running
+	}
+	caps := s.appliedCaps.Load()
+	pending := map[string]bool{}
+	for _, d := range settings.Definitions {
+		if d.Live || d.Bootstrap {
+			continue
+		}
+		used := running(d.Key)
+		if caps != nil {
+			if value, ok := (*caps)[d.Key]; ok {
+				used = value
+			}
+		}
+		if !d.Same(next(d.Key), used) {
+			pending[d.Key] = true
+		}
+	}
+	return pending
+}
+
+// settingsPending reports whether saved settings wait for "Apply".
+func (s *Server) settingsPending(ctx context.Context, q rowQuerier) (bool, error) {
+	saved, err := storedSettings(ctx, q)
+	return len(s.pendingSettings(saved)) > 0, err
 }
 
 func (s *Server) applySettings(w http.ResponseWriter, r *http.Request) {

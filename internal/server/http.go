@@ -119,8 +119,14 @@ type Server struct {
 	// declared fields are reset from the environment at every start.
 	DeclaredSlugs map[string]bool
 	// Telegram is set when the bot is configured.
-	Telegram        *TelegramControl
-	settingsChanged atomic.Bool
+	Telegram *TelegramControl
+	// started tells the page after "Apply" whether this is still the old
+	// program.
+	started time.Time
+	// capsMu saves and applies the caps form for one request at a time;
+	// appliedCaps are the caps settings that it put into effect.
+	capsMu      sync.Mutex
+	appliedCaps atomic.Pointer[map[string]string]
 	// DailyGrace is how long after a UTC day ends its daily archive is made
 	// (default 2 hours).
 	DailyGrace time.Duration
@@ -199,7 +205,7 @@ type Server struct {
 }
 
 func New(db *sql.DB, recordings, exports string, secureCookies bool) *Server {
-	return &Server{DB: db, Recordings: recordings, Exports: exports, FFmpeg: "ffmpeg", FFprobe: "ffprobe", Secure: secureCookies,
+	return &Server{DB: db, Recordings: recordings, Exports: exports, FFmpeg: "ffmpeg", FFprobe: "ffprobe", Secure: secureCookies, started: time.Now(),
 		sessions: make(map[string]session), loginFailures: make(map[string]loginFailure)}
 }
 

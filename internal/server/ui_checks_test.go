@@ -16,6 +16,7 @@ import (
 
 	"onlineaudiostreamarchiver/internal/archive"
 	"onlineaudiostreamarchiver/internal/llm"
+	"onlineaudiostreamarchiver/internal/settings"
 )
 
 const uiCheckPassword = "synthetic-password-1"
@@ -225,15 +226,20 @@ func TestBrowserApplyWaitsForTheRestartedWorker(t *testing.T) {
 	var serving atomic.Pointer[Server]
 	var applied atomic.Int32
 	serving.Store(old)
+	next.Settings = &SettingsHooks{Env: env, Validate: accept, Restart: func() { applied.Add(1) }}
 	old.Settings = &SettingsHooks{Env: env, Validate: accept, Restart: func() {
 		applied.Add(1)
 		time.Sleep(4 * time.Second) // the recorders stop
 		next.AdoptSessions(old)
+		saved, err := storedSettings(context.Background(), db)
+		if err != nil {
+			t.Error(err)
+		}
+		next.Settings.Running = settings.Lookup(saved, env)
 		serving.Store(nil) // the port is closed
 		time.Sleep(time.Second)
 		serving.Store(next)
 	}}
-	next.Settings = &SettingsHooks{Env: env, Validate: accept, Restart: func() { applied.Add(1) }}
 	runUICheck(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s := serving.Load()
 		if s == nil {

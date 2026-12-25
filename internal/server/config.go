@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"os/exec"
@@ -386,14 +387,23 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 	validate func(get func(string) string) error, now time.Time) (ConfigDiff, error) {
 	diff := ConfigDiff{Settings: []ConfigChange{}, Stations: []ConfigChange{}, Rules: []ConfigChange{},
 		Servers: []ConfigChange{}, Options: []ConfigChange{}}
-	saved, err := storedSettings(ctx, db)
+	// The settings are read, checked and written in one transaction, like
+	// those of the settings page. A dry run only reads.
+	var q rowQuerier = db
+	var tx *sql.Tx
+	if !dryRun && len(doc.Settings) > 0 {
+		var err error
+		if tx, err = db.BeginTx(ctx, nil); err != nil {
+			return diff, err
+		}
+		defer tx.Rollback()
+		q = tx
+	}
+	saved, err := storedSettings(ctx, q)
 	if err != nil {
 		return diff, err
 	}
-	next := make(map[string]string, len(saved))
-	for k, v := range saved {
-		next[k] = v
-	}
+	next := maps.Clone(saved)
 	changed, skip, noFile := map[string]string{}, settingsWithoutSecret(doc, saved, env), settingsWithoutFile(doc, saved, env)
 	for _, key := range configKeys(doc.Settings) {
 		value, _ := settings.CleanFor(key, doc.Settings[key])
@@ -476,18 +486,9 @@ func ImportConfig(ctx context.Context, db *sql.DB, doc ConfigDocument, dryRun bo
 	if dryRun {
 		return diff, nil
 	}
-	if len(changed) > 0 {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
+	if tx != nil {
+		if err := writeSettings(ctx, tx, changed, now); err != nil {
 			return diff, err
-		}
-		defer tx.Rollback()
-		for _, key := range configKeys(changed) {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO go_settings(key,value,updated_at) VALUES(?,?,?)
-				ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, changed[key],
-				now.UTC().Format(time.RFC3339Nano)); err != nil {
-				return diff, err
-			}
 		}
 		if err := tx.Commit(); err != nil {
 			return diff, err
@@ -576,14 +577,18 @@ func (s *Server) importConfig(w http.ResponseWriter, r *http.Request, user User)
 		failure(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	restart := false
 	if diff.Applied {
 		s.importedLinks(r.Context(), diff)
 		if diff.savedSettings() > 0 {
-			s.settingsChanged.Store(true)
+			if restart, err = s.settingsPending(r.Context(), s.DB); err != nil {
+				log.Printf("configuration import: %v", err)
+				restart = true
+			}
 		}
 		log.Printf("configuration imported by user %d: %d settings, %d stations, %d rules, %d servers, %d options", user.ID,
 			diff.savedSettings(), len(diff.Stations), len(diff.Rules), len(diff.Servers), len(diff.Options))
 	}
-	jsonResponse(w, http.StatusOK, map[string]any{"diff": diff, "restart_required": diff.Applied && diff.savedSettings() > 0,
+	jsonResponse(w, http.StatusOK, map[string]any{"diff": diff, "restart_required": restart,
 		"contains_secrets": doc.ContainsSecrets})
 }

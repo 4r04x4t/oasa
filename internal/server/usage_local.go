@@ -93,8 +93,8 @@ func (m *UsageMeter) stationCapsOf() map[int64]stationCaps {
 }
 
 // loadStationCaps reads every station's name, slug and caps.
-func (s *Server) loadStationCaps(ctx context.Context) (map[int64]stationCaps, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,COALESCE(s.name,''),s.slug,COALESCE(o.storage_cap_bytes,0),
+func loadStationCaps(ctx context.Context, q rowQuerier) (map[int64]stationCaps, error) {
+	rows, err := q.QueryContext(ctx, `SELECT s.id,COALESCE(s.name,''),s.slug,COALESCE(o.storage_cap_bytes,0),
 		COALESCE(o.storage_cap_action,''),COALESCE(o.data_cap_in_bytes,0)
 		FROM stations s LEFT JOIN go_station_options o ON o.station_id=s.id ORDER BY s.id`)
 	if err != nil {
@@ -970,7 +970,7 @@ func (s *Server) UsagePass(ctx context.Context, notifier LivenessNotifier) error
 	if counter, ok := s.Recorders.(interface{ InboundBytes() map[int64]int64 }); ok {
 		m.SampleInbound(counter.InboundBytes())
 	}
-	if stations, err := s.loadStationCaps(ctx); err != nil {
+	if stations, err := loadStationCaps(ctx, s.DB); err != nil {
 		failures = append(failures, err)
 	} else {
 		m.mu.Lock()
@@ -1067,7 +1067,7 @@ func (s *Server) PrepareUsage(ctx context.Context) error {
 	if s.Usage == nil {
 		return nil
 	}
-	stations, err := s.loadStationCaps(ctx)
+	stations, err := loadStationCaps(ctx, s.DB)
 	if err != nil {
 		return err
 	}
